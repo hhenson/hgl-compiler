@@ -41,6 +41,8 @@ use hgl_lower::selection::Selection;
 
 use super::Emitter;
 use super::forms::Family;
+use super::graphs::WIRING;
+use super::lists::fixed_list;
 use super::names;
 use super::nodes::{Kind, OUT, STATE};
 use super::statements::Scope;
@@ -541,13 +543,36 @@ impl Emitter<'_> {
         text
     }
 
+    /// TIME-10: `port`, a connection of `ty`, as a `REF` input is given it. A
+    /// struct, tuple or fixed list may be made of separate connections
+    /// (EXPR-9, EXPR-15), which is known only where the program is wired:
+    /// `::hglrt::designated` gives one so made a reference that is present
+    /// from the start.
+    pub(super) fn designated_port(&mut self, ty: &Type, port: String) -> String {
+        let ty = ty.omission_removed();
+        if self.structural_parent(ty) || fixed_list(ty) {
+            format!("::{}::designated({WIRING}, {port})", runtime::NAMESPACE)
+        } else {
+            port
+        }
+    }
+
+    /// The connection `port` of `ty`, whose form is `schema`, erased as the
+    /// input of a child graph that takes its designation (CTRL-2, MAP-2,
+    /// TIME-10).
+    pub(super) fn preserved_port(&mut self, ty: &Type, schema: &str, port: String) -> String {
+        let port = self.designated_port(ty, port);
+        format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
+    }
+
     /// The ports the wiring function of the node of `signature`, whose
     /// body is `body`, gives a second time, after its parameters: each
     /// input it follows, named as the wiring function's parameter is, and
     /// each position it follows, that position's connection (TIME-9: "a
-    /// child of one, `parts[1]`").
+    /// child of one, `parts[1]`"), as its `REF` input takes it
+    /// ([`Self::designated_port`]).
     pub(super) fn designated_ports(
-        &self,
+        &mut self,
         signature: &Signature,
         body: &Body,
         local_names: &names::LocalNames,
@@ -556,14 +581,26 @@ impl Emitter<'_> {
             .into_iter()
             .map(|place| {
                 let port = local_names.local(&body.locals, place.local);
-                match &place.projection {
-                    Projection::Whole | Projection::Key | Projection::Element => port,
-                    Projection::Position(position) => {
-                        format!("::{}::element_port({port}, {position})", runtime::NAMESPACE)
-                    }
-                    Projection::Field(path) => path.iter().fold(port, |acc, &member| {
-                        format!("::{}::field_port<{member}>({acc})", runtime::NAMESPACE)
-                    }),
+                let ty = &body.locals[place.local].ty;
+                let (port, designated) = match (&place.projection, ty) {
+                    (Projection::Position(position), Type::List { element, .. }) => (
+                        format!("::{}::element_port({port}, {position})", runtime::NAMESPACE),
+                        Some((**element).clone()),
+                    ),
+                    (Projection::Field(path), _) => (
+                        path.iter().fold(port, |acc, &member| {
+                            format!("::{}::field_port<{member}>({acc})", runtime::NAMESPACE)
+                        }),
+                        field_path_type(self.program, ty, path),
+                    ),
+                    (Projection::Whole, _) => (port, Some(ty.clone())),
+                    // The node follows a key or a live index through the
+                    // container itself, and no `REF` of it.
+                    _ => (port, None),
+                };
+                match designated {
+                    Some(ty) => self.designated_port(&ty, port),
+                    None => port,
                 }
             })
             .collect()

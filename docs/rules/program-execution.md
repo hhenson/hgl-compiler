@@ -36,7 +36,7 @@ driver: partial
 
 lowering: done
 
-- Admits the services of each run (SVC-11): what fails has no plan and is reported (`hgl_lower::services`)
+- Admits the services of each run (SVC-11): what fails has no plan and is reported (`hgl_lower::services`), and a target does not write the run (`Services::refused`)
 
 ## RUN-3
 

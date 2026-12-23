@@ -44,6 +44,75 @@ struct Slots {
 /// pack it spreads, and how many arguments it stands for.
 type Written = (Kind, Option<Location>, Beside);
 
+/// A written argument before it is read.
+struct Entry {
+    /// The argument.
+    argument: Use,
+    /// The type pack it spreads, when it spreads one.
+    source: Option<Location>,
+    /// How many arguments it stands for.
+    length: Beside,
+    /// How many arguments there are behind it in the list.
+    behind: Beside,
+}
+
+/// The sum of two numbers of arguments, each a range: an expansion of an
+/// exact length advances what is before the next argument by that many, and
+/// one whose length is a range widens it (GEN-10).
+fn add((fewest, most): Beside, (least, greatest): Beside) -> Beside {
+    (
+        fewest.saturating_add(least),
+        most.zip(greatest)
+            .and_then(|(most, count)| most.checked_add(count)),
+    )
+}
+
+/// The types an application gives its pack: where the pack is declared, and
+/// the types, or `None` where they are not known.
+type HeldPack = (Location, Option<Vec<Type>>);
+
+/// The generic parameters that the arguments of one `<...>` are given to.
+struct TargetParameters {
+    /// The name of the generic type, empty where they are given to none.
+    target_name: String,
+    /// The name of the declaration whose value parameters they are read for.
+    values_name: String,
+    /// The name and kind of each written parameter.
+    given: Slots,
+    /// Where each written parameter is among all of them, for `types` and
+    /// `places`, which hold every parameter.
+    slots: Vec<usize>,
+    /// The type of each value parameter, where it is known.
+    types: Vec<Option<Type>>,
+    /// Where each parameter is declared.
+    places: Vec<Location>,
+}
+
+impl TargetParameters {
+    /// True where the type `ty` of the value parameter at `slot` mentions
+    /// another parameter that has no argument yet: one after it, one whose
+    /// argument is in `deferred`, or one with nothing in `bound`. So
+    /// `<const V: T, T>` and `<const Factors: list<T>, T>` check against the
+    /// final type (GEN-8, GEN-13).
+    fn awaits(
+        &self,
+        ty: &Type,
+        slot: Option<usize>,
+        bound: &[Option<Argument>],
+        deferred: &[DeferredConstant],
+    ) -> bool {
+        self.places.iter().enumerate().any(|(index, &place)| {
+            let pending = slot.is_none_or(|slot| index > slot)
+                || deferred
+                    .iter()
+                    .any(|item| item.parameter_index == Some(index))
+                || (bound.get(index).is_some_and(Option::is_none)
+                    && slot.is_none_or(|slot| index != slot));
+            pending && type_mentions_location(ty, place)
+        })
+    }
+}
+
 /// The packs that a list of arguments spreads (GEN-10d).
 struct Spread {
     /// How many types each pack may hold.
@@ -119,6 +188,22 @@ impl Slots {
             );
         }
         found
+    }
+
+    /// True where the pack may take a type of an argument that stands for
+    /// at most `at_most`, with `before` and `behind` it in the list. An
+    /// expansion of several may begin before the pack, or end after it.
+    fn pack_reached(&self, before: Beside, behind: Beside, at_most: Option<u64>) -> bool {
+        let more = at_most.map(|most| most.saturating_sub(1));
+        let start = (
+            before.0,
+            before
+                .1
+                .zip(more)
+                .and_then(|(at, more)| at.checked_add(more)),
+        );
+        self.pack
+            .is_some_and(|pack| self.places(start, add(behind, (0, more))).contains(&pack))
     }
 
     /// True where some number of types for each pack that `list` spreads
@@ -272,7 +357,7 @@ fn substitute_expected(
     ty: &Type,
     places: &[Location],
     bound: &[Option<Argument>],
-    pack: Option<&(Location, Option<Vec<Type>>)>,
+    pack: Option<&HeldPack>,
 ) -> Option<Type> {
     let pack = pack.filter(|(at, _)| type_mentions_location(ty, *at));
     let map: Vec<(Location, &Argument)> = places
@@ -875,35 +960,12 @@ impl Reader<'_> {
             })
     }
 
-    /// The arguments of `<...>`: each a type or a constant.
-    ///
-    /// `target` is the generic type they are given to, when the name
-    /// before them is one. Each argument is then read for the parameter
-    /// it is given to (GEN-14): "Check each argument against the
-    /// corresponding parameter kind."
-    ///
-    /// `values_of` is the declaration whose generic value parameters the
-    /// constants among them are read for, where that is not `target`: a
-    /// function or an operator the arguments are written after, which is
-    /// no type (GEN-8).
-    ///
-    /// `tries` counts the failed tries of the check that the arguments fit
-    /// a struct's parameters. Where it is past its limit afterwards, that
-    /// is not known, and the caller reports it.
-    pub(super) fn arguments(
-        &mut self,
-        list: &GenericList,
-        position: Position,
-        target: Option<Id>,
-        values_of: Option<Id>,
-        defer_contextual: bool,
-        tries: &mut Tries,
-    ) -> Vec<Argument> {
+    /// The generic parameters that the arguments of a `<...>` are given to:
+    /// those of `target`, or else of `values_of` ([`Reader::arguments`]).
+    fn target_parameters(&self, target: Option<Id>, values_of: Option<Id>) -> TargetParameters {
         // The name and kind of each written generic parameter of the target.
         // GEN-8: a callable's named pack (`...{Fields}`) takes no written
         // generic arguments, so it is omitted from the positional parameter list.
-        // `slots` is where each of them is declared, for `types`, `places`
-        // and `bound`, which hold every parameter.
         let declared = target
             .or(values_of)
             .and_then(|of| self.body_of(of))
@@ -962,6 +1024,94 @@ impl Reader<'_> {
             ),
             None => (Vec::new(), Vec::new(), String::new()),
         };
+        TargetParameters {
+            target_name,
+            values_name,
+            given,
+            slots,
+            types,
+            places,
+        }
+    }
+
+    /// The arguments written in `list`, in order, with how many each stands
+    /// for: one, or for the name of a type pack as many as the pack holds,
+    /// which is at least a number and at most another, or no limit (GEN-10).
+    fn entries(&self, list: &GenericList) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = list
+            .entries
+            .iter()
+            // ERR-9: recovery tokens occupy no GEN-8 slot.
+            .filter(|argument| self.form(**argument) != WrittenForm::Error)
+            .map(|&argument| {
+                let (source, length) = match self.pack_source(argument) {
+                    Some((pack, bounds)) => (Some(pack), bounds),
+                    None => (None, (1, Some(1))),
+                };
+                Entry {
+                    argument,
+                    source,
+                    length,
+                    behind: (0, Some(0)),
+                }
+            })
+            .collect();
+        let mut behind: Beside = (0, Some(0));
+        for entry in entries.iter_mut().rev() {
+            entry.behind = behind;
+            behind = add(behind, entry.length);
+        }
+        entries
+    }
+
+    /// The place of the parameter at `slot` for a report: `` `N` of `S` ``.
+    fn parameter_place(
+        &self,
+        of: Id,
+        parameters: &TargetParameters,
+        slot: usize,
+    ) -> Option<String> {
+        let declared = parameters.places.get(slot)?;
+        let (_, body) = self.body_of(of)?;
+        generic_forms(body)
+            .into_iter()
+            .find(|(_, name, _)| name.span == declared.span)
+            .map(|(_, name, _)| format!("`{}` of `{}`", name.text, parameters.values_name))
+    }
+
+    /// The arguments of `<...>`: each a type or a constant.
+    ///
+    /// `target` is the generic type they are given to, when the name
+    /// before them is one. Each argument is then read for the parameter
+    /// it is given to (GEN-14): "Check each argument against the
+    /// corresponding parameter kind."
+    ///
+    /// `values_of` is the declaration whose generic value parameters the
+    /// constants among them are read for, where that is not `target`: a
+    /// function or an operator the arguments are written after, which is
+    /// no type (GEN-8).
+    ///
+    /// `tries` counts the failed tries of the check that the arguments fit
+    /// a struct's parameters. Where it is past its limit afterwards, that
+    /// is not known, and the caller reports it.
+    pub(super) fn arguments(
+        &mut self,
+        list: &GenericList,
+        position: Position,
+        target: Option<Id>,
+        values_of: Option<Id>,
+        defer_contextual: bool,
+        tries: &mut Tries,
+    ) -> Vec<Argument> {
+        let parameters = self.target_parameters(target, values_of);
+        let TargetParameters {
+            target_name,
+            given,
+            slots,
+            types,
+            places,
+            ..
+        } = &parameters;
         let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
         // The first expansion whose length is a range.
@@ -977,42 +1127,15 @@ impl Reader<'_> {
         let mut held = target
             .and(given.pack)
             .and_then(|pack| Some((*places.get(slots[pack])?, Some(Vec::new()))));
-        // Each written argument, with how many it stands for: one, or for
-        // the name of a type pack as many as the pack holds, which is at
-        // least a number and at most another, or no limit.
-        let entries: Vec<(Use, Option<Location>, Beside)> = list
-            .entries
-            .iter()
-            // ERR-9: recovery tokens occupy no GEN-8 slot.
-            .filter(|argument| self.form(**argument) != WrittenForm::Error)
-            .map(|&argument| match self.pack_source(argument) {
-                Some((pack, bounds)) => (argument, Some(pack), bounds),
-                None => (argument, None, (1, Some(1))),
-            })
-            .collect();
-        // How many arguments there are on each side of the next one, as a
-        // range: an expansion of an exact length advances them by that
-        // many, and one whose length is a range widens them (GEN-10).
-        let add = |(fewest, most): Beside, (least, greatest): Beside| -> Beside {
-            (
-                fewest.saturating_add(least),
-                most.zip(greatest)
-                    .and_then(|(most, count)| most.checked_add(count)),
-            )
-        };
         let mut before: Beside = (0, Some(0));
-        let mut behinds: Vec<Beside> = entries
-            .iter()
-            .rev()
-            .scan((0, Some(0)), |behind, (.., length)| {
-                let here = *behind;
-                *behind = add(here, *length);
-                Some(here)
-            })
-            .collect();
-        for (argument, source, (at_least, at_most)) in entries {
+        for entry in self.entries(list) {
+            let Entry {
+                argument,
+                source,
+                length: (at_least, at_most),
+                behind,
+            } = entry;
             let kind = self.form(argument);
-            let behind = behinds.pop().unwrap_or((0, None));
             // The places this argument, or the first type of an expansion,
             // may land on. A pack that may hold nothing is given to no
             // parameter for certain.
@@ -1069,45 +1192,17 @@ impl Reader<'_> {
             let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
             // When `target` is known (a struct application or `instantiate`),
             // defer a value argument whose declared type depends on a later or
-            // still-deferred parameter in this `<...>` list so `<const V: T, T>`
-            // and `<const Factors: list<T>, T>` check against the final type.
-            let should_defer = |raw: &Option<Type>,
-                                bound: &[Option<Argument>],
-                                deferred: &[DeferredConstant],
-                                current_slot: Option<usize>|
-             -> bool {
-                let Some(ty) = raw else {
-                    return false;
-                };
-                if target.is_none() {
-                    return false;
-                }
-                places.iter().enumerate().any(|(index, &place)| {
-                    let pending = match current_slot {
-                        Some(slot) => index > slot,
-                        None => true,
-                    } || deferred
-                        .iter()
-                        .any(|item| item.parameter_index == Some(index))
-                        || (bound.get(index).is_some_and(Option::is_none)
-                            && current_slot.is_none_or(|slot| index != slot));
-                    pending && type_mentions_location(ty, place)
-                })
-            };
+            // still-deferred parameter in this `<...>` list.
+            let defers = target.is_some()
+                && raw_expected
+                    .as_ref()
+                    .is_some_and(|ty| parameters.awaits(ty, at, &bound, &deferred));
             let expected = raw_expected
                 .as_ref()
-                .and_then(|ty| substitute_expected(ty, &places, &bound, held.as_ref()));
+                .and_then(|ty| substitute_expected(ty, places, &bound, held.as_ref()));
             let place = at
-                .and_then(|at| places.get(at))
-                .and_then(|declared| {
-                    let of = target.or(values_of)?;
-                    let (_, body) = self.body_of(of)?;
-                    generic_forms(body)
-                        .into_iter()
-                        .find(|(_, name, _)| name.span == declared.span)
-                        .map(|(_, name, _)| name.text.to_string())
-                })
-                .map(|name| format!("`{name}` of `{values_name}`"));
+                .zip(target.or(values_of))
+                .and_then(|(at, of)| self.parameter_place(of, &parameters, at));
             // A pack of several types fills as many places as it holds
             // at least. Each after the first is a type given to that
             // parameter too, and a value parameter among them takes
@@ -1179,10 +1274,10 @@ impl Reader<'_> {
             } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    self.value_in_type_slot(argument, &target_name, name);
+                    self.value_in_type_slot(argument, target_name, name);
                 }
                 if type_slot.is_none()
-                    && should_defer(&raw_expected, &bound, &deferred, at)
+                    && defers
                     && let Some(raw_type) = raw_expected
                 {
                     deferred.push(DeferredConstant {
@@ -1212,7 +1307,7 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
-                        self.value_in_type_slot(argument, &target_name, name);
+                        self.value_in_type_slot(argument, target_name, name);
                         arguments.push(Argument::Type(Type::Unknown));
                     }
                     (ValueNameKind::ContextualReport, _) => {
@@ -1224,9 +1319,7 @@ impl Reader<'_> {
                         )));
                     }
                     (ValueNameKind::Constant(text), None) => {
-                        if should_defer(&raw_expected, &bound, &deferred, at)
-                            && let Some(raw_type) = raw_expected
-                        {
+                        if defers && let Some(raw_type) = raw_expected {
                             deferred.push(DeferredConstant {
                                 argument_index,
                                 parameter_index: at,
@@ -1307,20 +1400,8 @@ impl Reader<'_> {
                 continue;
             }
             // An argument that may be the pack's leaves its types unknown
-            // unless it is one type of it. An expansion of several may
-            // begin before the pack, or end after it.
-            let more = at_most.map(|most| most - 1);
-            let reached = given.places(
-                (
-                    start.0,
-                    start
-                        .1
-                        .zip(more)
-                        .and_then(|(at, more)| at.checked_add(more)),
-                ),
-                add(behind, (0, more)),
-            );
-            if given.pack.is_some_and(|pack| reached.contains(&pack)) {
+            // unless it is one type of it.
+            if given.pack_reached(start, behind, at_most) {
                 if let Some((_, types)) = &mut held {
                     let one = known_at.is_some() && at_most == Some(1);
                     match (types.as_mut(), arguments.get(argument_index)) {
@@ -1354,50 +1435,50 @@ impl Reader<'_> {
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
-        if !deferred.is_empty() {
-            let mut pending = deferred;
-            loop {
-                let pending_slots: Vec<usize> = pending
-                    .iter()
-                    .filter_map(|item| item.parameter_index)
-                    .collect();
-                let mut next = Vec::new();
-                let mut progressed = false;
-                for item in pending {
-                    let waits_on_deferred = places.iter().enumerate().any(|(index, &place)| {
-                        item.parameter_index != Some(index)
-                            && pending_slots.contains(&index)
-                            && type_mentions_location(&item.raw_type, place)
-                    });
-                    if waits_on_deferred {
-                        next.push(item);
-                        continue;
-                    }
-                    self.evaluate_deferred_constant(
-                        item,
-                        &places,
-                        held.as_ref(),
-                        &mut bound,
-                        &mut arguments,
-                    );
-                    progressed = true;
-                }
-                if next.is_empty() || !progressed {
-                    for item in next {
-                        self.evaluate_deferred_constant(
-                            item,
-                            &places,
-                            held.as_ref(),
-                            &mut bound,
-                            &mut arguments,
-                        );
-                    }
-                    break;
-                }
-                pending = next;
-            }
-        }
+        self.evaluate_deferred(deferred, places, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Evaluates the value arguments that waited for other arguments of the
+    /// same list, each once those its type mentions have a value, and what
+    /// waits in a circle in the order written. Puts each in `bound` and in
+    /// `arguments` (GEN-8, GEN-13).
+    fn evaluate_deferred(
+        &mut self,
+        mut pending: Vec<DeferredConstant>,
+        places: &[Location],
+        held: Option<&HeldPack>,
+        bound: &mut [Option<Argument>],
+        arguments: &mut [Argument],
+    ) {
+        loop {
+            let pending_slots: Vec<usize> = pending
+                .iter()
+                .filter_map(|item| item.parameter_index)
+                .collect();
+            let mut next = Vec::new();
+            let mut progressed = false;
+            for item in pending {
+                let waits_on_deferred = places.iter().enumerate().any(|(index, &place)| {
+                    item.parameter_index != Some(index)
+                        && pending_slots.contains(&index)
+                        && type_mentions_location(&item.raw_type, place)
+                });
+                if waits_on_deferred {
+                    next.push(item);
+                    continue;
+                }
+                self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                progressed = true;
+            }
+            if next.is_empty() || !progressed {
+                for item in next {
+                    self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                }
+                break;
+            }
+            pending = next;
+        }
     }
 
     /// Evaluates one deferred dependent value argument using all currently
@@ -1406,7 +1487,7 @@ impl Reader<'_> {
         &mut self,
         item: DeferredConstant,
         places: &[Location],
-        held: Option<&(Location, Option<Vec<Type>>)>,
+        held: Option<&HeldPack>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
     ) {

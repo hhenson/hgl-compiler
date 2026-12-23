@@ -28,7 +28,7 @@ use super::results::{error_fields, tagged_side};
 use super::shared_packs::{
     bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
 };
-use super::statements::{child_loop_return, missing_return, place_assignment_category};
+use super::statements::{child_loop_return, missing_return, place_assignment_category, required};
 use super::{BOOL, Selected, Tables, Typer};
 use crate::hir::{
     self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,
@@ -1289,7 +1289,7 @@ fn check_control(
     });
     if needs_continuation
         && let Some(result) = &typer.env.signature.result
-        && !open(result)
+        && required(result)
     {
         let at = typer.env.declaration.at;
         let name = format!("`{}`", typer.env.declaration.name);
