@@ -10,6 +10,7 @@ use hgl_lower::wire::{KeyedMap, MapSource};
 use super::Emitter;
 use super::configuration;
 use super::graphs::{Ports, Printer, WIRING};
+use super::lists::fixed_list;
 use super::statements::Scope;
 use super::values::INDENT;
 use super::{names, reasons};
@@ -94,6 +95,27 @@ impl Emitter<'_> {
                 parameter = format!("::hgraph::Port<{refs}> {child_name}");
                 read = format!("{child_name}.as<{schema}>()");
                 view = format!(".as<{refs}>()");
+            }
+            // MAP-2, EXPR-7, EXPR-9, EXPR-15: the callback may read a part of
+            // a struct, tuple or fixed list given whole. Whether that is made
+            // of separate connections is known where the map is wired.
+            if matches!(input.source, MapSource::Whole(_) | MapSource::Captured(_))
+                && (!routes.preserved.contains(&position) || routes.needs_dual_route(position))
+                && (self.structural_parent(ty.omission_removed())
+                    || fixed_list(ty.omission_removed()))
+            {
+                let separate = format!("separate_{position}_");
+                scalars.push(format!(
+                    "{name}inputs_[{}].is_structural_source()",
+                    input_ports.len()
+                ));
+                scalar_parameters.push(format!(
+                    "::hgraph::Scalar<{}, bool> {separate}",
+                    names::string(&separate)
+                ));
+                read = format!(
+                    "::hglrt::whole_input<{schema}>({WIRING}, {child_name}, {separate}.value())"
+                );
             }
             match &input.source {
                 MapSource::Key => key_parameter = Some(parameter),

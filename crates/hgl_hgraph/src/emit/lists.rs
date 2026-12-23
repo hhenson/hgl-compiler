@@ -86,6 +86,12 @@ fn shape(ty: &Type) -> Option<Shape<'_>> {
     }
 }
 
+/// True where `ty` is a list of a fixed size, whose connection can be a
+/// structural port (EXPR-9).
+pub(super) fn fixed_list(ty: &Type) -> bool {
+    matches!(shape(ty), Some(Shape::Fixed(..)))
+}
+
 /// True where the library reads and publishes a part of type `ty` of a
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
