@@ -11,7 +11,7 @@ use crate::common;
 use std::collections::BTreeMap;
 
 use common::{
-    check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files,
+    check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files, spec_hgl,
     split_lines,
 };
 
@@ -121,8 +121,22 @@ const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Examples whose document shows them compiled together with applications:
+/// the document, the module and the applications. UNIT-14's module declares
+/// an operator, and each application gives it its candidate.
+const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[(
+    "hgl_spec/spec/language/units-and-names.md",
+    "examples.charges",
+    &["examples.charges.retail", "examples.charges.wholesale"],
+)];
+
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "hgl_spec/explanations/services-and-adaptors.md",
+        "market",
+        "a sketch: it leaves out its types, four functions and a body (hgl_spec#607)",
+    ),
     (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
@@ -159,6 +173,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
     ),
     (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.choice",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.result_connections",
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
@@ -169,9 +188,84 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     ),
     (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.fixed_reads",
+        "FN-1, UNIT-13: a call, an `if` or a constructor on constants given to a `const` parameter (#2414)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.assignment_through",
+        "GEN-20g, FN-15: a place reached through a `T?` given to a `var` parameter (#2589)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_requires_of_callee",
+        "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_value_given",
+        "GEN-8c, UNIT-13: a call on constants given to a generic value parameter (#2414)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_whole_read",
+        "TIME-7, GEN-7q: an input returned to a result of its type passes on its delta (#2417)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.instantiate_requests",
+        "GEN-8a: reject an `instantiate` request that nothing admits (#2385)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.law_passed_on",
+        "GEN-18b: reject a call that leaves a law the body does not state to its default (#2407)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.pack_any_binds",
+        "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.requires_bindings",
+        "GEN-3c: a binding must make every term of a `requires` true (#2415), and one from a type that names the caller's parameter (#2398)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.requires_membership",
+        "GEN-3b, GEN-7: a listed type or value that the same `requires` rules out (#2404)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_exact_match",
+        "GEN-5l: an `if` with a literal and a `.member` (#2328), and the entries of a tuple written out (#2438)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_integer_literals",
+        "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
+    ),
+    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_specificity",
         "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_type_condition",
+        "GEN-5j: a condition on a size counts with the candidate's types (#2329)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_written_value",
+        "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.guard_paths",
+        "TIME-4: a guard passed on every path holds where the paths meet (#2291)",
     ),
     (
         "hgl_spec/spec/language/temporal-model.md",
@@ -182,6 +276,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/temporal-model.md",
         "examples.own_tick",
         "TIME-9, FN-16: reject output tick reads and give lifecycle diagnostics precedence",
+    ),
+    (
+        "hgl_spec/spec/language/tests-and-eval.md",
+        "examples.trace_tolerance",
+        "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",
@@ -202,6 +301,16 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.date_parts",
         "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.given_list_sizes",
+        "TYPE-10: a fixed-size list connection given to a `list<T>` parameter of a value function (#1047) or a node (#1045)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.ordinary_structs",
+        "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
     ),
 ];
 
@@ -402,6 +511,10 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
 #[test]
 fn every_example_module_is_accepted_but_for_its_stated_rejections() {
     let samples = example_modules();
+    let applications: Vec<common::Sample> = spec_hgl()
+        .into_iter()
+        .filter(|sample| sample.text.trim_start().starts_with("application "))
+        .collect();
     // The samples of each document's each module, together.
     let mut groups: BTreeMap<(String, String), Vec<&common::Sample>> = BTreeMap::new();
     for sample in &samples {
@@ -457,15 +570,35 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 .unwrap_or_else(|| panic!("{module} imports the example {name}"));
             files.push((&imported.origin, &imported.text));
         }
+        let beside = APPLICATIONS_BESIDE
+            .iter()
+            .filter(|(file, name, _)| *file == path && *name == module)
+            .flat_map(|(_, _, names)| names.iter());
+        for name in beside {
+            let application = applications
+                .iter()
+                .find(|sample| {
+                    sample
+                        .origin
+                        .rsplit_once(':')
+                        .is_some_and(|(file, _)| file == path)
+                        && sample.text.split_whitespace().nth(1) == Some(*name)
+                })
+                .unwrap_or_else(|| panic!("{module} is shown with the application {name}"));
+            files.push((&application.origin, &application.text));
+        }
+        // The program is one module and each file shown beside it.
+        let modules = 1 + files.len() - program.len();
         let checked = check_broken(&files);
         // What each file says is rejected, as `file:line category/code`.
         let mut expected: Vec<String> = files
             .iter()
             .flat_map(|(name, text)| {
-                let (path, _) = header(text);
+                // The second word of a `module` or an `application` line.
+                let path = text.split_whitespace().nth(1);
                 let stated = STATED_IN_PROSE
                     .iter()
-                    .filter(move |(module, _)| *module == path)
+                    .filter(move |(module, _)| Some(*module) == path)
                     .flat_map(|(_, findings)| findings.iter())
                     .map(|&(line, code)| (line, code.to_string()));
                 expected_rejections(text)
@@ -580,7 +713,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 files[0].0, checked.report
             ));
         }
-        assert_eq!(checked.modules().len(), 1 + imports.len(), "{}", files[0].0);
+        assert_eq!(checked.modules().len(), modules, "{}", files[0].0);
         assembled += usize::from(program.len() > 1);
     }
     assert!(
