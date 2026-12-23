@@ -27,6 +27,13 @@ pub mod local {
     /// `request` (SVC-39 item 4).
     pub const CALL_CYCLE: &str = "admission.call_cycle";
 
+    /// Connections of a run in a cycle that no feedback breaks (SVC-39).
+    pub const CONNECTION_CYCLE: &str = "admission.connection_cycle";
+
+    /// A run with a cycle only where a temporal child is ranked as one
+    /// node: not written yet, and no failure of admission.
+    pub const CHILD_CYCLE: &str = "services.child_cycle";
+
     /// A run whose feedbacks, or whose cycle, only the building of its
     /// graph decides: not written yet, and no failure of admission.
     pub const WIRED_TIMING: &str = "services.wired_timing";
@@ -36,13 +43,15 @@ pub mod local {
     pub const PATH_UNREAD: &str = "admission.path_unread";
 
     /// Every local code of this stage.
-    pub const ALL: [&str; 8] = [
+    pub const ALL: [&str; 10] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
         BURST_ABOVE_PENDING,
         NATIVE_SIMULATED,
         CALL_CYCLE,
+        CONNECTION_CYCLE,
+        CHILD_CYCLE,
         WIRED_TIMING,
         PATH_UNREAD,
     ];

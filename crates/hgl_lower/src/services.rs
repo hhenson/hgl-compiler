@@ -27,7 +27,8 @@
 //!
 //! Once admitted, a run is timed: what its graphs depend on ([`flow`])
 //! says where a feedback stands and which adaptor is ranked first
-//! (SVC-22 to SVC-24, SVC-39 item 4).
+//! (SVC-22 to SVC-24, SVC-39 item 4). What is left has no cycle of
+//! connections (SVC-39).
 //!
 //! ```text
 //! ServicePlan and Flows --[timing]--> its feedbacks and order, or a report
@@ -46,6 +47,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 mod admission;
 mod bodies;
+mod connections;
 pub mod flow;
 mod timing;
 
@@ -470,6 +472,14 @@ fn options(program: &Program, bind: &Bind, locals: &[Local]) -> Vec<(LocalId, Rc
         }
     }
     known
+}
+
+/// The instance that `call` names. `None` for a call of a channel that
+/// writes no path where the default instance has no number: its graph says
+/// which it is ([`ServicePlan::sends`]), and is asked first.
+fn instance_of(program: &Program, table: &Table, call: &flow::ServiceCall) -> Option<usize> {
+    let arguments = (&call.generics[..], &call.type_packs[..]);
+    table.find(program, call.interface, arguments, call.path.clone())
 }
 
 /// An instance as a report names it: `` `quotes` at "venue.b" ``.
