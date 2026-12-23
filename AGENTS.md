@@ -26,6 +26,10 @@
   extends one, where a practical one exists (#1216). An example's README
   and release notes are checked documents: keep the contract in
   `docs/examples.md`.
+- A pull request that adds or changes something a user writes, or makes a
+  "not yet" row work, updates its row in `docs/cheat-sheet.md` and the row's
+  tested source in `docs/cheat-sheet/` in the same pull request. A reviewer
+  checks this; a missing or stale row is a finding.
 - Document the code for a reader new to Rust: every crate and module says what
   it is for and where it sits in the pipeline; every public item has a doc
   comment; a non-obvious Rust idiom gets one explanatory line.
