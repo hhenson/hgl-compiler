@@ -54,8 +54,9 @@ use hgl_analyser::{LocalKind, Type};
 use hgl_lower::graphs::{always_returns, may_return, parts, returning};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
+use hgl_lower::selection::{Branch, Key, Output, Selection, Site, Step};
 use hgl_lower::services::ChildKind;
+use hgl_lower::statement::{Evaluate, Statement, Walked};
 
 use super::Emitter;
 use super::forms::Family;
@@ -165,17 +166,6 @@ impl AlternativeBindings {
 /// The control family.
 pub(super) struct Control;
 
-/// What writing a statement of a run came to.
-enum Branched {
-    /// It is not this family's.
-    No,
-    /// It is written, and the run goes on.
-    Written,
-    /// It is written with the statements after it, which are not written
-    /// again.
-    Ended,
-}
-
 impl Family for Control {
     // A graph's runs are this family's: a `return` in a branch selected
     // at runtime needs what follows it (CTRL-14), and a branch takes what
@@ -200,19 +190,28 @@ impl Family for Control {
         }
         for (index, statement) in statements.iter().enumerate() {
             let rest = &statements[index + 1..];
-            // A statement written as branches has each of its lines given
-            // its HGL line, as `Emitter::statement` gives a statement's.
-            let mut branched = String::new();
-            let written = emitter.branched(scope, statement, rest, depth, &mut branched);
-            if matches!(written, Branched::No) {
-                text.push_str(&branched);
-            } else {
-                emitter.push_stamped(scope, statement, &branched, text);
-            }
-            match written {
-                Branched::Ended => break,
-                Branched::Written => {}
-                Branched::No => emitter.statement(scope, statement, depth, text),
+            let in_value = scope.conditional != 0;
+            let Walked {
+                statement: Statement { at, steps },
+                ends,
+            } = emitter.at_site(scope, |site| {
+                hgl_lower::statement::lower(site, statement, rest, in_value)
+            });
+            // Each line is given the statement's HGL line, as
+            // `Emitter::statement` gives one's.
+            let mut written = String::new();
+            emitter.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
+                match steps.as_slice() {
+                    // Rewritten with the rest of the run in it, it is a
+                    // statement of its own (CTRL-5).
+                    [Step::Hir(kept)] if ends => emitter.statement(scope, kept, depth, text),
+                    [Step::Hir(kept)] => emitter.statement_text(scope, kept, depth, text),
+                    _ => emitter.write_steps(scope, steps, depth, text),
+                }
+            });
+            emitter.push_stamped(scope, at, &written, text);
+            if ends {
+                break;
             }
             emitter.bind_statement(statement);
         }
@@ -332,46 +331,6 @@ impl Emitter<'_> {
         lower(&site)
     }
 
-    /// Ask lowering for the graph step at this statement. A temporal
-    /// selection may take the rest of the run as its continuation.
-    fn branched(
-        &mut self,
-        scope: &mut Scope,
-        statement: &Stmt,
-        rest: &[Stmt],
-        depth: usize,
-        text: &mut String,
-    ) -> Branched {
-        let ended = |ends: bool| match ends {
-            true => Branched::Ended,
-            false => Branched::Written,
-        };
-        match self.at_site(scope, |site| selection::statement(site, statement, rest)) {
-            Lowered::Step { step, ends } => {
-                self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
-                    emitter.write_step(scope, step, depth, text);
-                });
-                ended(ends)
-            }
-            Lowered::Unwritten { unwritten, ends } => {
-                // Case labels precede the branches in source order. Preserve their
-                // diagnostics and dependencies even when lowering refuses the body.
-                if let Stmt::Switch { cases, .. } = statement {
-                    for case in cases {
-                        self.expression(scope, &case.label);
-                    }
-                }
-                self.unsupported(unwritten.at, unwritten.reason.text);
-                ended(ends)
-            }
-            Lowered::Continued(again) => {
-                self.statement(scope, &again, depth, text);
-                Branched::Ended
-            }
-            Lowered::No => Branched::No,
-        }
-    }
-
     /// Walk adjacent HIR statements together so a return can see its
     /// continuation in a branch or composition pass (CTRL-5, CTRL-14).
     pub(super) fn write_steps(
@@ -415,6 +374,17 @@ impl Emitter<'_> {
             Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
             Step::Hir(_) => unreachable!("a run's typed-tree statements are written together"),
             Step::Each(each) => self.composition_loop(scope, each, depth, text),
+            Step::Evaluate(Evaluate { statement }) => {
+                self.statement_text(scope, &statement, depth, text);
+            }
+            Step::Reserve(local) => self.reserved(scope, local, depth, text),
+            Step::Leave => text.push_str(&format!("{}return;\n", INDENT.repeat(depth))),
+            Step::Refused { error, first } => {
+                for value in &first {
+                    self.expression(scope, value);
+                }
+                self.unwritten_wire(&error);
+            }
             Step::Selection(selection) => {
                 if let Some(call) = self.selection(scope, selection) {
                     text.push_str(&format!("{}{call};\n", INDENT.repeat(depth)));

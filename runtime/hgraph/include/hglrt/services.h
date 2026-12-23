@@ -1,7 +1,8 @@
 // The services an adaptor of HGL serves, on ordinary hgraph nodes (the
 // language's SVC-4 to SVC-9, SVC-21 to SVC-24; core's CSVC-5 to CSVC-7,
 // CSVC-14 to CSVC-17, CSVC-23 to CSVC-29, CSVC-32, CSVC-35, CSVC-36): a `feed`,
-// a `subscribe` and a `request`. hgraph's own service runtime is not used.
+// a `subscribe` and a `request`; and a `publish` (SVC-50, SVC-52, SVC-53,
+// SVC-55; CSVC-43 to CSVC-47). hgraph's own service runtime is not used.
 //
 // An instance of a service (SVC-3) is an object that the run owns. The nodes
 // of a client write to it and read from it wherever they stand, in the root
@@ -28,6 +29,15 @@
 //   - `Client`, `Send` and `Receive` are a call of a `request`, and `SendKey`
 //     one of a `subscribe`. An argument is no step to its own response
 //     (SVC-39), so sending and receiving are two nodes.
+//   - `Publish` is a call of a `publish`. It gives a reference to its argument
+//     while that is valid, and `Published` holds each client's under its id. So
+//     an entry ticks as the argument does, and `Published` runs only as a
+//     client joins or leaves.
+//     `Copied` holds the dictionary itself, for a type with a set, a
+//     list or a dictionary in it.
+//   - `Cross` and `Crossed` are the two sides of the feedback of a `publish`:
+//     what the second dictionary changes by to hold, one smallest step later,
+//     what the first one holds (src/crossing.h).
 //
 // Where the plan of the run has a feedback (SVC-23, SVC-24), its far side reads
 // only what `Close` wrote one step before, and never what the clients do in its
@@ -53,7 +63,9 @@
 #include <hglrt/collections.h>
 #include <hglrt/control.h>
 #include <hglrt/failure.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
@@ -62,6 +74,7 @@
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/node.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/output_mutation.h>
 #include <hgraph/types/time_series_reference.h>
 
 #include <array>
@@ -322,6 +335,66 @@ class KeyBook {
     set_delta<K> crossing_{};
 };
 
+/// What crosses the feedback of a `publish` (src/crossing.h).
+struct Crossing;
+
+/// What a run holds of one instance of a `publish`: a reference to the
+/// argument of each client that has an entry, and what crosses its feedback.
+class PublishBook {
+  public:
+    /// What the dictionary changes by in a cycle: the entries that join, or
+    /// follow another connection from now on, and those that leave.
+    struct Change {
+        std::vector<std::pair<requestor_id, hgraph::TimeSeriesReference>> held;
+        std::vector<requestor_id> left;
+    };
+
+    explicit PublishBook(std::shared_ptr<Ids> ids) : ids_(std::move(ids)) {}
+
+    void entries_started(Wake entries) { entries_ = entries; }
+    void copied_started(Wake copied) { copied_ = copied; }
+    void cross_started(Wake cross) { cross_ = cross; }
+    void crossed_started(Wake crossed) { crossed_ = crossed; }
+
+    /// A client is built (CSVC-14, CSVC-43): its id, which it keeps as it
+    /// leaves and joins again (CSVC-45, item 3).
+    [[nodiscard]] requestor_id join() { return requestor_id{++ids_->clients}; }
+
+    /// The argument of `client` is `argument` from this cycle on, or none while
+    /// it is not valid and once the client is removed (CSVC-45).
+    void hold(requestor_id client, const std::optional<hgraph::TimeSeriesReference>& argument, datetime now);
+
+    /// What the dictionary changes by in this cycle. A client that leaves in
+    /// it is a removal alone (CSVC-47), or nothing where it had no entry.
+    [[nodiscard]] Change entries();
+
+    /// A dictionary in the argument of `client` has other keys from this cycle
+    /// on. A key with no value comes and goes with no tick of the argument
+    /// (SET-1), so this wakes what copies the entries.
+    void rekey(requestor_id client, datetime now);
+    /// The clients of [`rekey`] in this cycle, which it forgets.
+    [[nodiscard]] std::vector<requestor_id> rekeyed();
+
+    /// What `far` changes by to hold what `near` does is delivered one
+    /// smallest step later (CSVC-5, CSVC-46). Nothing where it changes by
+    /// nothing.
+    void cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far);
+    /// Gives `far`, valid and empty from the start, what is due in this cycle.
+    void deliver(const hgraph::TSOutputView& far);
+
+  private:
+    std::shared_ptr<Ids> ids_;
+    Wake entries_{};
+    Wake copied_{};
+    Wake cross_{};
+    Wake crossed_{};
+    std::set<std::uint64_t> rekeyed_{};
+    std::map<std::uint64_t, hgraph::TimeSeriesReference> held_{};
+    std::set<std::uint64_t> touched_{};
+    std::set<std::uint64_t> given_{};
+    std::shared_ptr<const Crossing> crossing_{};
+};
+
 /// What a run holds of the output of a `feed` or a `subscribe`: a reference to
 /// it, and the nodes that give it in the children.
 class OutputBook {
@@ -354,9 +427,9 @@ struct Shared {
     friend bool operator==(const Shared&, const Shared&) = default;
 };
 
-/// The kinds of service (SVC-4 to SVC-6), and a channel that an adaptor of HGL
-/// serves (SVC-12).
-enum class Kind { feed, subscribe, request, channel };
+/// The kinds of service (SVC-4 to SVC-6, SVC-50), and a channel that an adaptor
+/// of HGL serves (SVC-12).
+enum class Kind { feed, subscribe, request, publish, channel };
 
 /// What a run holds of a channel instance, whatever its types
 /// (service_channels.h).
@@ -372,6 +445,7 @@ struct Instance {
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
+    std::shared_ptr<PublishBook> published{};
     /// The `ChannelBook` of a channel's types (service_channels.h), and the
     /// `max_burst` its call says (SVC-16).
     std::shared_ptr<void> channel{};
@@ -773,6 +847,242 @@ struct SendKey {
     }
 };
 
+/// A `publish`'s dictionary (CSVC-44), and what its clients' arguments are held
+/// in: a reference to each, which hgraph gives an adaptor as the connection.
+template <class S>
+using DictionarySchema = hgraph::TSD<requestor_id, S>;
+
+/// A client of a `publish`. It is evaluated at each tick of its argument, and
+/// tells the instance only of what changes the entry: that the argument is
+/// valid from now on, or not any more, or is another connection.
+template <class S>
+struct Publish {
+    static constexpr auto name = "hgl.service.publish";
+    /// A client built with its argument already valid joins at once (CSVC-45,
+    /// item 1).
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id) {
+        id.set(instance.value().book->join());
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id,
+                     hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument,
+                     hgraph::In<"reference", hgraph::REF<S>, hgraph::InputValidity::Unchecked> reference,
+                     hgraph::DateTime now) {
+        instance.value().book->hold(
+            id.get(),
+            fn_valid(argument) && reference.valid() ? std::optional{reference.value()} : std::nullopt, now);
+    }
+    static void stop(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id, hgraph::DateTime now) {
+        instance.value().book->hold(id.get(), std::nullopt, now);
+    }
+};
+
+/// Ticks as `one` or `other` does.
+struct EitherTicks {
+    static constexpr auto name = "hgl.service.either_ticks";
+
+    static void eval(hgraph::In<"one", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"other", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>, hgraph::DateTime now,
+                     hgraph::Out<hgraph::TS<hgraph::DateTime>> out) {
+        out.set(now);
+    }
+};
+
+/// Where `any`, `of` gives a connection that ticks as the keys of a dictionary
+/// in a connection of `S` change, at any depth. A key with no value changes
+/// them with no other tick (SET-1).
+template <class S>
+struct KeyTicks {
+    static constexpr bool any = false;
+};
+
+/// The key ticks of each of `parts` that has any, as one connection.
+inline hgraph::Port<void> all_key_ticks(hgraph::Wiring& wiring, const std::vector<hgraph::Port<void>>& parts) {
+    hgraph::Port<void> all = parts.front();
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        all = hgraph::Port<void>{wiring, hgraph::wire<EitherTicks>(wiring, all, parts[i]).erased()};
+    }
+    return all;
+}
+
+/// The key ticks of a value of a dictionary, in a child of its own for each key.
+template <class V>
+struct RowKeyTicks {
+    static constexpr auto name = "hgl.service.row_key_ticks";
+
+    static hgraph::Port<hgraph::TS<hgraph::DateTime>> compose(hgraph::Wiring& wiring, hgraph::Port<V> row) {
+        const hgraph::Port<void> ticks = KeyTicks<V>::of(wiring, row);
+        return hgraph::wire<EitherTicks>(wiring, ticks, ticks);
+    }
+};
+
+template <class K, class V>
+struct KeyTicks<hgraph::TSD<K, V>> {
+    static constexpr bool any = true;
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSD<K, V>>& dictionary) {
+        std::vector<hgraph::Port<void>> parts{{wiring, key_sets_detail::dictionary_keys(dictionary.erased())}};
+        if constexpr (KeyTicks<V>::any) {
+            parts.emplace_back(wiring, hgraph::compiled::map_(wiring, dictionary.erased(), {},
+                                                              hgraph::compile_subgraph<RowKeyTicks<V>>(wiring)));
+        }
+        return all_key_ticks(wiring, parts);
+    }
+};
+
+template <class S>
+    requires hglrt::detail::bundle<S>
+struct KeyTicks<S> {
+    using positions = std::make_index_sequence<hglrt::detail::field_count<S>>;
+
+    static constexpr bool any = []<std::size_t... I>(std::index_sequence<I...>) {
+        return (KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::any || ...);
+    }(positions{});
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<S>& whole)
+        requires any
+    {
+        std::vector<hgraph::Port<void>> parts;
+        const auto add_part = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if constexpr (KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::any) {
+                parts.push_back(KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::of(wiring, field_port<I>(whole)));
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (add_part(std::integral_constant<std::size_t, I>{}), ...);
+        }(positions{});
+        return all_key_ticks(wiring, parts);
+    }
+};
+
+template <class V, auto N>
+struct KeyTicks<hgraph::TSL<V, N>> {
+    static constexpr bool any = KeyTicks<V>::any;
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<V, N>>& list)
+        requires any
+    {
+        if constexpr (hglrt::detail::list_schema<hgraph::TSL<V, N>>::growing) {
+            return {wiring, hgraph::compiled::map_(wiring, list.erased(), {},
+                                                   hgraph::compile_subgraph<RowKeyTicks<V>>(wiring))};
+        } else {
+            // One with no position never changes.
+            std::vector<hgraph::Port<void>> parts;
+            for (std::size_t i = 0; i < hglrt::detail::list_schema<hgraph::TSL<V, N>>::size; ++i) {
+                parts.push_back(KeyTicks<V>::of(wiring, element_port(list, static_cast<i64>(i))));
+            }
+            return parts.empty() ? hgraph::Port<void>{wiring, list.erased()} : all_key_ticks(wiring, parts);
+        }
+    }
+};
+
+/// [`Publish`] of an argument with a dictionary in it. `keys` ticks as the keys
+/// of one change, which the argument need not (SET-1).
+template <class S>
+struct PublishKeyed {
+    static constexpr auto name = "hgl.service.publish_keyed";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id) {
+        Publish<S>::start(instance, std::move(id));
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id,
+                     hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument,
+                     hgraph::In<"reference", hgraph::REF<S>, hgraph::InputValidity::Unchecked> reference,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::DateTime now) {
+        const requestor_id client = id.get();
+        Publish<S>::eval(instance, std::move(id), std::move(argument), std::move(reference), now);
+        if (keys.modified()) {
+            instance.value().book->rekey(client, now);
+        }
+    }
+    static void stop(InstanceOf<PublishBook> instance, hgraph::State<requestor_id> id, hgraph::DateTime now) {
+        Publish<S>::stop(instance, std::move(id), now);
+    }
+};
+
+/// The dictionary, valid and empty from the start (CSVC-44, item 3).
+template <class S>
+struct Published {
+    static constexpr auto name = "hgl.service.published";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::NodeView node) {
+        instance.value().book->entries_started(Wake{node});
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::DateTime now,
+                     hgraph::Out<DictionarySchema<hgraph::REF<S>>> out) {
+        const PublishBook::Change change = instance.value().book->entries();
+        for (const requestor_id& client : change.left) {
+            hgraph::remove(out, client);
+        }
+        for (const auto& [client, argument] : change.held) {
+            hgraph::upsert(out, client, argument);
+        }
+        if (!out.valid()) {
+            out.base().as_dict().begin_mutation(now).touch();
+        }
+    }
+};
+
+/// Whether `schema` has a set, a list or a dictionary in it, at any depth.
+bool holds_collection(const hgraph::TSValueTypeMetaData& schema);
+
+/// Changes `own` as `entries` changed in this cycle. The entries of `rekeyed`
+/// have a dictionary whose keys did, with or without a tick (SET-1).
+void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
+                  const std::vector<requestor_id>& rekeyed);
+
+/// The dictionary of a type with a set, a list or a dictionary in it, as storage
+/// of its own. Where an entry is a reference that is new, or another one,
+/// hgraph does not tell in full what is inside such a part: a window in a
+/// dictionary does not tick, a value there is not modified, and a set gives a
+/// member it held as added (SVC-52, items 4 and 5).
+template <class S>
+struct Copied {
+    static constexpr auto name = "hgl.service.copied";
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::NodeView node) {
+        instance.value().book->copied_started(Wake{node});
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::In<"entries", DictionarySchema<S>> entries,
+                     hgraph::Out<DictionarySchema<S>> out) {
+        copy_entries(out.base(), entries.base(), instance.value().book->rekeyed());
+    }
+};
+
+/// The near side of the feedback of a `publish` (SVC-53, CSVC-46). It reads the
+/// far one as well, which holds what the near one held one step before.
+template <class S>
+struct Cross {
+    static constexpr auto name = "hgl.service.cross";
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::NodeView node) {
+        instance.value().book->cross_started(Wake{node});
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::In<"near", DictionarySchema<S>> near,
+                     hgraph::In<"far", DictionarySchema<S>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> far) {
+        instance.value().book->cross(near.base(), far.base());
+    }
+};
+
+/// Its far side, which reads only what `Cross` wrote one step before.
+template <class S>
+struct Crossed {
+    static constexpr auto name = "hgl.service.crossed";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<PublishBook> instance, hgraph::NodeView node) {
+        instance.value().book->crossed_started(Wake{node});
+    }
+    static void eval(InstanceOf<PublishBook> instance, hgraph::Out<DictionarySchema<S>> out) {
+        instance.value().book->deliver(out.base());
+    }
+};
+
 /// The adaptor's output as a connection in a child. `Designate` writes a new
 /// reference here itself, as hgraph writes what crosses into a child, so that a
 /// `capture` that ends a pass of the child leaves it following the output.
@@ -917,6 +1227,32 @@ hgraph::Port<detail::RequestsSchema<Req>> open_request(hgraph::Wiring& wiring, s
     return hgraph::Port<detail::RequestsSchema<Req>>{wiring, requests};
 }
 
+/// Opens the instance `name` of a `publish` of `S` (SVC-50), and gives its
+/// dictionary (SVC-52), through a feedback where `fed_back` (SVC-53).
+template <class S>
+hgraph::Port<detail::DictionarySchema<S>> open_publish(hgraph::Wiring& wiring, std::string_view name,
+                                                       bool fed_back) {
+    detail::Instance& instance = detail::opened(name, detail::Kind::publish, typeid(S));
+    instance.published = std::make_shared<detail::PublishBook>(detail::composing()->ids);
+    const detail::Shared<detail::PublishBook> shared{instance.published};
+    const hgraph::WiringPortRef entries = detail::add<detail::Published<S>>(wiring, shared);
+    instance.entries = entries.peered_node();
+    auto near = hgraph::Port<detail::DictionarySchema<hgraph::REF<S>>>{wiring, entries}
+                    .template as<detail::DictionarySchema<S>>();
+    if (detail::holds_collection(*hgraph::schema_descriptor<S>::ts_meta())) {
+        near = hgraph::Port<detail::DictionarySchema<S>>{wiring, detail::add<detail::Copied<S>>(wiring, shared, near)};
+    }
+    if (!fed_back) {
+        return near;
+    }
+    const hgraph::Port<detail::DictionarySchema<S>> crossed{wiring, detail::add<detail::Crossed<S>>(wiring, shared)};
+    // As the clock of the instance it is before its clients, and `Cross` is
+    // after them: it has taken what is due before the next is written.
+    instance.clock = crossed.erased().peered_node();
+    instance.close = detail::add<detail::Cross<S>>(wiring, shared, near, crossed).peered_node();
+    return crossed;
+}
+
 // ---- Serving it --------------------------------------------------------------
 
 /// Has `output`, what the adaptor assigns, serve the `feed` `name`.
@@ -993,6 +1329,25 @@ hgraph::Port<R> request(hgraph::Wiring& wiring, std::string_view name,
     return received;
 }
 
+/// A call of the `publish` `name` with `argument` (SVC-51): a client of its own,
+/// however equal to another call. It gives nothing.
+template <class S>
+void publish(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument) {
+    detail::Instance& instance = detail::found(name, detail::Kind::publish, typeid(S));
+    const detail::Shared<detail::PublishBook> shared{instance.published};
+    const auto client = [&] {
+        if constexpr (detail::KeyTicks<S>::any) {
+            return detail::add<detail::PublishKeyed<S>>(wiring, shared, argument, argument,
+                                                        detail::KeyTicks<S>::of(wiring, argument));
+        } else {
+            return detail::add<detail::Publish<S>>(wiring, shared, argument, argument);
+        }
+    }();
+    if (!detail::in_child(wiring, name, instance)) {
+        instance.senders.push_back(client.peered_node());
+    }
+}
+
 /// The call of the `feed` `name` as what the compiler calls a graph with.
 template <class S>
 struct Feed {
@@ -1025,6 +1380,16 @@ struct Request {
     }
 };
 
+/// The call of the `publish` `name`, as what the compiler calls a graph with.
+template <class S>
+struct Publish {
+    std::string_view name;
+
+    void operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& argument) const {
+        publish<S>(wiring, name, argument);
+    }
+};
+
 /// Names `child`, a node of the root graph, as the outermost child that holds
 /// a client of each of `names`, at any depth, or the call of a channel. Of a
 /// channel's sites it holds the one composed, or that it may compose later.
@@ -1035,12 +1400,17 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
 void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names);
 
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
-/// graph: a child of a child is within one that is named. Gives `result`.
-template <class P>
-P holding(hgraph::Wiring& wiring, P result, std::initializer_list<Held> names) {
+/// graph: a child of a child is within one that is named. In a child, hgraph
+/// drops a node that nothing reads, and the clients in it, so there the node is
+/// kept (SVC-3, SVC-51). Gives `result`.
+template <class S>
+hgraph::Port<S> holding(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
+                        std::initializer_list<Held> names) {
     counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
         holds(wiring, result.node(), names);
+    } else {
+        detail::add<detail::Kept<S>>(wiring, result);
     }
     return result;
 }
@@ -1067,7 +1437,9 @@ struct Sink<G, void (*)(hgraph::Wiring&, Inputs...)> {
 template <class S>
 void holding_sink(hgraph::Wiring& wiring, const hgraph::Port<S>& result, std::initializer_list<Held> names) {
     holding(wiring, result, names);
-    detail::add<detail::Kept<S>>(wiring, result);
+    if (wiring.kind() == hgraph::WiringKind::TopLevel) {
+        detail::add<detail::Kept<S>>(wiring, result);
+    }
 }
 
 // ---- Closing it ----------------------------------------------------------------

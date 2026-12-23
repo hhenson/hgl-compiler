@@ -408,9 +408,80 @@
 === places
 --- m graph `visit` @0:77..82 line 4
   statement 0
-    unwritten(WIRE_INJECT @0:159..171)
+    steps
+      evaluate [0]
+          [0] statement:
+            Inject { local: 4, config: [], at: @0:159..171 }
   statement 1
-    none
+    steps
+      evaluate [0]
+          [0] statement:
+            Expr(
+              Expr {
+                kind: Call {
+                  callee: Candidate {
+                    operator: (0, 22),
+                    operator_generics: [],
+                    operator_type_packs: [],
+                    module: 0,
+                    declaration: 166,
+                    generics: [Type(Scalar(I64))],
+                    type_packs: [],
+                    requirements: [],
+                    test_candidates: None,
+                  },
+                  arguments: [
+                    Argument {
+                      parameter: Some(0),
+                      pack: None,
+                      value: Expr {
+                        kind: Local(4),
+                        ty: Named {
+                          name: "GlobalState",
+                          module: 0,
+                          declaration: 154,
+                          arguments: [],
+                          kind: Native,
+                        },
+                        at: @0:180..192,
+                        category: Value,
+                        widened: false,
+                      },
+                    },
+                    Argument {
+                      parameter: Some(1),
+                      pack: None,
+                      value: Expr {
+                        kind: Literal(Str("amount")),
+                        ty: Scalar(Str),
+                        at: @0:194..202,
+                        category: Value,
+                        widened: false,
+                      },
+                    },
+                    Argument {
+                      parameter: Some(2),
+                      pack: None,
+                      value: Expr {
+                        kind: Local(3),
+                        ty: Scalar(I64),
+                        at: @0:204..210,
+                        category: Value,
+                        widened: false,
+                      },
+                    },
+                  ],
+                  form: Named,
+                  text: None,
+                  braced: [],
+                  lifted: false,
+                },
+                ty: Unknown,
+                at: @0:176..211,
+                category: Value,
+                widened: false,
+              },
+            )
   statement 2
     steps
       %0: i64 = lifted core.add_ [0] (p0@0 member#2, p1@1 offset#0) admits [i64, i64] body [1] result i64 @0:223..238

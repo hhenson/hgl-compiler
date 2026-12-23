@@ -116,7 +116,7 @@ pub(crate) struct ArgumentReturn<'s> {
     pub(crate) arms: [Vec<Stmt>; 2],
 }
 
-/// The one test of whether [`crate::selection::statement`] writes `statement`
+/// The one test of whether [`crate::statement::lower`] writes `statement`
 /// as an [`ArgumentReturn`], and how. The returning `if` is reached through
 /// call arguments in written order. `None` where:
 ///

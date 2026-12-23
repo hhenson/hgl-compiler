@@ -1837,10 +1837,11 @@ hgraph: partial
 
 ## CSVC-5
 
-hgraph: partial
+hgraph: done
 
 - `services.h` carries `keys`, `requests` and responses across a feedback in the next cycle, which it schedules only where something crosses.
-- Left: the feedbacks of a `publish` (#2012). The arrivals of a channel are CSVC-12's. hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
+- Item 6: carries the dictionary of a `publish`, a window's times shifted by the one step (`crossing.cpp`).
+- The arrivals of a channel are CSVC-12's.
 
 ## CSVC-6
 
@@ -1858,10 +1859,9 @@ analyser: done
 
 - Binds `response<Req, Resp>` with fields `request: Req` and `outcome: result<Resp, error>`. Request calls are tracked under SVC-7.
 
-hgraph: partial
+hgraph: done
 
-- `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call.
-- Left: a `response` whose request is an atomic struct (#2593).
+- `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call. A request that is an atomic struct is one endpoint of the `response` (#2593).
 
 ## CSVC-8
 
@@ -2100,31 +2100,32 @@ hgraph: done
 
 ## CSVC-43
 
-hgraph: planned
+hgraph: done
 
 - Assigns each `publish` client a `requestor_id` (`CSVC-14`, `CSVC-23`) and holds no queue, bound or drop for published values; undelivered feedback values at run end are dropped.
 
 ## CSVC-44
 
-hgraph: planned
+hgraph: partial
 
-- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments. Window sampling on join awaits hgl_core#636 (TYPE-11).
+- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments. A join samples each window in the argument (TYPE-11).
+- Left: as SVC-52 (#2708).
 
 ## CSVC-45
 
-hgraph: planned
+hgraph: done
 
 - Gives a `publish` client an entry while its argument is valid: joining with what it holds (including on build if already valid), leaving on invalidation or removal, and keeping its `requestor_id` if it rejoins.
 
 ## CSVC-46
 
-hgraph: planned
+hgraph: done
 
 - Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
 
 ## CSVC-47
 
-hgraph: planned
+hgraph: done
 
 - Emits only the removal, never a tick, when an entry of a `publish`'s dictionary leaves in a cycle.
 

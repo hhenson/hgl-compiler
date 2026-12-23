@@ -3,7 +3,7 @@
 //! golden `service_calls`.
 
 use hgl_analyser::hir::{Callee, Expr, ExprKind, ServiceMember, Stmt, walk_statements};
-use hgl_analyser::{Detail, Program};
+use hgl_analyser::{Detail, Program, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::{body, declaration, program};
@@ -371,4 +371,48 @@ adaptor relay serves wire { wire = wire{path: "end"}(plus(wire.send)) }
         ["wire_instance", "wire_sent", "wire_called", "wire_wake"]
     );
     assert!(relay.serves[0].output.is_some());
+}
+
+/// SVC-50, SVC-52: an adaptor of a `publish` is given the dictionary of its
+/// clients, and assigns nothing for it. One that does not read it is given it
+/// all the same.
+#[test]
+fn an_adaptor_of_a_publish_is_given_its_dictionary() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+publish audit(event: atomic<Event>)
+feed seen() -> i64
+struct Event {
+    actor: str
+}
+fn size(events: dict<requestor_id, atomic<Event>>) -> i64 { when { } }
+adaptor journal serves audit, seen { seen = size(audit.event) }
+adaptor silent serves audit { }
+"#,
+    )]);
+    for (name, given) in [
+        (
+            "journal",
+            &["audit_instance", "audit_sent", "seen_instance"][..],
+        ),
+        ("silent", &["audit_instance", "audit_sent"]),
+    ] {
+        let graph = graph(&program, name).expect("a graph");
+        let names: Vec<&str> = graph
+            .signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        assert_eq!(names, given);
+        let served = &graph.serves[0];
+        assert_eq!(
+            (served.name, served.input, served.output),
+            (0, Some(1), None)
+        );
+        // The parameter's type is what a client gives, an atomic one too.
+        assert!(matches!(served.types.value, Some(Type::Atomic(_))));
+        assert!(served.types.result.is_none());
+    }
 }

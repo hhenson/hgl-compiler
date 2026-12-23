@@ -27,37 +27,20 @@ test a_part_of_a_date {
     assert day.year == 2026
 }
 
-export publish audit(event: str)
-
-fn heard(events: dict<requestor_id, str>) {
-    when { }
-}
-adaptor auditor serves audit { heard(audit.event) }
-fn told(event: str) -> str {
-    audit(event)
-    return event
-}
-
-test a_publish {
-    bind auditor
-    assert eval told(event: ["open"]) == ["open"]
-}
-
 struct Order { lots: i64 }
 
-export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>
+export publish noted(order: Order)
 
-fn filled(order: atomic<Order>) -> result<i64, error> {
-    when { return ok(order.lots) }
+fn read(orders: dict<requestor_id, Order>) {
+    when { }
 }
-adaptor broker serves place { place = map(filled, place.requests) }
-const fn count(outcome: result<i64, error>) -> i64 {
-    if is_ok(outcome) { return outcome.value }
-    return 0
+adaptor notebook serves noted { read(noted.order) }
+fn lots(order: Order) -> i64 {
+    noted(order)
+    return order.lots
 }
-fn sent(order: atomic<Order>) -> i64 => count(place(order).outcome)
 
-test a_request_of_a_struct {
-    bind broker
-    assert eval sent(order: [Order(lots: 3)]) == [_, _, 3]
+test a_publish_of_a_struct {
+    bind notebook
+    assert eval lots(order: [Order(lots: 3)]) == [3]
 }

@@ -35,6 +35,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
 use hgl_lower::runs::{CoreCall, Given, Mode, Trace};
+use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
 use super::Emitter;
@@ -42,7 +43,7 @@ use super::forms::Family;
 use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Placed};
-use super::statements::{Scope, statement_at};
+use super::statements::Scope;
 use super::values::INDENT;
 
 impl Emitter<'_> {
@@ -379,7 +380,10 @@ impl Emitter<'_> {
         held: String,
         at: Location,
     ) -> Option<String> {
-        let composite = matches!(ty, Type::Dict { .. } | Type::List { .. } | Type::Tuple(_));
+        let composite = matches!(
+            ty,
+            Type::Dict { .. } | Type::List { .. } | Type::Tuple(_) | Type::Named { .. }
+        );
         if composite && super::composites::changes_whole(ty) {
             let delta = self.written_type(&Type::delta(ty.clone()), at)?;
             Some(format!("{held}, {delta}"))

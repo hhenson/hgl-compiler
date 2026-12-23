@@ -20,7 +20,9 @@ should change for neither.
   stream for each key; and a `request`, a question with its reply
   ([SVC-2][services], [SVC-4][services], [SVC-5][services],
   [SVC-6][services]).
-- An adaptor that serves all three, with options for its cash, its rates and
+- A `publish`, which every payment tells of its outcome and which gives
+  nothing back ([SVC-50][services], [SVC-52][services]).
+- An adaptor that serves the first three, with options for its cash, its rates and
   its fee ([SVC-10][services]). It reads the keys asked for and the requests
   outstanding, and assigns one output for each interface ([SVC-9][services]).
 - `bind`, which chooses the adaptor in a test and in an application
@@ -47,34 +49,49 @@ export feed fee() -> i64
 # What one unit of `currency` costs in the desk's own.
 export subscribe rate(currency: str) -> f64
 
-# Sets `amount` cents aside. The reply is what is left.
-export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
+# Cash to set aside: `amount` cents, for a payment in `currency`.
+export struct Reservation {
+    currency: str
+    amount: i64
+}
+
+# Sets the cash of a reservation aside. The reply is what is left.
+export request reserve{timeout: duration = 1s}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
+
+# Whether a payment was made, for whoever keeps the books.
+export publish settled(paid: bool)
 ```
 
-A payment calls the three as it calls functions. `map` gives each currency
+A request takes one argument, sent whole at each tick, so a struct is given
+as an `atomic` ([SVC-42][services], [TYPE-9][types]).
+
+A payment calls the four as it calls functions. `map` gives each currency
 a `payment` of its own, so each has its own clients:
 
 ```hgl
 fn payment(key: str, amount: i64) -> str {
-    let price = first(cost(amount, rate(key), fee()))
-    let reply = reserve(price)
+    let wanted = first(key, cost(amount, rate(key), fee()))
+    let reply = reserve(wanted)
+    settled(paid(reply.outcome))
     return status(reply.request, reply.outcome)
 }
 ```
 
 - `fee()` is one stream that every payment shares ([SVC-4][services]). Two
   payments in one currency would share its rate too ([SVC-5][services]).
-- `reserve(price)` sends a request each time `price` ticks. A rate that
+- `reserve(wanted)` sends a request each time `wanted` ticks. A rate that
   moves would send another, so `first` keeps the first price alone.
 - The reply is a `response` ([CSVC-7][core-services]): the
   request it answers, and an `outcome` that is either the cash left or an
   error.
+- `settled(...)` tells of the outcome. It is a statement, as a `publish`
+  gives nothing ([SVC-51][services]).
 
 `status` turns that outcome into text. `is_ok` proves which side it holds
 ([ERR-3][errors]):
 
 ```hgl
-if is_ok(outcome) { return format("reserved {}, {} left", amount, outcome.value) }
+if is_ok(outcome) { return format("reserved {}, {} left", wanted.amount, outcome.value) }
 let code = outcome.error.code
 ```
 
@@ -95,9 +112,9 @@ export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serv
 ([ERR-16][errors]):
 
 ```hgl
-for key, amount in delta_value(requests).updated {
-    if amount <= left {
-        left -= amount
+for key, wanted in delta_value(requests).updated {
+    if wanted.amount <= left {
+        left -= wanted.amount
         replies[key] = ok(left)
     } else {
         replies[key] = err(error(message: "not enough cash", code: "treasury.short"))
@@ -105,11 +122,20 @@ for key, amount in delta_value(requests).updated {
 }
 ```
 
+The books are another adaptor. Inside it, `settled.paid` is a dictionary of
+what each client publishes now, by the client ([SVC-52][services]). It ticks
+as a payment settles, and `count_refused` counts those that were not made:
+
+```hgl
+export adaptor books serves settled, refused { refused = count_refused(settled.paid) }
+```
+
 A test binds the treasury it wants and evaluates the desk:
 
 ```hgl
 test a_payment_is_priced_and_reserved {
     bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
+    bind books
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
     assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
@@ -129,15 +155,17 @@ as an error with the code `request.timeout` ([SVC-7][services],
 ```hgl
 test a_treasury_that_does_not_answer {
     bind stalled
+    bind books
     assert eval desk(payments: [0s: ["EUR": 200]]) == [1.000002s: ["EUR": "not paid: request.timeout"]]
 }
 ```
 
-An application binds its treasury in the same way, before its run statement
+An application binds its adaptors in the same way, before its run statement
 ([SVC-11][services], [UNIT-14][units]):
 
 ```hgl
 bind payments::treasury{cash: 1_000, rates: ["EUR": 1.5, "CHF": 2.0, "USD": 1.25]}
+bind payments::books
 
 eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 ```
@@ -149,8 +177,9 @@ $ hgl test . --target hgraph
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
 passed   executable  examples.payments_desk::cash_runs_out
 passed   executable  examples.payments_desk::a_treasury_that_does_not_answer
+passed   executable  examples.payments_desk::the_books_count_what_was_not_paid
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 4 passed, 0 failed, 0 not run
 ```
 
 The application makes a payment each second. The third needs 525 cents, and
@@ -168,10 +197,10 @@ ran examples.payments_desk.backtest on hgraph: 3 publications
 
 - A treasury in another system. A `channel` with a native adaptor connects
   one, as [Venue link](../venue-link/README.md) does a venue.
-- A request of a whole struct, `reserve(order)` (hgl-compiler#2593).
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md

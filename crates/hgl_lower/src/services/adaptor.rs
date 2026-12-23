@@ -40,8 +40,10 @@
 //! what is sent on it, and binds what it assigns to the channel and to its
 //! `status`.
 //!
-//! No target knowledge is here. An adaptor that serves a `publish` has no
-//! such form yet.
+//! A `publish` gives the body its dictionary as `requests` is given (SVC-52),
+//! and is assigned nothing (SVC-50 item 3).
+//!
+//! No target knowledge is here.
 
 use hgl_analyser::hir::{
     Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
@@ -55,7 +57,6 @@ use hgl_diagnostics::Location;
 
 use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
-use crate::wire::unwritten_interface;
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -65,11 +66,12 @@ pub struct ServiceTypes {
     /// The kind of the interface.
     pub kind: InterfaceKind,
     /// The value type of its parameter: the key of a `subscribe` or the
-    /// request. Of a channel, the type of the connection sent on it.
+    /// request. Of a channel, the type of the connection sent on it, and of a
+    /// `publish` that of the one each client gives.
     /// `None` for a `feed`, and for a channel with no parameter (SVC-14).
     pub value: Option<Type>,
     /// Its result, as declared: the `response` of a `request`. `None` for
-    /// a channel that has none (SVC-14).
+    /// a `publish`, and for a channel that has none (SVC-14).
     pub result: Option<Type>,
     /// The type of a reply to a `request`.
     pub reply: Option<Type>,
@@ -77,7 +79,7 @@ pub struct ServiceTypes {
 
 impl ServiceTypes {
     /// The types of `interface` with its generic arguments in place.
-    /// `None` for a `publish`, and where analysis read no such interface.
+    /// `None` where analysis read no such interface.
     pub(super) fn of(
         program: &Program,
         interface: Id,
@@ -86,8 +88,7 @@ impl ServiceTypes {
     ) -> Option<Self> {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
-            .interface()
-            .filter(|&kind| unwritten_interface(kind).is_none())?;
+            .interface()?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
         let result = signature.result.clone();
         let value = match kind {
@@ -95,6 +96,8 @@ impl ServiceTypes {
                 let given = (generics, type_packs);
                 program.interface_member(interface, given, ServiceMember::Sent)
             }
+            // SVC-51, SVC-54: the parameter's type, an `atomic` one too.
+            InterfaceKind::Publish => signature.parameters.first().map(|sent| sent.ty.clone()),
             _ => interface_value(&signature).cloned(),
         };
         let reply = result
@@ -117,12 +120,13 @@ pub struct ServedBody {
     pub types: ServiceTypes,
     /// The parameter that names the instance served: a `const` `str`.
     pub name: LocalId,
-    /// The parameter that is `keys` or `requests`, or what is sent on a
-    /// channel; `None` for a `feed`, which reads nothing of its clients,
+    /// The parameter that is `keys` or `requests`, what is sent on a
+    /// channel, or a `publish`'s dictionary (SVC-52); `None` for a `feed`, which reads nothing of its clients,
     /// and for a channel with no parameter.
     pub input: Option<LocalId>,
-    /// The binding of what the body assigns. `None` for a channel with no
-    /// result type, which is assigned nothing (SVC-9 item 6).
+    /// The binding of what the body assigns. `None` for a `publish` and for
+    /// a channel with no result type, which are assigned nothing (SVC-50
+    /// item 3, SVC-9 item 6).
     pub output: Option<LocalId>,
     /// The binding of what the body assigns to the status of a channel
     /// (SVC-49); `None` where it assigns none.
@@ -232,8 +236,8 @@ struct Choice {
 impl AdaptorBody {
     /// The body `body` of `adaptor`, whose signature is `signature` and
     /// whose calls are `sites`: those of an instance of it where it is
-    /// generic, and `generics` are its arguments then. `None` where it
-    /// serves a `publish`.
+    /// generic, and `generics` are its arguments then. `None` where
+    /// analysis read no such body.
     pub fn of(
         program: &Program,
         adaptor: Id,
@@ -259,9 +263,8 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                InterfaceKind::Channel => Some(ServiceMember::Sent),
-                // `ServiceTypes::of` gives none for a `publish`.
-                InterfaceKind::Feed | InterfaceKind::Publish => None,
+                InterfaceKind::Channel | InterfaceKind::Publish => Some(ServiceMember::Sent),
+                InterfaceKind::Feed => None,
             };
             let input = member.and_then(|member| {
                 let ty = program.interface_member(

@@ -49,6 +49,22 @@ test a_desk {
     assert eval charged() == [7]
 }
 
+export publish audit(event: str)
+
+fn heard(events: dict<requestor_id, str>) {
+    when { }
+}
+adaptor auditor serves audit { heard(audit.event) }
+fn told(event: str) -> str {
+    audit(event)
+    return event
+}
+
+test a_publish {
+    bind auditor
+    assert eval told(event: ["open"]) == ["open"]
+}
+
 # Four readers of one channel. Each starts to read after 1s, when three
 # arrivals wait: 1, 2 and 3.
 export feed seen() -> i64
