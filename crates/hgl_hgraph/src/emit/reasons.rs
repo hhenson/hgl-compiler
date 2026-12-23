@@ -206,6 +206,7 @@ mod tests {
         check_sites(
             WIRE,
             [
+                include_str!("../../../hgl_lower/src/statement.rs"),
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/comprehension.rs"),
