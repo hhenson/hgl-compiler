@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
-use super::constants::{default_at, parameter_default_type};
+use super::constants::parameter_default_type;
 use super::fit::{fixed_list_for_parameter, open, whole};
+use super::operands::written_default_at;
 use super::requirements::{
     IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
     contains_location, default_arguments_settled, dependent_default_call_sites,
@@ -390,7 +391,7 @@ fn check_declared_defaults<'a>(
             (owner, generics, callee.type_packs()),
             (
                 default,
-                default_at(program, &unit.declarations[owner.1], parameter),
+                written_default_at(program, &unit.declarations[owner.1], parameter),
                 &concrete,
                 at,
                 follows_omitted_default(parameter, default, &own),
@@ -457,7 +458,7 @@ fn check_inherited_defaults<'a>(
         }
         // GEN-6: the expression belongs to the public binder even when
         // the candidate parameter supplies its concrete expected type.
-        let written = default_at(program, &owner.declarations[operator.1], parameter);
+        let written = written_default_at(program, &owner.declarations[operator.1], parameter);
         let carry_path = follows_omitted_default(parameter, default, &own);
         let concrete =
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);

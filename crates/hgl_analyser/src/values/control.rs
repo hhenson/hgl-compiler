@@ -188,21 +188,7 @@ pub(super) fn iteration_types(ty: &Type, names: usize) -> Option<Vec<&Type>> {
     }
 }
 
-/// How a flow expression's result is used.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ValueUse {
-    /// A statement or the tail of a function with no result (FN-7).
-    Discarded,
-    Required,
-    /// The inferred tail of a callback can give no result (FN-17).
-    Inferred,
-}
-
-impl ValueUse {
-    pub(super) fn is_used(self) -> bool {
-        self != Self::Discarded
-    }
-}
+pub(super) use super::read_state::ValueUse;
 
 /// What a block or an `if` comes to.
 ///

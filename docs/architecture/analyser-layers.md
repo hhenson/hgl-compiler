@@ -43,8 +43,8 @@ clean-up itself.
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
 | 5 | Constants | The value of a compile-time constant; an operator's laws; written constant operands, type inputs and generic defaults (`constant_terms`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`) |
-| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
-| 8 | Typing: type relations | Whether a value fits a place, a place inside a value (`values/places`), result forms, deltas, sizes, connections |
+| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
+| 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), result forms, deltas, sizes, connections |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; the request for an instance, made once for its key (`values/instance_requests`) |
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |

@@ -126,6 +126,7 @@ results_writers = 12
 "values/modes" = 7
 "values/read_flow" = 7
 "values/read_results" = 7
+"values/read_state" = 7
 "values/tables" = 7
 "values/written" = 7
 "values/operands" = 7
@@ -247,7 +248,7 @@ results_writers = 12
 "values/calls" = 5
 "values/endpoints" = 6
 "values/evals" = 3
-"values/expressions" = 4
+"values/expressions" = 3
 "values/forwarded_packs" = 5
 "values/function_arguments" = 3
 "values/results" = 1
@@ -268,11 +269,10 @@ results_writers = 12
 "values" = 1
 
 [exceptions."values/calls"]
-"values/anonymous" = 3
-"values/control" = 1
+"values/anonymous" = 1
 "values/endpoints" = 4
 "values/evals" = 2
-"values/expressions" = 6
+"values/expressions" = 3
 "values/node" = 4
 "values/results" = 2
 
@@ -289,18 +289,15 @@ results_writers = 12
 "values/symbols" = 1
 
 [exceptions."values/capabilities"]
-"values/anonymous" = 1
 "values/expressions" = 1
 
 [exceptions."values/children"]
-"values/anonymous" = 1
 "values/control" = 1
 "values/endpoints" = 1
 "values/expressions" = 6
 "values/node" = 7
 
 [exceptions."values/constants"]
-"values" = 1
 "values/candidates" = 2
 "values/expressions" = 6
 "values/inference" = 1
@@ -321,12 +318,9 @@ results_writers = 12
 "values/control" = 1
 "values/node" = 9
 
-[exceptions."values/env"]
-"values/anonymous" = 1
-
 [exceptions."values/expressions"]
 "instance" = 2
-"values/control" = 20
+"values/control" = 10
 "values/evals" = 6
 "values/node" = 13
 "values/statements" = 1
@@ -345,13 +339,12 @@ results_writers = 12
 
 [exceptions."values/forms"]
 "values/candidates" = 1
-"values/reports" = 2
 
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 9
 "instance" = 2
 "store_keys" = 2
-"values" = 3
+"values" = 2
 "values/expressions" = 3
 "values/node" = 6
 
@@ -388,37 +381,24 @@ results_writers = 12
 "values/symbols" = 1
 
 [exceptions."values/members"]
-"values/control" = 2
 "values/node" = 3
 
 [exceptions."values/nullable_ties"]
 "values/candidate_contracts" = 1
 
 [exceptions."values/operands"]
-"values/constants" = 3
 "values/expressions" = 1
 
 [exceptions."values/operator_defaults"]
 "instance" = 4
 
 [exceptions."values/operators"]
-"values/expressions" = 11
+"values/expressions" = 7
 "values/members" = 1
 "values/readings" = 1
 
 [exceptions."values/provisional_types"]
 "values/members" = 1
-
-[exceptions."values/read_flow"]
-"values/children" = 1
-"values/forwarded_packs" = 1
-
-[exceptions."values/read_results"]
-"values" = 2
-"values/reports" = 4
-
-[exceptions."values/readings"]
-"values/control" = 2
 
 [exceptions."values/reports"]
 "values/expressions" = 4
@@ -444,22 +424,5 @@ results_writers = 12
 "values/evals" = 3
 "values/expressions" = 3
 
-[exceptions."values/tables"]
-"values" = 2
-
 [exceptions."values/type_queries"]
 "values/expressions" = 1
-
-[exceptions."values/typer"]
-"values/anonymous" = 3
-"values/calls" = 2
-"values/children" = 2
-"values/constants" = 1
-"values/dependent_packs" = 1
-"values/nullable_ties" = 2
-"values/readings" = 4
-"values/sizes" = 2
-
-[exceptions."values/written"]
-"values/anonymous" = 1
-"values/capabilities" = 1

@@ -673,23 +673,6 @@ impl Typer<'_> {
         }
     }
 
-    /// Report a failed lookup after resolving a pack member's key (GEN-17).
-    pub(super) fn pack_member_fault(&mut self, at: Location, fault: &MemberFault) {
-        let (code, message) = match fault {
-            MemberFault::Missing { pack, key } => (
-                codes::PACK_NAME,
-                format!("pack `{pack}` has no member under `{key}`"),
-            ),
-            MemberFault::KeyKind { key } => (
-                codes::TYPE_MISMATCH,
-                format!("`{key}` must be a compile-time `str` or `i64` pack key"),
-            ),
-        };
-        self.results
-            .diagnostics
-            .emit(error(Category::Type, code, at, message, "GEN-17"));
-    }
-
     /// Report a failure in the operator's public dependent call shape.
     pub(super) fn operator_pack_fault(
         &mut self,

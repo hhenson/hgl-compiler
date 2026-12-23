@@ -38,7 +38,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{BodyStore, OwnerId, Site as WrittenSite, Term, TermKey, WrittenForm, walk};
+use crate::body::{BodyStore, OwnerId, TermKey};
 use crate::hir;
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, ReportedPart,
@@ -47,10 +47,12 @@ use crate::program::{
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
-use anonymous::Anonymous;
 use control::label;
 use env::{BodyKind, Env, InstanceInputs};
+use read_results::ResolvedWritten;
+use read_state::Anonymous;
 use selection::Candidate;
+pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
@@ -173,10 +175,12 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+mod read_state;
 // The receiving forms of a channel, and the status of a served one (SVC-16, SVC-49).
 mod receiving;
 mod reports;
-pub(crate) use reports::{Reports, TestEqualities};
+pub(crate) use read_results::Reports;
+pub(crate) use reports::TestEqualities;
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;
@@ -728,10 +732,6 @@ pub(crate) fn check(
     store_keys
 }
 
-/// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, by owner and term.
-type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
-
 /// The body and the evidence from the same GEN-7 reading.
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
@@ -1133,37 +1133,6 @@ fn stand_in(
         Some(owner),
         test_only,
     )
-}
-
-/// CTRL-16: written branch sites of conditionals guarded by pack membership.
-pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<WrittenSite> {
-    let body = store.owner(owner);
-    use crate::body::terms::Match;
-    let mut branches = Vec::new();
-    let extras = walk::extras(body);
-    for node in walk::written(body, walk::roots(body)) {
-        if body.origin(node.site).form == WrittenForm::If
-            && let Term::Select { arms, .. } = body.term(node.term)
-            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-            && walk::form(body, walk::ungrouped(body, *test)) == WrittenForm::PackKeyMembership
-        {
-            for used in arms.iter().map(|arm| arm.body).chain(
-                extras
-                    .get(&node.site)
-                    .into_iter()
-                    .flat_map(|extra| extra.iter().copied()),
-            ) {
-                let origin = walk::own(body, used).at;
-                if body.origin(origin).is_written() {
-                    branches.push(WrittenSite { owner, origin });
-                }
-            }
-        }
-    }
-    for &child in &body.children {
-        branches.extend(pack_key_branches(store, child));
-    }
-    branches
 }
 
 /// The stand-ins an application's store statements are read under, one
