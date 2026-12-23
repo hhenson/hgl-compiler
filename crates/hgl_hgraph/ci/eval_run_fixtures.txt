@@ -140,6 +140,7 @@ crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baselin
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/review.anonymous_routes.hgl	96	compiler	Hgraph `*_refs_` forms of anonymous functions, REF inputs of map and reduce children, and captures of a fold in a branch #2120, and of separate connections #2614, and parts of them read in a map child #2617
 crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	83	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
+crates/hgl_hgraph/tests/fixtures/review.made_references.hgl	23	compiler	Hgraph `hglrt::designated` references to connections made of separate ones, at node, map, switch and capture REF inputs and followers of a `ref` result #2618
 crates/hgl_hgraph/tests/fixtures/review.routes.hgl	12	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms, multiple outputs and fixed-list iteration #2051 #2119
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
 crates/hgl_lower/src/tests/fixtures/runs/app/m.hgl	0	compiler	Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)

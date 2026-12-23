@@ -1187,14 +1187,14 @@ impl Emitter<'_> {
             .zip(&ports)
             .map(|(local, (port, schema))| {
                 if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
-                    format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
+                    self.preserved_port(&locals[*local].ty, schema, port.clone())
                 } else {
                     format!("{port}.erased()")
                 }
             })
             .collect();
-        for (_, ref_port, schema) in &dual_ports {
-            erased.push(format!("{ref_port}.as<::hgraph::REF<{schema}>>().erased()"));
+        for (local, ref_port, schema) in &dual_ports {
+            erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
         }
         wiring.push_str(&format!(
             "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",

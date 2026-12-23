@@ -462,7 +462,7 @@ namespace w_
 // pick_list(flag: bool, ref low: list<i64, 2>, ref high: list<i64, 2>) -> ref list<i64, 2> (node), module demo.references, line 103
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pick_list_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> low_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> high_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_list_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_list_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>();
 }
 }  // namespace w_
 
