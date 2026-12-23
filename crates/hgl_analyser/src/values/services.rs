@@ -13,7 +13,9 @@ use super::{Selected, Typer, Written};
 use crate::body::terms::{NameKey, Term};
 use crate::body::{Site, Slot, TokenSite};
 use crate::constant::Fault;
-use crate::hir::{Expr, ExprKind, ServiceMember, Stmt, TypePackArgument, ValueCategory};
+use crate::hir::{
+    Expr, ExprKind, ServiceMember, ServiceOptions, Stmt, TypePackArgument, ValueCategory,
+};
 use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
@@ -584,15 +586,17 @@ impl<'a> Typer<'a> {
 
     /// Reads the options of a function given with some in braces,
     /// `quotes{path: "venue.b"}`, an `interface_reference` (SVC-3a item
-    /// 3). False where they reject, which is reported.
+    /// 3): `Some(None)` where it writes none, and `None` where they
+    /// reject, which is reported.
     pub(super) fn reference_options(
         &mut self,
         node: &SourceUse,
         name: &TokenSite,
         signature: &Signature,
-    ) -> bool {
+    ) -> Option<Option<Box<ServiceOptions>>> {
         let reported = self.results.diagnostics.len();
         let mut given: Vec<(String, Location)> = Vec::new();
+        let mut options = ServiceOptions::default();
         for (option, value) in node.configuration() {
             let at = Location::new(self.env.file, option.span);
             let word = option.text.as_ref();
@@ -645,8 +649,14 @@ impl<'a> Typer<'a> {
                 continue;
             }
             self.service_option(parameter, &read, &value);
+            if word == INTERFACE_PATH {
+                options.path = Some(read);
+            } else {
+                options.timeout = Some(read);
+            }
         }
-        self.results.diagnostics.len() == reported
+        (self.results.diagnostics.len() == reported)
+            .then(|| (!given.is_empty()).then(|| Box::new(options)))
     }
 
     /// Reports `node`, given to a parameter that takes a function, where

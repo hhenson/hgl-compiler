@@ -14,6 +14,7 @@ mod instances;
 mod nodes;
 mod runs;
 mod selection;
+mod services;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.

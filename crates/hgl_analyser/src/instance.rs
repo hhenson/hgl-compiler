@@ -42,7 +42,7 @@ pub(crate) use crate::declared::placed;
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
-    ExprKind, Node, NodeMut, PackInput, Stmt, TypePackArgument, Value, ValueCategory,
+    ExprKind, Local, Node, NodeMut, PackInput, Stmt, TypePackArgument, Value, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut, walk_statements, walk_statements_mut,
 };
 use crate::program::{LocalKind, Phase, Program, Role};
@@ -711,6 +711,9 @@ impl Program {
                             .parameter
                             .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
                     }
+                    // SVC-3a items 2 and 3: each call of a service given
+                    // with options is a call that writes them.
+                    arguments.extend(callee.take_service_options(signature));
                 }
                 // GEN-7: "In the instance the call is of the type its
                 // selected candidate gives". A required call was typed by
@@ -1048,6 +1051,31 @@ fn inherited_functions(
     let first_local = inputs + function.captures.len();
     let mut added = Vec::new();
     for (_, target) in &mut functions {
+        // SVC-3a item 3: a service's `timeout` is by now a parameter of
+        // the enclosing instance ([`hidden_captures`]).
+        if let Some(timeout) = carried_timeout(target) {
+            let ExprKind::Local(outer) = timeout.kind else {
+                continue;
+            };
+            let position = function
+                .captures
+                .iter()
+                .enumerate()
+                .position(|(index, &local)| {
+                    local == outer && function.capture_pack_key(index).is_none()
+                });
+            let offset = position.unwrap_or_else(|| {
+                function.captures.push(outer);
+                let mut name = format!("timeout_{outer}");
+                while function.body.locals.iter().any(|local| local.name == name) {
+                    name.push('_');
+                }
+                added.push(carried_local(timeout, name));
+                function.captures.len() - 1
+            });
+            timeout.kind = ExprKind::Local(inputs + offset);
+            continue;
+        }
         let Callee::Anonymous(target) = target else {
             continue;
         };
@@ -1241,7 +1269,24 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     generic || waiting || unread
 }
 
-/// Carry an anonymous function's immutable environment as ordinary
+/// The `timeout` that a service given as a function carries (SVC-3a item 3).
+fn carried_timeout(callee: &mut Callee) -> Option<&mut Expr> {
+    callee.service_options_mut()?.timeout.as_mut()
+}
+
+/// The binding of an ordinary value that a function carries, `value`.
+fn carried_local(value: &Expr, name: String) -> Local {
+    Local {
+        name,
+        ty: value.ty.clone(),
+        kind: LocalKind::Parameter,
+        at: value.at,
+        category: ValueCategory::Value,
+    }
+}
+
+/// Carry an anonymous function's immutable environment, and the `timeout`
+/// of a service (SVC-3a item 3), as ordinary
 /// parameters of the specialized function. Its compile-time identity is
 /// kept separately from the captures supplied by each invocation.
 fn hidden_captures(
@@ -1254,33 +1299,42 @@ fn hidden_captures(
     functions.sort_by_key(|(parameter, _)| *parameter);
     let original = signature.parameters.len();
     let mut locals = Vec::new();
+    // Adds the parameter that hands on one value a function carries, and
+    // gives its slot. `local` is the binding that takes it.
+    let mut hidden = |mut local: Local, slot: usize, index: usize| {
+        let mut name = format!("fn_capture_{slot}_{index}");
+        while body.locals.iter().any(|other| other.name == name) {
+            name.push('_');
+        }
+        local.name = name.clone();
+        local.kind = LocalKind::Parameter;
+        signature.parameters.push(Parameter {
+            configuration: false,
+            name,
+            at: local.at,
+            constant: temporal && local.category == ValueCategory::Value,
+            var: false,
+            reference: false,
+            ty: local.ty.clone(),
+            pack: None,
+            pack_bounds: (0, None),
+            has_default: false,
+        });
+        locals.push(local);
+        signature.parameters.len() - 1
+    };
     for (slot, callee) in &mut functions {
+        if let Some(timeout) = carried_timeout(callee) {
+            let local = carried_local(timeout, String::new());
+            timeout.kind = ExprKind::Local(hidden(local, *slot, 0));
+            continue;
+        }
         let Callee::Anonymous(function) = callee else {
             continue;
         };
         let start = function.template.parameters.len();
         for (index, capture) in function.captures.iter_mut().enumerate() {
-            let mut local = function.body.locals[start + index].clone();
-            let mut name = format!("fn_capture_{slot}_{index}");
-            while body.locals.iter().any(|other| other.name == name) {
-                name.push('_');
-            }
-            local.name = name.clone();
-            local.kind = LocalKind::Parameter;
-            *capture = signature.parameters.len();
-            signature.parameters.push(Parameter {
-                configuration: false,
-                name,
-                at: local.at,
-                constant: temporal && local.category == ValueCategory::Value,
-                var: false,
-                reference: false,
-                ty: local.ty.clone(),
-                pack: None,
-                pack_bounds: (0, None),
-                has_default: false,
-            });
-            locals.push(local);
+            *capture = hidden(function.body.locals[start + index].clone(), *slot, index);
         }
         function.pack_captures.clear();
     }

@@ -1551,6 +1551,11 @@ pub enum Callee {
         contextual: Vec<ContextualArgument>,
         /// The test module whose candidates this call and its callees can use (TST-1).
         test_candidates: Option<crate::TestCandidateScope>,
+        /// The options a service is given with where it is given as a
+        /// function (SVC-3a item 3). `None` for every other callee, and
+        /// for a call, whose options are among its arguments. A `Box`
+        /// keeps the common callee small.
+        options: Option<Box<ServiceOptions>>,
     },
     /// The value candidate selected for a call of an operator (GEN-5).
     Candidate {
@@ -1630,7 +1635,85 @@ pub enum Callee {
     Unread,
 }
 
+/// What `quotes{path: "venue.b"}` fixes where it is given as a function
+/// (SVC-3a item 3). A call of the function has them as its arguments.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServiceOptions {
+    /// The `path`, a compile-time constant (SVC-3 item 2). It says which
+    /// instance the function calls, so it is part of what the function is.
+    pub path: Option<Expr>,
+    /// The `timeout` of a `request`, which may be known only when the
+    /// graph is built (FN-1). It is evaluated once, where the function is
+    /// given, and handed on as a value: what takes the function has a
+    /// parameter of its own for it, as it has for each capture of an
+    /// anonymous function (FN-14).
+    pub timeout: Option<Expr>,
+}
+
+impl ServiceOptions {
+    /// The options, in the order an instance takes them.
+    fn values(&self) -> impl Iterator<Item = &Expr> {
+        self.path.iter().chain(&self.timeout)
+    }
+
+    /// [`ServiceOptions::values`], each of which may be changed.
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.path.iter_mut().chain(&mut self.timeout)
+    }
+}
+
 impl Callee {
+    /// The options this callee was given with as a function (SVC-3a item 3).
+    pub fn service_options(&self) -> Option<&ServiceOptions> {
+        match self {
+            Self::Function { options, .. } => options.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// [`Callee::service_options`], which may be changed.
+    pub(crate) fn service_options_mut(&mut self) -> Option<&mut ServiceOptions> {
+        match self {
+            Self::Function { options, .. } => options.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    /// Takes the options out of a service that is now called, as the
+    /// arguments its call gives (SVC-3a item 2: each call is a client).
+    /// `signature` is the service's own. A `path` comes last, as only a
+    /// `timeout` is evaluated when the graph is built.
+    pub(crate) fn take_service_options(
+        &mut self,
+        signature: &crate::types::Signature,
+    ) -> Vec<Argument> {
+        let Self::Function { options, .. } = self else {
+            return Vec::new();
+        };
+        let Some(options) = options.take() else {
+            return Vec::new();
+        };
+        let slot = |name: &str| {
+            signature
+                .parameters
+                .iter()
+                .position(|parameter| parameter.configuration && parameter.name == name)
+        };
+        [
+            (crate::program::REQUEST_TIMEOUT, options.timeout),
+            (crate::program::INTERFACE_PATH, options.path),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            Some(Argument {
+                parameter: Some(slot(name)?),
+                pack: None,
+                value: value?,
+            })
+        })
+        .collect()
+    }
+
     /// The test module whose candidates are visible while instantiating this call (TST-1).
     pub fn test_candidates(&self) -> Option<crate::TestCandidateScope> {
         match self {
@@ -2218,9 +2301,18 @@ impl Expr {
             | ExprKind::EndpointOf(_)
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
-            | ExprKind::StaticCallable(_)
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
+            // SVC-3a item 3: the options are written, and evaluated, here.
+            ExprKind::StaticCallable(callee) => {
+                for value in callee
+                    .service_options()
+                    .into_iter()
+                    .flat_map(ServiceOptions::values)
+                {
+                    value.walk_nodes_at(child, visit)?;
+                }
+            }
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
                     input.walk_nodes_at(child, visit)?;
@@ -2394,9 +2486,17 @@ impl Expr {
             | ExprKind::EndpointOf(_)
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
-            | ExprKind::StaticCallable(_)
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
+            ExprKind::StaticCallable(callee) => {
+                for value in callee
+                    .service_options_mut()
+                    .into_iter()
+                    .flat_map(ServiceOptions::values_mut)
+                {
+                    value.walk_nodes_mut(visit);
+                }
+            }
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
                     input.walk_nodes_mut(visit);

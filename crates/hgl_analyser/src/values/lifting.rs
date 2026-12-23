@@ -1603,29 +1603,20 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
     }
 }
 
-/// A static anonymous argument contributes runtime parameters only for
-/// its captures. Reserve their slots in declaration order and pass their
-/// values alongside the static argument in source order.
+/// A function given as an argument contributes runtime parameters only for
+/// what it carries: the captures of an anonymous function (FN-14), and the
+/// `timeout` a service is given with (SVC-3a item 3). Reserve their slots
+/// in declaration order and pass their values alongside the static argument
+/// in source order, so that each is evaluated once, where the function is
+/// given.
 fn function_capture_arguments(
     locals: &[Local],
     arguments: &mut Vec<crate::hir::Argument>,
     original: usize,
 ) {
-    fn captures(
-        argument: &crate::hir::Argument,
-    ) -> Option<(usize, &crate::hir::AnonymousFunction)> {
-        let ExprKind::StaticCallable(callee) = &argument.value.kind else {
-            return None;
-        };
-        let Callee::Anonymous(function) = &**callee else {
-            return None;
-        };
-        Some((argument.parameter?, function))
-    }
     let mut captured: Vec<_> = arguments
         .iter()
-        .filter_map(captures)
-        .map(|(parameter, function)| (parameter, function.captures.len()))
+        .filter_map(|argument| Some((argument.parameter?, carried(locals, argument)?.len())))
         .collect();
     if captured.iter().all(|&(_, count)| count == 0) {
         return;
@@ -1647,25 +1638,41 @@ fn function_capture_arguments(
         {
             continue;
         }
-        let holds = captures(&argument).map(|(parameter, function)| {
+        let holds = argument.parameter.zip(carried(locals, &argument));
+        arguments.push(argument);
+        if let Some((parameter, values)) = holds {
             let start = ranges[parameter].expect("capture slots were reserved");
-            function
-                .captures
-                .iter()
-                .enumerate()
+            arguments.extend(values.into_iter().enumerate().map(|(offset, value)| {
+                crate::hir::Argument {
+                    parameter: Some(start + offset),
+                    pack: None,
+                    value,
+                }
+            }));
+        }
+    }
+}
+
+/// The values the function given as `argument` carries, in the order of
+/// the parameters its instance has for them. `None` for an argument that
+/// is no such function.
+fn carried(locals: &[Local], argument: &crate::hir::Argument) -> Option<Vec<Expr>> {
+    let ExprKind::StaticCallable(callee) = &argument.value.kind else {
+        return None;
+    };
+    if let Callee::Anonymous(function) = &**callee {
+        let values = function.captures.iter().enumerate();
+        return Some(
+            values
                 .map(|(offset, &local)| {
                     let binding = &locals[local];
-                    crate::hir::Argument {
-                        parameter: Some(start + offset),
-                        pack: None,
-                        value: function.capture_value(offset, binding, binding.at),
-                    }
+                    function.capture_value(offset, binding, binding.at)
                 })
-                .collect::<Vec<_>>()
-        });
-        arguments.push(argument);
-        arguments.extend(holds.into_iter().flatten());
+                .collect(),
+        );
     }
+    let options = callee.service_options()?;
+    Some(options.timeout.iter().cloned().collect())
 }
 
 /// Where the form a place in a graph's body takes of `value` is made
