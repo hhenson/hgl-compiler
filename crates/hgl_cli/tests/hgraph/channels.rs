@@ -1,5 +1,5 @@
 //! The channels that native adaptors serve, built and run on hgraph in real
-//! time (SVC-12 to SVC-20, SVC-30, SVC-33, SVC-40, SVC-47, hgl-compiler#2001):
+//! time (SVC-12 to SVC-20, SVC-30, SVC-32, SVC-33, SVC-40, SVC-47, hgl-compiler#2001):
 //! the emitted calls, runs and conversions beside the library's own tests of
 //! the connector. In the integration tier.
 
@@ -60,7 +60,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 23 passed, 4 failed, 0 not run",
+        "executable cases: 25 passed, 4 failed, 0 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.

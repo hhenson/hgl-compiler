@@ -1,7 +1,9 @@
-// Integration test of the services an HGL adaptor serves (services.h): one run
-// in real time. It ends as the last response is delivered, so it waits on that
-// and on no clock of its own; its length only ends a run that hangs.
+// Integration tests of the services and the channels an HGL adaptor serves
+// (services.h, service_channels.h): runs in real time. Each ends as what it waits
+// for is delivered, so it waits on that and on no clock of its own; its length only ends a run that hangs.
 #include "service_nodes.h"
+
+#include <hglrt/service_channels.h>
 
 #include <doctest/doctest.h>
 
@@ -14,11 +16,11 @@ namespace services = hglrt::services;
 using namespace std::chrono_literals;
 using hglrt::i64;
 using hglrt_test::Outcomes;
-using hglrt_test::replayed;
 using hglrt_test::Requests;
 using hglrt_test::ResponseTS;
 
 constexpr std::string_view doubled = "test::doubled";
+constexpr std::string_view wire = "test::wire";
 
 /// Replies to a request of 1, a millisecond later, and to no other.
 struct Desk {
@@ -78,6 +80,52 @@ TEST_CASE("a reply and a time-out arrive in real time (CSVC-7, CSVC-16, CSVC-25)
     }
     std::ranges::sort(lines);
     CHECK(lines == std::vector<std::string>{"got 1 -> 2", "got 2 -> request.timeout"});
+}
+
+/// Counts to 3, a millisecond apart, from the start of the run.
+struct ToThree {
+    static constexpr auto name = "test::to_three";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(hgraph::State<i64> count) { count.set(i64{0}); }
+    static void eval(hgraph::State<i64> count, hgraph::NodeScheduler scheduler, hgraph::Out<hgraph::TS<i64>> out) {
+        const i64 next = count.get() + 1;
+        count.set(next);
+        out.set(next);
+        if (next < 3) {
+            scheduler.schedule(1ms, "next");
+        }
+    }
+};
+
+/// Ends the run once 3 has arrived.
+struct StopAtThree {
+    static constexpr auto name = "test::stop_at_three";
+
+    static void eval(hgraph::In<"heard", hgraph::TS<i64>> heard, hgraph::NodeView node, hgraph::DateTime now) {
+        hglrt_test::said(now, "heard " + std::to_string(heard.value()));
+        if (heard.value() == 3) {
+            node.graph().executor().request_stop();
+        }
+    }
+};
+
+TEST_CASE("what an HGL adaptor assigns to a channel arrives in order in real time (SVC-19, SVC-27, CSVC-8)") {
+    using Integer = hgraph::TS<i64>;
+    const hglrt_test::Ran seen = hglrt_test::ran(
+        [](hgraph::Wiring& wiring) {
+            const auto ports = services::open_channel<Integer, Integer>(wiring, wire, true);
+            services::serve_channel<Integer, Integer>(wiring, wire, ports.sent);
+            hgraph::wire<StopAtThree>(wiring, services::Channel<services::Form::plain, Integer, Integer>{wire}(
+                                                  wiring, hgraph::wire<ToThree>(wiring)));
+            services::close(wiring, wire);
+        },
+        1min, hgraph::GraphExecutorMode::RealTime);
+    std::vector<std::string> lines;
+    for (const std::string& line : seen.lines) {
+        lines.push_back(line.substr(line.find(' ') + 1));
+    }
+    CHECK(lines == std::vector<std::string>{"heard 1", "heard 2", "heard 3"});
 }
 
 } // namespace

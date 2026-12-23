@@ -229,6 +229,24 @@ struct wire_hgl {
     static inline std::function<void(connector&, i64)> on_value;
 };
 
+/// The provider of a channel of `bool` that is sent nothing: it offers two.
+struct gate_hgl {
+    struct options {};
+    using connector = hglrt::connector<bool>;
+    static std::unique_ptr<gate_hgl> make(const options&, connector& out) {
+        return std::make_unique<gate_hgl>(out);
+    }
+    explicit gate_hgl(connector& given) : out(given) {}
+
+    void start() {
+        CHECK(out.try_send(true));
+        CHECK(out.try_send(false));
+    }
+    void stop() {}
+
+    connector& out;
+};
+
 /// One run of `wire`, and what it saw.
 struct Wire {
     Seen saw;
@@ -676,6 +694,22 @@ TEST_CASE("SVC-12, SVC-30: a graph calls an instance by its name, and values cro
     });
     CHECK(wire.saw.texts("received") == Texts{"received 7", "received 8"});
     CHECK(wire.saw.texts("adaptor given") == Texts{"adaptor given 80"});
+}
+
+// A list of deltas that are `bool` holds bits.
+TEST_CASE("SVC-16: a burst of `bool` crosses at the provider") {
+    Wire wire;
+    wire.saw.last = "received [true, false]";
+    Adaptors adaptors;
+    run([&](hgraph::Wiring& wiring, datetime) {
+        const hglrt::services::Composing composing;
+        const auto opened = channels::serve<gate_hgl, TS<bool>, void>(wiring, adaptors, "m::gate", {},
+                                                                      {.names = {"gate_client", "gate", ""}});
+        channels::receives("m::gate", Form::burst);
+        see(wiring, "received",
+            channels::Call<Form::burst, TS<bool>, void, false, false>{}(wiring, str{"m::gate"}, opened.wake));
+    });
+    CHECK(wire.saw.texts("received") == Texts{"received [true, false]"});
 }
 
 TEST_CASE("SVC-13, item 2: a second call in one graph fails its construction") {

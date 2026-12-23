@@ -102,6 +102,15 @@ export fn refusals(order: atomic<Order>) -> str {
     return code_of(gate.error)
 }
 
+/** The lots of each accepted order; a refusal is dropped. */
+export fn accepted_only(order: atomic<Order>) -> i64 => ok_value(outcomes(order))
+
+/** The code of each refusal; an accepted order is dropped. */
+export fn refused_only(order: atomic<Order>) -> str => code_of(err_value(outcomes(order)))
+
+/** The lots of each accepted order, read from the stream that has null for a refusal. */
+export fn lots_without_null(order: atomic<Order>) -> i64 => not_null(lots_or_null(order))
+
 /** Formats whichever side of a capture boundary ticked in the cycle. */
 fn report(lots: i64, refusal: error) -> str {
     when modified(lots) && valid(lots) { return format("accepted {} lots", lots) }
@@ -162,6 +171,15 @@ test a_nullable_read_publishes_null {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, null, 2]
+}
+
+test a_filter_keeps_one_side {
+    let good = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let odd = Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5)
+    let other = Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0)
+    assert eval accepted_only(order: [good, odd, other]) == [3, _, 2]
+    assert eval refused_only(order: [good, odd, other]) == [_, "order.lot", _]
+    assert eval lots_without_null(order: [good, odd, other]) == [3, _, 2]
 }
 
 test an_unknown_instrument_fails_the_run {

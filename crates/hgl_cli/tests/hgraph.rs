@@ -20,6 +20,8 @@ mod atomic_constants;
 mod atomic_field_constructors;
 #[path = "hgraph/atomic_struct_dict.rs"]
 mod atomic_struct_dict;
+#[path = "hgraph/branch_samples.rs"]
+mod branch_samples;
 #[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;

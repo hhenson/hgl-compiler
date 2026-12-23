@@ -86,7 +86,7 @@ adaptor desk{level: i64} serves limit, scaled, doubled {
     for served in &desk.serves {
         assert!(desk.body.statements.iter().any(|statement| matches!(
             statement,
-            Stmt::Declare { local, value: Some(_) } if *local == served.output
+            Stmt::Declare { local, value: Some(_) } if Some(*local) == served.output
         )));
     }
     assert!(
@@ -128,16 +128,6 @@ adaptor desk serves scaled {
     assert_eq!(captures, [desk.serves[0].input.expect("keys")]);
 }
 
-/// An adaptor that serves a channel has no such graph yet (#2000).
-#[test]
-fn an_adaptor_of_a_channel_has_no_graph() {
-    let program = program(&[(
-        "m.hgl",
-        "module m\nchannel wire(send: i64) -> i64\nadaptor echo serves wire { wire = wire.send }\n",
-    )]);
-    assert!(graph(&program, "echo").is_none());
-}
-
 /// The call of the channel `wire` in `statement`: the place of each
 /// parameter it is given. `wire` has `send`, `path`, `reset`, and then the
 /// name of the instance and the wake.
@@ -164,7 +154,7 @@ fn calling(statements: &str) -> AdaptorBody {
     let text = format!(
         "module m\nstruct Pair {{\n    a: i64\n    b: i64\n}}\n\
          channel wire(send: i64) -> i64\nfeed heard() -> i64\nfeed gate() -> bool\n\
-         feed pairs() -> Pair\nfn more(x: i64) -> i64 {{ when {{ return x + 1 }} }}\n\
+         feed pairs() -> Pair\nfeed maybe() -> i64?\nfn more(x: i64) -> i64 {{ when {{ return x + 1 }} }}\n\
          adaptor calls serves heard {{\n{statements}\n}}\n"
     );
     let program = program(&[("m.hgl", &text)]);
@@ -273,9 +263,76 @@ fn what_is_made_outside_a_child_is_sent_beside_it() {
             "heard = more(if gate() { wire(7) })",
             [whole.clone()].to_vec(),
         ),
+        // ERR-12: what the child narrows may be null outside it.
+        (
+            "let x = maybe()\nheard = more(if x != null { wire(x) })",
+            [whole.clone()].to_vec(),
+        ),
+        // The child is the value of a block, which `x` is made in.
+        (
+            "heard = more({ let x = more(1)\nif gate() { wire(x) } })",
+            [vec![vec![SEND, CALLED], vec![CALLED, WAKE]]].to_vec(),
+        ),
         // In no child.
         ("let x = more(1)\nheard = wire(x)", [whole.clone()].to_vec()),
     ] {
         assert_eq!(shapes(statements), expected, "{statements}");
     }
+}
+
+/// SVC-9, SVC-32, SVC-49: the graph is given what is sent on a channel that
+/// it serves, and what it assigns to the channel and to its status is each
+/// bound. One may serve a channel and call another instance of it.
+#[test]
+fn an_adaptor_that_serves_a_channel_is_given_what_is_sent() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+channel wire(send: i64) -> i64
+channel sink(batch: str)
+channel ticks() -> i64
+fn link(sent: str) -> result<channel_status, error> { when { } }
+fn plus(value: i64) -> i64 { when { } }
+adaptor served serves wire, sink, ticks {
+    wire = wire.send
+    ticks = 1
+    sink.status = link(sink.batch)
+}
+adaptor relay serves wire { wire = wire{path: "end"}(plus(wire.send)) }
+"#,
+    )]);
+    let names = |of: &AdaptorBody| -> Vec<String> {
+        let parameters = of.signature.parameters.iter();
+        parameters.map(|parameter| parameter.name.clone()).collect()
+    };
+    let served = graph(&program, "served").expect("a graph");
+    assert_eq!(
+        names(&served),
+        [
+            "wire_instance",
+            "wire_sent",
+            "sink_instance",
+            "sink_sent",
+            "ticks_instance"
+        ]
+    );
+    let bound: Vec<_> = served
+        .serves
+        .iter()
+        .map(|one| (one.input, one.output.is_some(), one.status.is_some()))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            (Some(1), true, false),
+            (Some(3), false, true),
+            (None, true, false)
+        ]
+    );
+    let relay = graph(&program, "relay").expect("a graph");
+    assert_eq!(
+        names(&relay),
+        ["wire_instance", "wire_sent", "wire_called", "wire_wake"]
+    );
+    assert!(relay.serves[0].output.is_some());
 }

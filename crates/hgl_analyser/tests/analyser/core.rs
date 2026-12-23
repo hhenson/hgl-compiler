@@ -1915,3 +1915,30 @@ const fn run_it() -> str => show(CONFIG)
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// FILT-1 and UNIT-11: a module calls core's filters with no `use`, and
+/// each gives the type of the side it keeps. FILT-6: a connection of a
+/// plain T holds no error to drop, so `ok_value` of one rejects.
+#[test]
+fn the_filters_of_core_are_bound_and_typed() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module demo.m\n",
+            "fn kept(r: result<i64, error>) -> i64 => ok_value(r)\n",
+            "fn dropped(r: result<i64, error>) -> error => err_value(r)\n",
+            "fn present(p: i64?) -> i64 => not_null(p)\n",
+        ),
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = check(&[(
+        "m.hgl",
+        "module demo.m\nfn plain(price: i64) -> i64 => ok_value(price)\n",
+    )]);
+    let found = checked.summary();
+    assert!(
+        found.len() == 1 && found[0].contains("type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}

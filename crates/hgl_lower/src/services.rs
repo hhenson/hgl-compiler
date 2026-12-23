@@ -406,7 +406,7 @@ impl Services {
         bodies::called(program, &self.table, &call.callee, call.path.as_deref())
     }
 
-    /// The types of the instance `number`. `None` for a channel's.
+    /// The types of the instance `number`. `None` for a `publish`'s.
     pub fn types(&self, program: &Program, number: usize) -> Option<ServiceTypes> {
         let instance = &self.table.all[number];
         ServiceTypes::of(

@@ -18,7 +18,9 @@
 //! again, so a value of one is made anew at the boundary, field by field and
 //! member by member: the two lambdas `serve` ends with.
 //!
-//! An adaptor of HGL that serves a channel is not written yet (#2000).
+//! A call does not say what serves its instance: one body may be bound where
+//! a native adaptor does and where one of HGL does, whose side is `services`'s.
+//! The library's `Call` finds out as the graph is composed.
 
 use std::collections::BTreeMap;
 

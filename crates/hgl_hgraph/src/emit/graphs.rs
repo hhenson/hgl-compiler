@@ -711,6 +711,7 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
+                let port = self.branch_result(port);
                 if self
                     .temporal
                     .as_ref()
@@ -731,6 +732,21 @@ impl Emitter<'_> {
             }
             None => text.push_str(&format!("{indent}{port};\n")),
             Some(Output::Value { .. }) => unreachable!("a temp is consumed inside its run"),
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// CTRL-13: `port`, the result of the graph being written, given on to the
+    /// selection around where that graph is a branch. The `if` it may be the
+    /// value of has its samples pass there. A deferred branch's result is a
+    /// node of its own, which publishes them (FN-9).
+    pub(super) fn branch_result(&self, port: String) -> String {
+        match &self.temporal {
+            Some(context) if context.selection_branch && !context.owns_result => {
+                format!("::hglrt::branch_result({WIRING}, {port})")
+            }
+            _ => port,
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The services an HGL adaptor serves, built and run on hgraph (SVC-4 to
-//! SVC-9, SVC-27, SVC-37, hgl-compiler#1999): the emitted clients, adaptors
-//! and runs beside the library's own tests of one instance.
+//! SVC-9, SVC-27, SVC-37, hgl-compiler#1999), and the channels (SVC-12,
+//! hgl-compiler#2000): the emitted clients, adaptors and runs beside the
+//! library's own tests of one instance.
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
@@ -110,6 +111,66 @@ fn the_timing_of_each_form_runs_on_the_sdk() {
     );
 }
 
+/// The chapter's `examples.services.wire` and its test `stubbed` (SVC-12).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_chapters_wire_runs_on_the_sdk() {
+    runs(
+        "service-wire",
+        include_str!("../../../hgl_lower/src/tests/fixtures/services/wire.hgl"),
+        1,
+    );
+}
+
+/// SVC-9, SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47,
+/// SVC-49, CSVC-11, CSVC-12, CSVC-19, CSVC-20, CSVC-33, CSVC-38, CSVC-39: a
+/// channel that an adaptor of HGL serves.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn channels_run_on_the_sdk() {
+    runs(
+        "channels",
+        include_str!("../fixtures/demo.channels.hgl"),
+        36,
+    );
+}
+
+/// SVC-49 item 4, ERR-1: an `ok` of `failed` ends the run with a failure.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_status_with_no_error_fails_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("channel-failed");
+    let program = write(
+        &root,
+        "failed.hgl",
+        include_str!("../fixtures/demo.channel_failure.hgl"),
+    );
+    let output = hgl_in(&["test", "--target", "hgraph", &program], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    for told in [
+        "a channel's status is set to an `ok` of `failed`, which carries no error (SVC-49)",
+        "executable cases: 0 passed, 1 failed, 0 not run",
+    ] {
+        assert!(stdout.contains(told), "{stdout}");
+    }
+}
+
+/// TYPE-9, TYPE-16: an atomic of a list, a set or a dictionary, which
+/// `burst` gives (SVC-16).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_collections_run_on_the_sdk() {
+    runs(
+        "atomic-collections",
+        include_str!("../fixtures/demo.atomic_collections.hgl"),
+        12,
+    );
+}
+
 /// SVC-11, SVC-27: an application that binds an adaptor, simulated.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -140,8 +201,9 @@ ran demo.service_runs.simulated on hgraph: 2 publications
 /// The module of the applications and the integration tests below.
 const SERVICE_RUNS: &str = include_str!("../fixtures/demo.service_runs/service_runs.hgl");
 
-/// SVC-27, CSVC-5, CSVC-16: what crosses a feedback and what times out do so
-/// in real time as in a simulation. In the integration tier.
+/// SVC-27, CSVC-5, CSVC-12, CSVC-16, CSVC-38: what crosses a feedback, what
+/// times out, a channel's arrivals and its status do so in real time as in a
+/// simulation. In the integration tier.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn services_run_in_real_time_on_the_sdk() {
@@ -154,7 +216,7 @@ fn services_run_in_real_time_on_the_sdk() {
         &[("service_runs.hgl", SERVICE_RUNS)],
     );
     assert!(
-        stdout.contains("executable cases: 2 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 4 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
     let stdout = printed(
