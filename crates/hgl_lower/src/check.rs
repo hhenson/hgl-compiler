@@ -21,7 +21,7 @@
 //!   numbers each of those once.
 //! * **Typed tree where #1657 leaves it**: [`Step::Hir`] stands only
 //!   before the lowered steps of a selection's branch or a composition
-//!   pass, or as a `for` that [`selection::statement`] leaves whole;
+//!   pass;
 //!   [`Operand::Hir`] is only an ordinary `if` or a block with
 //!   statements, awaiting the graph walk, that gives a connection.
 //! * **A selection's value**: one [`selection::value`] gives is `%0`,
@@ -37,7 +37,7 @@
 
 use std::fmt;
 
-use hgl_analyser::hir::{ExprKind, Stmt};
+use hgl_analyser::hir::ExprKind;
 
 use crate::each::{Each, Over};
 use crate::runs::RunPlan;
@@ -135,14 +135,11 @@ pub fn statement(statement: &wire::Statement, scope: Scope) -> Result<(), Vec<Vi
     checker.finish()
 }
 
-/// Checks a statement [`selection::statement`] gives. Its one step may
-/// be a `for` statement of the typed tree, a loop lowering does not
-/// compose by passes (CTRL-7, CTRL-15; #1290), for the walk to write.
+/// Checks a statement [`selection::statement`] gives.
 pub fn lowered(lowered: &selection::Lowered, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
     if let selection::Lowered::Step { step, .. } = lowered {
-        let walked = matches!(step, Step::Hir(Stmt::For { .. }));
-        checker.space("statement", std::slice::from_ref(step), &[], scope, walked);
+        checker.space("statement", std::slice::from_ref(step), &[], scope, false);
     }
     checker.finish()
 }

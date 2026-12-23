@@ -290,7 +290,7 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
             at,
         } => match crate::each::lower(names, sequence, body, *at) {
             Ok(each) => Lowered::Step {
-                step: each.map_or_else(|| Step::Hir(statement.clone()), Step::Each),
+                step: Step::Each(each),
                 ends: false,
             },
             Err(unwritten) => Lowered::Unwritten {
@@ -1087,7 +1087,7 @@ fn selection(
             gives.push(Output::Var(var));
         }
     }
-    let inputs = taken(locals, &bound, &[], read.clone(), &declared);
+    let inputs = taken(locals, &bound, read.clone(), &declared);
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
     // The run's store is no configuration: the statements that operate on
     // it run as the child starts (FN-9).
