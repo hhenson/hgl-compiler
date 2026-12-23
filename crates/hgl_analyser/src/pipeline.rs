@@ -169,6 +169,9 @@ fn analyse_store(
     if values::resolve_declared_type_queries(&mut program, diagnostics) {
         declared::refresh_members(&mut program);
     }
+    // SVC-35, TYPE-18: the constants a `serves` writes, once the types
+    // their places and their queries have are known.
+    values::settle_served_arguments(&mut program, diagnostics);
     declared::check(&mut program, &structs, diagnostics);
     signatures::check_defaults(&program, store, diagnostics);
     laws::check_requirements(&program, store, diagnostics);

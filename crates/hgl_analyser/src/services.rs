@@ -134,7 +134,7 @@ pub(crate) fn response<'t>(program: &Program, ty: &'t Type) -> Option<(&'t Type,
 /// The type `given`'s interface has for its value parameter `place`,
 /// with the arguments `given` writes in place: the interface's `T` in
 /// `const n: T` is what the `serves` gives T (SVC-35 item 1).
-fn served_value_type(program: &Program, given: &Served, place: usize) -> Option<Type> {
+pub(crate) fn served_value_type(program: &Program, given: &Served, place: usize) -> Option<Type> {
     let interface = given.interface?;
     let ty = generic_value_type(program, interface, place)?;
     let map: Vec<(Location, &Argument)> = signature_of(program, interface)?
