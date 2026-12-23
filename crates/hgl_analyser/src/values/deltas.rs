@@ -8,8 +8,7 @@ use crate::body::terms::Aggregate;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::fit::{nullable, open};
-use super::inference::placed;
+use super::fit::{nullable, open, placed};
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::Program;
 
@@ -177,8 +176,9 @@ impl<'a> Typer<'a> {
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
     /// constructor of a delta not known yet, a generic parameter's, is
-    /// not read.
-    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+    /// not read. `None` where the call constructs no delta: the caller
+    /// reads its arguments for what they report themselves.
+    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
         // TYPE-16, ERR-9: recovery inserts a missing positional input
         // when the entire argument list is absent. Only a written `()`
         // asks the constructor to check an empty set of properties.
@@ -186,7 +186,7 @@ impl<'a> Typer<'a> {
             input.role == crate::body::terms::Role::Positional
                 && !node.body().origin(input.at).is_written()
         }) {
-            return (ExprKind::Unread, Type::Unknown);
+            return Some((ExprKind::Unread, Type::Unknown));
         }
         let written = self.written_type_at(node.owner, node.used);
         let properties = match written.as_deref() {
@@ -199,10 +199,10 @@ impl<'a> Typer<'a> {
         {
             let ty = ty.clone();
             self.no_delta_constructor(node, &ty);
-            return self.unread_call(&node.retain());
+            return None;
         }
         let (Some(ty), Some(properties)) = (written, properties) else {
-            return self.unread_call(&node.retain());
+            return None;
         };
         let ty = ty.into_owned();
         // TYPE-16/18: a delta of a Type-holding operand has been rejected
@@ -274,7 +274,7 @@ impl<'a> Typer<'a> {
         }
         self.delta_overlap(&ty, &written);
         self.delta_bounds(node, &ty, &written);
-        (ExprKind::Delta { arguments }, ty)
+        Some((ExprKind::Delta { arguments }, ty))
     }
 
     /// Reports the constructor at `node`, of

@@ -14,11 +14,11 @@ use hgl_lexer::literal::decode_string;
 
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
+use super::lifting::captured_output;
 use super::modes::CapturePlace;
 use super::{BOOL, CapturedOutput, Fact, Typer};
-use crate::hir::{Callee, ErrorPart, Expr, ExprKind, Local, ValueCategory};
+use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
 use crate::program::Binding;
-use crate::program::{LocalKind, Program};
 use crate::types::{Scalar, Type};
 use crate::{codes, error};
 
@@ -36,35 +36,6 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
         },
         ExprKind::PresentChild(read) => proof_binding(read),
         _ => value.named_local(),
-    }
-}
-
-/// ERR-7: a `let` initialized by a capture names its boundary.
-pub(super) fn captured_binding(kind: LocalKind, value: &Expr) -> Option<&Expr> {
-    match &value.kind {
-        ExprKind::Capture(call) if kind == LocalKind::Let => Some(call),
-        _ => None,
-    }
-}
-
-/// ERR-7: `.value` keeps the call's normal output, when it has one.
-/// `locals` are those of the body that holds the capture: the type of a
-/// function parameter it covers says whether the call gives a result (FN-17).
-pub(super) fn captured_output(program: &Program, locals: &[Local], call: &Expr) -> CapturedOutput {
-    match &call.kind {
-        ExprKind::Call {
-            callee: Callee::Parameter { parameter, .. },
-            ..
-        } if locals.get(*parameter).is_some_and(
-            |local| matches!(&local.ty, Type::Function(template) if template.result.is_none()),
-        ) =>
-        {
-            CapturedOutput::None
-        }
-        ExprKind::Call { callee, .. } if callee.has_result(program) == Some(false) => {
-            CapturedOutput::None
-        }
-        _ => CapturedOutput::Of(call.ty.clone()),
     }
 }
 

@@ -21,8 +21,11 @@ use hgl_diagnostics::Category;
 
 use super::Typer;
 use super::fit::{checked_child_result, open, whole};
-use crate::hir::{ConfigurationRead, Expr, ExprKind, Hook, NULL_READ_CODE, Raise, ValueCategory};
+use crate::hir::{
+    Callee, ConfigurationRead, Expr, ExprKind, Hook, NULL_READ_CODE, Raise, ValueCategory,
+};
 use crate::program::Role;
+use crate::program_tables::InstanceResultRead;
 use crate::types::Type;
 use crate::{codes, error};
 
@@ -354,5 +357,68 @@ fn raise_place(raise: Raise) -> &'static str {
         Raise::Test => "a test",
         Raise::Application => "an application",
         Raise::CallNode | Raise::Reader => "a node",
+    }
+}
+
+/// CTRL-12 and CTRL-15: a `for` reads these collection types.
+pub(super) fn iterates(ty: &Type) -> bool {
+    matches!(ty, Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+}
+
+/// EXPR-7: the collection kinds read by brackets, including through a `T?`.
+pub(super) fn index_collection(ty: &Type) -> bool {
+    matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
+}
+
+/// ERR-12 and ERR-15: the type an index sees after the same implicit
+/// reads as `Typer::received`. Settlement uses it before inserting reads.
+pub(super) fn indexed_payload(ty: &Type) -> &Type {
+    received_type(ty, index_collection)
+}
+
+/// EXPR-7: the result of indexing an already selected collection type.
+pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
+    match ty {
+        Type::List { element, .. } => Some(element),
+        Type::Dict { value, .. } => Some(value),
+        Type::Tuple(elements) => elements.get(usize::try_from(position?).ok()?),
+        _ => None,
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// ERR-12 and ERR-15: the nullable destination or null comparison
+    /// that will read the eventually selected result.
+    pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
+        if !self.env.instance().is_empty()
+            || !matches!(
+                value.kind,
+                ExprKind::Call {
+                    callee: Callee::Unread | Callee::DeferredValue,
+                    ..
+                }
+            )
+        {
+            return;
+        }
+        let index = self
+            .results
+            .selections()
+            .iter()
+            .enumerate()
+            .rfind(|(_, call)| call.at == value.at)
+            .filter(|(_, call)| call.result.is_some())
+            .map(|(index, _)| index);
+        if let Some(index) = index {
+            let read = InstanceResultRead {
+                expected: expected.map(|(ty, what)| (ty.clone(), what.to_owned())),
+                scope: ConfigurationRead {
+                    raise: self.raise_here(),
+                    result: self.result_type().cloned(),
+                    anonymous: self.env.anonymous.is_some(),
+                },
+            };
+            self.results.record_result_read(index, read);
+        }
     }
 }

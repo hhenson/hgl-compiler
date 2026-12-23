@@ -34,7 +34,7 @@ analyser: partial
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383).
 - A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
-- Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10). Graph iteration over changing membership remains under CTRL-7 and CTRL-15 (#373).
+- Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10).
 
 lowering: partial
 
@@ -189,7 +189,7 @@ lowering: partial
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
 - Building can fail at a wiring-time call, index or constant, null read (ERR-12), raised result (ERR-15), enum made from a number or name (TYPE-7), literal naming a zone (LEX-12), or non-empty set or dictionary whose keys may hold an `any` (TYPE-1, `key.unstable`); `fallible_ordinary_work_in_an_arm_defers_it` (#2070).
 - So can a call or struct construction that leaves out a parameter or field whose default may fail, including an inherited field and a generic struct's (UNIT-7, TYPE-5); `fallible_omitted_field_default_in_an_arm_defers_it`, `omitted_fallible_field_defaults_run_on_selection` (#2125).
-- An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
+- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`. An `inject` of another capability is reported defensively (`WIRE_INJECT`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

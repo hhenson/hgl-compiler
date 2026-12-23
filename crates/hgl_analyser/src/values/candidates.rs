@@ -53,12 +53,12 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, lifted_value, negated, not_null, whole,
+    fixed_list_for_unsized, is_integer_literal, lifted_value, negated, not_null, placed, whole,
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
     bare_parameter, default_fails, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, placed, type_pack, unsaid, widening_input,
+    pack_bounds, type_pack, unsaid, widening_input,
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
@@ -4132,41 +4132,6 @@ impl<'a> Typer<'a> {
             return value;
         }
         self.fit_input(value, result, place)
-    }
-
-    /// ERR-12 and ERR-15: the nullable destination or null comparison
-    /// that will read the eventually selected result.
-    pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
-        if !self.env.instance().is_empty()
-            || !matches!(
-                value.kind,
-                ExprKind::Call {
-                    callee: Callee::Unread | Callee::DeferredValue,
-                    ..
-                }
-            )
-        {
-            return;
-        }
-        let index = self
-            .results
-            .selections()
-            .iter()
-            .enumerate()
-            .rfind(|(_, call)| call.at == value.at)
-            .filter(|(_, call)| call.result.is_some())
-            .map(|(index, _)| index);
-        if let Some(index) = index {
-            let read = InstanceResultRead {
-                expected: expected.map(|(ty, what)| (ty.clone(), what.to_owned())),
-                scope: hir::ConfigurationRead {
-                    raise: self.raise_here(),
-                    result: self.result_type().cloned(),
-                    anonymous: self.env.anonymous.is_some(),
-                },
-            };
-            self.results.record_result_read(index, read);
-        }
     }
 
     /// Apply the same place check where an instance is judged and

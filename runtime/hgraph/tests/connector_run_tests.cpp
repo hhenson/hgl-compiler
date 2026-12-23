@@ -740,6 +740,14 @@ TEST_CASE("SVC-16, items 2 and 4: `max_burst` is judged where no call is compose
     };
     CHECK(told(5, 6) == "`max_burst` is 6, above the `max_pending` of 5 that wire is bound with");
     CHECK(told({}, 0) == "`max_burst` is more than zero, and this is 0");
+    // Item 4: a binding that writes no `max_pending` "gives this item nothing to
+    // compare", and the default bound of CSVC-10 is no such writing.
+    Wire wire;
+    hgraph::Wiring wiring;
+    const hglrt::services::Composing composing;
+    (void)channels::serve<wire_hgl, TS<i64>, TS<i64>>(wiring, wire.adaptors, "m::wire", {},
+                                                     {.names = {"wire_client", "wire", ""}});
+    CHECK_NOTHROW(channels::receives("m::wire", Form::burst, channels::default_max_pending + 1));
 }
 
 TEST_CASE("NATIVE-7: what a value holds crosses, an enum by its members") {

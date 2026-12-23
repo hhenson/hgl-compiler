@@ -39,11 +39,14 @@ crates/hgl_cli/tests/fixtures/demo.map_child_clear.hgl	9	compiler	Hgraph publish
 crates/hgl_cli/tests/fixtures/demo.map_child_clear_routes.hgl	11	compiler	Hgraph copies of a cleared map entry through windows, joins, references, switches and nested maps #2192
 crates/hgl_cli/tests/fixtures/demo.map_child_routes.hgl	34	compiler	Hgraph key and value clocks of a map result copied through nested maps, switch branches, split adapters and references #2043
 crates/hgl_cli/tests/fixtures/demo.map_child_start.hgl	28	compiler	Hgraph map slots held before a child's first publication; the documented cases move to Core with hgl_core#640 #2043
-crates/hgl_cli/tests/fixtures/demo.map_switches.hgl	28	compiler	Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061
+crates/hgl_cli/tests/fixtures/demo.map_switches.hgl	29	compiler	Hgraph deferred map lifecycle slots, split designations and sampling across switched ports, and the slots of a tuple entry whose source moves #2061 #2012
 crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	37	compiler	Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
+crates/hgl_cli/tests/fixtures/demo.publish_types.hgl	10	compiler	The C++ schema and the reference or owned copy of each type an emitted `publish` takes, and the silent keys of the copy (SVC-50, SVC-53, SET-1, #2012)
+crates/hgl_cli/tests/fixtures/demo.publish_windows.hgl	14	compiler	A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)
+crates/hgl_cli/tests/fixtures/demo.publishes.hgl	15	compiler	The emitted nodes of a `publish`: its calls, dictionary, adaptor and feedback (SVC-50 to SVC-55, #2012)
 crates/hgl_cli/tests/fixtures/demo.restored_entries.hgl	11	compiler	Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
 crates/hgl_cli/tests/fixtures/demo.result_marks.hgl	6	compiler	the wiring of a plain output where the function type marks its result `ref`, for each kind of function given (#2381)
 crates/hgl_cli/tests/fixtures/demo.service_replies.hgl	9	compiler	Replies, time-outs and responses that wait of an emitted `request` (SVC-7, SVC-8, #1999)

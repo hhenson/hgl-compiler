@@ -1,0 +1,566 @@
+//! The driver's reads of what a declaration writes beside its body: a
+//! module's constant (UNIT-13), the default of each parameter and field
+//! (UNIT-7, UNIT-8), a configured law's default (GEN-18) and an operator's
+//! identity (GEN-9). Part of the typing pass ([`super`]).
+//!
+//! A default is cold: it is read in its defining scope, apart from any
+//! body. A default a selected operator leaves out is read in
+//! `operator_defaults`.
+
+use std::cell::RefCell;
+
+use hgl_diagnostics::{Category, Diagnostics, Location};
+
+use super::constants::{field_initializer, parameter_default_type, shaped};
+use super::fit::{fixed_list_for_parameter, placed};
+use super::operands::{written_default_at, written_generic_default};
+use super::{PackInputs, PackTypes, Tables, Typer, tables};
+use crate::body::{
+    Slot, Term,
+    terms::{Head, Match, Role as InputRole},
+    walk,
+};
+use crate::declared::names_parameter;
+use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
+use crate::program::{DeclarationKind, Program, Role};
+use crate::types::{
+    Argument, Detail, FieldRef, GenericKind, Parameter, Signature, StructType, Type,
+};
+use crate::{codes, error};
+
+impl<'a> Typer<'a> {
+    /// The value a constant is written with, read as a value of
+    /// `expected`, the type it is written with (UNIT-13): "Its
+    /// expression is a const expression (EXPR-5) checked against T ...
+    /// It reads no parameter, local, temporal value, or capability."
+    /// The typer is made with no parameter, so none is in scope.
+    pub(super) fn constant(mut self, expected: &Type) -> Option<DefaultExpr> {
+        let owner = self.env.declaration.typing_owner();
+        let value = self.env.tree().owner(owner).root(Slot::Value)?;
+        // UNIT-13: an unfinished declaration can have only an insertion site.
+        let written = self
+            .env
+            .program
+            .operand_use(owner, value)
+            .child_use(value)?;
+        // A type that is no ordinary value type has been reported
+        // (TYPE-12), and the expression is then held to none.
+        let expected = if shaped(expected) {
+            &Type::Unknown
+        } else {
+            expected
+        };
+        let value = self.expression_use(written, Some(expected));
+        let place = format!("the constant `{}`", self.env.declaration.name);
+        let value = self.fit(value, expected, &place);
+        Some(self.take_default(value))
+    }
+
+    /// The default of each parameter of the declaration (UNIT-8), read
+    /// as a value of the parameter's type; `None` for a parameter with
+    /// none.
+    ///
+    /// A default is cold and reads no formal argument (UNIT-7), so it
+    /// is read apart from the body. A generic parameter's default is
+    /// checked again when an omitted argument gives it a concrete type.
+    pub(super) fn defaults(mut self) -> Vec<Option<DefaultExpr>> {
+        self.leave_formals_out();
+        self.modes.default = true;
+        let signature = self.env.signature;
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| {
+                if !parameter.has_default {
+                    return None;
+                }
+                let written =
+                    written_default_at(self.env.program, self.env.declaration, parameter)?;
+                let reported = self.results.diagnostics.len();
+                // FN-1 has already rejected a temporal shape in a
+                // value declaration or a `const` parameter.
+                let invalid_shape = shaped(&parameter.ty)
+                    && (parameter.constant
+                        || self.env.declaration.kind.role() == Some(Role::Value));
+                // TYPE-12 permits a native value parameter to borrow an
+                // endpoint. UNIT-7/8 still hold its cold default to that
+                // place: keep the endpoint expectation so the existing
+                // TIME-9 reader checks the binding, even for an unknown T.
+                let borrowed_endpoint = matches!(parameter.ty, Type::Endpoint(_))
+                    && matches!(
+                        self.env.declaration.kind,
+                        DeclarationKind::NativeFunction(Role::Value)
+                            | DeclarationKind::NativeImplementation(Role::Value)
+                            | DeclarationKind::NativeCandidate(Role::Value, _)
+                            | DeclarationKind::NativeCandidateImplementation(Role::Value)
+                    );
+                let declared = if borrowed_endpoint {
+                    &parameter.ty
+                } else if invalid_shape {
+                    &Type::Unknown
+                } else {
+                    parameter_default_type(&parameter.ty, written.null())
+                };
+                let expected = if !borrowed_endpoint && names_parameter(declared) {
+                    &Type::Unknown
+                } else {
+                    declared
+                };
+                let value = self.default_expression(written, expected, declared);
+                let place = format!("the parameter `{}`", parameter.name);
+                // TYPE-12: "A `signal` input takes no default but
+                // `null`": it has no payload a constant could supply.
+                let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
+                if signal && !matches!(value.kind, ExprKind::Literal(Value::Null)) {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        value.at,
+                        format!("{place} is a `signal`, which takes no default but `null`"),
+                        "TYPE-12",
+                    ));
+                    return Some(self.take_default(value));
+                }
+                // TYPE-10, GEN-5d: a parameter takes a list of any size from
+                // its default as from a call. What the call gives it is then
+                // its entries (`left_out`).
+                let value = if fixed_list_for_parameter(expected, &value.ty) {
+                    value
+                } else {
+                    self.fit_default(value, &parameter.ty, expected, &place)
+                };
+                // ERR-9: reject a failure this reader can establish.
+                // Calls the constant reader cannot evaluate are still
+                // checked by the ordinary expression reader.
+                if !invalid_shape
+                    && self.results.diagnostics.len() == reported
+                    && self
+                        .typed_value(written, Some(expected))
+                        .is_ok_and(|constant| constant.evaluation_failed())
+                {
+                    self.report_failed_default(value.at, &parameter.name);
+                }
+                Some(self.take_default(value))
+            })
+            .collect()
+    }
+
+    /// The default of each field the struct writes, read as a value of
+    /// the field's type; `None` for a field with none. `read` is the
+    /// struct the typer was made for.
+    ///
+    /// TYPE-4: "A typed field introduction fixes its type and
+    /// optionality ... An untyped inherited override changes only the
+    /// construction default of a field a parent has." So `name = value`
+    /// is read against the type the struct has that field with, the
+    /// parent's arguments in place. UNIT-8: "Defaults remain
+    /// required-constant/cold expressions checked against the expected
+    /// type."
+    ///
+    /// A default is cold, as a parameter's is: it reads no field of the
+    /// struct (UNIT-7, which the resolver holds it to). A field whose
+    /// type names a generic parameter of the struct has a type only a
+    /// construction gives, and its default is not held to one. One of a
+    /// temporal shape publishes an ordinary value, as a parameter's
+    /// does: a window's arrival (TYPE-11) and an atomic's whole payload
+    /// (TYPE-9).
+    pub(super) fn field_defaults(mut self, read: &StructType) -> Vec<Option<DefaultExpr>> {
+        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+        read.fields
+            .iter()
+            .map(|field| {
+                if !field.has_default {
+                    return None;
+                }
+                let written = field_initializer(self.env.program, self.env.declaration, field)?;
+                // The type the struct has the field with: the one
+                // written, or for `name = value` the parent's.
+                let declared = match &field.ty {
+                    Some(ty) => Some(ty),
+                    None => read
+                        .members
+                        .iter()
+                        .find(|member| member.name == field.name)
+                        .map(|member| &member.ty),
+                };
+                let ty = declared.map_or(Type::Unknown, |ty| placed(ty.clone(), &own));
+                // "Only an optional field's default may be null": a
+                // `null` on any other field is reported as that
+                // (`field.null_default`), and not again as no value of
+                // the field's type.
+                let judged = field.null_default && !matches!(ty, Type::Nullable(_));
+                // UNIT-8: the default is read as a value of what the
+                // field's type publishes: a window's arrival (TYPE-11)
+                // and an `atomic<...>` of a composite's whole payload
+                // (TYPE-9).
+                let expected = if judged {
+                    Type::Unknown
+                } else {
+                    parameter_default_type(&ty, field.null_default).clone()
+                };
+                let invalid_shape = shaped(&ty);
+                let reported = self.results.diagnostics.len();
+                let value = self.default_expression(
+                    written,
+                    &expected,
+                    parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default),
+                );
+                let place = format!("the field `{}`", field.name);
+                let value = self.fit_default(value, &ty, &expected, &place);
+                // UNIT-8, ERR-9: a field default is required constant,
+                // with the same evaluation order as a parameter default.
+                if !invalid_shape
+                    && !judged
+                    && self.results.diagnostics.len() == reported
+                    && self
+                        .typed_value(written, Some(&expected))
+                        .is_ok_and(|constant| constant.evaluation_failed())
+                {
+                    self.report_failed_default(value.at, &field.name);
+                }
+                Some(self.take_default(value))
+            })
+            .collect()
+    }
+
+    /// GEN-18: a configured call with a law's name is an ordinary call,
+    /// so its configuration and positional arguments are checked in the
+    /// default's defining scope (UNIT-7, EXPR-5). GEN-2 gives the call its
+    /// declared result type.
+    pub(super) fn check_configured_law_defaults(&mut self) {
+        let defaults: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter_map(|generic| {
+                let GenericKind::Value(expected) = &generic.kind else {
+                    return None;
+                };
+                let default = written_generic_default(self.env.program, self.env.declaration, generic)?;
+                Some((default, expected))
+            })
+            .filter(|(default, _)| {
+                let span = default.span();
+                let call = default.ungrouped();
+                matches!(call.term(), Term::Apply { head: Head::Callable(callee), .. }
+                    if walk::written_callee(call.body(), call.used).is_none()
+                    && matches!(call.to(*callee).term(), Term::Ref(_))
+                    && call.to(*callee).name().is_some_and(|name| matches!(name.text.as_ref(), "associative" | "commutative")))
+                    && call.inputs().iter().any(|input| matches!(input.role, InputRole::Configuration(_)))
+                    && !self
+                        .results
+                        .diagnostics
+                        .as_slice()
+                        .iter()
+                        .any(|diagnostic| {
+                            diagnostic.primary.file == self.env.file
+                                && diagnostic.primary.span.start >= span.start
+                                && diagnostic.primary.span.end <= span.end
+                        })
+            })
+            .collect();
+        for (default, expected) in defaults {
+            let mut mark = self.mark();
+            self.expression_use(default, Some(expected));
+            self.results.discard_selections(&mark.results);
+            self.restore_read(&mut mark, false);
+        }
+    }
+
+    /// GEN-9: the identity is read independently against every concrete
+    /// domain named by its clause, allowing the usual EXPR-5 widening.
+    pub(super) fn property_identities(mut self) {
+        let owner = self.env.declaration.typing_owner();
+        let body = self.env.tree().owner(owner);
+        for clause in &body.declaration.properties {
+            for index in clause.members.clone() {
+                let property = &body.declaration.members[index as usize];
+                if !property
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.text.as_ref() == "identity")
+                {
+                    continue;
+                }
+                let Some(identity) = property.default else {
+                    continue;
+                };
+                let Some(identity) = self
+                    .env
+                    .program
+                    .operand_use(owner, identity)
+                    .child_use(identity)
+                else {
+                    continue;
+                };
+                for index in clause.domain.clone() {
+                    let Some(domain) = body.root(Slot::PropertyDomain(index)) else {
+                        continue;
+                    };
+                    let Some(expected) = self.env.written_of(owner, domain) else {
+                        continue;
+                    };
+                    if names_parameter(expected) || matches!(expected, Type::Unknown) {
+                        continue;
+                    }
+                    // Keep only the diagnostics from each read.
+                    let mut mark = self.mark();
+                    let value = self.expression_use(identity, Some(expected));
+                    self.fit(value, expected, "the identity's domain");
+                    self.results.discard_selections(&mark.results);
+                    self.restore_read(&mut mark, false);
+                }
+            }
+        }
+    }
+}
+
+/// Read a default in its definition, for an omission or for cycle detection.
+pub(crate) enum ParameterDefaultRead<'a> {
+    /// An omission supplies the concrete generics and the selected place.
+    Specialization {
+        arguments: &'a [Argument],
+        type_packs: &'a [TypePackArgument],
+        project: &'a dyn Fn(&Type) -> Type,
+    },
+    /// An untaken arm still contributes the dependencies it writes (UNIT-8).
+    LexicalDependencies,
+}
+
+/// UNIT-7: reuse the default's defining scope without any formal arguments.
+/// CTRL-16 selects an arm for a concrete omission. UNIT-8 reads both arms
+/// to find lexical dependencies independently of that selection.
+pub(crate) fn reread_parameter_default(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    default: &DefaultExpr,
+    reading: ParameterDefaultRead<'_>,
+    diagnostics: &mut Diagnostics,
+) -> Option<DefaultExpr> {
+    let owner = &program.modules[module];
+    let declared = &owner.declarations[declaration];
+    let Detail::Callable(read) = &owner.details[declaration] else {
+        return None;
+    };
+    let (index, initialized) =
+        read.parameters
+            .iter()
+            .enumerate()
+            .find_map(|(index, parameter)| {
+                let initialized = written_default_at(program, declared, parameter)?;
+                let span = initialized.span();
+                (parameter.at.file == default.value.at.file
+                    && span.start <= default.value.at.span.start
+                    && default.value.at.span.start < span.end)
+                    .then_some((index, initialized))
+            })?;
+    let identity: &dyn Fn(&Type) -> Type = &Type::clone;
+    let no_arguments: &[Argument] = &[];
+    let no_packs: &[TypePackArgument] = &[];
+    let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
+    let (arguments, type_packs, project) = match reading {
+        ParameterDefaultRead::Specialization {
+            arguments,
+            type_packs,
+            project,
+        } => (arguments, type_packs, project),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, identity),
+    };
+    let map: Vec<_> = read
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    let mut signature = super::candidates::in_instance(read, &map);
+    // Keep the source location used by default_at, but read only this
+    // omitted parameter. Other defaults are independent (UNIT-7).
+    signature.parameters = vec![Parameter {
+        ty: project(&read.parameters[index].ty),
+        ..read.parameters[index].clone()
+    }];
+    let packs = PackTypes::new(&signature.generics, type_packs);
+    let branches = if type_packs.is_empty() {
+        Vec::new()
+    } else {
+        super::pack_key_branches(&program.body_tree, initialized.owner)
+    };
+    let projected = tables::project_instance(
+        program,
+        module,
+        tables::Projection::Default(initialized),
+        &map,
+        &packs,
+        &branches,
+        project,
+    );
+    let (written, calls) = projected.tables();
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            guarded_pack_faults: Some(&projected.guarded_pack_faults),
+            // UNIT-7: the types and keys are visible before the values.
+            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                values: &[],
+                types: &packs,
+            }),
+            ..Default::default()
+        },
+        ..super::Env::new(program, owner, declared, &signature, found)
+    };
+    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+    typer.modes.lexical_default_dependencies = lexical;
+    typer.defaults().pop().flatten()
+}
+
+impl Program {
+    /// TYPE-5 and UNIT-7: read the default in the defining struct's
+    /// lexical scope, with its generic arguments and the applied field type.
+    /// Returns none when the applied default cannot be read as that type.
+    pub fn specialize_field_default(
+        &self,
+        field: FieldRef,
+        arguments: &[Argument],
+        expected: &Type,
+    ) -> Option<DefaultExpr> {
+        self.read_field_default(field, arguments, expected, &mut Diagnostics::new())
+    }
+}
+
+/// UNIT-7 and FN-4/17: resolve an excluded name against the paired
+/// callable role, in every branch of each written default. The generic,
+/// parameter and field default evaluators continue to execute their own arms.
+pub(super) fn check_default_names(
+    program: &Program,
+    module: &crate::program::Module,
+    index: usize,
+    found: Tables<'_>,
+    diagnostics: &mut Diagnostics,
+) {
+    let declaration = &module.declarations[index];
+
+    let struct_signature;
+    let mut defaults = Vec::new();
+    let signature = match &module.details[index] {
+        Detail::Callable(signature) => {
+            defaults.extend(
+                signature
+                    .parameters
+                    .iter()
+                    .filter(|parameter| parameter.has_default)
+                    .filter_map(|parameter| {
+                        Some((
+                            written_default_at(program, declaration, parameter)?,
+                            Some(&parameter.ty),
+                        ))
+                    }),
+            );
+            signature
+        }
+        Detail::Struct(read) => {
+            defaults.extend(
+                read.fields
+                    .iter()
+                    .filter(|field| field.has_default)
+                    .filter_map(|field| {
+                        let ty = field.ty.as_ref().or_else(|| {
+                            read.members
+                                .iter()
+                                .find(|member| member.name == field.name)
+                                .map(|member| &member.ty)
+                        });
+                        Some((field_initializer(program, declaration, field)?, ty))
+                    }),
+            );
+            struct_signature = Signature::of_struct(read);
+            &struct_signature
+        }
+        _ => return,
+    };
+    defaults.extend(signature.generics.iter().filter_map(|generic| {
+        let GenericKind::Value(ty) = &generic.kind else {
+            return None;
+        };
+        Some((
+            written_generic_default(program, declaration, generic)?,
+            Some(ty),
+        ))
+    }));
+    for (default, expected) in defaults {
+        let mut pending = module.paired_default_names_in(&program.body_tree, default.site());
+        if pending.is_empty() {
+            continue;
+        }
+        let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
+        typer.modes.lexical_default_dependencies = true;
+        typer.results.default_name_visits = Some(Vec::new());
+        let mark = typer.mark();
+        let before = typer.results.diagnostics.len();
+        typer.expression_use(default, expected);
+        // Open pack expansion and cold branches need not elaborate all
+        // expressions. Visit still-unread call sites in source-tree order:
+        // a containing call first supplies a reference's FN-17 template.
+        // Keep only the namespace diagnostics from these speculative reads.
+        let mut visited = 0;
+        for site in walk::written(default.body(), [default.used])
+            .into_iter()
+            // FN-17: skip the default itself. A group has no term
+            // of its own, so its inner call remains a descendant.
+            .filter(|part| part.site != default.site().origin)
+            .filter_map(|part| default.body().use_at(part.site))
+            .map(|used| default.to(used))
+            .filter(|node| match node.term() {
+                Term::Lambda { .. } => true,
+                Term::Select { arms, .. } => arms
+                    .first()
+                    .is_some_and(|arm| matches!(arm.test, Match::Static(_))),
+                Term::Apply {
+                    head: Head::Callable(_),
+                    ..
+                } => {
+                    // FN-17: only ordinary calls and typed constructors give a callback template.
+                    matches!(
+                        walk::form(node.body(), node.used),
+                        crate::body::WrittenForm::Call | crate::body::WrittenForm::TypedConstructor
+                    )
+                }
+                _ => false,
+            })
+        {
+            if let Some(visits) = &typer.results.default_name_visits {
+                for key in &visits[visited..] {
+                    pending.retain(|other| other != key);
+                }
+                visited = visits.len();
+            }
+            if pending.is_empty() {
+                break;
+            }
+            if pending
+                .iter()
+                .any(|&key| program.body_tree.contains_term(site.site(), key))
+            {
+                typer.expression_use(site, None);
+            }
+        }
+        // The normal default reader owns all other diagnostics.
+        let selected: Vec<_> = typer.results.diagnostics.as_slice()[before..]
+            .iter()
+            .filter(|report| module.is_paired_default_report(report))
+            .cloned()
+            .collect();
+        typer.take_back(mark, false);
+        for report in selected {
+            if !typer.results.diagnostics.as_slice().contains(&report) {
+                typer.results.diagnostics.emit(report);
+            }
+        }
+    }
+}

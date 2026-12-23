@@ -45,14 +45,15 @@ use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Callee, Local};
+use hgl_analyser::hir::{Callee, Local, Stmt};
 use hgl_diagnostics::Location;
 
 use crate::Lowered;
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
-use crate::selection::{self, Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::statement::{Evaluate, Walked};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
     Operand, Parent, Parts, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
@@ -326,46 +327,11 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A statement as [`wire::statement`] gives it.
-    pub fn statement(&self, statement: &wire::Statement) -> String {
+    /// A statement as [`statement::lower`](crate::statement::lower) gives it.
+    pub fn statement(&self, walked: &Walked) -> String {
         let mut out = String::new();
-        match statement {
-            wire::Statement::Reserve(local) => {
-                let _ = writeln!(out, "reserve {}", self.local(*local));
-            }
-            wire::Statement::Steps(steps) => {
-                let _ = writeln!(out, "steps");
-                self.steps(&mut out, INDENT, steps);
-            }
-        }
-        out
-    }
-
-    /// A statement as [`selection::statement`] gives it.
-    pub fn selection_statement(&self, lowered: &selection::Lowered) -> String {
-        let mut out = String::new();
-        match lowered {
-            selection::Lowered::No => out.push_str("no\n"),
-            selection::Lowered::Step { step, ends } => {
-                let _ = writeln!(out, "step{}", if *ends { " ends" } else { "" });
-                self.step(&mut out, INDENT, step);
-            }
-            selection::Lowered::Continued(statement) => {
-                let mut line = Line::default();
-                let k = line.payload("statement", statement);
-                line.text = format!("continued {k}");
-                self.flush(&mut out, 0, line);
-            }
-            selection::Lowered::Unwritten { unwritten, ends } => {
-                let _ = writeln!(
-                    out,
-                    "unwritten({} {}){}",
-                    unwritten.reason.name,
-                    at(unwritten.at),
-                    if *ends { " ends" } else { "" }
-                );
-            }
-        }
+        let _ = writeln!(out, "steps{}", if walked.ends { " ends" } else { "" });
+        self.steps(&mut out, INDENT, &walked.statement.steps);
         out
     }
 
@@ -389,13 +355,35 @@ impl<'a> Printer<'a> {
             Step::Reduction(reduction) => self.reduction(out, indent, reduction),
             Step::Selection(selection) => self.selection_step(out, indent, selection),
             Step::Each(each) => self.each(out, indent, each),
-            Step::Hir(statement) => {
+            Step::Evaluate(Evaluate { statement }) => {
+                self.typed_tree(out, indent, "evaluate", statement);
+            }
+            Step::Reserve(local) => {
+                let _ = writeln!(out, "{}reserve {}", pad(indent), self.local(*local));
+            }
+            Step::Leave => {
+                let _ = writeln!(out, "{}leave", pad(indent));
+            }
+            Step::Refused { error, first } => {
                 let mut line = Line::default();
-                let k = line.payload("statement", statement);
-                line.text = format!("hir {k}");
+                let mut text = unwritten(error);
+                for value in first {
+                    let k = line.payload("value", value);
+                    let _ = write!(text, " after {k}");
+                }
+                line.text = text;
                 self.flush(out, indent, line);
             }
+            Step::Hir(statement) => self.typed_tree(out, indent, "hir", statement),
         }
+    }
+
+    /// A step that is a statement of the typed tree.
+    fn typed_tree(&self, out: &mut String, indent: usize, step: &str, statement: &Stmt) {
+        let mut line = Line::default();
+        let k = line.payload("statement", statement);
+        line.text = format!("{step} {k}");
+        self.flush(out, indent, line);
     }
 
     fn wire(&self, out: &mut String, indent: usize, wire: &Wire) {

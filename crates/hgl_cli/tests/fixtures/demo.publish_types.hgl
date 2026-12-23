@@ -1,0 +1,241 @@
+module demo.publish_types
+
+# SVC-52, SVC-54, CSVC-44, CSVC-46: an entry reads as its client's argument
+# does, for each kind of type a `publish` takes. `now` is read in the cycle it
+# happens and told on a channel, a step later. `later` is read through a
+# feedback. So both give one trace, but for the first cycle.
+
+publish now<T>(event: T)
+publish later<T>(event: T)
+channel line() -> str
+feed told() -> str
+feed told_later() -> str
+
+adaptor teller serves told { told = line() }
+
+const fn text(value: i64?) -> str => if value == null { "-" } else { convert<str>(value) }
+
+fn both(a: str, b: str) -> list<str, 2> { when { return [a, b] } }
+
+# ---- A tuple: one position ticks -------------------------------------------------------
+
+fn quote(event: tuple<i64, i64>) -> str {
+    when {
+        let bid = if valid(event[0]) { convert<str>(event[0]) } else { "unset" }
+        let size = if valid(event[1]) { convert<str>(event[1]) } else { "unset" }
+        if modified(event) {
+            let change = delta_value(event)
+            return format("{} {} ticked {} {}", bid, size, text(change[0]), text(change[1]))
+        }
+        return format("{} {}", bid, size)
+    }
+}
+fn only(lines: dict<requestor_id, str>) -> str {
+    when modified(lines) {
+        for client, line in delta_value(lines).updated { return line }
+        return "none"
+    }
+}
+adaptor quotes_now serves now<tuple<i64, i64>>, line { line = only(map(quote, now.event)) }
+adaptor quotes_later serves later<tuple<i64, i64>>, told_later { told_later = only(map(quote, later.event)) }
+
+fn pair(bid: i64, size: i64) -> tuple<i64, i64> {
+    inject out
+    when valid([]) && modified(bid) { out[0] = bid }
+    when valid([]) && modified(size) { out[1] = size }
+}
+fn quotes(bid: i64, size: i64) -> list<str, 2> {
+    let event = pair(bid, size)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_position_ticks_alone {
+    bind quotes_now
+    bind quotes_later
+    bind teller
+    assert eval quotes(bid: [1, _, 3], size: [_, 2]) ==
+        [_, ["1 unset ticked 1 -", "1 unset ticked 1 -"], ["1 2 ticked - 2", "1 2 ticked - 2"], ["3 2 ticked 3 -", "3 2 ticked 3 -"]]
+}
+# ---- A dictionary, a set and an atomic -------------------------------------------
+
+fn book(events: dict<requestor_id, dict<str, i64>>) -> str {
+    when modified(events) {
+        for client, change in delta_value(events).updated { return format("{} {}", change.updated, change.removed) }
+        return "none"
+    }
+}
+adaptor books_now serves now<dict<str, i64>>, line { line = book(now.event) }
+adaptor books_later serves later<dict<str, i64>>, told_later { told_later = book(later.event) }
+fn books(event: dict<str, i64>) -> list<str, 2> {
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_dictionary_entry {
+    bind books_now
+    bind books_later
+    bind teller
+    assert eval books(event: [{"a": 1}, {"b": 2}, {:}]) ==
+        [_, ["{\"a\": 1} {,}", "{\"a\": 1} {,}"], ["{\"b\": 2} {\"a\",}", "{\"b\": 2} {\"a\",}"], ["{:} {\"b\",}", "{:} {\"b\",}"]]
+}
+
+# SET-1: a key with no value comes and goes with no tick of its dictionary, and
+# the entry follows it in that cycle, so the adaptor's child for it starts and
+# stops then. Another key ticks after each. `later` is as `now`.
+fn positive(x: i64) -> i64 { when { if x > 0 { return x } } }
+fn positives(d: dict<i64, i64>) -> dict<i64, i64> => map(positive, d)
+const fn count(names: set<i64>) -> i64 {
+    var number = 0
+    for name in names { number += 1 }
+    return number
+}
+fn sized(book: dict<i64, i64>, children: set<i64>) -> str {
+    state ticks: i64 = 0
+    when modified(children) || modified(book) {
+        if modified(book) { ticks += 1 }
+        return format("{} children, tick {}", count(children), ticks)
+    }
+}
+fn child(x: i64) -> i64 => x
+fn children(book: dict<i64, i64>) -> str => sized(book, keys(map(child, book)))
+fn children_of_a(rows: dict<str, dict<i64, i64>>) -> str => children(rows["a"])
+adaptor silent_now serves now<dict<i64, i64>>, line { line = only(map(children, now.event)) }
+adaptor silent_later serves later<dict<i64, i64>>, told_later { told_later = only(map(children, later.event)) }
+adaptor rows_now serves now<dict<str, dict<i64, i64>>>, line { line = only(map(children_of_a, now.event)) }
+adaptor rows_later serves later<dict<str, dict<i64, i64>>>, told_later {
+    told_later = only(map(children_of_a, later.event))
+}
+fn silent(d: dict<i64, i64>) -> list<str, 2> {
+    let event = positives(d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+fn silent_rows(d: dict<str, dict<i64, i64>>) -> list<str, 2> {
+    let event = map(positives, d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_key_without_a_value_leaves {
+    bind silent_now
+    bind silent_later
+    bind teller
+    assert eval silent(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {2: 8})]) ==
+        [_, ["2 children, tick 1", "2 children, tick 1"], ["1 children, tick 1", "1 children, tick 1"],
+         ["1 children, tick 2", "1 children, tick 2"]]
+}
+test a_key_without_a_value_joins {
+    bind silent_now
+    bind silent_later
+    bind teller
+    assert eval silent(d: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {2: 8})]) ==
+        [_, ["1 children, tick 1", "1 children, tick 1"], ["2 children, tick 1", "2 children, tick 1"],
+         ["2 children, tick 2", "2 children, tick 2"]]
+}
+test a_key_without_a_value_in_a_row {
+    bind rows_now
+    bind rows_later
+    bind teller
+    assert eval silent_rows(d: [{"a": {1: 0, 2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0, 4: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {2: 8})})]) ==
+        [_, ["2 children, tick 1", "2 children, tick 1"], ["1 children, tick 1", "1 children, tick 1"],
+         ["3 children, tick 1", "3 children, tick 1"], ["3 children, tick 2", "3 children, tick 2"]]
+}
+
+fn members(events: dict<requestor_id, set<i64>>) -> str {
+    when modified(events) {
+        for client, change in delta_value(events).updated { return format("{} {}", change.added, change.removed) }
+        return "none"
+    }
+}
+adaptor sets_now serves now<set<i64>>, line { line = members(now.event) }
+adaptor sets_later serves later<set<i64>>, told_later { told_later = members(later.event) }
+fn sets(event: set<i64>) -> list<str, 2> {
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_set_entry {
+    bind sets_now
+    bind sets_later
+    bind teller
+    assert eval sets(event: [{1,}, {2,}]) == [_, ["{1,} {,}", "{1,} {,}"], ["{2,} {1,}", "{2,} {1,}"]]
+}
+
+struct Quote {
+    bid: i64
+    size: i64
+}
+
+fn whole(events: dict<requestor_id, atomic<Quote>>) -> str {
+    when modified(events) {
+        for client, event in delta_value(events).updated { return format("{} {}", event.bid, event.size) }
+        return "none"
+    }
+}
+adaptor atoms_now serves now<atomic<Quote>>, line { line = whole(now.event) }
+adaptor atoms_later serves later<atomic<Quote>>, told_later { told_later = whole(later.event) }
+fn atoms(event: atomic<Quote>) -> list<str, 2> {
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test an_atomic_entry {
+    bind atoms_now
+    bind atoms_later
+    bind teller
+    assert eval atoms(event: [Quote(bid: 1, size: 2), Quote(bid: 1, size: 3)]) ==
+        [_, ["1 2", "1 2"], ["1 3", "1 3"]]
+}
+
+# An argument that another connection takes the place of: the entry stays, and
+# reads what it holds now.
+fn chosen(first: bool, a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> {
+    if first { a } else { b }
+}
+fn switched(first: bool, a: dict<str, i64>, b: dict<str, i64>) -> list<str, 2> {
+    now(chosen(first, a, b))
+    later(chosen(first, a, b))
+    return both(told(), told_later())
+}
+test an_argument_that_changes_its_source {
+    bind books_now
+    bind books_later
+    bind teller
+    assert eval switched(first: [true, _, false], a: [{"a": 1}, {"a": 2}], b: [{"b": 5}]) ==
+        [_, ["{\"a\": 1} {,}", "{\"a\": 1} {,}"], ["{\"a\": 2} {,}", "{\"a\": 2} {,}"], ["{\"b\": 5} {\"a\",}", "{\"b\": 5} {\"a\",}"]]
+}
+
+fn chosen_set(first: bool, a: set<i64>, b: set<i64>) -> set<i64> { if first { a } else { b } }
+fn switched_set(first: bool, a: set<i64>, b: set<i64>) -> list<str, 2> {
+    now(chosen_set(first, a, b))
+    later(chosen_set(first, a, b))
+    return both(told(), told_later())
+}
+test a_set_that_changes_its_source {
+    bind sets_now
+    bind sets_later
+    bind teller
+    assert eval switched_set(first: [true, _, false], a: [{1,}, {1, 2}], b: [{2, 5}]) ==
+        [_, ["{1,} {,}", "{1,} {,}"], ["{2,} {,}", "{2,} {,}"], ["{5,} {1,}", "{5,} {1,}"]]
+}
+fn chosen_quote(first: bool, a: tuple<i64, i64>, b: tuple<i64, i64>) -> tuple<i64, i64> { if first { a } else { b } }
+fn switched_quote(first: bool, bid: i64, size: i64, other: i64, unset: i64) -> list<str, 2> {
+    let event = chosen_quote(first, pair(bid, size), pair(other, unset))
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+# The tuple it moves to has no value for one of its positions.
+test a_tuple_that_changes_its_source {
+    bind quotes_now
+    bind quotes_later
+    bind teller
+    assert eval switched_quote(first: [true, _, false], bid: [1, 3], size: [2], other: [9], unset: []) ==
+        [_, ["1 2 ticked 1 2", "1 2 ticked 1 2"], ["3 2 ticked 3 -", "3 2 ticked 3 -"],
+         ["9 unset ticked 9 -", "9 unset ticked 9 -"]]
+}

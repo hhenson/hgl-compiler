@@ -9,17 +9,17 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::Typer;
 use super::arguments::Takes;
-use super::calls::removes;
 use super::forms::received_type;
 use super::held::ordinary_place;
+use super::{Typer, Written};
+use crate::body::{TokenSite, walk};
 use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
 };
-use crate::program::{DeclarationKind, Program};
+use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -181,7 +181,7 @@ impl<'a> Typer<'a> {
         // arguments (GEN-2). Rejecting one here would make the private
         // reader retry the entire operand without its closed contexts.
         if self.modes.reporting_default_slots
-            && super::reports::open_slot(expected)
+            && open_slot(expected)
             && names_one_of(expected, &self.env.generic_locations())
         {
             return value;
@@ -1081,5 +1081,238 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
             style: *style,
         },
         _ => ty.clone(),
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// The one type the values of two branches have, with nothing
+    /// expected of them: the type of both; the wider of a `T` and a
+    /// `T?`; an `f64` for an integer literal and an `f64`, the literal
+    /// widened (EXPR-5). Two types are reported at the second branch.
+    pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
+        let (first, second) = (then.ty.clone(), other.ty.clone());
+        // TYPE-14: `any?` is the wider of `any` and `any?`, though what
+        // else an `any` is beside is open (TYPE-8).
+        let any = Type::Scalar(Scalar::Any);
+        if first == any && second == nullable(any.clone()) {
+            widen_tail(then, &second);
+            return second;
+        }
+        if second == any && first == nullable(any) {
+            widen_tail(other, &first);
+            return first;
+        }
+        if open(&first) || open(&second) {
+            return Type::Unknown;
+        }
+        if agree(&first, &second) || self.admits(&first, &second) {
+            widen_tail(other, &first);
+            return first;
+        }
+        if self.admits(&second, &first) {
+            widen_tail(then, &second);
+            return second;
+        }
+        let float = Type::Scalar(Scalar::F64);
+        if second == float
+            && let Some(widened) = widened_block(then)
+        {
+            *then = widened;
+            return float;
+        }
+        if first == float
+            && let Some(widened) = widened_block(other)
+        {
+            *other = widened;
+            return float;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            other.at,
+            format!("this branch is `{second}`, and the other is `{first}`"),
+            self.conditional_rule(),
+        ));
+        first
+    }
+
+    /// The rule that says what an `if` is where this one stands:
+    /// CTRL-13 in a graph, CTRL-10 in a value function and a hook.
+    pub(super) fn conditional_rule(&self) -> &'static str {
+        if self.modes.graph {
+            "CTRL-13"
+        } else {
+            "CTRL-10"
+        }
+    }
+}
+
+/// TYPE-14: marks the value a branch ends in as widened to `ty`, looking
+/// through the blocks that hold it.
+///
+/// Each block on the way is marked too: a selection reads a branch
+/// through one block less than the branch is written in.
+pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+    mark_widened(branch, ty);
+    if let ExprKind::Block {
+        value: Some(tail), ..
+    } = &mut branch.kind
+    {
+        widen_tail(tail, ty);
+    }
+}
+
+/// The block `branch` with its value, an integer literal, widened to an
+/// `f64` (EXPR-5); `None` when its value is no integer literal.
+pub(super) fn widened_block(branch: &Expr) -> Option<Expr> {
+    let ExprKind::Block {
+        statements,
+        value: Some(value),
+    } = &branch.kind
+    else {
+        return None;
+    };
+    if !is_integer_literal(value) {
+        return None;
+    }
+    let float = Type::Scalar(Scalar::F64);
+    let widened = Expr {
+        kind: ExprKind::Widen(value.clone()),
+        ty: float.clone(),
+        at: value.at,
+        category: ValueCategory::Unsettled,
+        widened: false,
+    };
+    Some(Expr {
+        kind: ExprKind::Block {
+            statements: statements.clone(),
+            value: Some(Box::new(widened)),
+        },
+        ty: float,
+        at: branch.at,
+        category: ValueCategory::Unsettled,
+        widened: false,
+    })
+}
+
+impl<'a> Typer<'a> {
+    /// `.member` (TYPE-7): "names a member of the enum type its
+    /// position expects and rejects where none is."
+    pub(super) fn implied_member(
+        &mut self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let Some(name) = walk::tokens(node.body(), node.used).last() else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        match not_null(expected) {
+            Some(Type::Named {
+                module,
+                declaration,
+                ..
+            }) if self.env.program.modules[*module].declarations[*declaration].kind
+                == DeclarationKind::Enum =>
+            {
+                self.enum_member(name, *module, *declaration)
+            }
+            // What the place expects is not known.
+            Some(expected) if open(expected) => (ExprKind::Unread, Type::Unknown),
+            expected => {
+                let place = match expected {
+                    Some(expected) => format!("a `{expected}` is expected here"),
+                    None => "nothing here says which".to_string(),
+                };
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::ENUM_CONTEXT,
+                    node.at(),
+                    format!(
+                        "`.{}` is a member of the enum its place expects, and {place}",
+                        name.text.as_ref()
+                    ),
+                    "TYPE-7",
+                ));
+                (ExprKind::Unread, Type::Unknown)
+            }
+        }
+    }
+
+    /// The member `name` of the enum `declaration` of `module`.
+    pub(super) fn enum_member(
+        &mut self,
+        name: &TokenSite,
+        module: usize,
+        declaration: usize,
+    ) -> (ExprKind, Type) {
+        let program = self.env.program;
+        let declared = &program.modules[module].declarations[declaration];
+        let ty = Type::Named {
+            name: declared.name.clone(),
+            module,
+            declaration,
+            arguments: Vec::new(),
+            kind: NamedKind::Enum,
+        };
+        let member = match program.modules[module].details.get(declaration) {
+            Some(Detail::Enum(read)) => read
+                .members
+                .iter()
+                .position(|member| member.name == name.text.as_ref()),
+            _ => None,
+        };
+        match member {
+            Some(member) => {
+                let kind = ExprKind::EnumMember {
+                    module,
+                    declaration,
+                    member,
+                };
+                (kind, ty)
+            }
+            None => {
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        Location::new(self.env.file, name.span),
+                        format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
+                        "TYPE-7",
+                    )
+                    .with_related(declared.at, "declared here"),
+                );
+                // It is of the enum still: one report.
+                (ExprKind::Unread, ty)
+            }
+        }
+    }
+}
+
+/// True where `callee`, a module's position and a declaration's, is
+/// core's `removed_value`, the value that left a window in the cycle
+/// (TIME-9, TYPE-11).
+pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    let target = &program.modules[module].declarations[declaration];
+    Some(module) == program.core()
+        && target.kind == DeclarationKind::NativeFunction(Role::Value)
+        && target.name == "removed_value"
+}
+
+/// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.
+pub(super) fn open_slot(ty: &Type) -> bool {
+    matches!(
+        not_null(Some(ty)),
+        Some(Type::Parameter { .. } | Type::PackMember { .. })
+    )
+}
+
+/// A type once generic arguments are put in place of the parameters
+/// declared at `own`: not known when it still names one of them, which
+/// has then been given no argument.
+pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
+    if crate::type_facts::mentions(&ty, own) {
+        Type::Unknown
+    } else {
+        ty
     }
 }

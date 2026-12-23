@@ -32,6 +32,7 @@ use hgl_lower::nodes::{
     Handler, Timer, guard_inputs, guarded_inputs, is_input, is_out, required_inputs,
     subscribed_inputs,
 };
+use hgl_lower::statement::statement_at;
 use hgl_lower::types::read_with_children;
 
 use super::Emitter;
@@ -39,7 +40,7 @@ use super::expectations::{Guard, Raising};
 use super::forms::Family;
 use super::names;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
-use super::statements::{Scope, statement_at};
+use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_lower::wire::{Reading, watches_failure};

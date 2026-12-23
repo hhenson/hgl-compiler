@@ -715,8 +715,11 @@
             }
 --- m graph `desk` @0:699..703 line 18
   statement 0
-    none
+    steps
+      unwritten(WIRE_STATEMENT @0:740..749)
   statement 1
-    none
+    steps
+      unwritten(WIRE_STATEMENT @0:754..782)
   statement 2
-    none
+    steps
+      unwritten(WIRE_STATEMENT @0:787..820)

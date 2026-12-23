@@ -19,7 +19,7 @@
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
 
-use super::Written;
+use super::{SourceUse, Written};
 use crate::body::{
     Term,
     terms::{CoreName, Head, Operand},
@@ -29,8 +29,8 @@ use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
-use super::node::RefRead;
 use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step};
+use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
 use crate::declared::agree;
 use crate::hir::{
@@ -38,7 +38,7 @@ use crate::hir::{
     PackKey, ValueCategory,
 };
 
-use crate::program::LocalKind;
+use crate::program::{LocalKind, Program};
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -459,7 +459,7 @@ impl Typer<'_> {
         };
         let written = self.retained_operand(Read::Key, index.at)?;
         let value = self.read_value(written, Some(&key)).ok()?;
-        match super::label(self.env.program, &value, &key)? {
+        match label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
             _ => None,
@@ -1044,4 +1044,102 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
         entry: None,
         steps: Vec::new(),
     })
+}
+
+/// A constant as the stages after the analyser hold a `switch` label's
+/// value (`hir::Case::value`) and a key a child is read by: of the
+/// types a label may be (CTRL-12), and a float. A member of an enum is
+/// by its position among the members of `ty`, the selector's enum.
+/// `None` for one of another type, or not valued.
+pub(super) fn label(program: &Program, value: &ConstantValue, ty: &Type) -> Option<LabelValue> {
+    Some(match value {
+        ConstantValue::Int(value) => LabelValue::Int(*value),
+        ConstantValue::Bool(value) => LabelValue::Bool(*value),
+        ConstantValue::Str(value) => LabelValue::Str(value.clone()),
+        ConstantValue::Float(value) => return LabelValue::float(*value),
+        ConstantValue::Member(named) => {
+            let Some(Type::Named {
+                module,
+                declaration,
+                ..
+            }) = not_null(Some(ty))
+            else {
+                return None;
+            };
+            let Some(Detail::Enum(read)) = program.modules[*module].details.get(*declaration)
+            else {
+                return None;
+            };
+            LabelValue::Member(
+                read.members
+                    .iter()
+                    .position(|member| member.name == named.name)?,
+            )
+        }
+        _ => return None,
+    })
+}
+
+impl<'a> Typer<'a> {
+    /// FN-19: a direct selection of one of this node's temporal inputs.
+    /// A subsequent field or index is handled by the child endpoint reader.
+    pub(super) fn pack_endpoint_base(&self, node: &SourceUse) -> Option<(LocalId, SourceUse)> {
+        if !node.direct()
+            || !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
+        let pack = self.source_local(&base)?;
+        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
+            .then_some((pack, base))
+    }
+
+    /// The identity of a selected input. A declaration can know a written
+    /// key before it knows the shape of that entry (FN-19, GEN-7).
+    pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
+        match &value.kind {
+            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
+                pack: *pack,
+                key: Some(key.clone()),
+            }),
+            ExprKind::DeferredPackRead => {
+                // A positional argument wrapper can have the same span
+                // as the selection it holds.
+                let written = self
+                    .retained_operand(super::Read::Selection, value.at)?
+                    .retain()
+                    .condition_term();
+                if written.span() != value.at.span {
+                    return None;
+                }
+                let (pack, _) = self.pack_endpoint_base(&written)?;
+                Some(PackEndpointSelection {
+                    pack,
+                    key: self.endpoint_key(written.view()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The constant key in a direct pack selection that awaits its instance.
+    pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
+        match self
+            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
+            .ok()?
+        {
+            ConstantValue::Int(position) => {
+                Some(PackKey::Position(usize::try_from(position).ok()?))
+            }
+            ConstantValue::Str(name) => Some(PackKey::Name(name)),
+            _ => None,
+        }
+    }
 }

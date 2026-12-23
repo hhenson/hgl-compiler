@@ -240,6 +240,7 @@ add_library(hglrt SHARED
     src/composing.cpp
     src/control.cpp
     src/conversions.cpp
+    src/crossing.cpp
     src/failure.cpp
     src/formatting.cpp
     src/host.cpp
@@ -366,6 +367,8 @@ if(BUILD_TESTING)
         tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
+        tests/publish_crossing_tests.cpp
+        tests/publish_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp

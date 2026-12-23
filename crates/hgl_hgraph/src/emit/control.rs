@@ -1,7 +1,7 @@
 //! Control flow over connections in a graph: an `if` or a `switch` whose
 //! condition or selector is a connection (CTRL-2, CTRL-3, CTRL-5,
-//! CTRL-6, CTRL-13 to CTRL-15), a `for` over a connection (CTRL-7,
-//! CTRL-15), and a `var` that holds a connection.
+//! CTRL-6, CTRL-13 to CTRL-15), a `for` over a connection of a fixed list
+//! (CTRL-7, CTRL-15), and a `var` that holds a connection.
 //! Part of the transpiler, the last stage; a family of the dispatch point
 //! (`forms`), which writes a graph's runs of statements so that it sees
 //! what follows each.
@@ -19,7 +19,6 @@
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
 //! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
-//! | Legacy changing-membership loop pending rejection (#1290, CTRL-7, CTRL-15) | `compiled::map_sink_` with a `DeferredSubGraph` composed on member entry (FN-9) |
 //! | `for item in items` over a connection of `list<T, N>` (CTRL-15) | the body written `N` times, each in a block where `item` is the list's child at that position |
 //!
 //! hgraph's `switch_` starts the branch a key selects, stops the one
@@ -47,23 +46,17 @@
 //! An `if` over an ordinary value whose value is a connection is C++'s
 //! `if`, where the graph is built (CTRL-1).
 //!
-//! Not written yet, and reported: a `for` over a connection of a set
-//! (hgraph's `compiled::map_` makes children for the keys of a dictionary
-//! or the positions of a list, and takes no set of keys alone), a loop's
-//! key read other than as the argument of a temporal parameter, a
-//! `return` under a branch selected at runtime in an ordinary collection loop or
+//! Not written yet, and reported: a `return` under a branch selected at runtime in an ordinary collection loop or
 //! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
-use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_nodes};
+use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Type};
-use hgl_diagnostics::Location;
-use hgl_lower::graphs::{
-    always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
-};
+use hgl_lower::graphs::{always_returns, may_return, parts, returning};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
+use hgl_lower::selection::{Branch, Key, Output, Selection, Site, Step};
 use hgl_lower::services::ChildKind;
+use hgl_lower::statement::{Evaluate, Statement, Walked};
 
 use super::Emitter;
 use super::forms::Family;
@@ -172,17 +165,6 @@ impl AlternativeBindings {
 /// The control family.
 pub(super) struct Control;
 
-/// What writing a statement of a run came to.
-enum Branched {
-    /// It is not this family's.
-    No,
-    /// It is written, and the run goes on.
-    Written,
-    /// It is written with the statements after it, which are not written
-    /// again.
-    Ended,
-}
-
 impl Family for Control {
     // A graph's runs are this family's: a `return` in a branch selected
     // at runtime needs what follows it (CTRL-14), and a branch takes what
@@ -207,19 +189,28 @@ impl Family for Control {
         }
         for (index, statement) in statements.iter().enumerate() {
             let rest = &statements[index + 1..];
-            // A statement written as branches has each of its lines given
-            // its HGL line, as `Emitter::statement` gives a statement's.
-            let mut branched = String::new();
-            let written = emitter.branched(scope, statement, rest, depth, &mut branched);
-            if matches!(written, Branched::No) {
-                text.push_str(&branched);
-            } else {
-                emitter.push_stamped(scope, statement, &branched, text);
-            }
-            match written {
-                Branched::Ended => break,
-                Branched::Written => {}
-                Branched::No => emitter.statement(scope, statement, depth, text),
+            let in_value = scope.conditional != 0;
+            let Walked {
+                statement: Statement { at, steps },
+                ends,
+            } = emitter.at_site(scope, |site| {
+                hgl_lower::statement::lower(site, statement, rest, in_value)
+            });
+            // Each line is given the statement's HGL line, as
+            // `Emitter::statement` gives one's.
+            let mut written = String::new();
+            emitter.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
+                match steps.as_slice() {
+                    // Rewritten with the rest of the run in it, it is a
+                    // statement of its own (CTRL-5).
+                    [Step::Hir(kept)] if ends => emitter.statement(scope, kept, depth, text),
+                    [Step::Hir(kept)] => emitter.statement_text(scope, kept, depth, text),
+                    _ => emitter.write_steps(scope, steps, depth, text),
+                }
+            });
+            emitter.push_stamped(scope, at, &written, text);
+            if ends {
+                break;
             }
             emitter.bind_statement(statement);
         }
@@ -339,46 +330,6 @@ impl Emitter<'_> {
         lower(&site)
     }
 
-    /// Ask lowering for the graph step at this statement. A temporal
-    /// selection may take the rest of the run as its continuation.
-    fn branched(
-        &mut self,
-        scope: &mut Scope,
-        statement: &Stmt,
-        rest: &[Stmt],
-        depth: usize,
-        text: &mut String,
-    ) -> Branched {
-        let ended = |ends: bool| match ends {
-            true => Branched::Ended,
-            false => Branched::Written,
-        };
-        match self.at_site(scope, |site| selection::statement(site, statement, rest)) {
-            Lowered::Step { step, ends } => {
-                self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
-                    emitter.write_step(scope, step, depth, text);
-                });
-                ended(ends)
-            }
-            Lowered::Unwritten { unwritten, ends } => {
-                // Case labels precede the branches in source order. Preserve their
-                // diagnostics and dependencies even when lowering refuses the body.
-                if let Stmt::Switch { cases, .. } = statement {
-                    for case in cases {
-                        self.expression(scope, &case.label);
-                    }
-                }
-                self.unsupported(unwritten.at, unwritten.reason.text);
-                ended(ends)
-            }
-            Lowered::Continued(again) => {
-                self.statement(scope, &again, depth, text);
-                Branched::Ended
-            }
-            Lowered::No => Branched::No,
-        }
-    }
-
     /// Walk adjacent HIR statements together so a return can see its
     /// continuation in a branch or composition pass (CTRL-5, CTRL-14).
     pub(super) fn write_steps(
@@ -420,260 +371,25 @@ impl Emitter<'_> {
         match step {
             Step::Wire(wire) => self.wire_statement(scope, vec![], wire, depth, text),
             Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
+            Step::Hir(_) => unreachable!("a run's typed-tree statements are written together"),
             Step::Each(each) => self.composition_loop(scope, each, depth, text),
-            Step::Hir(Stmt::For {
-                names,
-                sequence,
-                body,
-                at,
-            }) => self.each(scope, (&names, &sequence), &body, at, depth, text),
-            Step::Hir(statement) => self.statement(scope, &statement, depth, text),
+            Step::Evaluate(Evaluate { statement }) => {
+                self.statement_text(scope, &statement, depth, text);
+            }
+            Step::Reserve(local) => self.reserved(scope, local, depth, text),
+            Step::Leave => text.push_str(&format!("{}return;\n", INDENT.repeat(depth))),
+            Step::Refused { error, first } => {
+                for value in &first {
+                    self.expression(scope, value);
+                }
+                self.unwritten_wire(&error);
+            }
             Step::Selection(selection) => {
                 if let Some(call) = self.selection(scope, selection) {
                     text.push_str(&format!("{}{call};\n", INDENT.repeat(depth)));
                 }
             }
         }
-    }
-
-    /// The changing-membership HIR fallback, pending #1290.
-    ///
-    /// Keep this legacy sink path separate from composition loops (CTRL-7,
-    /// CTRL-15). Like a result-bearing map, it binds ports whole and owns
-    /// ordinary captures until each activation (FN-9, MAP-7).
-    fn each(
-        &mut self,
-        scope: &mut Scope,
-        (names, sequence): (&[usize], &Expr),
-        body: &[Stmt],
-        at: Location,
-        depth: usize,
-        text: &mut String,
-    ) {
-        let program = self.program;
-        let locals = &scope.body.locals;
-        // The key hgraph gives each child, and the member's own connection.
-        let (key, member, element) = match (&sequence.ty, names) {
-            (Type::Dict { value, .. }, [key, member]) => (Some(*key), *member, &**value),
-            (Type::List { element, .. }, [member]) => (None, *member, &**element),
-            // hgraph's `compiled::map_` makes its children for the keys of
-            // a dictionary or the positions of a list it multiplexes, and
-            // takes no set of keys alone.
-            (Type::Set(_), _) => {
-                self.unsupported(at, "a `for` over a connection of a set");
-                return;
-            }
-            _ => {
-                self.unsupported(at, "this `for`");
-                return;
-            }
-        };
-        if let Some(key) = key
-            && let Some(read) = key_read_as_value(program, key, body)
-        {
-            self.unsupported(
-                read,
-                "a loop's key read other than as the argument of a temporal parameter",
-            );
-            return;
-        }
-        let mut read: Vec<usize> = Vec::new();
-        let mut declared: Vec<usize> = names.to_vec();
-        walk_statement_nodes(body, &mut |node| named_in(node, &mut read, &mut declared));
-        let key = key.filter(|key| read.contains(key));
-        let bound = self.control.bound.clone();
-        let inputs = taken(locals, &bound, &[], read.clone(), &declared);
-        let configured = configured(
-            locals,
-            |local| self.role(local) == Role::Connection,
-            &read,
-            &declared,
-            &bound,
-        );
-        // FN-9, CRUN-7: a captured store alias refers to the live wiring,
-        // never a configuration copied from the enclosing graph.
-        let store_type = program.capability_type("global_state");
-        let (stores, configured): (Vec<_>, Vec<_>) = configured
-            .into_iter()
-            .partition(|&local| store_type.as_ref() == Some(&locals[local].ty));
-        if let Some(name) = self.configured_capability(scope, &configured) {
-            self.unsupported(at, &format!("a `{name}` read in a loop's body"));
-            return;
-        }
-        let Some(element) = self.temporal_schema(element, at) else {
-            return;
-        };
-        let mut ports = Vec::new();
-        for &local in &inputs {
-            let Some(schema) = self.temporal_schema(&locals[local].ty, locals[local].at) else {
-                return;
-            };
-            ports.push((scope.local(local), schema));
-        }
-        let mut scalars = Vec::new();
-        for &local in &configured {
-            let Some(written) = self.written_type(&locals[local].ty, locals[local].at) else {
-                return;
-            };
-            scalars.push((local, scope.local(local), written));
-        }
-        // The child's parameters: the key, where the body reads it, the
-        // member's connection, then what it takes.
-        let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
-        if let Some(key) = key {
-            let Some(schema) = self.temporal_schema(&locals[key].ty, locals[key].at) else {
-                return;
-            };
-            parameters.push(format!(
-                "[[maybe_unused]] ::hgraph::Port<{schema}> {}",
-                scope.local(key)
-            ));
-        }
-        parameters.push(format!(
-            "[[maybe_unused]] ::hgraph::Port<{element}> {}",
-            scope.local(member)
-        ));
-        for (port, schema) in &ports {
-            parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
-        }
-        for (local, scalar, written) in &scalars {
-            // FN-1: as hgraph holds a configuration (`configuration`).
-            let held = super::configuration::held(program, &locals[*local].ty, written);
-            parameters.push(format!(
-                "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {scalar}",
-                scope.scalar_label(*local)
-            ));
-        }
-        // The child's own context: the key and the member are connections
-        // of it, and each value it is configured with its `hgraph::Scalar`.
-        let Some(outer) = self.temporal.as_ref() else {
-            return;
-        };
-        let mut context = Context::new(Kind::Graph, locals.len(), scope.local_names.clone());
-        context.roles = outer.roles.clone();
-        context.roles[member] = Role::Connection;
-        if let Some(key) = key {
-            context.roles[key] = Role::Connection;
-        }
-        for &local in &configured {
-            context.roles[local] = Role::Config;
-        }
-        let mut child_bound: Vec<usize> = inputs.iter().chain(&configured).copied().collect();
-        child_bound.push(member);
-        child_bound.extend(key);
-        let mut statements = String::new();
-        for store in stores {
-            statements.push_str(&store_binding(&INDENT.repeat(3), &scope.local(store)));
-            child_bound.push(store);
-        }
-        let mut child_scope = Scope::child(program, scope);
-        let before = std::mem::replace(&mut self.control.bound, child_bound);
-        let unrolling = std::mem::take(&mut self.control.unrolling);
-        self.in_context(&mut context, |emitter| {
-            emitter.statements(&mut child_scope, body, 3, &mut statements);
-        });
-        self.control.bound = before;
-        self.control.unrolling = unrolling;
-        if let Some(outer) = self.temporal.as_mut() {
-            outer.lifted.append(&mut context.lifted);
-        }
-        let number = self.temporary();
-        let name = names::temporary("each", number);
-        let line = self.line_of(at);
-        let label = names::string(&format!(
-            "{}:for on line {line}",
-            program.modules[self.module].path
-        ));
-        // Its `wire_`, given the collection, the connections the child
-        // takes and the values it is configured with.
-        let mut wired = vec![
-            format!("::hgraph::Wiring& {WIRING}"),
-            "::hgraph::WiringPortRef collection_".to_string(),
-        ];
-        for (port, schema) in &ports {
-            wired.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
-        }
-        for (local, scalar, written) in &scalars {
-            let taken = super::values::parameter_type(program, &locals[*local].ty, false, written);
-            wired.push(format!("[[maybe_unused]] {taken} {scalar}"));
-        }
-        let erased: Vec<String> = ports
-            .iter()
-            .map(|(port, _)| format!("{port}.erased()"))
-            .collect();
-        let given = scalars.iter().map(|(local, scalar, written)| {
-            super::configuration::given(program, &locals[*local].ty, written, scalar)
-        });
-        let holds = self.holds(at, &[ChildKind::Each]);
-        let child = holds.sink_graph("child_");
-        let compose = composer(&child, &label, given, &holds);
-        let keyed = if key.is_some() {
-            "::hgraph::MapKeyArg::First"
-        } else {
-            "::hgraph::MapKeyArg::None"
-        };
-        let deeper = INDENT.repeat(2);
-        let mapped = format!(
-            "({WIRING}, collection_, broadcast_, ::hgraph::DeferredSubGraph{{::hgraph::boundary_of<{child}>(), {compose}, {label}}}, {keyed})"
-        );
-        let map = if holds.any() {
-            // SVC-13: a map with no result has no node to name.
-            let nothing = format!("{}::Nothing", super::services::LIBRARY);
-            let schema = match &sequence.ty {
-                Type::Dict { key, .. } => {
-                    let Some(key) = self.written_type(key, at) else {
-                        return;
-                    };
-                    format!("::hgraph::TSD<{key}, {nothing}>")
-                }
-                _ => format!("::hgraph::TSL<{nothing}>"),
-            };
-            holds.sink(
-                &format!(
-                    "::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::map_{mapped}}}.as<{schema}>()"
-                ),
-                &schema,
-            )
-        } else {
-            format!("::hgraph::compiled::map_sink_{mapped}")
-        };
-        let struct_text = format!(
-            "// The `for` on line {line} over a connection (CTRL-7, CTRL-15): a child graph for\n\
-             // each member, which hgraph's `map_` runs while the member is there.\n\
-             struct {name}\n{{\n\
-             {INDENT}struct child_\n{INDENT}{{\n\
-             {INDENT}{INDENT}static constexpr auto name = {label};\n\
-             {INDENT}{INDENT}static void compose({})\n{INDENT}{INDENT}{{\n{statements}{INDENT}{INDENT}}}\n{INDENT}}};\n\n\
-             {INDENT}static void wire_({})\n{INDENT}{{\n\
-             {deeper}const ::std::array<::hgraph::WiringPortRef, {}> broadcast_{{{}}};\n\
-             {deeper}{map};\n\
-             {INDENT}}}\n}};\n",
-            parameters.join(", "),
-            wired.join(", "),
-            erased.len(),
-            erased.join(", "),
-        );
-        if let Some(context) = self.temporal.as_mut() {
-            context.lifted.push(struct_text);
-        }
-        let collection = self.connection(scope, sequence, &sequence.ty);
-        let mut arguments = vec![WIRING.to_string(), format!("{collection}.erased()")];
-        arguments.extend(ports.iter().map(|(port, _)| port.clone()));
-        for &local in &configured {
-            let read = Expr {
-                kind: ExprKind::Local(local),
-                ty: locals[local].ty.clone(),
-                at,
-                category: ValueCategory::Value,
-                widened: false,
-            };
-            arguments.push(self.expression(scope, &read));
-        }
-        text.push_str(&format!(
-            "{}{name}::wire_({});\n",
-            INDENT.repeat(depth),
-            arguments.join(", ")
-        ));
     }
 
     /// A capability that hgraph cannot carry as a child configuration.

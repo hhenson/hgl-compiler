@@ -21,6 +21,7 @@ using hglrt_test::ResponseTS;
 
 constexpr std::string_view doubled = "test::doubled";
 constexpr std::string_view wire = "test::wire";
+constexpr std::string_view audit = "test::audit";
 
 /// Replies to a request of 1, a millisecond later, and to no other.
 struct Desk {
@@ -119,6 +120,35 @@ TEST_CASE("what an HGL adaptor assigns to a channel arrives in order in real tim
             hgraph::wire<StopAtThree>(wiring, services::Channel<services::Form::plain, Integer, Integer>{wire}(
                                                   wiring, hgraph::wire<ToThree>(wiring)));
             services::close(wiring, wire);
+        },
+        1min, hgraph::GraphExecutorMode::RealTime);
+    std::vector<std::string> lines;
+    for (const std::string& line : seen.lines) {
+        lines.push_back(line.substr(line.find(' ') + 1));
+    }
+    CHECK(lines == std::vector<std::string>{"heard 1", "heard 2", "heard 3"});
+}
+
+/// The value of the one entry of a `publish`'s dictionary.
+struct Heard {
+    static constexpr auto name = "test::heard";
+
+    static void eval(hgraph::In<"events", services::detail::DictionarySchema<hgraph::TS<i64>>> events,
+                     hgraph::Out<hgraph::TS<i64>> out) {
+        for (const auto& [client, value] : hglrt::fn_delta_value(events).updated) {
+            out.set(value);
+        }
+    }
+};
+
+TEST_CASE("what is published crosses a feedback in order in real time (SVC-27, SVC-53, CSVC-46)") {
+    using Integer = hgraph::TS<i64>;
+    const hglrt_test::Ran seen = hglrt_test::ran(
+        [](hgraph::Wiring& wiring) {
+            const auto events = services::open_publish<Integer>(wiring, audit, true);
+            hgraph::wire<StopAtThree>(wiring, hgraph::wire<Heard>(wiring, events));
+            services::Publish<Integer>{audit}(wiring, hgraph::wire<ToThree>(wiring));
+            services::close(wiring, audit);
         },
         1min, hgraph::GraphExecutorMode::RealTime);
     std::vector<std::string> lines;

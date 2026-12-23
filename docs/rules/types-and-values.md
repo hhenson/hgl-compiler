@@ -392,8 +392,8 @@ hgraph: partial
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).
   Sampling a valid window gives no delta even on a coincident arrival.
-  A continuing selection keeps its first ordinary arrival. Service joins
-  and feedback remain under #2012 and hgl_core#636.
+  A continuing selection keeps its first ordinary arrival. A join of a
+  `publish` and its feedback follow SVC-52 and SVC-53.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

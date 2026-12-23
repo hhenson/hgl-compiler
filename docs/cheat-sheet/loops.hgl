@@ -1,0 +1,42 @@
+module sheet.loops
+
+const fn sum(sizes: list<i64>) -> i64 {
+    var total = 0
+    for size in sizes { total += size }
+    return total
+}
+const fn held(book: dict<str, i64>) -> i64 {
+    var total = 0
+    for name, size in book { total += size }
+    return total
+}
+
+test in_value_code {
+    assert sum([1, 2, 3]) == 6
+    assert held(["a": 1, "b": 2]) == 3
+}
+
+const fn twice(price: i64) -> i64 => price * 2
+
+# In a graph, over positions known as it is built: the body once for each.
+fn total(base: i64, pair: list<i64, 2>) -> i64 {
+    var total = base
+    for price in pair { total = total + price }
+    return total
+}
+fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
+
+# In a graph, over members that change: a child for each is what `map` makes.
+fn looped(prices: dict<str, i64>) {
+    # expect-error(type, "for.sequence")
+    for name, price in prices { debug_print("{}: {}", name, price) }
+}
+# expect-error(type, "for.sequence")
+fn listed(prices: list<i64>) -> list<i64> => [for price in prices: twice(price)]
+fn doubled(prices: dict<str, i64>) -> dict<str, i64> => map(twice, prices)
+
+test in_a_graph {
+    assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
+    assert eval both(pair: [[1, 2]]) == [[2, 4]]
+    assert eval doubled(prices: [["a": 1], ["b": 3]]) == [["a": 2], ["b": 6]]
+}

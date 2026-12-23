@@ -3,7 +3,7 @@
 use super::{At, program};
 use crate::selection::{Output, Step};
 use crate::tests::returned;
-use crate::wire::{self, Held, Operand, Statement, Temp, Wire, Wired};
+use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
 mod children;
@@ -133,12 +133,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 ",
     )]);
     let at = At::new(&program, "choose", 1);
-    let statement = &at.body.statements[1];
-    let Some(Statement::Steps(steps)) =
-        wire::statement(&at.site(false, true), statement, false).unwrap()
-    else {
-        panic!("expected a graph call")
-    };
+    let steps = at.lower(1).statement.steps;
     let [
         Step::Selection(first),
         Step::Selection(second),
@@ -154,12 +149,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 }
 
 fn last(at: &At, index: usize) -> Wire {
-    let statement =
-        wire::statement(&at.site(false, true), &at.body.statements[index], false).unwrap();
-    let Some(Statement::Steps(mut steps)) = statement else {
-        panic!("expected steps")
-    };
-    let Some(Step::Wire(wire)) = steps.pop() else {
+    let Some(Step::Wire(wire)) = at.lower(index).statement.steps.pop() else {
         panic!("expected a wire")
     };
     wire

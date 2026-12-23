@@ -1,0 +1,107 @@
+//! What a hook may do with a temporal input that is not read as a plain
+//! value: whether a local is one, whether it is an endpoint marked `ref`,
+//! and the reports of a read neither takes (FN-16, TIME-5). Part of the
+//! typing pass ([`super`]); the readers of children, members, endpoints and
+//! hooks ask here.
+
+use hgl_diagnostics::{Category, Location};
+
+use super::Typer;
+use crate::hir::LocalId;
+use crate::types::Type;
+use crate::{codes, error};
+
+/// What a read of an endpoint whose value is not read reads (FN-16):
+/// its value, its `delta_value`, or a window's `removed_value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefRead {
+    /// Its value.
+    Value,
+    /// Its `delta_value`.
+    Delta,
+    /// A window's `removed_value`.
+    Removed,
+}
+
+impl<'a> Typer<'a> {
+    /// True when `local` is a temporal input of a temporal function.
+    pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
+        self.env
+            .signature
+            .parameters
+            .get(local)
+            .is_some_and(|parameter| {
+                !parameter.constant && !matches!(parameter.ty, Type::Function(_))
+            })
+    }
+
+    /// True when `local` is a temporal parameter of the node marked `ref`
+    /// (FN-16): an endpoint, "not a value".
+    pub(super) fn is_reference(&self, local: LocalId) -> bool {
+        self.env
+            .signature
+            .parameters
+            .get(local)
+            .is_some_and(|parameter| !parameter.constant && parameter.reference)
+    }
+
+    /// Reports, at `at`, a read in a hook of `local`, an endpoint whose
+    /// value is not read (`designates`): of its value, its
+    /// `delta_value` or its `removed_value`, as `read` says; `child` is
+    /// the child of it read, as written, where one is. FN-16: "A read of
+    /// the value or of the `delta_value` of one rejects when the program
+    /// is compiled ... That read rejects with the code `ref.read`", and
+    /// "`removed_value` (TYPE-11) of a window that is a child of a `ref`
+    /// parameter ... is set aside as `delta_value` is: a read of it there
+    /// rejects with `ref.read`".
+    pub(super) fn ref_read(
+        &mut self,
+        local: LocalId,
+        child: Option<&str>,
+        read: RefRead,
+        at: Location,
+    ) {
+        let name = &self.flow.locals[local].name;
+        let what = if self.is_reference(local) {
+            format!("the `ref` parameter `{name}`")
+        } else {
+            "`out` of a `ref` result".to_string()
+        };
+        let read = match read {
+            RefRead::Value => "value",
+            RefRead::Delta => "`delta_value`",
+            RefRead::Removed => "`removed_value`",
+        };
+        let message = match child {
+            Some(child) => {
+                format!("`{child}` is a child of {what}, an endpoint whose {read} is not read")
+            }
+            None if self.is_reference(local) => {
+                format!("`{name}` is a `ref` parameter, an endpoint whose {read} is not read")
+            }
+            None => format!("`out` is a `ref` result, an endpoint whose {read} is not read"),
+        };
+        self.results.diagnostics.emit(
+            error(Category::Phase, codes::REF_READ, at, message, "FN-16").with_note(format!(
+                "the endpoint operations take it, `valid({name})`, and a `return` to a `ref` \
+                 result designates it"
+            )),
+        );
+    }
+
+    /// Reports a temporal input used in `start` (TIME-5): "`start`
+    /// reads no temporal input and gives none to an endpoint operation:
+    /// it runs before any has a value."
+    pub(super) fn input_lifecycle(&mut self, at: Location, name: &str) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::INPUT_LIFECYCLE,
+                at,
+                format!("`{name}` is a temporal input, and `start` runs before any has a value"),
+                "TIME-5",
+            )
+            .with_note("a `when` reads it, and `stop` under a guard: `if valid(input) { ... }`"),
+        );
+    }
+}

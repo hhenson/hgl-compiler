@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 
+use super::lifting::sequence_element;
 use super::{SourceUse, Written};
 use crate::body::{
     Term, Use,
@@ -21,8 +22,8 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::references::RefRead;
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -46,10 +47,6 @@ impl ExpressionFit {
 }
 
 impl<'a> Typer<'a> {
-    /// Dispatch a borrowed operand with the same expected type.
-    pub(super) fn expression_use(&mut self, value: Written<'_>, expected: Option<&Type>) -> Expr {
-        self.expression(&value.retain(), expected)
-    }
     // ---- Expressions ----
 
     /// The expression `node`, typed. `expected` is the type its place
@@ -365,9 +362,9 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(callee),
                 ..
             } => match node.body().term(callee.term) {
-                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => {
-                    self.delta_constructor(node.view())
-                }
+                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => self
+                    .delta_constructor(node.view())
+                    .unwrap_or_else(|| self.unread_call(node)),
                 Term::Ref(NameKey::Builtin(_)) => {
                     self.type_call(self.env.program.operand_use(node.owner, node.used))
                 }
@@ -489,113 +486,6 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
-    }
-
-    /// TYPE-18: check a cold `type(e)` operand without runtime effects,
-    /// preserving operand diagnostics while discarding local mutations.
-    pub(super) fn type_query_operand(
-        &mut self,
-        query: &SourceUse,
-    ) -> (Type, crate::constant::QueryType) {
-        let at = query.at();
-        if let Some(known) = self.constants.remembered_type(at) {
-            let ty = match &known {
-                crate::constant::QueryType::Resolved(resolved) => resolved.clone(),
-                crate::constant::QueryType::Reported
-                | crate::constant::QueryType::InstanceDependent(_)
-                | crate::constant::QueryType::Unresolved => Type::Unknown,
-            };
-            return (ty, known);
-        }
-        let mut mark = self.mark();
-        // A cold block may assign an existing local or its capability alias (TYPE-18).
-        let querying = self.modes.type_query;
-        let enclosing_selection = self.results.set_nested_query_selects(false);
-        let selections_before = self.results.selections().len();
-        let (ty, new_errors, selects, operand) = self.in_type_query(|typer| {
-            let operand = query
-                .operand(Operand::Sole)
-                .map(|node| typer.expression(&node, None));
-            let provisional_result = operand
-                .as_ref()
-                .and_then(|value| typer.provisional_type(value, selections_before))
-                .is_some();
-            let ty = operand
-                .as_ref()
-                .map_or(Type::Unknown, |value| value.ty.clone());
-            let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
-                .iter()
-                .any(|report| report.severity == hgl_diagnostics::Severity::Error);
-            // The outer descriptor can contain this query as a nominal argument.
-            // Retain its need for selection without adding its calls to runtime HIR.
-            let selects = provisional_result || typer.results.nested_query_selects;
-            typer
-                .results
-                .set_nested_query_selects(enclosing_selection || (querying && selects));
-            typer.results.discard_selections(&mark.results);
-            // TYPE-18 evaluates nothing of the operand. Its local
-            // effects and deferred calls do not belong to the body.
-            typer.restore_read(&mut mark, false);
-            (ty, new_errors, selects, operand)
-        });
-        // OPS-2: the operand's callbacks are checked by its reading, or,
-        // where those checks wait, kept for them, as the query becomes
-        // its type (FN-17).
-        if let Some(operand) = operand {
-            self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
-        }
-        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
-        let result = if new_errors {
-            crate::constant::QueryType::Reported
-        } else if !querying
-            && selects
-            && self.env.instance().is_empty()
-            && self.env.inputs.pack_inputs.is_none()
-            && !self.env.signature.generics.is_empty()
-        {
-            // GEN-7, TYPE-18: an open generic body's provisional operator
-            // result cannot settle a Type-valued argument or its requirements.
-            // Reread the cold operand with the concrete body and its locals.
-            crate::constant::QueryType::InstanceDependent(self.query_bindings(query))
-        } else if has_unknown {
-            if self.results.diagnostics.has_errors() {
-                crate::constant::QueryType::Reported
-            } else if !self.env.signature.generics.is_empty()
-                && self.env.instance().is_empty()
-                && self.env.inputs.pack_inputs.is_none()
-            {
-                // TYPE-18, GEN-8: the operand of a cold query in a generic
-                // body may select its result only in the concrete instance.
-                // It still supplies a Type-valued constant here. Preserve the
-                // partial operand type; the instance rereads the lexical query.
-                crate::constant::QueryType::Resolved(ty.clone())
-            } else {
-                crate::constant::QueryType::Unresolved
-            }
-        } else if crate::constant::type_has_deferred_query(&ty) {
-            crate::constant::QueryType::Unresolved
-        } else {
-            crate::constant::QueryType::Resolved(ty.clone())
-        };
-        let previous = self.constants.remember_type(at, result.clone());
-        self.type_query_locations.push((at, previous));
-        let value_ty = match &result {
-            crate::constant::QueryType::Resolved(resolved) => resolved.clone(),
-            crate::constant::QueryType::Reported
-            | crate::constant::QueryType::InstanceDependent(_)
-            | crate::constant::QueryType::Unresolved => Type::Unknown,
-        };
-        (value_ty, result)
-    }
-
-    /// Pre-evaluates every outermost `type(...)` query inside `node` in the
-    /// current lexical scope so `read_constant` reads their checked types.
-    pub(super) fn remember_type_queries_in(&mut self, node: &super::SourceUse) {
-        let mut queries = Vec::new();
-        super::type_queries::outermost_type_queries(node, &mut queries);
-        for query in &queries {
-            self.type_query_operand(query);
-        }
     }
 
     /// What a form this pass does not read assigns is not followed, so
@@ -1316,17 +1206,6 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// True when `local` is a temporal input of a temporal function.
-    pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
-        self.env
-            .signature
-            .parameters
-            .get(local)
-            .is_some_and(|parameter| {
-                !parameter.constant && !matches!(parameter.ty, Type::Function(_))
-            })
-    }
-
     fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1898,25 +1777,6 @@ impl<'a> Typer<'a> {
             self.signal_position(at, &what, "TYPE-5");
         }
     }
-}
-
-/// EXPR-9: the first entry that supplies a type fixes the element type,
-/// with numeric widening and the nullable form for a literal null.
-pub(super) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
-    let first = *known.first()?;
-    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-    let ty = if known.iter().all(|ty| numbers(ty))
-        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
-    {
-        Type::Scalar(Scalar::F64)
-    } else {
-        first.clone()
-    };
-    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
-        Type::Nullable(Box::new(ty))
-    } else {
-        ty
-    })
 }
 
 /// What [`null_tests`] asks of the function a condition is read in.

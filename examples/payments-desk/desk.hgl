@@ -22,6 +22,12 @@ export struct Reservation {
 # Sets the cash of a reservation aside. The reply is what is left.
 export request reserve{timeout: duration = 1s}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
 
+# Whether a payment was made, for whoever keeps the books.
+export publish settled(paid: bool)
+
+# How many payments were not made.
+export feed refused() -> i64
+
 # ---- The desk ------------------------------------------------------------------
 
 const fn cost(amount: i64, rate: f64, fee: i64) -> i64 => convert<i64>(amount * rate) + fee
@@ -44,11 +50,14 @@ const fn status(wanted: Reservation, outcome: result<i64, error>) -> str {
     return format("not paid: {}", code)
 }
 
+const fn paid(outcome: result<i64, error>) -> bool => is_ok(outcome)
+
 # One payment of `amount` cents in the currency `key`: a client of each
-# service.
+# service that a payment needs.
 fn payment(key: str, amount: i64) -> str {
     let wanted = first(key, cost(amount, rate(key), fee()))
     let reply = reserve(wanted)
+    settled(paid(reply.outcome))
     return status(reply.request, reply.outcome)
 }
 
@@ -89,6 +98,21 @@ export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serv
     reserve = ledger(reserve.requests, cash)
 }
 
+# ---- The books ------------------------------------------------------------------
+
+# Counts the payments that were not made, over every desk that tells of one.
+fn count_refused(payments: dict<requestor_id, bool>) -> i64 {
+    state count: i64 = 0
+    when modified(payments) {
+        for client, paid in delta_value(payments).updated {
+            if !paid { count += 1 }
+        }
+        return count
+    }
+}
+
+export adaptor books serves settled, refused { refused = count_refused(settled.paid) }
+
 # ---- Tests -----------------------------------------------------------------------
 
 # A treasury whose ledger is down: it gives rates, and answers nothing.
@@ -104,6 +128,7 @@ adaptor stalled serves fee, rate, reserve {
 
 test a_payment_is_priced_and_reserved {
     bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
+    bind books
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
     assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
@@ -111,11 +136,25 @@ test a_payment_is_priced_and_reserved {
 
 test cash_runs_out {
     bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
+    bind books
     assert eval desk(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) ==
         [_, _, _, ["EUR": "reserved 300, 200 left"], ["EUR": "reserved 300, 200 left", "CHF": "not paid: treasury.short"]]
 }
 
 test a_treasury_that_does_not_answer {
     bind stalled
+    bind books
     assert eval desk(payments: [0s: ["EUR": 200]]) == [1.000002s: ["EUR": "not paid: request.timeout"]]
+}
+
+# The books hear of a payment in the step after the desk does.
+fn refusals(payments: dict<str, i64>) -> i64 {
+    desk(payments)
+    return refused()
+}
+
+test the_books_count_what_was_not_paid {
+    bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
+    bind books
+    assert eval refusals(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) == [0, _, _, _, 0, 1]
 }

@@ -11,7 +11,7 @@ use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
     walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Role, Scalar, Type};
+use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -32,80 +32,21 @@ pub fn always_evaluates_right(operator: hgl_analyser::hir::BinaryOperator, left:
 /// declares itself (CTRL-7: "Captured temporal connections are bound
 /// whole and add no membership"). `locals` are the graph's locals. One the
 /// child does not need is harmless; one with no value yet is never
-/// given. A local the target gives the child as a connection, though
-/// the language has it as an ordinary value, is one too: `ported`, the
-/// key of a loop that makes one child for each member.
+/// given.
 pub fn taken(
     locals: &[Local],
     bound: &[usize],
-    ported: &[usize],
     mut read: Vec<usize>,
     declared: &[usize],
 ) -> Vec<usize> {
     read.retain(|local| {
         !declared.contains(local)
             && bound.contains(local)
-            && (locals[*local].category == ValueCategory::Connection || ported.contains(local))
+            && locals[*local].category == ValueCategory::Connection
     });
     read.sort_unstable();
     read.dedup();
     read
-}
-
-/// Where `body`, the body of a loop over a connection that makes one
-/// child for each member, reads `key`, the loop's key or member, other
-/// than as the whole argument of a temporal parameter of a temporal
-/// function: `None` where it reads it only so. Given so, the key is a
-/// connection of the child, or an ordinary value wired as a constant of
-/// one where the child starts (FN-3); read anywhere else it is a value
-/// the child must know as it is built (CTRL-7).
-pub fn key_read_as_value(program: &Program, key: usize, body: &[Stmt]) -> Option<Location> {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
-    let mut reads = Vec::new();
-    let mut given = Vec::new();
-    walk_statement_nodes(body, &mut |node| match node {
-        Node::Expression(Expr {
-            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
-            at,
-            ..
-        }) if *local == key => reads.push(*at),
-        Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee:
-                        Callee::Function {
-                            module,
-                            declaration,
-                            ..
-                        },
-                    arguments,
-                    ..
-                },
-            ..
-        }) => {
-            let declared = &program.modules[*module];
-            let temporal = declared.declarations[*declaration].kind.role() == Some(Role::Temporal);
-            let Some(Detail::Callable(signature)) = declared.details.get(*declaration) else {
-                return;
-            };
-            for argument in arguments {
-                let taken = argument
-                    .parameter
-                    .and_then(|index| signature.parameters.get(index))
-                    .is_some_and(|parameter| {
-                        !parameter.constant && !parameter.var && parameter.pack.is_none()
-                    });
-                if temporal
-                    && taken
-                    && matches!(argument.value.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if local == key)
-                {
-                    given.push(argument.value.at);
-                }
-            }
-        }
-        _ => {}
-    });
-    reads.into_iter().find(|at| !given.contains(at))
 }
 
 /// The statements of a branch of an `if` that stands as a statement:
@@ -175,7 +116,7 @@ pub(crate) struct ArgumentReturn<'s> {
     pub(crate) arms: [Vec<Stmt>; 2],
 }
 
-/// The one test of whether [`crate::selection::statement`] writes `statement`
+/// The one test of whether [`crate::statement::lower`] writes `statement`
 /// as an [`ArgumentReturn`], and how. The returning `if` is reached through
 /// call arguments in written order. `None` where:
 ///

@@ -21,11 +21,11 @@ use super::dependent_packs::{
     MemberFault, PackTypes, callback_slot, dependent_slot, named_packs, operator_packs,
     pack_exclusions, reflects, specialize_named_pack,
 };
-use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
+use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, placed, whole};
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, default_fails, defaulted_argument, failing_default, infer,
-    infer_from_place, mentions, placed, type_pack, unsaid, widening_input,
+    infer_from_place, mentions, type_pack, unsaid, widening_input,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -2776,7 +2776,7 @@ impl<'a> Typer<'a> {
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
         if super::calls::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
-            super::members::tuple_element(self.env.program, &pack.types, index)
+            crate::pack_types::tuple_element(self.env.program, &pack.types, index)
         } else {
             pack.types.get(index).cloned()
         }

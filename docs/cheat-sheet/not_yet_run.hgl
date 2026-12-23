@@ -27,18 +27,20 @@ test a_part_of_a_date {
     assert day.year == 2026
 }
 
-export publish audit(event: str)
+struct Order { lots: i64 }
 
-fn heard(events: dict<requestor_id, str>) {
+export publish noted(order: Order)
+
+fn read(orders: dict<requestor_id, Order>) {
     when { }
 }
-adaptor auditor serves audit { heard(audit.event) }
-fn told(event: str) -> str {
-    audit(event)
-    return event
+adaptor notebook serves noted { read(noted.order) }
+fn lots(order: Order) -> i64 {
+    noted(order)
+    return order.lots
 }
 
-test a_publish {
-    bind auditor
-    assert eval told(event: ["open"]) == ["open"]
+test a_publish_of_a_struct {
+    bind notebook
+    assert eval lots(order: [Order(lots: 3)]) == [3]
 }

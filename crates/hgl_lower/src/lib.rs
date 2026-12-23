@@ -29,6 +29,8 @@
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
 //! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);
+//! * [`statement`]: what one statement of a graph is, for a target's walk
+//!   (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
@@ -75,6 +77,7 @@ pub mod references;
 pub mod runs;
 pub mod selection;
 pub mod services;
+pub mod statement;
 pub mod types;
 pub mod wire;
 

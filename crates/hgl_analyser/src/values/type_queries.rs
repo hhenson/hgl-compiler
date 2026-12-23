@@ -1,10 +1,12 @@
 //! Static operand types for `Type` constants read outside a body and
-//! declaration-level deferred `type(...)` generic arguments (TYPE-18, GEN-13).
+//! declaration-level deferred `type(...)` generic arguments (TYPE-18, GEN-13),
+//! and the operand of a `type(e)` a body holds, read cold.
 //!
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
 use crate::body::Site;
+use crate::body::terms::Operand;
 use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1488,6 +1490,110 @@ impl<'a> Typer<'a> {
             return None;
         };
         Some(self.env.program.operand_use(node.owner, node.used))
+    }
+
+    /// TYPE-18: check a cold `type(e)` operand without runtime effects,
+    /// preserving operand diagnostics while discarding local mutations.
+    pub(super) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
+        let at = query.at();
+        if let Some(known) = self.constants.remembered_type(at) {
+            let ty = match &known {
+                QueryType::Resolved(resolved) => resolved.clone(),
+                QueryType::Reported | QueryType::InstanceDependent(_) | QueryType::Unresolved => {
+                    Type::Unknown
+                }
+            };
+            return (ty, known);
+        }
+        let mut mark = self.mark();
+        // A cold block may assign an existing local or its capability alias (TYPE-18).
+        let querying = self.modes.type_query;
+        let enclosing_selection = self.results.set_nested_query_selects(false);
+        let selections_before = self.results.selections().len();
+        let (ty, new_errors, selects, operand) = self.in_type_query(|typer| {
+            let operand = query
+                .operand(Operand::Sole)
+                .map(|node| typer.read_source(&node, None));
+            let provisional_result = operand
+                .as_ref()
+                .and_then(|value| typer.provisional_type(value, selections_before))
+                .is_some();
+            let ty = operand
+                .as_ref()
+                .map_or(Type::Unknown, |value| value.ty.clone());
+            let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
+                .iter()
+                .any(|report| report.severity == Severity::Error);
+            // The outer descriptor can contain this query as a nominal argument.
+            // Retain its need for selection without adding its calls to runtime HIR.
+            let selects = provisional_result || typer.results.nested_query_selects;
+            typer
+                .results
+                .set_nested_query_selects(enclosing_selection || (querying && selects));
+            typer.results.discard_selections(&mark.results);
+            // TYPE-18 evaluates nothing of the operand. Its local
+            // effects and deferred calls do not belong to the body.
+            typer.restore_read(&mut mark, false);
+            (ty, new_errors, selects, operand)
+        });
+        // OPS-2: the operand's callbacks are checked by its reading, or,
+        // where those checks wait, kept for them, as the query becomes
+        // its type (FN-17).
+        if let Some(operand) = operand {
+            self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
+        }
+        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+        let result = if new_errors {
+            QueryType::Reported
+        } else if !querying
+            && selects
+            && self.env.instance().is_empty()
+            && self.env.inputs.pack_inputs.is_none()
+            && !self.env.signature.generics.is_empty()
+        {
+            // GEN-7, TYPE-18: an open generic body's provisional operator
+            // result cannot settle a Type-valued argument or its requirements.
+            // Reread the cold operand with the concrete body and its locals.
+            QueryType::InstanceDependent(self.query_bindings(query))
+        } else if has_unknown {
+            if self.results.diagnostics.has_errors() {
+                QueryType::Reported
+            } else if !self.env.signature.generics.is_empty()
+                && self.env.instance().is_empty()
+                && self.env.inputs.pack_inputs.is_none()
+            {
+                // TYPE-18, GEN-8: the operand of a cold query in a generic
+                // body may select its result only in the concrete instance.
+                // It still supplies a Type-valued constant here. Preserve the
+                // partial operand type; the instance rereads the lexical query.
+                QueryType::Resolved(ty.clone())
+            } else {
+                QueryType::Unresolved
+            }
+        } else if type_has_deferred_query(&ty) {
+            QueryType::Unresolved
+        } else {
+            QueryType::Resolved(ty.clone())
+        };
+        let previous = self.constants.remember_type(at, result.clone());
+        self.type_query_locations.push((at, previous));
+        let value_ty = match &result {
+            QueryType::Resolved(resolved) => resolved.clone(),
+            QueryType::Reported | QueryType::InstanceDependent(_) | QueryType::Unresolved => {
+                Type::Unknown
+            }
+        };
+        (value_ty, result)
+    }
+
+    /// Pre-evaluates every outermost `type(...)` query inside `node` in the
+    /// current lexical scope so `read_constant` reads their checked types.
+    pub(super) fn remember_type_queries_in(&mut self, node: &SourceUse) {
+        let mut queries = Vec::new();
+        outermost_type_queries(node, &mut queries);
+        for query in &queries {
+            self.type_query_operand(query);
+        }
     }
 }
 
