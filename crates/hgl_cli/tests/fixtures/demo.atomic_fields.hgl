@@ -65,3 +65,4 @@ test t_bound { assert eval f_bound(v: [1, 2]) == [1, 2] }
 test t_within { assert eval f_within(v: [1, 2]) == [1112, 2223] }
 test t_second { assert eval f_second(v: [1, 2]) == [66, 77] }
 test t_entry { assert eval f_entry(v: [1, 2]) == [11, 22] }
+# eval-run: compiler, 11 tests: Hgraph reads, writes and `let` bindings of a struct's atomic field, and of a bound atomic entry #2433

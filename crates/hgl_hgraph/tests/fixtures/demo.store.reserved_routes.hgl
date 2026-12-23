@@ -276,3 +276,4 @@ test a_formatted_helper_cycle_key_that_stays_safe_runs {
 test a_formatted_helper_cycle_key_that_is_reserved_raises_at_the_operation {
     assert raises("store.reserved_key") { eval formatted_swap_hook(depth: 2) }
 }
+# eval-run: compiler, 18 tests: baseline 2026-12-06

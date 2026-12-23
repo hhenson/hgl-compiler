@@ -23,3 +23,4 @@ fn with_a_loop(values: list<i64, unbounded>) -> list<i64, unbounded> {
 test growing_connections_in_a_graph_loop {
     assert eval with_a_loop(values: [[1], [], [2, 3]]) == [[1], [], [2, 3]]
 }
+# eval-run: compiler, 1 test: held until #1290 (hgl_core#515)

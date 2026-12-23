@@ -783,12 +783,28 @@ before it is committed. Run the build tool's own tests with
 
 The Rust workspace tests include the fixture gate of
 `crates/hgl_hgraph/tests/fixture_list.rs`: a `.hgl` file under `crates/`
-that holds `eval` or `run` must be on
-`crates/hgl_hgraph/ci/eval_run_fixtures.txt`, and a file on the list may
-not gain tests. Each line gives the file's test count, its kind
-(`compiler` or `golden`) and a reason;
-`scripts/gather-eval-run-fixtures.sh` regenerates the list. A behaviour or
-language test belongs in hgl_core's `tests/conformance`.
+that holds `eval` or `run` carries its own mark, on a line of its own, and
+may not gain tests:
+
+```text
+# eval-run: compiler, 12 tests: why this is a test of the compiler
+```
+
+The kind is `compiler` or `golden` and the number that of the file's tests.
+A behaviour or language test belongs in hgl_core's `tests/conformance`.
+
+Every check of a hand-kept count or list, this one among them, also runs
+alone, which the recipe does first and an author does before a change joins
+a train:
+
+```sh
+cargo run -p hgl_build_tool -- check-lists
+```
+
+The checks of the lists that follow the specification's and Core's pins run
+the pinned cases, which takes minutes and which `cargo test` leaves to
+`nightly`. They run where `spec/` differs from `origin/main`, or with
+`--pins`.
 
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes

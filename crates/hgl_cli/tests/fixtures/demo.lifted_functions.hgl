@@ -88,3 +88,4 @@ test window_operators {
     assert eval g_wgop(o: [1, 2, 3, 4]) == [1, 1, 1, 2]
 }
 test explicit { assert eval g_idx(o: [Order(id: 1, qty: 2)]) == [2] }
+# eval-run: compiler, 8 tests: the lifted node of a value function given for an atomic or a window input, for each kind of function given (#2382)

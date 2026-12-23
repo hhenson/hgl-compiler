@@ -294,3 +294,4 @@ test only_a_window_made_in_the_branch_has_an_arrival_as_it_starts {
     assert eval made_inside([true], [1, 2]) == [1, 2]
     assert eval made_outside([_, true, false, _], [1, _, _, 2]) == [_, null, null, 2]
 }
+# eval-run: compiler, 13 tests: the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276

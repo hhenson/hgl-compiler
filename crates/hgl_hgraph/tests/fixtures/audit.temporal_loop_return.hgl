@@ -127,3 +127,4 @@ test returning_initializer_in_wiring_time_arm {
     assert eval gated([0, 1, 2], [10, 10, 10], true) == [10, 11, 12]
     assert eval gated([2], [10], false) == [10]
 }
+# eval-run: compiler, 7 tests: Early return, carried bindings and continuation lifetime in enumerable graph passes #1406

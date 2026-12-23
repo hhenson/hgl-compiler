@@ -119,3 +119,4 @@ test inferred_extent_must_also_fit_the_result {
     # expect-error(type, "type.mismatch")
     assert eval wrong_inferred_extent(value: 10) == [[10, 20]]
 }
+# eval-run: compiler, 8 tests: baseline 2026-12-06

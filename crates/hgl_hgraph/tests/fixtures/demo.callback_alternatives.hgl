@@ -398,3 +398,4 @@ const fn ambiguous_description(other: const fn(i64, i64) -> i64, xs: list<i64, 2
     # expect-error(type, "type.mismatch")
     return describe_result(other, describe<9>, xs)
 }
+# eval-run: compiler, 14 tests: baseline 2026-12-06

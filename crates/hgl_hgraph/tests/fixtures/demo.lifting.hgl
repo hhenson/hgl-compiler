@@ -339,3 +339,4 @@ test tag_tests_of_a_connection {
 }
 
 errors { "made.up" }
+# eval-run: compiler, 11 tests: baseline 2026-12-06; Hgraph read node of a result connection's tag test, portable cases in hgl_core#659 #2112

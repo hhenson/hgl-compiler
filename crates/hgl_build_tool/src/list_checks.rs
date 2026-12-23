@@ -1,0 +1,376 @@
+//! `check-lists`: every check of a hand-kept count or list, in one run
+//! (hgl-compiler#2694).
+//!
+//! These are tests of the crates they check, and `cargo test` runs them
+//! among all the others. This runs only them, so that a change that adds a
+//! file, a rule, a fixture or an example learns in minutes that a list did
+//! not follow it. The recipe runs it as an early step, and `tests.toml`
+//! runs it from the packed test programs, on a host with no Cargo.
+//!
+//! A new check of a count or a list is named in [`STATIC`] or [`PINS`].
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::Result;
+
+/// The test program that holds a check.
+#[derive(Clone, Copy)]
+enum Program {
+    /// A library's own unit tests.
+    Lib,
+    /// The unit tests of a crate that is a program.
+    Bin,
+    /// A test target, by its name.
+    Test(&'static str),
+}
+
+/// The checks of one test program.
+struct Check {
+    /// The crate's directory under `crates/`.
+    krate: &'static str,
+    program: Program,
+    /// The full name of each test, as its program lists it.
+    tests: &'static [&'static str],
+}
+
+/// The checks that read only the sources and the pins.
+const STATIC: &[Check] = &[
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Test("layers"),
+        tests: &["the_analyser_matches_its_layer_table"],
+    },
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Test("analyser_declarations"),
+        tests: &[
+            "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
+            "core::the_core_supplied_is_every_file_of_the_pinned_core",
+        ],
+    },
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Lib,
+        tests: &[
+            "body::boundary::tests::all_lexical_value_readers_are_checked",
+            "body::boundary::tests::only_the_builder_reads_the_syntax_tree",
+            "body::boundary::tests::source_reads_match_their_rows",
+            "body::boundary::tests::no_file_reads_by_exact_span",
+            "body::boundary::tests::written_form_counts_match_their_rows",
+            "body::boundary::tests::token_reads_match_their_rows",
+            "body::boundary::tests::no_file_hides_a_written_form",
+            "body::boundary::tests::converted_readers_must_use_lexical_lookups",
+            "body::boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "body::tests::every_node_kind_has_one_tag",
+            "body::tests::every_tag_has_a_golden",
+        ],
+    },
+    Check {
+        krate: "hgl_build_tool",
+        program: Program::Bin,
+        tests: &[
+            "file_length::tests::workspace_crates_fit_within_limit",
+            "release::reuse::tests::verifiers_match_publish_dependencies",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("rule_table"),
+        tests: &[
+            "shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them",
+            "the_table_lists_exactly_the_rules_the_pinned_documents_define",
+            "every_row_names_a_known_stage_and_state_once",
+            "a_done_or_partial_row_names_a_rule_its_stage_cites",
+            "the_rows_of_a_rule_are_together_and_a_family_is_in_order",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("documents"),
+        tests: &[
+            "the_workspace_has_checked_documents",
+            "shown_code_is_in_the_sources",
+            "cited_rules_are_defined_and_linked",
+            "console_fences_are_commands_of_hgl",
+            "every_example_has_its_sections",
+            "the_index_links_every_example_once",
+            "documentation_links_and_headings_resolve",
+            "architecture_index_links_every_stage_document",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("hgraph"),
+        tests: &["documents::every_checked_document_has_an_ignored_test"],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("check"),
+        tests: &["the_cases_of_a_source_are_counted_by_what_owns_them"],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("target_boundary"),
+        tests: &["cli_sources_do_not_name_target_dependencies"],
+    },
+    Check {
+        krate: "hgl_diagnostics",
+        program: Program::Test("catalogue"),
+        tests: &[
+            "the_categories_are_the_chapters_list",
+            "the_source_codes_are_the_chapters_rows",
+            "the_warning_codes_are_the_chapters_rows",
+            "only_listed_execution_codes_are_source_codes",
+        ],
+    },
+    Check {
+        krate: "hgl_doc",
+        program: Program::Test("published"),
+        tests: &["a_declarations_expect_lines_are_in_the_model"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Test("fixture_list"),
+        tests: &["eval_run_fixtures_are_marked"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Test("graph_boundary"),
+        tests: &["graph_form_reads_match_the_table"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Lib,
+        tests: &[
+            "emit::reasons::tests::catalogues_match_their_refusal_sites",
+            "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
+        ],
+    },
+    Check {
+        krate: "hgl_lexer",
+        program: Program::Test("spec_tables"),
+        tests: &[
+            "reserved_words_are_the_chapters_list",
+            "symbols_are_the_punctuation_production",
+            "every_lexical_code_is_catalogued",
+            "every_catalogued_lexical_code_is_known",
+        ],
+    },
+    Check {
+        krate: "hgl_parser",
+        program: Program::Test("grammar"),
+        tests: &[
+            "the_grammar_fixture_matches_the_pinned_chapters",
+            "every_kind_of_node_is_reached",
+        ],
+    },
+    Check {
+        krate: "hgl_parser",
+        program: Program::Test("corpus"),
+        tests: &["the_specification_corpus_parses_cleanly"],
+    },
+];
+
+/// The checks of the lists that follow the specification's and Core's pins.
+/// They check the pinned cases, which takes minutes, and `cargo test` runs
+/// them only with `nightly`: so a change of a pin runs them here.
+const PINS: &[Check] = &[
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Test("analyser_declarations"),
+        tests: &[
+            "corpus::every_example_module_is_accepted_but_for_its_stated_rejections",
+            "corpus::each_conformance_pack_module_assembles_from_its_parts",
+            "corpus::the_conformance_rejections_are_rejected_as_annotated",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("check"),
+        tests: &["each_conformance_pack_is_its_own_module"],
+    },
+];
+
+/// Which checks to run.
+#[derive(Clone, Copy)]
+pub(crate) enum Selection {
+    /// Those of [`STATIC`], and those of [`PINS`] where a pin differs from
+    /// the base's.
+    Auto,
+    Static,
+    Pins,
+}
+
+/// Where the test programs come from.
+pub(crate) enum Source {
+    /// Cargo builds them, with these further options of `cargo test`.
+    Cargo(Vec<OsString>),
+    /// They are built: this directory holds each as `crate-kind-target`, the
+    /// names that `recipe.toml` packs them under.
+    Built(PathBuf),
+}
+
+/// Runs the selected checks and says whether every one of them passed.
+pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result<bool> {
+    // The tool is a crate two levels below the workspace's root.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let groups: &[&[Check]] = match selection {
+        Selection::Static => &[STATIC],
+        Selection::Pins => &[PINS],
+        Selection::Auto if pins_changed(&root, base) => &[STATIC, PINS],
+        Selection::Auto => {
+            println!("check-lists: the pins under spec/ are the base's: their checks are left out");
+            &[STATIC]
+        }
+    };
+    let mut passed = true;
+    for checks in groups {
+        passed &= match source {
+            Source::Cargo(options) => run_cargo(&root, checks, options)?,
+            Source::Built(directory) => run_built(&root, checks, directory)?,
+        };
+    }
+    Ok(passed)
+}
+
+/// Whether a pin under `spec/` differs from where this change left `base`.
+/// Where Git cannot tell, it counts as changed: the checks then run.
+fn pins_changed(root: &Path, base: &str) -> bool {
+    let git = |arguments: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(arguments)
+            .stderr(Stdio::inherit())
+            .output()
+    };
+    let Ok(merge_base) = git(&["merge-base", "HEAD", base]) else {
+        return true;
+    };
+    if !merge_base.status.success() {
+        return true;
+    }
+    let merge_base = String::from_utf8_lossy(&merge_base.stdout)
+        .trim()
+        .to_string();
+    // A submodule's uncommitted files are not a change of its pin.
+    let diff = [
+        "diff",
+        "--quiet",
+        "--ignore-submodules=dirty",
+        &merge_base,
+        "--",
+        "spec",
+    ];
+    !git(&diff).is_ok_and(|output| output.status.success())
+}
+
+/// Runs `checks` in one `cargo test`, which builds what they are in with the
+/// features that `cargo test --workspace` gives it.
+fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool> {
+    let mut targets = BTreeSet::new();
+    let (mut lib, mut bins) = (false, BTreeSet::new());
+    for check in checks {
+        match check.program {
+            Program::Lib => lib = true,
+            Program::Bin => {
+                bins.insert(check.krate);
+            }
+            Program::Test(name) => {
+                targets.insert(name);
+            }
+        }
+    }
+    // Cargo sets `CARGO` for a program that `cargo run` starts.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.current_dir(root);
+    command.args(["test", "--locked", "--workspace", "--no-fail-fast"]);
+    if lib {
+        command.arg("--lib");
+    }
+    for name in bins {
+        command.args(["--bin", name]);
+    }
+    for name in targets {
+        command.args(["--test", name]);
+    }
+    command.args(options).arg("--");
+    run(command, checks)
+}
+
+/// Runs each program of `checks`, built already, from its crate.
+fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
+    let directory = std::path::absolute(directory)?;
+    let mut passed = true;
+    for check in checks {
+        let (kind, target) = match check.program {
+            Program::Lib => ("lib", check.krate),
+            Program::Bin => ("bin", check.krate),
+            Program::Test(name) => ("test", name),
+        };
+        let mut command = Command::new(directory.join(format!("{}-{kind}-{target}", check.krate)));
+        command.current_dir(root.join("crates").join(check.krate));
+        passed &= run(command, std::slice::from_ref(check))?;
+    }
+    Ok(passed)
+}
+
+/// Runs `command`, which takes libtest's arguments from here on, with the
+/// tests of `checks`. It passes when the command does and each of them is
+/// reported as passing: libtest passes a name that matches no test, so a
+/// renamed check would else drop out unseen.
+fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
+    let names = checks.iter().flat_map(|check| check.tests);
+    command
+        .args(["--exact", "--include-ignored"])
+        .args(names.clone())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        format!(
+            "could not start {}: {error}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    let output = child.stdout.take().expect("the output is piped");
+    let mut passed = Vec::new();
+    for line in BufReader::new(output).split(b'\n') {
+        let line = String::from_utf8_lossy(&line?).into_owned();
+        println!("{line}");
+        passed.extend(passing(&line).map(str::to_string));
+    }
+    let status = child.wait()?;
+    let missing = missing(names.copied(), passed);
+    for name in &missing {
+        eprintln!("check-lists: `{name}` did not pass");
+    }
+    Ok(status.success() && missing.is_empty())
+}
+
+/// The name of the test that `line` of libtest's output reports as passing.
+fn passing(line: &str) -> Option<&str> {
+    line.trim_end()
+        .strip_prefix("test ")?
+        .strip_suffix(" ... ok")
+}
+
+/// The names of `wanted` that are not in `passed`, one for each time that a
+/// name is wanted and not passed.
+fn missing<'a>(wanted: impl Iterator<Item = &'a str>, mut passed: Vec<String>) -> Vec<&'a str> {
+    wanted
+        .filter(|name| match passed.iter().position(|done| done == name) {
+            Some(found) => {
+                passed.swap_remove(found);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

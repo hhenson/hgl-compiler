@@ -570,3 +570,4 @@ test ordinary_set_reader_sees_the_switch {
     assert eval shared(flag: [false, true, true, false], a: [{2,}], b: [{2,}, _, _, _, {3,}], data: [{2: 20}]) ==
         [true, false, _, false, _]
 }
+# eval-run: compiler, 28 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061

@@ -259,3 +259,4 @@ test two_handlers_write_one_arrival {
     assert eval departed_by_two(reading: [1, 2, 3]) ==
         ["value.unset_read", "value.unset_read", "11"]
 }
+# eval-run: compiler, 10 tests: baseline 2026-12-06

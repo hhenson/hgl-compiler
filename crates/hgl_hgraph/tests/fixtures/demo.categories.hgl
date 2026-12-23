@@ -429,3 +429,4 @@ test existential_tuple_callability {
 const fn missing_member_call() -> str => describe_tuple((1, false))
 # expect-error(constraint, "requires.unmet")
 const fn no_callable_member() -> bool => has_callable_member(("first", false))
+# eval-run: compiler, 22 tests: Hgraph instances selected by the abstract and concrete struct categories #1071

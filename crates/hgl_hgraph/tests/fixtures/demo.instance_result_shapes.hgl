@@ -141,3 +141,4 @@ test graph {
     assert eval scaled_in_graph(value: [5, 6]) == [53, 63]
     assert eval scaled_in_graph(value: ["s", "t"]) == [12, 12]
 }
+# eval-run: compiler, 7 tests: baseline 2026-12-06

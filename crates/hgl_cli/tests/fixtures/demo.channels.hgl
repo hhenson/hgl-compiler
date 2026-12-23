@@ -492,3 +492,4 @@ test a_generic_channel_bound_with_its_type {
     bind mirror<str>
     assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
 }
+# eval-run: compiler, 36 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children and a burst of `bool` (SVC-12, #2000)

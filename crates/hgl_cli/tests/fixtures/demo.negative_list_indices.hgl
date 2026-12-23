@@ -72,3 +72,4 @@ test out_of_range_fixed_connections {
 test a_negative_delta_position_fails {
     assert raises("value.index_out_of_range") { eval first_updated(slot: [0, -1], entry: [4, 5]) }
 }
+# eval-run: compiler, 9 tests: Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268

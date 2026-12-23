@@ -430,3 +430,4 @@ test atomic_lists {
     assert eval total([[1, 2], [3]]) == [4, 6]
     assert eval held() == [7]
 }
+# eval-run: compiler, 3 tests: Emitted calls of channels that native adaptors serve, in real time, and the one endpoint of an atomic list (SVC-12 to SVC-20, SVC-30, SVC-33, SVC-40, SVC-47, #2001)

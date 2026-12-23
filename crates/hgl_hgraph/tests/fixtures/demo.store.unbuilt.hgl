@@ -4,3 +4,4 @@ use demo.store::{read_at_build}
 
 # Nothing is put under "by": the graph fails where it is built.
 eval read_at_build(values: [1, 2])
+# eval-run: compiler, 0 tests: baseline 2026-12-06

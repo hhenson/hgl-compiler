@@ -41,3 +41,4 @@ fn structs(v: i64) -> tuple<i64, rolling_window<V, 2, 1>> { inject out
 fn sread(q: tuple<i64, rolling_window<V, 2, 1>>) -> list<V> { when all_valid(q[1]) { return q[1] } }
 fn f_structs(v: i64) -> list<V> => sread(structs(v))
 test t_struct_window { assert eval f_structs(v: [1, 2]) == [[V(x: 1)], [V(x: 1), V(x: 2)]] }
+# eval-run: compiler, 6 tests: Hgraph window arrivals written through a field or position of `out` #2307

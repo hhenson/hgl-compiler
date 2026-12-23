@@ -16,3 +16,4 @@ fn quotes() -> rolling_window<Quote, 3> {
 test window_of_structs {
     assert eval quotes() == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 3.0)]
 }
+# eval-run: compiler, 1 test: TIME-7 a source of a struct window yields each arrival, #1944
