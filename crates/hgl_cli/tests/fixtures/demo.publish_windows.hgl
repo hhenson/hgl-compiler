@@ -1,0 +1,269 @@
+module demo.publish_windows
+
+# SVC-52 item 5, SVC-53 item 7, SVC-55, TYPE-11, CTRL-2, END-9: the windows that
+# clients publish. `now` is read in the cycle it is published, and what is read
+# goes over a channel, whose arrivals come one smallest step later (CSVC-12).
+# `later` crosses a feedback, one smallest step too. So `told` and `told_later`
+# tell one thing in one cycle, and `same` says where they do not.
+
+publish now<T>(event: T)
+publish later<T>(event: T)
+channel line() -> str
+feed told() -> str
+feed told_later() -> str
+
+adaptor teller serves told { told = line() }
+
+fn same(a: str, b: str) -> str {
+    when { return if a == b { a } else { format("directly {}; fed back {}", a, b) } }
+}
+
+const fn or_unset(outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "no code" }
+    if code == "value.unset_read" { return "unset" }
+    return code
+}
+const fn all_or_unset(outcome: result<list<i64>, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    return "unset"
+}
+
+# ---- The entry is the window -------------------------------------------------------
+
+# What a client's window holds, what arrived, what left, and whether `updated`
+# names the client.
+fn counted(events: dict<requestor_id, rolling_window<i64, 3>>, clients: set<requestor_id>) -> str {
+    when modified(events) {
+        var named = "no key"
+        for client, arrived in delta_value(events).updated { named = "key" }
+        for client in clients {
+            return format("{} arrived {} left {} {}", all_or_unset(events[client]),
+                or_unset(delta_value(events[client])), or_unset(removed_value(events[client])), named)
+        }
+        return "none"
+    }
+}
+adaptor counted_now serves now<rolling_window<i64, 3>>, line { line = counted(now.event, keys(now.event)) }
+adaptor counted_later serves later<rolling_window<i64, 3>>, told_later { told_later = counted(later.event, keys(later.event)) }
+fn counted_client(open: bool, w: rolling_window<i64, 3>) -> str {
+    if open {
+        now(w)
+        later(w)
+    }
+    return same(told(), told_later())
+}
+test a_quiet_join {
+    bind counted_now
+    bind counted_later
+    bind teller
+    assert eval counted_client(open: [false, _, _, true], w: [1, 2, 3, _, _, 4]) ==
+        [_, "none", _, _, "[1, 2, 3] arrived unset left unset no key", _, "[2, 3, 4] arrived 4 left 1 key"]
+}
+test a_join_as_a_value_arrives {
+    bind counted_now
+    bind counted_later
+    bind teller
+    assert eval counted_client(open: [false, _, _, true], w: [1, 2, 3, 4, 5]) ==
+        [_, "none", _, _, "[2, 3, 4] arrived unset left unset no key", "[3, 4, 5] arrived 5 left 2 key"]
+}
+test a_join_again {
+    bind counted_now
+    bind counted_later
+    bind teller
+    assert eval counted_client(open: [true, _, false, true, _], w: [1, 2, 3, 4, 5]) ==
+        [_, "unset arrived unset left unset no key", "unset arrived 2 left unset key", "none",
+         "[2, 3, 4] arrived unset left unset no key", "[3, 4, 5] arrived 5 left 2 key"]
+}
+
+# What a client's window holds, what arrived, what left, and whether `updated`
+# names the client.
+fn timed(events: dict<requestor_id, rolling_window<i64, 3us, 0s>>, clients: set<requestor_id>) -> str {
+    when modified(events) {
+        var named = "no key"
+        for client, arrived in delta_value(events).updated { named = "key" }
+        for client in clients {
+            return format("{} arrived {} left {} {}", all_or_unset(events[client]),
+                or_unset(delta_value(events[client])), or_unset(removed_value(events[client])), named)
+        }
+        return "none"
+    }
+}
+adaptor timed_now serves now<rolling_window<i64, 3us, 0s>>, line { line = timed(now.event, keys(now.event)) }
+adaptor timed_later serves later<rolling_window<i64, 3us, 0s>>, told_later { told_later = timed(later.event, keys(later.event)) }
+fn timed_client(open: bool, w: rolling_window<i64, 3us, 0s>) -> str {
+    if open {
+        now(w)
+        later(w)
+    }
+    return same(told(), told_later())
+}
+test values_leave_by_their_age {
+    bind timed_now
+    bind timed_later
+    bind teller
+    assert eval timed_client(open: [true], w: [1, 2]) ==
+        [_, "[1] arrived unset left unset no key", "[1, 2] arrived 2 left unset key", _, _,
+         "[2] arrived unset left 1 no key", "unset arrived unset left 2 no key"]
+}
+test a_join_with_values_of_some_age {
+    bind timed_now
+    bind timed_later
+    bind teller
+    assert eval timed_client(open: [false, _, true], w: [1, 2]) ==
+        [_, "none", _, "[1, 2] arrived unset left unset no key", _,
+         "[2] arrived unset left 1 no key", "unset arrived unset left 2 no key"]
+}
+test a_join_as_a_value_leaves {
+    bind timed_now
+    bind timed_later
+    bind teller
+    assert eval timed_client(open: [false, _, _, _, true], w: [1, 2]) ==
+        [_, "none", _, _, _, "[2] arrived unset left unset no key", "unset arrived unset left 2 no key"]
+}
+
+# What a client's window holds, what arrived, what left, and whether `updated`
+# names the client.
+fn ledger(events: dict<requestor_id, rolling_window<i64, 10us>>, clients: set<requestor_id>) -> str {
+    when modified(events) {
+        var named = "no key"
+        for client, arrived in delta_value(events).updated { named = "key" }
+        for client in clients {
+            return format("{} arrived {} left {} {}", all_or_unset(events[client]),
+                or_unset(delta_value(events[client])), or_unset(removed_value(events[client])), named)
+        }
+        return "none"
+    }
+}
+adaptor ledger_now serves now<rolling_window<i64, 10us>>, line { line = ledger(now.event, keys(now.event)) }
+adaptor ledger_later serves later<rolling_window<i64, 10us>>, told_later { told_later = ledger(later.event, keys(later.event)) }
+fn ledger_client(open: bool, w: rolling_window<i64, 10us>) -> str {
+    if open {
+        now(w)
+        later(w)
+    }
+    return same(told(), told_later())
+}
+test a_window_never_full {
+    bind ledger_now
+    bind ledger_later
+    bind teller
+    assert eval ledger_client(open: [false, _, _, _, _, true], w: [1, _, _, _, _, _, _, _, _, 2]) ==
+        [_, "none", _, _, _, _, "unset arrived unset left unset no key", _, _, _,
+         "unset arrived 2 left unset key", _, "unset arrived unset left 1 no key", _, _, _, _, _, _, _, _,
+         "unset arrived unset left 2 no key"]
+}
+test a_join_as_the_first_value_leaves {
+    bind ledger_now
+    bind ledger_later
+    bind teller
+    assert eval ledger_client(open: [false, _, _, _, _, _, _, _, _, _, _, true], w: [1, _, _, _, _, _, _, _, _, 2]) ==
+        [_, "none", _, _, _, _, _, _, _, _, _, _, "unset arrived unset left unset no key", _, _, _, _, _, _, _, _,
+         "unset arrived unset left 2 no key"]
+}
+
+# ---- A window inside the entry -----------------------------------------------------
+
+const fn or_dash(value: i64?) -> str => if value == null { "-" } else { convert<str>(value) }
+fn only(lines: dict<requestor_id, str>) -> str {
+    when modified(lines) {
+        for client, line in delta_value(lines).updated { return line }
+        return "none"
+    }
+}
+
+# The first value of a part that had none is an arrival (SVC-52, item 5).
+fn tagged(event: tuple<i64, rolling_window<i64, 3>>) -> str {
+    when modified(event) {
+        let change = delta_value(event)
+        return format("tag {} price {}", or_dash(change[0]), or_dash(change[1]))
+    }
+}
+adaptor tagged_now serves now<tuple<i64, rolling_window<i64, 3>>>, line { line = only(map(tagged, now.event)) }
+adaptor tagged_later serves later<tuple<i64, rolling_window<i64, 3>>>, told_later {
+    told_later = only(map(tagged, later.event))
+}
+fn tag_and_price(tag: i64, price: i64) -> tuple<i64, rolling_window<i64, 3>> {
+    inject out
+    when valid([]) && modified(tag) { out[0] = tag }
+    when valid([]) && modified(price) { out[1] = price }
+}
+fn tagged_client(open: bool, tag: i64, price: i64) -> str {
+    let event = tag_and_price(tag, price)
+    if open {
+        now(event)
+        later(event)
+    }
+    return same(told(), told_later())
+}
+test a_first_value_in_an_entry_that_is_there {
+    bind tagged_now
+    bind tagged_later
+    bind teller
+    assert eval tagged_client(open: [true], tag: [7], price: [_, _, 4, 5]) ==
+        [_, "tag 7 price -", _, "tag - price 4", "tag - price 5"]
+}
+test a_join_samples_the_window_inside {
+    bind tagged_now
+    bind tagged_later
+    bind teller
+    assert eval tagged_client(open: [false, _, true], tag: [7], price: [3, _, 4, 5]) ==
+        [_, "none", _, "tag 7 price -", "tag - price 5"]
+}
+
+# A dictionary of windows: what `updated` names and what its keys are.
+fn shelf(event: dict<i64, rolling_window<i64, 3>>, names: set<i64>) -> str {
+    when modified(event) { return format("{} of {}", delta_value(event).updated, names) }
+}
+fn shelves(event: dict<i64, rolling_window<i64, 3>>) -> str => shelf(event, keys(event))
+adaptor shelves_now serves now<dict<i64, rolling_window<i64, 3>>>, line { line = only(map(shelves, now.event)) }
+adaptor shelves_later serves later<dict<i64, rolling_window<i64, 3>>>, told_later {
+    told_later = only(map(shelves, later.event))
+}
+fn windowed(x: i64) -> rolling_window<i64, 3> { when { return x } }
+fn shelves_client(open: bool, prices: dict<i64, i64>) -> str {
+    let books = map(windowed, prices)
+    if open {
+        now(books)
+        later(books)
+    }
+    return same(told(), told_later())
+}
+test a_fresh_child_gives_an_arrival {
+    bind shelves_now
+    bind shelves_later
+    bind teller
+    assert eval shelves_client(open: [true], prices: [{:}, {1: 4}, {1: 5}]) ==
+        [_, "{:} of {,}", "{1: 4} of {1,}", "{1: 5} of {1,}"]
+}
+test a_quiet_join_of_a_dictionary_of_windows {
+    bind shelves_now
+    bind shelves_later
+    bind teller
+    assert eval shelves_client(open: [false, _, _, true], prices: [{1: 4}, {1: 5}, _, _, {1: 6}]) ==
+        [_, "none", _, _, "{:} of {1,}", "{1: 6} of {1,}"]
+}
+test a_join_of_a_dictionary_of_windows_as_a_value_arrives {
+    bind shelves_now
+    bind shelves_later
+    bind teller
+    assert eval shelves_client(open: [false, _, true], prices: [{1: 4}, _, {1: 5}, {1: 6}]) ==
+        [_, "none", _, "{:} of {1,}", "{1: 6} of {1,}"]
+}
+# A child that gives an outer window gives a sample of it (CTRL-2, MAP-10).
+fn outer(x: i64, w: rolling_window<i64, 3>) -> rolling_window<i64, 3> => w
+fn outer_client(prices: dict<i64, i64>, price: i64) -> str {
+    let books = map(outer, prices, windowed(price))
+    now(books)
+    later(books)
+    return same(told(), told_later())
+}
+test a_child_that_gives_an_outer_window_samples_it {
+    bind shelves_now
+    bind shelves_later
+    bind teller
+    assert eval outer_client(prices: [{:}, {1: 0}], price: [4, _, 5]) ==
+        [_, "{:} of {,}", "{:} of {1,}", "{1: 5} of {1,}"]
+}
+# eval-run: compiler, 14 tests: A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)

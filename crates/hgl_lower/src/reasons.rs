@@ -91,15 +91,6 @@ pub const SELECTION: &[&Reason] = &[
     &OPEN_RETURN,
 ];
 
-/// SVC-50, SVC-51: what reaches a `publish`: a call of one, or a `bind` of
-/// an adaptor that serves one. A target says it once for a program.
-pub const PUBLISHES: Reason = Reason {
-    name: "PUBLISHES",
-    text: "a program that reaches a `publish`",
-    rule: Some("SVC-50"),
-    issue: Some(2012),
-};
-
 /// FN-3: this call.
 pub const WIRE_CALL: Reason = Reason {
     name: "WIRE_CALL",
@@ -324,6 +315,22 @@ pub const WIRE_BLOCK: Reason = Reason {
     issue: None,
 };
 
+/// FN-3: a statement of a graph that is a connection nothing takes.
+pub const CONNECTION_HERE: Reason = Reason {
+    name: "CONNECTION_HERE",
+    text: "a connection here",
+    rule: Some("FN-3"),
+    issue: None,
+};
+
+/// A statement of no form a graph has: one the analyser could not read, say.
+pub const WIRE_STATEMENT: Reason = Reason {
+    name: "WIRE_STATEMENT",
+    text: "this statement",
+    rule: None,
+    issue: None,
+};
+
 /// EXPR-17: a composed list comprehension without a supported fixed size.
 pub const COMPOSED_LIST_SIZE: Reason = Reason {
     name: "COMPOSED_LIST_SIZE",
@@ -441,7 +448,6 @@ pub const WIRE: &[&Reason] = &[
     &COMPOSED_SOURCE_SIZE,
     &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
-    &PUBLISHES,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,
@@ -450,4 +456,6 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_TEMPORAL,
     &WIRE_RETURN,
     &WIRE_INJECT,
+    &CONNECTION_HERE,
+    &WIRE_STATEMENT,
 ];

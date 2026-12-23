@@ -570,4 +570,29 @@ test ordinary_set_reader_sees_the_switch {
     assert eval shared(flag: [false, true, true, false], a: [{2,}], b: [{2,}, _, _, _, {3,}], data: [{2: 20}]) ==
         [true, false, _, false, _]
 }
-# eval-run: compiler, 28 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061
+
+# CTRL-2, END-5: a child's tuple that another takes the place of keeps no value
+# of the one before, in a position where the new one has none.
+fn sides(bid: i64, size: i64) -> tuple<i64, i64> {
+    inject out
+    when valid([]) && modified(bid) { out[0] = bid }
+    when valid([]) && modified(size) { out[1] = size }
+}
+
+fn chosen_sides(first: bool, a: tuple<i64, i64>, b: tuple<i64, i64>) -> tuple<i64, i64> { if first { a } else { b } }
+
+fn child_sides(first: bool, bid: i64, size: i64, other: i64, unset: i64) -> tuple<i64, i64> =>
+    chosen_sides(first, sides(bid, size), sides(other, unset))
+
+fn both_there(sides: tuple<i64, i64>) -> bool {
+    when modified(sides) { return valid(sides[0]) && valid(sides[1]) }
+}
+
+fn both_by_key(first: dict<str, bool>, bid: i64, size: i64, other: i64, unset: i64) -> dict<str, bool> =>
+    map(both_there, map(child_sides, first, bid, size, other, unset))
+
+test a_tuple_that_moves_keeps_no_position_of_the_one_before {
+    assert eval both_by_key(first: [{"k": true}, {"k": false}], bid: [1], size: [2], other: [9], unset: []) ==
+        [{"k": true}, {"k": false}]
+}
+# eval-run: compiler, 29 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports, and the slots of a tuple entry whose source moves #2061 #2012

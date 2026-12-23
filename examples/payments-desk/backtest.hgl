@@ -9,5 +9,6 @@ fn asked(const amounts: list<tuple<str, i64>>) -> dict<str, i64> {
 fn day(const amounts: list<tuple<str, i64>>) -> dict<str, str> => payments::desk(asked(amounts))
 
 bind payments::treasury{cash: 1_000, rates: ["EUR": 1.5, "CHF": 2.0, "USD": 1.25]}
+bind payments::books
 
 eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])

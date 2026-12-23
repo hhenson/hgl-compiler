@@ -585,7 +585,8 @@
       return: i64 = child book#0: dict<str, i64> by followed key key#1 @0:1011..1014 @0:1006..1015
 --- m graph `bind` @0:1089..1093 line 38
   statement 0
-    reserve x#3
+    steps
+      reserve x#3
   statement 1
     steps
       %0: i64, x#3 = selection if [0] inputs [a#1, b#2] configured [] stores [] @0:1167..1219

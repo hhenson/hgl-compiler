@@ -408,9 +408,10 @@
 === places
 --- m graph `chosen` @0:150..156 line 5
   statement 0
-    reserve x#3
+    steps
+      reserve x#3
   statement 1
-    step
+    steps
       x#3 = selection if [0] inputs [a#1, b#2] configured [] stores [] @0:213..245
           [0] key:
             Expr { kind: Local(0), ty: Scalar(Bool), at: @0:216..220, category: Connection, widened: false }

@@ -5,8 +5,8 @@
 //! words, what each selection is; a transpiler prints it.
 //!
 //! ```text
-//! graph statement --[statement]--> Lowered::Step --> (target prints)
-//! `if` value      --[value]------> Selection          --> (target prints)
+//! graph statement --[statement]--> Step      --> (target prints)
+//! `if` value      --[value]------> Selection --> (target prints)
 //! ```
 //!
 //! A [`Selection`] names its key, what each branch's child takes of the
@@ -22,9 +22,10 @@ use std::rc::Rc;
 use crate::{
     instances::Instances,
     reasons::{self, Reason},
-    wire::{KeyedMap, Reduction, Temp, Wire, readers::Readers},
+    statement::Evaluate,
+    wire::{self, KeyedMap, Reduction, Temp, Wire, readers::Readers},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
+use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -171,7 +172,20 @@ pub enum Step {
     Selection(Selection),
     /// Composition passes in this graph (CTRL-7, CTRL-15).
     Each(crate::each::Each),
-    /// A statement for the existing graph walk.
+    /// An ordinary statement, evaluated as the graph is built (FN-3, FN-9).
+    Evaluate(Evaluate),
+    /// `var sum: f64` of a connection, given on each path later (CTRL-14).
+    Reserve(LocalId),
+    /// A bare `return` (FN-7, CTRL-5).
+    Leave,
+    /// A statement lowering does not express, reported where it stands.
+    Refused {
+        /// What and where.
+        error: wire::Unwritten,
+        /// Ordinary values evaluated before it: a `switch`'s labels (CTRL-6).
+        first: Vec<Expr>,
+    },
+    /// A statement left to the target's graph walk (#1657).
     Hir(Stmt),
 }
 
@@ -185,7 +199,11 @@ impl Step {
             Self::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
             Self::Selection(selection) => &selection.gives,
             Self::Each(each) => std::slice::from_ref(&each.entry.as_ref()?.gives),
-            Self::Hir(_) => return None,
+            Self::Evaluate(_)
+            | Self::Reserve(_)
+            | Self::Leave
+            | Self::Refused { .. }
+            | Self::Hir(_) => return None,
         };
         outputs.iter().find_map(|output| match output {
             Output::Value { name, .. } => Some(*name),
@@ -239,32 +257,6 @@ pub struct Unwritten {
     pub reason: &'static Reason,
 }
 
-/// What a statement of a graph is to this module.
-#[derive(Debug, Clone)]
-pub enum Lowered {
-    /// An ordinary statement handled by the existing walk.
-    No,
-    /// A graph step. `ends` is true where the statements after it are in
-    /// its branches and are not written again.
-    Step {
-        /// The lowered graph step.
-        step: Step,
-        /// Whether the statements after it are its.
-        ends: bool,
-    },
-    /// A block or wiring-time alternative containing a returning selection,
-    /// rewritten with its continuation. It consumes the rest of the run (CTRL-5).
-    Continued(Stmt),
-    /// A form lowering does not express yet. `ends` as for
-    /// [`Lowered::Step`].
-    Unwritten {
-        /// What and where.
-        unwritten: Unwritten,
-        /// Whether the statements after it are its.
-        ends: bool,
-    },
-}
-
 /// One branch while it is lowered: what selects it, its statements, and
 /// what it gives after them.
 struct Pending {
@@ -273,31 +265,23 @@ struct Pending {
     value: Option<Expr>,
 }
 
-/// What `statement`, a statement of a graph followed by `rest`, is: a
-/// selection, a composition loop, a form containing a return, or a HIR fallback.
-pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
-    let lowered = lower_statement(site, statement, rest);
-    crate::check::debug_lowered(&lowered, site);
-    lowered
-}
-
-fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
+/// What `statement`, a statement of a graph followed by `rest`, is where it
+/// selects at runtime, is a loop, or holds a return that does: its step, and
+/// whether the statements after it are in it (CTRL-5). `None` for any other.
+pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<(Step, bool)> {
     match statement {
         Stmt::For {
             names,
             sequence,
             body,
             at,
-        } => match crate::each::lower(names, sequence, body, *at) {
-            Ok(each) => Lowered::Step {
-                step: Step::Each(each),
-                ends: false,
-            },
-            Err(unwritten) => Lowered::Unwritten {
-                unwritten,
-                ends: false,
-            },
-        },
+        } => {
+            let step = match crate::each::lower(names, sequence, body, *at) {
+                Ok(each) => Step::Each(each),
+                Err(unwritten) => refused(unwritten, Vec::new()),
+            };
+            Some((step, false))
+        }
         // An `if` over a connection that stands as a statement.
         Stmt::Expr(Expr {
             kind:
@@ -323,9 +307,11 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 .iter()
                 .any(|(_, statements)| may_return(statements))
             {
-                return ended(returned(site, (condition, Form::If), branches, rest, *at));
+                let lowered = returned(site, (condition, Form::If), branches, rest, *at);
+                return Some((selected(lowered, Vec::new()), true));
             }
-            written(assigned(site, (condition, Form::If), branches, *at))
+            let lowered = assigned(site, (condition, Form::If), branches, *at);
+            Some((selected(lowered, Vec::new()), false))
         }
         // CTRL-15: "over a connection each case is a child graph selected
         // at runtime".
@@ -335,6 +321,9 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
             default,
             at,
         } if selector.is_connection() => {
+            // CTRL-6: the labels precede the branches, so what is wrong with
+            // one is reported even where the selection is refused.
+            let labels = || cases.iter().map(|case| case.label.clone()).collect();
             let mut branches: Vec<(Key, Vec<Stmt>)> = cases
                 .iter()
                 .map(|case| (Key::Label(Box::new(case.label.clone())), case.body.clone()))
@@ -348,13 +337,8 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 .iter()
                 .any(|(_, statements)| may_return(statements))
             {
-                return ended(returned(
-                    site,
-                    (selector, Form::Switch),
-                    branches,
-                    rest,
-                    *at,
-                ));
+                let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
+                return Some((selected(lowered, labels()), true));
             }
             // UNIT-12: "A `switch` case has no scope of its own: its
             // statements bind in the block around the `switch`". A case
@@ -369,12 +353,14 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 })
                 .any(|local| reads(rest, local));
             if outlives {
-                return ended(Err(Unwritten {
+                let unwritten = Unwritten {
                     at: *at,
                     reason: &reasons::CASE_BINDING,
-                }));
+                };
+                return Some((refused(unwritten, labels()), true));
             }
-            written(assigned(site, (selector, Form::Switch), branches, *at))
+            let lowered = assigned(site, (selector, Form::Switch), branches, *at);
+            Some((selected(lowered, labels()), false))
         }
         // A `let` or a `var` given the value of an `if` over a connection,
         // a branch of which returns from the graph.
@@ -394,12 +380,11 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                         ..
                     },
                 ),
-        } if returning_temporal_if(value) => ended(returned_value(
-            site,
-            (condition, *local, *at),
-            [Some(parts(then)), otherwise.as_deref().map(parts)],
-            rest,
-        )),
+        } if returning_temporal_if(value) => {
+            let branches = [Some(parts(then)), otherwise.as_deref().map(parts)];
+            let lowered = returned_value(site, (condition, *local, *at), branches, rest);
+            Some((selected(lowered, Vec::new()), true))
+        }
         // CTRL-5, CTRL-14: a returning selection inside a statement block
         // needs its dropped tail and the statements reached after the block.
         Stmt::Expr(
@@ -414,7 +399,7 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 rest,
                 block.at,
             );
-            Lowered::Continued(statement_block(statements, block.at))
+            Some((Step::Hir(statement_block(statements, block.at)), true))
         }
         // An `if` over an ordinary value that stands as a statement, with
         // a returning `if` or `switch` in a branch: what follows it is
@@ -459,7 +444,7 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 rest,
                 whole.at,
             );
-            Lowered::Continued(Stmt::Expr(Expr {
+            let again = Stmt::Expr(Expr {
                 kind: ExprKind::If {
                     condition: condition.clone(),
                     then: block(then),
@@ -467,7 +452,8 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     inference: IfInference::None,
                 },
                 ..whole.clone()
-            }))
+            });
+            Some((Step::Hir(again), true))
         }
         // The same of a `switch` over an ordinary value (CTRL-15: it
         // "composes the one case selected").
@@ -484,7 +470,7 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     .as_deref()
                     .is_some_and(|default| nested_return(site.program, default))) =>
         {
-            Lowered::Continued(Stmt::Switch {
+            let again = Stmt::Switch {
                 selector: selector.clone(),
                 cases: cases
                     .iter()
@@ -500,7 +486,8 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     .as_deref()
                     .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
-            })
+            };
+            Some((Step::Hir(again), true))
         }
         _ => match argument_arms(site.program, statement) {
             // CTRL-5, CTRL-14: a returning `if` given as an argument
@@ -537,9 +524,9 @@ fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     at,
                     widened: false,
                 });
-                Lowered::Continued(statement_block(vec![selected], at))
+                Some((Step::Hir(statement_block(vec![selected], at)), true))
             }
-            None => Lowered::No,
+            None => None,
         },
     }
 }
@@ -747,31 +734,19 @@ pub(crate) fn named_value(
     ))
 }
 
-/// A selection whose statements after it are its own.
-fn ended(lowered: Result<Selection, Unwritten>) -> Lowered {
+/// The step of a selection. `first` is what the target evaluates before
+/// it reports one lowering refuses.
+fn selected(lowered: Result<Selection, Unwritten>, first: Vec<Expr>) -> Step {
     match lowered {
-        Ok(selection) => Lowered::Step {
-            step: Step::Selection(selection),
-            ends: true,
-        },
-        Err(unwritten) => Lowered::Unwritten {
-            unwritten,
-            ends: true,
-        },
+        Ok(selection) => Step::Selection(selection),
+        Err(unwritten) => refused(unwritten, first),
     }
 }
 
-/// A selection after which the run goes on.
-fn written(lowered: Result<Selection, Unwritten>) -> Lowered {
-    match lowered {
-        Ok(selection) => Lowered::Step {
-            step: Step::Selection(selection),
-            ends: false,
-        },
-        Err(unwritten) => Lowered::Unwritten {
-            unwritten,
-            ends: false,
-        },
+fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Step {
+    Step::Refused {
+        error: wire::Unwritten::new(unwritten.at, unwritten.reason),
+        first,
     }
 }
 

@@ -1,0 +1,243 @@
+module demo.publishes
+
+# A `publish`: who joins, ticks and leaves, and when its adaptor reads it
+# (SVC-50 to SVC-55, CSVC-43 to CSVC-47, hgl-compiler#2012). An adaptor that
+# serves it alone has no output to look at. So `journal` says what it read on a
+# channel, whose arrivals come one smallest step later (CSVC-12), with the time
+# it read it at.
+
+publish audit(event: i64)
+publish other(event: i64)
+channel line() -> str
+feed seen() -> str
+feed level() -> i64
+
+# What the dictionary holds, what of it ticked and how many left: "2=21" is two
+# entries whose values add to 21, as a dictionary promises no order.
+fn noted(events: dict<requestor_id, i64>) -> str {
+    inject clock
+    state from: datetime? = null
+    when modified(events) {
+        if from == null { from = clock.evaluation_time }
+        let change = delta_value(events)
+        return format("{}: {} ticked {} left {}", clock.evaluation_time - from,
+            total(events), total(change.updated), count_of(change.removed))
+    }
+}
+const fn total(events: dict<requestor_id, i64>) -> str {
+    var count = 0
+    var sum = 0
+    for client, event in events {
+        count += 1
+        sum += event
+    }
+    return format("{}={}", count, sum)
+}
+const fn count_of(clients: set<requestor_id>) -> i64 {
+    var count = 0
+    for client in clients { count += 1 }
+    return count
+}
+
+# SVC-53 item 1: nothing depends on the dictionary.
+adaptor journal serves audit, line { line = noted(audit.event) }
+adaptor teller serves seen { seen = line() }
+# Item 2: `seen` does.
+adaptor counted serves audit, seen { seen = noted(audit.event) }
+
+fn while_open(open: bool, x: i64) {
+    if open { audit(x) }
+}
+
+# ---- The cycle (SVC-53, CSVC-46) -----------------------------------------------
+
+# The chapter's observation: A is in the run's graph, and B in a child that is
+# built in the second cycle and removed in the fourth.
+fn two(a: i64, open: bool, b: i64) -> str {
+    audit(a)
+    while_open(open, b)
+    return seen()
+}
+test read_in_the_cycle_it_happens {
+    bind journal
+    bind teller
+    assert eval two(a: [1], open: [false, true, _, false], b: [_, 20]) ==
+        [_, "0s: 1=1 ticked 1=1 left 0", "1us: 2=21 ticked 1=20 left 0", _, "3us: 1=1 ticked 0=0 left 1"]
+}
+test read_one_step_later {
+    bind counted
+    assert eval two(a: [1], open: [false, true, _, false], b: [_, 20]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 1=1 ticked 1=1 left 0", "2us: 2=21 ticked 1=20 left 0", _,
+         "4us: 1=1 ticked 0=0 left 1"]
+}
+# CSVC-46 item 1: no delta is merged with the next.
+test each_cycle_is_delivered_alone {
+    bind counted
+    assert eval two(a: [1, 2, 3], open: [true], b: [10, _, 30]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 2=11 ticked 2=11 left 0", "2us: 2=12 ticked 1=2 left 0",
+         "3us: 2=33 ticked 2=33 left 0"]
+}
+
+# ---- Joining and leaving (SVC-55, CSVC-45, CSVC-47) ----------------------------------
+
+fn one(open: bool, x: i64) -> str {
+    while_open(open, x)
+    return seen()
+}
+# Item 1: `x` is valid before the client is built, and does not tick then.
+test a_client_built_with_a_valid_argument {
+    bind journal
+    bind teller
+    assert eval one(open: [false, _, true], x: [5]) ==
+        [_, "0s: 0=0 ticked 0=0 left 0", _, "2us: 1=5 ticked 1=5 left 0"]
+}
+test a_client_built_with_a_valid_argument_through_a_feedback {
+    bind counted
+    assert eval one(open: [false, _, true], x: [5]) ==
+        ["0s: 0=0 ticked 0=0 left 0", _, _, "3us: 1=5 ticked 1=5 left 0"]
+}
+# Item 3: 6 arrives as the last client goes.
+test a_removal_is_no_tick {
+    bind journal
+    bind teller
+    assert eval one(open: [true, _, false], x: [5, _, 6]) ==
+        [_, "0s: 1=5 ticked 1=5 left 0", _, "2us: 0=0 ticked 0=0 left 1"]
+}
+test a_removal_is_no_tick_through_a_feedback {
+    bind counted
+    assert eval one(open: [true, _, false], x: [5, _, 6]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 1=5 ticked 1=5 left 0", _, "3us: 0=0 ticked 0=0 left 1"]
+}
+# Item 4.
+test a_client_that_never_joined {
+    bind journal
+    bind teller
+    assert eval one(open: [true, _, false], x: [_, _, _, 6]) == [_, "0s: 0=0 ticked 0=0 left 0"]
+}
+
+# Item 5: -1 takes the value back. The client keeps its id: `same` counts the
+# clients it ever saw.
+fn held(x: i64) -> i64 {
+    inject out
+    when { if x == -1 { invalidate(out) } else { return x } }
+}
+fn withdrawn(x: i64) -> str {
+    audit(held(x))
+    return seen()
+}
+fn ever(events: dict<requestor_id, i64>) -> str {
+    state clients: dict<requestor_id, i64> = {:}
+    when modified(events) {
+        for client, event in events { clients[client] = 1 }
+        return format("{} of {}", total(events), total(clients))
+    }
+}
+adaptor remembering serves audit, seen { seen = ever(audit.event) }
+test a_client_that_leaves_and_joins_again {
+    bind remembering
+    assert eval withdrawn(x: [1, -1, -1, 2]) == ["0=0 of 0=0", "1=1 of 1=1", "0=0 of 1=1", _, "1=2 of 1=1"]
+    assert eval one(open: [true, false, true], x: [1]) == ["0=0 of 0=0", "1=1 of 1=1", "0=0 of 1=1", "1=1 of 2=2"]
+}
+test a_withdrawn_argument_is_a_removal {
+    bind journal
+    bind teller
+    assert eval withdrawn(x: [1, -1, -1, 2]) ==
+        [_, "0s: 1=1 ticked 1=1 left 0", "1us: 0=0 ticked 0=0 left 1", _, "3us: 1=2 ticked 1=2 left 0"]
+}
+
+# ---- Where a client stands (SVC-51, SVC-3) --------------------------------------
+
+fn given(f: fn(i64), x: i64) { f(x) }
+fn each(xs: dict<str, i64>) -> str {
+    let same = map(passed, xs)
+    return seen()
+}
+fn routed(route: i64, x: i64) -> str {
+    switch route {
+        case 1: audit(x)
+        case 2: given(audit, x + 100)
+        default: { }
+    }
+    return seen()
+}
+fn passed(x: i64) -> i64 {
+    audit(x)
+    return x
+}
+fn caught(x: i64) -> str {
+    let same = capture(passed, x).value
+    return seen()
+}
+fn mapped(xs: list<i64, 2>) -> str {
+    let same = map(passed, xs)
+    return seen()
+}
+fn nested(open: bool, xs: dict<str, i64>) -> str {
+    if open { let same = map(passed, xs) }
+    return seen()
+}
+test clients_in_children {
+    bind counted
+    assert eval each(xs: [{"a": 1, "b": 2}, {"a": 3}]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 2=3 ticked 2=3 left 0", "2us: 1=3 ticked 1=3 left 1"]
+    assert eval routed(route: [1, 2, 0], x: [7]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 1=7 ticked 1=7 left 0", "2us: 1=107 ticked 1=107 left 1",
+         "3us: 0=0 ticked 0=0 left 1"]
+    assert eval caught(x: [7]) == ["0s: 0=0 ticked 0=0 left 0", "1us: 1=7 ticked 1=7 left 0"]
+    assert eval mapped(xs: [[1, 2]]) == ["0s: 0=0 ticked 0=0 left 0", "1us: 2=3 ticked 2=3 left 0"]
+    assert eval nested(open: [true, _, false], xs: [{"a": 1, "b": 2}]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 2=3 ticked 2=3 left 0", _, "3us: 0=0 ticked 0=0 left 2"]
+}
+test clients_in_children_read_at_once {
+    bind journal
+    bind teller
+    assert eval nested(open: [true, _, false], xs: [{"a": 1, "b": 2}]) ==
+        [_, "0s: 2=3 ticked 2=3 left 0", _, "2us: 0=0 ticked 0=0 left 2"]
+    assert eval mapped(xs: [[1, 2]]) == [_, "0s: 2=3 ticked 2=3 left 0"]
+}
+
+# Two calls with one argument are two clients, and each path is an instance.
+fn thrice(x: i64) -> str {
+    audit(x)
+    audit(x)
+    audit{path: "b"}(x)
+    return format("{} / {}", seen(), seen{path: "b"}())
+}
+test equal_calls_and_paths {
+    bind counted
+    bind counted at "b"
+    assert eval thrice(x: [4]) ==
+        ["0s: 0=0 ticked 0=0 left 0 / 0s: 0=0 ticked 0=0 left 0",
+         "1us: 2=8 ticked 2=8 left 0 / 1us: 1=4 ticked 1=4 left 0"]
+}
+
+# An adaptor is a client as any graph is, and one that reads nothing serves.
+adaptor passing serves other { audit(sum_of(other.event)) }
+fn sum_of(events: dict<requestor_id, i64>) -> i64 {
+    when {
+        var sum = 0
+        for client, event in events { sum += event }
+        return sum
+    }
+}
+adaptor silent serves audit, level { level = 3 }
+fn through(x: i64) -> str {
+    other(x)
+    other(x)
+    return seen()
+}
+fn unread(x: i64) -> i64 {
+    audit(x)
+    return level()
+}
+test an_adaptor_publishes {
+    bind passing
+    bind counted
+    assert eval through(x: [4]) ==
+        ["0s: 0=0 ticked 0=0 left 0", "1us: 1=8 ticked 1=8 left 0"]
+}
+test an_adaptor_that_reads_nothing {
+    bind silent
+    assert eval unread(x: [4, 5]) == [3]
+}
+# eval-run: compiler, 15 tests: The emitted nodes of a `publish`: its calls, dictionary, adaptor and feedback (SVC-50 to SVC-55, #2012)
