@@ -291,7 +291,8 @@ struct Live {
     }
 };
 
-/// Sends the argument, where it can be read whole (CSVC-20, SVC-36).
+/// Sends the argument, where it can be read whole (CSVC-20, SVC-36). It gives no
+/// receipt: that a value is sent says nothing of its delivery (SVC-18).
 template <class S, class R>
 struct Give {
     static constexpr auto name = "hgl.service.give";

@@ -91,15 +91,6 @@ pub const SELECTION: &[&Reason] = &[
     &OPEN_RETURN,
 ];
 
-/// SVC-30: a `bind` of a native adaptor. A target says it once for a
-/// program, wherever it stands.
-pub const NATIVE_ADAPTORS: Reason = Reason {
-    name: "NATIVE_ADAPTORS",
-    text: "a program that binds a native adaptor",
-    rule: Some("SVC-30"),
-    issue: Some(2001),
-};
-
 /// SVC-50, SVC-51: what reaches a `publish`: a call of one, or a `bind` of
 /// an adaptor that serves one. Analysis rejects both so far
 /// (`services.unsupported`), so this stands where a change there would
@@ -452,7 +443,6 @@ pub const WIRE: &[&Reason] = &[
     &COMPOSED_SOURCE_SIZE,
     &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
-    &NATIVE_ADAPTORS,
     &PUBLISHES,
     &WIRE_CALL,
     &WIRE_CAPTURE,

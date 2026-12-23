@@ -221,8 +221,9 @@ test settled {
 
 /// The report at `place` of `m.hgl`.
 fn refused(place: &str) -> String {
-    let form = hgl_lower::reasons::NATIVE_ADAPTORS.text;
-    format!("m.hgl:{place} the hgraph target does not write {form} yet")
+    format!(
+        "m.hgl:{place} the hgraph target does not write a program that binds a native adaptor yet"
+    )
 }
 
 /// The channel test programs below are of these.

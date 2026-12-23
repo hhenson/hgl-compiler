@@ -378,7 +378,8 @@ TEST_CASE("an argument made outside the child is sent beside it (SVC-25, SVC-40,
               }) == Ran{{"0: sent 1", "1: heard 10", "1: sent 2", "4: heard 20", "4: sent 5", "5: heard 50"}, 6});
 }
 
-TEST_CASE("only a value that is whole is sent, and a publication that is no tick is not (SVC-36, CSVC-33)") {
+TEST_CASE("only a value that is whole is sent, and a publication that is no tick is not (SVC-18, SVC-36, CSVC-33)") {
+    // The call gives nothing back of what it sends (SVC-18).
     CHECK(run<Integers, void>(
               [](Wiring& wiring, const auto& ports) { hgraph::wire<SayList>(wiring, ports.sent); },
               [](Wiring& wiring, const auto&) {

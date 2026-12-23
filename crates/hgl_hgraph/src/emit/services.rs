@@ -41,7 +41,7 @@ use hgl_analyser::{InterfaceKind, Program, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
-use hgl_lower::reasons::{NATIVE_ADAPTORS, PUBLISHES, Reason};
+use hgl_lower::reasons::{PUBLISHES, Reason};
 use hgl_lower::services::{
     AdaptorBody, BodyId, ChildKind, Delivery, ServedBody, ServicePlan, ServiceTypes, Services,
     Sites, called_channels,
@@ -53,6 +53,7 @@ use super::Emitter;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::Placed;
+use super::reasons::{self, Refusal};
 use super::statements::Scope;
 
 /// The library's namespace for services.
@@ -283,7 +284,7 @@ impl<'a> Emitter<'a> {
             .called(program, call)
             .and_then(|number| Some((number, services.types(program, number)?)))
         else {
-            self.refuse(at, &super::reasons::UNWIRED_CALL);
+            self.refuse(at, &reasons::UNWIRED_CALL);
             return None;
         };
         let written = self.service_types(&types, at)?;
@@ -434,7 +435,7 @@ impl<'a> Emitter<'a> {
         for (number, binding) in plan.bindings.iter().enumerate() {
             let graphs = plan.graphs.iter().enumerate();
             let mut own = graphs.filter(|(_, graph)| graph.binding == number);
-            let native = binding.native.then_some(&NATIVE_ADAPTORS);
+            let native = binding.native.then_some(&reasons::NATIVE_ADAPTORS);
             let publish = || {
                 own.find_map(|(_, graph)| {
                     let mut serves = graph.serves.iter();
@@ -726,7 +727,7 @@ pub(super) fn body_id(module: usize, index: usize, instance: Option<&Instance>) 
 /// The report that a program reaches, at `at`, an interface that is not
 /// written, for `reason`.
 fn interface_unwritten(at: Location, reason: &'static Reason) -> hgl_diagnostics::Diagnostic {
-    super::unsupported(at, super::reasons::Refusal::from(reason))
+    super::unsupported(at, Refusal::from(reason))
 }
 
 /// The C++ of the name of the instance of `channel` that the adaptor's graph

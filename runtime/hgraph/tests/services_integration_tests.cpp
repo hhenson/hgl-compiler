@@ -110,7 +110,7 @@ struct StopAtThree {
     }
 };
 
-TEST_CASE("what an HGL adaptor assigns to a channel arrives in real time (SVC-27, CSVC-8, CSVC-12)") {
+TEST_CASE("what an HGL adaptor assigns to a channel arrives in order in real time (SVC-19, SVC-27, CSVC-8)") {
     using Integer = hgraph::TS<i64>;
     const hglrt_test::Ran seen = hglrt_test::ran(
         [](hgraph::Wiring& wiring) {
