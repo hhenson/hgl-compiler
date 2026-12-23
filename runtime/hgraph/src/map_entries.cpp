@@ -54,6 +54,17 @@ bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
 
 } // namespace
 
+bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSD: return true;
+    case hgraph::TSTypeKind::TSL: return holds_dictionary(*schema.element_ts());
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return holds_dictionary(*field.type); });
+    default: return false;
+    }
+}
+
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -206,44 +217,66 @@ hgraph::DateTime keys_changed(const hgraph::TSDataView& data) {
     return data.as_dict().key_set().last_modified_time();
 }
 
+/// Whether the keys to bring in step are those that changed after the copy did,
+/// or all: where the copy followed another source, the times tell nothing.
+enum class Keys { Changed, All };
+
+bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                         Keys which = Keys::Changed);
+
+/// [`forward_silent_keys`] of the keys of `which`.
+void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which);
+
+/// Bring the keys of the dictionary `held`, and of the rows in it, in step with
+/// `row`, and give whether one of these has no value. A node that copies `row`
+/// need not have run when a key changed, so this goes by the time of the last
+/// change and not by the changes of this cycle.
+bool forward_silent_row(const hgraph::TSOutputView& held, const hgraph::TSInputView& row, Keys which) {
+    const bool behind = which == Keys::All || keys_changed(row.data_view()) > keys_changed(storage_of(held));
+    if (!row.valid()) {
+        if (held.valid() || behind) {
+            silence(held, row);
+        } else {
+            forward_silent_rows(held, row, which);
+        }
+        return true;
+    }
+    if (behind) {
+        const auto wanted = row.as_dict();
+        drop_absent(held, wanted);
+        for (const auto& [name, child] : wanted.items()) {
+            if (!child.valid() && !held.as_dict().contains(name)) {
+                silence(hold_key(held, name), child);
+            }
+        }
+    }
+    return forward_silent_rows(held, row, which);
+}
+
 /// SET-1: a row, at any depth, can change its keys with no tick, which marks no
 /// entry of the dictionary around it. Bring the keys of such rows in step, and
-/// give whether some row has no value. A node that copies the rows need not
-/// have run when a key changed, so this goes by the time of the last change
-/// and not by the changes of this cycle.
-bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
-    const auto* rows = source.schema()->element_ts();
-    if (!is_dictionary(rows)) {
+/// give whether some row has no value.
+bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which) {
+    if (!holds_dictionary(*source.schema()->element_ts())) {
         return false;
     }
     bool found = false;
     const auto output = target.as_dict();
     const auto input = source.as_dict();
+    if (!is_dictionary(source.schema()->element_ts())) {
+        // A tuple or a list with a dictionary in it.
+        for (const auto& [key, part] : input.items()) {
+            if (output.contains(key)) {
+                forward_keys_within(output.at(key), part, which);
+            }
+        }
+        return false;
+    }
     for (const auto& [key, row] : input.items()) {
         found = found || !row.valid();
-        if (!output.contains(key)) {
-            continue;
+        if (output.contains(key)) {
+            found = forward_silent_row(output.at(key), row, which) || found;
         }
-        const auto held = output.at(key);
-        const bool behind = keys_changed(row.data_view()) > keys_changed(storage_of(held));
-        if (!row.valid()) {
-            if (held.valid() || behind) {
-                silence(held, row);
-            } else {
-                forward_silent_rows(held, row);
-            }
-            continue;
-        }
-        if (behind) {
-            const auto wanted = row.as_dict();
-            drop_absent(held, wanted);
-            for (const auto& [name, child] : wanted.items()) {
-                if (!child.valid() && !held.as_dict().contains(name)) {
-                    silence(hold_key(held, name), child);
-                }
-            }
-        }
-        found = forward_silent_rows(held, row) || found;
     }
     return found;
 }
@@ -378,6 +411,27 @@ void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputV
     }
 }
 
+namespace {
+
+void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which) {
+    const auto kind = source.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        forward_silent_row(target, source, which);
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size =
+            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+        for (std::size_t i = 0; i < size; ++i) {
+            forward_keys_within(target.indexed_child_at(i), source.indexed_child_at(i), which);
+        }
+    }
+}
+
+} // namespace
+
+void forward_silent_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    forward_keys_within(target, source, Keys::Changed);
+}
+
 void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     const auto* schema = source.schema();
     if (is_dictionary(schema) && is_dictionary(schema->element_ts())) {
@@ -400,6 +454,11 @@ void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputV
             .membership = true,
         });
         detail::clear_windows(target, detail::WindowReset::Withdrawn);
+        if (holds_dictionary(is_dictionary(schema) ? *schema->element_ts() : *schema)) {
+            // SET-1: it leaves the keys of a dictionary without a value as they
+            // are here.
+            forward_keys_within(target, source, Keys::All);
+        }
     }
     // MAP-10, TIME-7: an empty dictionary is itself a publication.
     const auto now = target.evaluation_time();
@@ -457,10 +516,13 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 }
 
 /// Whether a position of `source`, at any depth, follows another connection from
-/// this cycle on. A list that does so says it of its positions alone.
+/// this cycle on. A fixed list that does so says it of its positions alone. A
+/// growing one owns its elements and says it of itself, so its length is not
+/// looked through: what this costs is set by the type.
 bool a_part_moved(const hgraph::TSInputView& source) {
-    const auto kind = source.schema()->kind;
-    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+    const auto* schema = source.schema();
+    if (schema->kind != hgraph::TSTypeKind::TSB &&
+        (schema->kind != hgraph::TSTypeKind::TSL || schema->is_unbounded_tsl())) {
         return false;
     }
     const auto size = source.data_view().indexed_child_count();
@@ -482,8 +544,10 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         // CTRL-2: the delta of a source that follows another connection now
         // does not name what the one before held and this one does not.
         publish_map_entry(target, source);
-    } else if (!target.schema()->contains_window() && !is_dictionary(target.schema()) &&
+    } else if (!target.schema()->contains_window() && !holds_dictionary(*target.schema()) &&
                !(target.valid() && a_part_moved(source))) {
+        // hgraph's delta of a dictionary does not tell of a key that stays and
+        // loses its value (END-5), so a type with one in it goes by its parts.
         hgraph::forward_delta(target, source);
     } else if (is_dictionary(target.schema()) && !source.delta_is_sampled_rebind() &&
                (target.valid() || !target.as_dict().empty())) {

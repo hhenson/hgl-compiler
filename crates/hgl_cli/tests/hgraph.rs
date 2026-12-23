@@ -12,6 +12,8 @@ mod any_values;
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
 mod application_output;
+#[path = "hgraph/atomic_arguments.rs"]
+mod atomic_arguments;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_constants.rs"]

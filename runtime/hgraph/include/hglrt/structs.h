@@ -84,6 +84,20 @@ using field_of = std::tuple_element_t<I, typename bundle_schema<S>::fields>;
 template <class S>
 inline constexpr std::size_t field_count = std::tuple_size_v<typename bundle_schema<S>::fields>;
 
+/// What the value bundle `T` of a struct's schema is a schema of: the struct,
+/// and of hgraph's held form of a struct (`HeldNominalBundle`, RFC 0046), whose
+/// fields' own forms are not the ones its ordinary bundle has, that struct.
+template <class T>
+struct bundle_origin {
+    using type = T;
+};
+template <class T, class Parents, class... F>
+struct bundle_origin<hgraph::HeldNominalBundle<T, Parents, F...>> {
+    using type = T;
+};
+template <class T>
+using bundle_origin_t = typename bundle_origin<T>::type;
+
 /// The members of the struct `T` and of its delta, `delta_t<T>`, each a
 /// pointer to a member in the order of its fields (collections.h).
 template <class T>
@@ -158,10 +172,11 @@ struct TupleChildReference {
 } // namespace detail
 
 /// A struct's value is its aggregate, and a tuple's a `std::tuple` of its
-/// positions' values (TYPE-9).
+/// positions' values (TYPE-9). A generic struct applied to an atomic has the
+/// value of the struct applied to what the atomic holds (`applied`).
 template <class T, class... F>
 struct schema_value<hgraph::NominalTSB<T, F...>> {
-    using type = T;
+    using type = held_t<detail::bundle_origin_t<T>>;
 };
 template <class... F>
 struct schema_value<hgraph::UnNamedTSB<F...>> {
@@ -252,8 +267,10 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
 template <class T, class... F>
 struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     using schema = hgraph::NominalTSB<T, F...>;
-    using value_type = T;
-    using delta_type = delta_t<T>;
+    using value_type = schema_value_t<schema>;
+    /// TYPE-16: the delta of the struct as it is applied, which the value's
+    /// C++ type does not say where an argument is an atomic.
+    using delta_type = delta_t<detail::bundle_origin_t<T>>;
 
     /// END-7: a collection with no valid children has no value. hgraph
     /// may have allocated its bundle for a delta with no fields.
@@ -286,10 +303,10 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
 
     /// The struct, read from its fields, which can each be read whole.
     template <class E>
-    static T value(const E& view) {
-        T whole{};
+    static value_type value(const E& view) {
+        value_type whole{};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            ((whole.*std::get<I>(detail::members_of<T>) = detail::value_of(child<I>(view))), ...);
+            ((whole.*std::get<I>(detail::members_of<value_type>) = detail::value_of(child<I>(view))), ...);
         }(std::index_sequence_for<F...>{});
         return whole;
     }
@@ -306,7 +323,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                     const auto part = child<I>(view);
                     // TYPE-11, CTRL-2: a window can tick with no arrival.
                     if (has_delta(part)) {
-                        change.*std::get<I>(detail::delta_members_of<T>) =
+                        change.*std::get<I>(detail::members_of<delta_type>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
                     }
                 }(),
@@ -318,7 +335,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     /// The whole value the struct holds, where it can be read whole, and
     /// none where a part of it is not valid.
     template <class E>
-    static std::optional<T> held(const E& view) {
+    static std::optional<value_type> held(const E& view) {
         if (!complete(view)) {
             return std::nullopt;
         }
@@ -439,7 +456,7 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
                         if constexpr (detail::is_tuple<Whole>::value) {
                             return std::get<I>(value);
                         } else {
-                            return value.*std::get<I>(detail::delta_members_of<Whole>);
+                            return value.*std::get<I>(detail::members_of<V>);
                         }
                     }();
                     if (part.has_value()) {
@@ -883,18 +900,18 @@ namespace detail {
 /// writer keeps what each position or entry held across delta and whole
 /// cells, so that a whole `xs: []` after an arrival removes it (TIME-7),
 /// and a window itself given whole, which names no arrival, fails
-/// (`window_written_whole`).
-template <class T>
-    requires requires { hgraph::native_bundle<T>::members; }
-class Publisher<T> {
+/// (`window_written_whole`). `D` is the struct's delta, `delta_t<T>` but for a
+/// generic struct applied to an atomic (`applied`).
+template <class T, class D>
+class StructWriter {
     static constexpr std::size_t count = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
 
     template <std::size_t I>
     using member_t = std::remove_cvref_t<decltype(std::declval<T&>().*std::get<I>(hglrt::detail::members_of<T>))>;
 
     template <std::size_t I>
-    using property_t = typename std::remove_cvref_t<decltype(std::declval<delta_t<T>&>().*
-                                                             std::get<I>(hglrt::detail::delta_members_of<T>))>::value_type;
+    using property_t = typename std::remove_cvref_t<decltype(std::declval<D&>().*
+                                                             std::get<I>(hglrt::detail::members_of<D>))>::value_type;
 
     template <std::size_t I>
     static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
@@ -909,33 +926,25 @@ class Publisher<T> {
     };
 
   public:
-    delta_t<T> operator()(const Cell<T>& cell) {
+    D operator()(const Cell<T, D>& cell) {
         if (cell.index() == 0) {
-            const delta_t<T>& delta = std::get<0>(cell);
-            [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (
-                    [&] {
-                        if constexpr (!whole_property<I>) {
-                            if (const auto& property = delta.*std::get<I>(hglrt::detail::delta_members_of<T>);
-                                property.has_value()) {
-                                std::get<I>(parts_).changed(*property);
-                            }
-                        }
-                    }(),
-                    ...);
-            }(std::make_index_sequence<count>{});
-            return delta;
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
         }
-        [[maybe_unused]] const T& value = std::get<1>(cell).value;
-        delta_t<T> change{};
+        return whole(std::get<1>(cell).value);
+    }
+
+    /// The delta that publishing `value` whole records here.
+    D whole([[maybe_unused]] const T& value) {
+        D change{};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
                     if constexpr (whole_property<I>) {
-                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
+                        change.*std::get<I>(hglrt::detail::members_of<D>) =
                             value.*std::get<I>(hglrt::detail::members_of<T>);
                     } else {
-                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
+                        change.*std::get<I>(hglrt::detail::members_of<D>) =
                             std::get<I>(parts_).whole(value.*std::get<I>(hglrt::detail::members_of<T>));
                     }
                 }(),
@@ -944,9 +953,37 @@ class Publisher<T> {
         return change;
     }
 
+    /// Keeps what publishing `change` here leaves held.
+    void changed([[maybe_unused]] const D& change) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    if constexpr (!whole_property<I>) {
+                        if (const auto& property = change.*std::get<I>(hglrt::detail::members_of<D>);
+                            property.has_value()) {
+                            std::get<I>(parts_).changed(*property);
+                        }
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<count>{});
+    }
+
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
 };
+
+/// A struct's cells, with the struct's own delta.
+template <class T>
+    requires requires { hgraph::native_bundle<T>::members; }
+class Publisher<T> : public StructWriter<T, delta_t<T>> {};
+
+/// The cells of a generic struct applied to an atomic, whose delta is the
+/// application's (TYPE-3, TYPE-16).
+template <class T, class D>
+    requires(!std::is_same_v<D, delta_t<T>> && struct_delta<T, D>() &&
+             requires { hgraph::native_bundle<T>::members; })
+class Writer<T, D> : public StructWriter<T, D> {};
 } // namespace detail
 
 } // namespace hglrt::testing
@@ -1277,6 +1314,12 @@ struct tuple_series<std::index_sequence<I...>, std::tuple<T...>, std::tuple<E...
 template <class... E>
 struct hgraph::scalar_descriptor<hglrt::tuple_value<E...>>
     : hgraph::scalar_descriptor<typename hglrt::detail::tuple_bundle<std::index_sequence_for<E...>, E...>::type> {};
+
+/// A generic struct applied to an atomic is, as a value, the struct applied to
+/// what the atomic holds (TYPE-9), and has its nominal bundle.
+template <class V, class D>
+    requires hgraph::NativeBundleValue<V>
+struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {};
 
 // ---- Collection fields across hgraph's whole-value boundary ---------------
 //

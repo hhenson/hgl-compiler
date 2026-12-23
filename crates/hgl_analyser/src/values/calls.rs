@@ -42,7 +42,7 @@ use crate::hir::{
 use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Parameter, Signature, Type,
 };
 use crate::{codes, error, local_error};
 
@@ -800,82 +800,6 @@ impl<'a> Typer<'a> {
             self.enum_from_value(&ty, value, Some(&argument))
         };
         (kind, ty)
-    }
-
-    /// TYPE-7: a deferred constructor already names its enum. Complete
-    /// the ordinary constructor check once its operand has a type.
-    pub(super) fn settle_enum_from(&mut self, ty: &Type, value: &hir::Expr) -> Option<ExprKind> {
-        if !whole(&value.ty) {
-            return None;
-        }
-        let argument = self
-            .retained_operand(Read::EnumInput, value.at)
-            .map(super::Written::retain);
-        Some(self.enum_from_value(ty, value.clone(), argument.as_ref()))
-    }
-
-    fn enum_from_value(
-        &mut self,
-        ty: &Type,
-        value: hir::Expr,
-        argument: Option<&SourceUse>,
-    ) -> ExprKind {
-        let Type::Named {
-            name,
-            module,
-            declaration,
-            kind: NamedKind::Enum,
-            ..
-        } = ty
-        else {
-            return ExprKind::Unread;
-        };
-        let (module, declaration) = (*module, *declaration);
-        if !matches!(value.ty, Type::Scalar(Scalar::I64 | Scalar::Str)) {
-            // What is not known has been reported (ERR-9).
-            if !open(&value.ty) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    value.at,
-                    format!(
-                        "`{}` is constructed from a member's number, an `i64`, or its name, \
-                         a `str`, and this is `{}`",
-                        name, value.ty
-                    ),
-                    "TYPE-7",
-                ));
-            }
-            return ExprKind::Unread;
-        }
-        match argument.and_then(|argument| self.member_constructed(module, declaration, argument)) {
-            // A constant that names a member is that member: `Side(0)`
-            // is `Side.buy`, wherever a member is looked for, a `switch`
-            // label and a `const` argument among them.
-            Some(Ok(member)) => ExprKind::EnumMember {
-                module,
-                declaration,
-                member,
-            },
-            Some(Err(missing)) => {
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::MEMBER_UNKNOWN,
-                        value.at,
-                        format!("`{name}` has {missing}"),
-                        "TYPE-7",
-                    )
-                    .with_note("a member's name is matched exactly"),
-                );
-                ExprKind::Unread
-            }
-            None => ExprKind::EnumFrom {
-                module,
-                declaration,
-                value: Box::new(value),
-            },
-        }
     }
 
     /// The arguments of the call `list` is the list of. For the call a
@@ -3683,49 +3607,6 @@ impl<'a> Typer<'a> {
             }
         }
         Some(values)
-    }
-
-    /// The member an enum's construction from `argument` names, where
-    /// that is a constant: its place among the members, `Ok`, or what
-    /// the enum has none of, `Err`. `None` for a value that is no
-    /// constant read here. TYPE-7: "`Side(1)` is the member whose
-    /// number is 1, and `Side("buy")` the member of that exact name."
-    ///
-    /// A member whose number is not known says nothing sure of which
-    /// numbers the enum has, and a number is then not looked for.
-    fn member_constructed(
-        &self,
-        module: usize,
-        declaration: usize,
-        argument: &SourceUse,
-    ) -> Option<Result<usize, String>> {
-        let Some(Detail::Enum(read)) = self.env.program.modules[module].details.get(declaration)
-        else {
-            return None;
-        };
-        let members = &read.members;
-        match self.source_constant(argument, None).ok()? {
-            ConstantValue::Int(given) if members.iter().all(|member| member.value.is_some()) => {
-                Some(
-                    members
-                        .iter()
-                        .position(|member| member.value == Some(given))
-                        .ok_or_else(|| format!("no member numbered {given}")),
-                )
-            }
-            ConstantValue::Str(given) => Some(
-                members
-                    .iter()
-                    .position(|member| member.name == given)
-                    .ok_or_else(|| format!("no member named `{given}`")),
-            ),
-            // GEN-7l: the instance knows which member it is, or that it
-            // is none.
-            value => {
-                self.defer_value_check(&value, argument.view());
-                None
-            }
-        }
     }
 }
 

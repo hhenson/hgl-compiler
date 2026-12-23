@@ -30,7 +30,7 @@ use crate::selection::{self, Output, Site, Step};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
-use hgl_analyser::{LocalKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -264,15 +264,6 @@ pub struct Run {
     pub result: Operand,
 }
 
-/// A statement of a graph during the transition from the HIR walk.
-#[derive(Debug)]
-pub enum Statement {
-    /// Reserve a local until its first assignment on each path (CTRL-14).
-    Reserve(LocalId),
-    /// A run ending in a binding, return or standalone call.
-    Steps(Vec<Step>),
-}
-
 /// A refusal with any detail needed to identify the call.
 #[derive(Debug, Clone)]
 pub struct Unwritten {
@@ -287,7 +278,7 @@ pub struct Unwritten {
 }
 
 impl Unwritten {
-    fn new(at: Location, reason: &'static Reason) -> Self {
+    pub(crate) fn new(at: Location, reason: &'static Reason) -> Self {
         Self {
             at,
             reason,
@@ -349,24 +340,19 @@ pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten>
 
 /// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return
 /// or call statement. Returns inside an ordinary expression belong to it.
-pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Statement>, Unwritten> {
-    let lowered = lower_statement(site, stmt, in_value);
-    crate::check::debug_statement(&lowered, site);
-    lowered
-}
-
-fn lower_statement(
+/// `None` for a statement that wires nothing.
+pub(crate) fn statement(
     site: &Site,
     stmt: &Stmt,
     in_value: bool,
-) -> Result<Option<Statement>, Unwritten> {
+) -> Result<Option<Vec<Step>>, Unwritten> {
     let mut builder = Builder::new(site);
     let mut declares = None;
     let mut discarded = false;
     let (at, source, gives) = match stmt {
         Stmt::Declare { local, value } if (site.is_connection)(*local) => {
             let Some(value) = value else {
-                return Ok(Some(Statement::Reserve(*local)));
+                return Ok(Some(vec![Step::Reserve(*local)]));
             };
             let declared = &site.locals[*local];
             // ERR-7: decide before an empty block is stripped from its tail.
@@ -435,7 +421,12 @@ fn lower_statement(
             discarded = callee.has_result(site.program) == Some(true);
             (value.at, builder.port(value)?, None)
         }
-        Stmt::Inject { at, .. } => return Err(Unwritten::new(*at, &reasons::WIRE_INJECT)),
+        // FN-9: a graph injects the run's store and no other capability.
+        Stmt::Inject { local, at, .. }
+            if site.locals[*local].kind != LocalKind::Inject(Injectable::GlobalState) =>
+        {
+            return Err(Unwritten::new(*at, &reasons::WIRE_INJECT));
+        }
         _ => return Ok(None),
     };
     let assignment = match stmt {
@@ -465,7 +456,7 @@ fn lower_statement(
             discarded,
         }));
     }
-    Ok(Some(Statement::Steps(builder.steps)))
+    Ok(Some(builder.steps))
 }
 
 fn temporal(program: &Program, callee: &Callee) -> bool {

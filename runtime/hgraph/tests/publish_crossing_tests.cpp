@@ -3,6 +3,7 @@
 // kinds of type an argument has. A client publishes one argument to two
 // instances, one of each kind, and each step changes parts of the argument by
 // a number of a fixed sequence, so each run is the same each time.
+#include "../src/map_entries.h"
 #include "service_nodes.h"
 
 #include <hglrt/key_sets.h>
@@ -110,13 +111,28 @@ std::string text(const T& change) {
     }
 }
 
+/// Whether `view` has a value: of a tuple and a fixed list whether a part has
+/// (TIME-9). hgraph has one valid that held a value and has none left.
+bool there(const hgraph::TSInputView& view) {
+    const auto* schema = view.schema();
+    if (schema->kind != TSTypeKind::TSB && (schema->kind != TSTypeKind::TSL || schema->is_unbounded_tsl())) {
+        return view.valid();
+    }
+    for (std::size_t i = 0; i < view.data_view().indexed_child_count(); ++i) {
+        if (there(view.indexed_child_at(i))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// What `view` holds, at every depth. An arrival's time is given as its age, and
 /// `*` says that a part is modified.
 std::string held(const hgraph::TSInputView& view) {
     const auto now = view.evaluation_time();
     const auto* schema = view.schema();
-    std::string out = view.valid() ? "" : "unset";
-    if (view.valid() && view.modified()) {
+    std::string out = there(view) ? "" : "unset";
+    if (there(view) && view.modified()) {
         out += "*";
     }
     switch (schema->kind) {
@@ -307,7 +323,7 @@ struct Argument {
 
     static void eval(hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument,
                      hgraph::Scalar<"side", hgraph::Str> side, hgraph::DateTime now) {
-        said(now, side.value() + (view_of(argument).valid() ? held(view_of(argument)) : ""));
+        said(now, side.value() + (there(view_of(argument)) ? held(view_of(argument)) : ""));
     }
 };
 
@@ -357,6 +373,15 @@ void change(const hgraph::TSOutputView& out, Numbers& numbers) {
     }
     case TSTypeKind::TSD: {
         const auto entries = out.as_dict();
+        if (once_in(numbers, 4)) {
+            // A key with no value comes or goes, which is no tick (SET-1).
+            if (!entries.contains(key.view())) {
+                hglrt::keyed_detail::hold_key(out, key.view());
+            } else if (!entries.at(key.view()).valid()) {
+                hglrt::keyed_detail::drop_key(out, key.view());
+            }
+            return;
+        }
         auto mutation = entries.begin_mutation(now);
         if (once_in(numbers, 3) && entries.contains(key.view())) {
             static_cast<void>(mutation.erase(key.view()));
@@ -379,6 +404,11 @@ void change(const hgraph::TSOutputView& out, Numbers& numbers) {
         }
         const auto size = out.data_view().indexed_child_count();
         const auto chosen = numbers() % size;
+        if (out.valid() && once_in(numbers, 4)) {
+            // A part loses its value, and no part beside it ticks.
+            take_back(out.indexed_child_at(chosen));
+            return;
+        }
         for (std::size_t i = 0; i < size; ++i) {
             const auto part = out.indexed_child_at(i);
             if (i == chosen || once_in(numbers, 3)) {
@@ -545,6 +575,15 @@ TEST_CASE("a dictionary's entries cross apart (SVC-52, SVC-53, CSVC-46)") {
     check<Book<Book<TS<i64>>>>();
     check<Book<Book<Count>>>();
     check<Tuple<TS<i64>, Book<Count>>>();
+    check<Tuple<TS<i64>, Book<TS<i64>>>>();
+    check<Tuple<TS<i64>, Book<Set>>>();
+    check<Pair<Book<TS<i64>>>>();
+    check<Grown<Book<TS<i64>>>>();
+    check<Book<Tuple<TS<i64>, Set>>>();
+    check<Book<Book<Book<TS<i64>>>>>();
+    check<Book<Book<Book<Book<TS<i64>>>>>>();
+    check<Book<Book<Book<Count>>>>();
+    check<Book<Tuple<TS<i64>, Book<TS<i64>>>>>();
 }
 
 } // namespace

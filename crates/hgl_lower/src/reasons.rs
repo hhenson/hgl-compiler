@@ -315,6 +315,22 @@ pub const WIRE_BLOCK: Reason = Reason {
     issue: None,
 };
 
+/// FN-3: a statement of a graph that is a connection nothing takes.
+pub const CONNECTION_HERE: Reason = Reason {
+    name: "CONNECTION_HERE",
+    text: "a connection here",
+    rule: Some("FN-3"),
+    issue: None,
+};
+
+/// A statement of no form a graph has: one the analyser could not read, say.
+pub const WIRE_STATEMENT: Reason = Reason {
+    name: "WIRE_STATEMENT",
+    text: "this statement",
+    rule: None,
+    issue: None,
+};
+
 /// EXPR-17: a composed list comprehension without a supported fixed size.
 pub const COMPOSED_LIST_SIZE: Reason = Reason {
     name: "COMPOSED_LIST_SIZE",
@@ -440,4 +456,6 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_TEMPORAL,
     &WIRE_RETURN,
     &WIRE_INJECT,
+    &CONNECTION_HERE,
+    &WIRE_STATEMENT,
 ];

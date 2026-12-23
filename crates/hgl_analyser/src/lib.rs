@@ -120,6 +120,7 @@ mod services;
 mod signals;
 mod signatures;
 mod store_keys;
+mod substitution;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;
 mod layout_applications;
@@ -143,13 +144,13 @@ mod values;
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use channels::{AdaptorChannel, adaptor_channel};
-pub use declared::substitute_within;
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
     INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
     NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use service_instances::ServedInstance;
+pub use substitution::substitute_within;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,

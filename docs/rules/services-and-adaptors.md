@@ -92,10 +92,9 @@ lowering: done
 
 - Joins each call site of a `request` to what serves its instance, with the `timeout` it gives (`ServicePlan`).
 
-hgraph: partial
+hgraph: done
 
-- Sends one request for each tick of the argument, a tick of an equal value included.
-- Left: a request that is an atomic struct, whose `response` has no temporal form yet (#2593).
+- Sends one request for each tick of the argument, a tick of an equal value included, a struct sent whole among them (#2593).
 
 ## SVC-7
 
@@ -580,7 +579,7 @@ analyser: done
 
 hgraph: done
 
-- Items 1, 2 and 4: the dictionary is valid and empty from the start, and an entry ticks as its client's argument does, with the argument's delta. It is one of references to the arguments. For a type with a set, a list or a dictionary in it, it is a copy of them (`Copied`), as hgraph does not tell in full what is inside such a part of an entry that joins or changes its source.
+- Items 1, 2 and 4: the dictionary is valid and empty from the start, and an entry ticks as its client's argument does, with the argument's delta. It is one of references to the arguments. For a type with a set, a list or a dictionary in it, it is a copy of them (`Copied`), as hgraph does not tell in full what is inside such a part of an entry that joins or changes its source. A key with no value that comes or goes in the argument does so in the entry in that cycle, at any depth, with no tick (SET-1, `KeyTicks`).
 - Item 5: a join, a rejoin and an argument that changes its source sample each window, at any depth. A first arrival inside an entry that is there keeps its delta.
 
 ## SVC-53
@@ -594,7 +593,7 @@ lowering: partial
 
 hgraph: done
 
-- Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`).
+- Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`). A key with no value crosses at any depth, also where the dictionaries around it have no value (SET-1).
 - Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. A value that only left by its age crosses as nothing, and leaves the far window of itself.
 
 ## SVC-54

@@ -9,6 +9,10 @@
 
 namespace hglrt::keyed_detail {
 
+/// Whether `schema` has a dictionary in it, at any depth, whose keys
+/// can change with no tick of what is around it (SET-1).
+bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema);
+
 /// SET-1, MAP-10: hold `key` with no value. Its key set ticks if the key is
 /// new, and the dictionary itself does not.
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
@@ -23,6 +27,11 @@ void withdraw_value(const hgraph::TSOutputView& dictionary);
 
 /// Take the value of an entry that keeps its key (END-4, END-5).
 void withdraw_entry(const hgraph::TSOutputView& entry);
+
+/// SET-1: bring the keys of each dictionary in `target`, at any depth, in step
+/// with those of `source`, where they changed with no tick. The parts that have
+/// a value are left to the caller.
+void forward_silent_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
 /// Give the empty window `target` the samples `values`, which arrived at
 /// `times`, with no tick: what an arrival written next is added to.
