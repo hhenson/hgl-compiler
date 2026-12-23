@@ -260,7 +260,8 @@ struct Take {
             auto taken = book.take(static_cast<std::size_t>(most.value()), now);
             if (!taken.empty()) {
                 list<typename Carried<R>::delta> burst;
-                for (auto& change : taken) {
+                // Of a `list<bool>` each is a reference to a bit, made as it is read.
+                for (auto&& change : taken) {
                     burst.push_back(std::move(change));
                 }
                 out.set(std::move(burst));
