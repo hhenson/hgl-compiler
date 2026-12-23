@@ -221,6 +221,26 @@ struct WindowDictAndList {
 };
 } // namespace d_
 
+/// `struct Box<T> { value: T, count: i64 }`, as the target writes it.
+template <class T_>
+struct Box {
+    T_ value;
+    i64 count;
+
+    friend bool operator==(const Box&, const Box&) = default;
+};
+
+namespace d_ {
+/// `delta<Box<T>>`: `T_` is `applied_t<V, D>` of the argument.
+template <class T_>
+struct Box {
+    std::optional<hglrt::delta_t<T_>> value{};
+    std::optional<i64> count{};
+
+    friend bool operator==(const Box&, const Box&) = default;
+};
+} // namespace d_
+
 /// `struct WindowRows { xs: list<rolling_window<i64, 3, 1>>, tag: i64 }`
 /// (#2139): a list of windows, each held as its samples.
 struct WindowRows {
@@ -412,6 +432,26 @@ struct hglrt::type_named<t::Quote> {
 template <>
 struct hglrt::type_named<t::d_::Quote> {
     static constexpr std::string_view name = "delta<test.structs::Quote>";
+};
+
+template <class T_>
+struct hglrt::delta_of<t::Box<T_>> {
+    using type = t::d_::Box<T_>;
+};
+template <class T_>
+struct hglrt::fields<t::Box<T_>> {
+    static constexpr auto members = std::tuple{&t::Box<T_>::value, &t::Box<T_>::count};
+};
+template <class T_>
+struct hglrt::fields<t::d_::Box<T_>> {
+    static constexpr auto members = std::tuple{&t::d_::Box<T_>::value, &t::d_::Box<T_>::count};
+};
+template <class T_>
+struct hgraph::native_bundle<t::Box<T_>> {
+    using schema = NominalBundle<"test.structs", "Box", false, BundleParents<>,
+                                 BundleArguments<typename native_bundle<T_>::schema>,
+                                 Field<"value", typename native_bundle<T_>::schema>, Field<"count", Int>>;
+    static constexpr auto members = ::hglrt::fields<t::Box<T_>>::members;
 };
 
 template <>
@@ -766,6 +806,88 @@ TEST_CASE("a struct that holds a struct publishes and reads it field by field (T
     using Nested = std::tuple<t::Quote, std::tuple<i64, i64>>;
     CHECK(hglrt::testing::detail::whole_delta(Nested{t::Quote{1, 2}, {3, 4}}, 0) ==
           hglrt::delta_t<Nested>{t::d_::Quote{1, 2}, std::tuple<std::optional<i64>, std::optional<i64>>{3, 4}});
+}
+
+/// The type argument `atomic<Quote>`: a `Quote`, whose delta is the whole.
+using AtomicQuote = hglrt::applied_t<t::Quote, t::Quote>;
+using HeldBox = t::Box<t::Quote>;
+using HeldBoxDelta = t::d_::Box<AtomicQuote>;
+using HeldBoxOrigin = hglrt::applied_t<HeldBox, HeldBoxDelta>;
+using HeldBoxTS = hgraph::NominalTSB<
+    hgraph::HeldNominalBundle<HeldBoxOrigin, hgraph::BundleParents<>,
+                              hgraph::Field<"value", hgraph::TS<t::Quote>>, hgraph::Field<"count", hgraph::TS<i64>>>,
+    hgraph::Field<"value", hgraph::TS<t::Quote>>, hgraph::Field<"count", hgraph::TS<i64>>>;
+
+static_assert(std::is_same_v<hglrt::applied_t<t::Quote, t::d_::Quote>, t::Quote>);
+static_assert(std::is_same_v<hglrt::applied_t<i64, i64>, i64>);
+static_assert(std::is_same_v<hglrt::held_t<AtomicQuote>, t::Quote>);
+static_assert(std::is_same_v<hglrt::delta_t<AtomicQuote>, t::Quote>);
+static_assert(std::is_same_v<hglrt::schema_value_t<HeldBoxTS>, HeldBox>);
+static_assert(std::is_same_v<hglrt::endpoint_read<HeldBoxTS>::delta_type, HeldBoxDelta>);
+
+/// `fn make_box(count: i64) -> Box<atomic<Quote>>`: the whole box, then its
+/// quote alone, then its count alone.
+struct MakeBox {
+    static constexpr auto name = "test::make_box";
+
+    static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<HeldBoxTS> out) {
+        const i64 at = hglrt::checked_value(count);
+        if (at == 1) {
+            hglrt::publish(out, HeldBox{t::Quote{1, 2}, at});
+        } else if (at == 2) {
+            hglrt::publish(out, HeldBoxDelta{.value = t::Quote{1, 5}, .count = std::nullopt});
+        } else {
+            hglrt::publish(out, HeldBoxDelta{.value = std::nullopt, .count = at});
+        }
+    }
+};
+
+/// The same struct applied to the plain `Quote`, in the same graph.
+struct MakePlainBox {
+    static constexpr auto name = "test::make_plain_box";
+
+    static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<hgraph::NativeTSB<HeldBox>> out) {
+        hglrt::publish(out, t::d_::Box<t::Quote>{.value = t::d_::Quote{.bid = 1, .ask = std::nullopt},
+                                                .count = hglrt::checked_value(count)});
+    }
+};
+
+std::vector<std::pair<HeldBoxDelta, HeldBox>> boxes_seen;
+std::vector<t::d_::Box<t::Quote>> plain_boxes_seen;
+
+struct WatchBox {
+    static constexpr auto name = "test::watch_box";
+
+    static void eval(hgraph::In<"box", HeldBoxTS> box) {
+        boxes_seen.emplace_back(hglrt::fn_delta_value(box), hglrt::whole_value(box));
+    }
+};
+
+struct WatchPlainBox {
+    static constexpr auto name = "test::watch_plain_box";
+
+    static void eval(hgraph::In<"box", hgraph::NativeTSB<HeldBox>, hgraph::InputValidity::Unchecked> box) {
+        plain_boxes_seen.push_back(hglrt::fn_delta_value(box));
+    }
+};
+
+TEST_CASE("a generic struct applied to an atomic keeps it, beside the same struct applied to the plain type "
+          "(TYPE-3, TYPE-9, TYPE-16, #2593)") {
+    boxes_seen.clear();
+    plain_boxes_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto counts = replayed(wiring, Dense<i64>{1, 2, 3});
+        hgraph::wire<WatchBox>(wiring, hgraph::wire<MakeBox>(wiring, counts));
+        hgraph::wire<WatchPlainBox>(wiring, hgraph::wire<MakePlainBox>(wiring, counts));
+    });
+    CHECK(boxes_seen == std::vector<std::pair<HeldBoxDelta, HeldBox>>{
+                            {HeldBoxDelta{t::Quote{1, 2}, 1}, HeldBox{t::Quote{1, 2}, 1}},
+                            {HeldBoxDelta{t::Quote{1, 5}, std::nullopt}, HeldBox{t::Quote{1, 5}, 1}},
+                            {HeldBoxDelta{std::nullopt, 3}, HeldBox{t::Quote{1, 5}, 3}},
+                        });
+    REQUIRE(plain_boxes_seen.size() == 3);
+    CHECK(plain_boxes_seen.front() == t::d_::Box<t::Quote>{t::d_::Quote{1, std::nullopt}, 1});
+    CHECK(hglrt::type_name<AtomicQuote>() == "atomic<test.structs::Quote>");
 }
 
 /// `fn set_one_part(first: i64, value: i64) -> tuple<i64, i64>`, which

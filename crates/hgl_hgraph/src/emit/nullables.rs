@@ -34,6 +34,7 @@ use hgl_lower::types::fields_of;
 
 use super::Emitter;
 use super::activity::enumeration;
+use super::composites::changes_whole;
 use super::forms::Family;
 use super::names;
 use super::nodes::Role;
@@ -128,11 +129,14 @@ fn nullable_struct_fields_cached(
     if limit.is_some_and(|max| *expansions > max) {
         return false;
     }
-    let supported = fields_of(program, ty).is_some_and(|fields| {
-        fields
-            .iter()
-            .all(|(_, field)| nullable_struct_field(program, field, checked, expansions, limit))
-    });
+    // TYPE-16: the library applies a delta to a held struct as the delta of
+    // its C++ type, which a struct given an atomic does not have.
+    let supported = !changes_whole(ty)
+        && fields_of(program, ty).is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(_, field)| nullable_struct_field(program, field, checked, expansions, limit))
+        });
     checked.push((ty.clone(), supported));
     supported
 }

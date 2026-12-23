@@ -803,7 +803,7 @@ namespace d_
 template <class T_p_>
 struct Shelf_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<::hglrt::list<T_p_>, ::hglrt::list_delta<::hglrt::list<T_p_>>>> items_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::list_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::delta_t<T_p_>>>> items_hgl;
 
     friend bool operator==(const struct Shelf_hgl&, const struct Shelf_hgl&) = default;
 };
@@ -848,7 +848,7 @@ namespace d_
 template <class T_p_>
 struct Slot_hgl
 {
-    ::std::optional<::hglrt::nullable_delta<T_p_, ::hglrt::delta_t<T_p_>>> held_hgl;
+    ::std::optional<::hglrt::nullable_delta<::hglrt::held_t<T_p_>, ::hglrt::delta_t<T_p_>>> held_hgl;
 
     friend bool operator==(const struct Slot_hgl&, const struct Slot_hgl&) = default;
 };

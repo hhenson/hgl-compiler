@@ -16,6 +16,7 @@ crates/hgl_analyser/src/body/goldens/application.hgl	0	golden	Body-tree builder 
 crates/hgl_analyser/src/body/goldens/declarations.hgl	2	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
+crates/hgl_cli/tests/fixtures/demo.atomic_arguments.hgl	5	compiler	Hgraph held bundle and delta of a generic struct applied to an atomic struct, a request of a struct among them (TYPE-9, CSVC-7) #2593
 crates/hgl_cli/tests/fixtures/demo.atomic_collections.hgl	12	compiler	Hgraph one-endpoint form of an atomic list, set or dictionary, and parts read of its held copy (SVC-16, #2000)
 crates/hgl_cli/tests/fixtures/demo.atomic_fields.hgl	11	compiler	Hgraph reads, writes and `let` bindings of a struct's atomic field, and of a bound atomic entry #2433
 crates/hgl_cli/tests/fixtures/demo.branch_samples.hgl	16	compiler	the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276

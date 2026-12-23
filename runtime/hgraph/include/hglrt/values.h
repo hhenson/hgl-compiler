@@ -202,6 +202,41 @@ struct delta_of {
 template <class T>
 using delta_t = typename delta_of<T>::type;
 
+/// A generic struct's type argument that holds an atomic (TYPE-3, TYPE-9), as
+/// the struct's delta is given it: `V` is the C++ type of a value of it, and
+/// `D` its delta. An `atomic<Quote>` holds a `Quote` in C++, whose own delta
+/// is field by field where the atomic's is the whole `Quote` (TYPE-16), so
+/// `V` alone does not say it. The struct's value holds the `V`, and is the
+/// same for both. A name for a type alone: no value is one.
+template <class V, class D>
+struct applied {};
+
+/// The type argument whose values are `V` and whose delta is `D`: `V` itself
+/// where `D` is its own delta, and otherwise `applied<V, D>`.
+template <class V, class D>
+using applied_t = std::conditional_t<std::is_same_v<D, delta_t<V>>, V, applied<V, D>>;
+
+template <class V, class D>
+struct delta_of<applied<V, D>> {
+    using type = D;
+};
+
+namespace detail {
+template <class T>
+struct held_of {
+    using type = T;
+};
+template <class V, class D>
+struct held_of<applied<V, D>> {
+    using type = V;
+};
+} // namespace detail
+
+/// The C++ type of a value of the type argument `T`: T itself, and the V of an
+/// `applied<V, D>`.
+template <class T>
+using held_t = typename detail::held_of<T>::type;
+
 /// `delta<list<V>>` and `delta<list<V, N>>` of the list `L`, `D` a
 /// position's delta (TYPE-16): declared here, with `D`'s default, so that
 /// a list's `delta_of` can name it, and defined below.
@@ -591,6 +626,14 @@ namespace detail {
 template <class V, class D>
 std::string member_name();
 } // namespace detail
+
+/// The name of a type argument that holds an atomic (TYPE-3, TYPE-9), as
+/// `delta<Box<atomic<Quote>>>` writes it.
+template <class V, class D>
+struct type_named<applied<V, D>> {
+    using type_arguments = std::tuple<V>;
+    static std::string name() { return detail::member_name<V, D>(); }
+};
 
 /// The name of the HGL type that the C++ type `T` holds, as HGL writes it
 /// (`i64`, `list<tuple<datetime, f64>>`, `str?`): the name a list is

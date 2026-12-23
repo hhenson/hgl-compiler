@@ -53,6 +53,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `export feed fee() -> i64` | `fee()` | nothing; `fee = 5` | [SVC-4][svc] |
 | `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys`; by key | [SVC-5][svc] |
 | `export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>` | `approve(cost)`: a `response`, its `.request` and its `.outcome`, a `result` | `approve.requests`; a dictionary of results | [SVC-6][svc], [SVC-7][svc] |
+| `export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>` | `place(order)`: a struct is sent whole, as an `atomic` | `place.requests`; a dictionary of results | [SVC-42][svc], [TYPE-9][types] |
 | `export publish audit(event: str)` | `audit(event)`, which gives nothing | `audit.event`, a dictionary by client; nothing | [SVC-9][svc] |
 | `channel wire(command: str) -> i64` | `wire("go")`, in an adaptor only | what was sent; the arrivals | [SVC-13][svc] |
 
@@ -141,7 +142,6 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | **Not yet** in value code ([core 752][c752]) | [MAP-11][map], [RED-8][map] |
 | `const fn sum(bid: i64?, ask: i64?) -> i64` | A function of `T?` in a `map`: its run is **not yet** ([1562][i1562]) | [MAP-2][map], [MAP-8][map] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
-| `place(order)` | A request of a struct: its run is **not yet** ([2593][i2593]) | [SVC-6][svc] |
 | `noted(order)` | A `publish` of a struct or a list: its run is **not yet** ([2708][i2708]) | [SVC-9][svc] |
 
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md
@@ -176,6 +176,5 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 [i1562]: https://github.com/hhenson/hgl-compiler/issues/1562
 [i2279]: https://github.com/hhenson/hgl-compiler/issues/2279
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
-[i2593]: https://github.com/hhenson/hgl-compiler/issues/2593
 [i2708]: https://github.com/hhenson/hgl-compiler/issues/2708
 [s1]: https://github.com/hhenson/hgl_std/issues/1

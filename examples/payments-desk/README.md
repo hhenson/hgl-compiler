@@ -49,20 +49,29 @@ export feed fee() -> i64
 # What one unit of `currency` costs in the desk's own.
 export subscribe rate(currency: str) -> f64
 
-# Sets `amount` cents aside. The reply is what is left.
-export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
+# Cash to set aside: `amount` cents, for a payment in `currency`.
+export struct Reservation {
+    currency: str
+    amount: i64
+}
+
+# Sets the cash of a reservation aside. The reply is what is left.
+export request reserve{timeout: duration = 1s}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
 
 # Whether a payment was made, for whoever keeps the books.
 export publish settled(paid: bool)
 ```
+
+A request takes one argument, sent whole at each tick, so a struct is given
+as an `atomic` ([SVC-42][services], [TYPE-9][types]).
 
 A payment calls the four as it calls functions. `map` gives each currency
 a `payment` of its own, so each has its own clients:
 
 ```hgl
 fn payment(key: str, amount: i64) -> str {
-    let price = first(cost(amount, rate(key), fee()))
-    let reply = reserve(price)
+    let wanted = first(key, cost(amount, rate(key), fee()))
+    let reply = reserve(wanted)
     settled(paid(reply.outcome))
     return status(reply.request, reply.outcome)
 }
@@ -70,7 +79,7 @@ fn payment(key: str, amount: i64) -> str {
 
 - `fee()` is one stream that every payment shares ([SVC-4][services]). Two
   payments in one currency would share its rate too ([SVC-5][services]).
-- `reserve(price)` sends a request each time `price` ticks. A rate that
+- `reserve(wanted)` sends a request each time `wanted` ticks. A rate that
   moves would send another, so `first` keeps the first price alone.
 - The reply is a `response` ([CSVC-7][core-services]): the
   request it answers, and an `outcome` that is either the cash left or an
@@ -82,7 +91,7 @@ fn payment(key: str, amount: i64) -> str {
 ([ERR-3][errors]):
 
 ```hgl
-if is_ok(outcome) { return format("reserved {}, {} left", amount, outcome.value) }
+if is_ok(outcome) { return format("reserved {}, {} left", wanted.amount, outcome.value) }
 let code = outcome.error.code
 ```
 
@@ -103,9 +112,9 @@ export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serv
 ([ERR-16][errors]):
 
 ```hgl
-for key, amount in delta_value(requests).updated {
-    if amount <= left {
-        left -= amount
+for key, wanted in delta_value(requests).updated {
+    if wanted.amount <= left {
+        left -= wanted.amount
         replies[key] = ok(left)
     } else {
         replies[key] = err(error(message: "not enough cash", code: "treasury.short"))
@@ -188,10 +197,10 @@ ran examples.payments_desk.backtest on hgraph: 3 publications
 
 - A treasury in another system. A `channel` with a native adaptor connects
   one, as [Venue link](../venue-link/README.md) does a venue.
-- A request of a whole struct, `reserve(order)` (hgl-compiler#2593).
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
