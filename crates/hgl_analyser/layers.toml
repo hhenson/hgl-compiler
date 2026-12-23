@@ -100,7 +100,7 @@ flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
 largest_cycle = 84
-largest_cycle_without_doors = 61
+largest_cycle_without_doors = 60
 modes_writers = 14
 program_writers = 23
 results_writers = 12
@@ -250,6 +250,7 @@ results_writers = 12
 # 16 Output
 "monomorphise" = 16
 "call_inputs" = 16
+"layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16
 "body/written" = 16
@@ -270,9 +271,6 @@ results_writers = 12
 
 [exceptions."laws"]
 "declared" = 2
-
-[exceptions."layout_queries"]
-"values/type_queries" = 1
 
 [exceptions."values"]
 "const_inputs" = 1
