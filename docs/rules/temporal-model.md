@@ -171,10 +171,10 @@ hgraph: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including after invalidation. A repeat while valid is quiet.
-- Top-level scalar dictionaries write directly. On hgraph 0.9.36 a handler
-  reads its own writes, and adding then removing a new key by delta on a
-  valid dictionary is silent (hgraph#2009). Direct invalidation can wake
-  subscribers before writes settle (hgraph#2198).
+- Top-level scalar dictionaries write directly. On hgraph 0.9.39 a handler
+  reads its own writes, adding then removing a new key by delta on a
+  valid dictionary is silent (hgraph#2009), and subscribers wake only
+  once an evaluation's writes settle (hgraph#2198).
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
@@ -190,12 +190,10 @@ hgraph: partial
 - Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
   leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
-  can tick on set cancellation (hgraph#2188) or on restoring an empty child (#1070,
-  #1812).
-  For an atomic struct dictionary, a direct whole write followed by removal
-  can tick an empty delta. Clearing then restoring the same keys can wake a
-  key-set subscriber (hgraph#2199, END-5, SET-1). Staging also keeps an unset
-  output quiet on publish/invalidate (END-4, hgraph#2198). An atomic entry
+  can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
+  also ticked on set cancellation (hgraph#2188), and an atomic struct
+  dictionary on a cancelled whole write (hgraph#2199) or publish and
+  invalidate (hgraph#2198); 0.9.39 agrees with staging there. An atomic entry
   publishes the whole struct (TYPE-16). CLI traces of these dictionaries
   remain unsupported (#1429).
   Staged cancellation leaves an already valid result silent, including

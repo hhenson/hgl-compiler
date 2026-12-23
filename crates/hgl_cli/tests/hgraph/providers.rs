@@ -5,19 +5,25 @@
 //! Each test has a project directory of its own and runs `hgl` in it, as a
 //! provider is found beside the manifest (LIB-12).
 
-use std::fs::{self, File, FileTimes};
+use std::fs;
+#[cfg(unix)]
+use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
 use walkdir::WalkDir;
 
 use super::{scratch, sdk_named, text, write};
 
+#[cfg(unix)]
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// NATIVE-7: a declaration of each form the issue names, called as a value
 /// and lifted onto a connection (FN-6).
+#[cfg(unix)]
 const WORDS: &str = r#"module demo.words
 export native const fn shout(value: str) -> str
 export native const fn root(value: f64) -> f64
@@ -70,6 +76,7 @@ test expected {
 test fails { assert raises("numeric.out_of_range") { let x = root(-1.0) } }
 "#;
 
+#[cfg(unix)]
 const WORDS_CPP: &str = r#"#include "words.hpp"
 
 #include "help/upper.hpp"
@@ -111,6 +118,7 @@ namespace hgl_native::demo_hgl::words_hgl::n_
 "#;
 
 /// A header of the author's own, found from the provider directory.
+#[cfg(unix)]
 const UPPER: &str = "#pragma once\n#include <cctype>\n\
     namespace help { inline char upper(char c) { return static_cast<char>(std::toupper(c)); } }\n";
 
@@ -118,6 +126,7 @@ const UPPER: &str = "#pragma once\n#include <cctype>\n\
 /// values, in a source, and lifted onto the arguments that source had. They
 /// are, in order, of the forms #2354 names: a `str` result, an `f64` one, a
 /// `list<str>` one and a nullable one.
+#[cfg(unix)]
 fn forms(application: &str, module: &str, [text, number, parts, head]: [&str; 4]) -> String {
     format!(
         r#"application {application}
@@ -158,6 +167,7 @@ eval both(from: "a,b", square: 81.0)
 
 /// Runs an application of [`forms`] in `directory`: each kind of call gives
 /// `wanted`.
+#[cfg(unix)]
 fn runs(directory: &Path, application: &str, wanted: &str) {
     let (status, output, errors) = hgl(directory, &["run", "--application", application]);
     assert_eq!(status, Some(0), "{output}{errors}");
@@ -216,6 +226,7 @@ fn twice_project(name: &str) -> PathBuf {
 }
 
 /// Every file under `directory` with its bytes.
+#[cfg(unix)]
 fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     WalkDir::new(directory)
         .sort_by_file_name()

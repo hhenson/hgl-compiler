@@ -503,7 +503,7 @@ struct hglrt::fields<t::d_::WindowBox> {
 template <>
 struct hgraph::native_bundle<t::WindowBox> {
     using schema = NominalBundle<"test.structs", "WindowBox", false, BundleParents<>, BundleArguments<>,
-                                 Field<"price", hglrt::list_value<Int, 3>>>;
+                                 Field<"price", hglrt::list_value<Int>>>;
     static constexpr auto members = ::hglrt::fields<t::WindowBox>::members;
 };
 template <>
@@ -522,7 +522,7 @@ template <>
 struct hgraph::native_bundle<t::WindowAndList> {
     using schema =
         NominalBundle<"test.structs", "WindowAndList", false, BundleParents<>, BundleArguments<>,
-                      Field<"items", hglrt::list_value<Int>>, Field<"price", hglrt::list_value<Int, 3>>>;
+                      Field<"items", hglrt::list_value<Int>>, Field<"price", hglrt::list_value<Int>>>;
     static constexpr auto members = ::hglrt::fields<t::WindowAndList>::members;
 };
 template <>
@@ -559,7 +559,7 @@ struct hglrt::fields<t::d_::WindowDictAndList> {
 template <>
 struct hgraph::native_bundle<t::WindowDictAndList> {
     using schema = NominalBundle<"test.structs", "WindowDictAndList", false, BundleParents<>,
-                                 BundleArguments<>, Field<"windows", Map<Int, hglrt::list_value<Int, 3>>>,
+                                 BundleArguments<>, Field<"windows", Map<Int, hglrt::list_value<Int>>>,
                                  Field<"items", hglrt::list_value<Int>>>;
     static constexpr auto members = ::hglrt::fields<t::WindowDictAndList>::members;
 };

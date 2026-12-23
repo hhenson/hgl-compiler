@@ -948,7 +948,9 @@ namespace hglrt {
 /// the one hgraph holds the field's temporal form, the `lists` family's
 /// `TSL` of the element's form, as, which a bundle's held field must be
 /// (hgraph's `TypeRegistry::tsb`): its list of the element's value schema
-/// `E`, of `N` positions where it is fixed. Only a schema: the struct's
+/// `E`, of `N` positions where it is fixed. A window field's is the growing
+/// list of its live samples, whatever its maximum (TYPE-11, hgraph#2163).
+/// Only a schema: the struct's
 /// value is read and published field by field (`endpoint_read`, `publish`),
 /// a list field as its own form does.
 template <class E, std::size_t N = hgraph::unbounded_tsl_size>
@@ -963,19 +965,6 @@ struct list_value {};
 /// form does.
 template <class... E>
 struct tuple_value {};
-
-/// TYPE-11: the positions of the list a window of maximum `Max` is held as
-/// in a bundle: its tick count, or none (a growing list) for a duration.
-/// Written where a generic struct's window maximum is its own parameter.
-template <auto Max>
-inline constexpr std::size_t window_positions = [] {
-    if constexpr (std::is_integral_v<decltype(Max)>) {
-        static_assert(Max > 0, "TYPE-11: a window's tick count is positive");
-        return static_cast<std::size_t>(Max);
-    } else {
-        return hgraph::unbounded_tsl_size;
-    }
-}();
 
 namespace detail {
 /// A concrete C++ member type as the value schema of a generic bundle
