@@ -98,6 +98,7 @@ const STATIC: &[Check] = &[
             "console_fences_are_commands_of_hgl",
             "every_example_has_its_sections",
             "the_index_links_every_example_once",
+            "the_cheat_sheets_tables_show_its_sources",
             "documentation_links_and_headings_resolve",
             "architecture_index_links_every_stage_document",
         ],
