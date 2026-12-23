@@ -2,12 +2,13 @@
 //! walk found against it (hgl-compiler#1957).
 //!
 //! The table holds, in order: the families (a file with its private children makes
-//! one unit), the doors (the units allowed to call upward), the counts held, each
-//! unit's layer, and the exceptions: each dependency of a unit on a unit in a higher
+//! one unit), the doors (the upward calls that stay, each with its reason), the counts
+//! held, each unit's layer, and the exceptions: each dependency of a unit on a unit in a higher
 //! layer, with its number of uses. The guard fails where the table is not exactly
 //! what the walk found, so a fall must be written down.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::measure::{COUNTS, Measured};
 use super::model::Crate;
@@ -15,14 +16,44 @@ use super::walk::Facts;
 
 /// The layers, numbered from the ground up; see `docs/architecture/analyser-layers.md`.
 pub(crate) const LAYERS: u32 = 17;
-/// The most doors the table may name: one for each of the three recursions.
-pub(crate) const MAX_DOORS: usize = 3;
+
+/// A door: one call to a higher layer that a recursion of the language needs, so no
+/// move can remove it. Its uses keep their row; `largest_cycle_without_doors` leaves
+/// them out.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Door {
+    /// The unit that calls.
+    pub(crate) from: String,
+    /// The function of it that calls, named as `call` is.
+    pub(crate) function: String,
+    /// The unit that defines what is called.
+    pub(crate) to: String,
+    /// What is called: `Type::method`, or `function`.
+    pub(crate) call: String,
+    /// How many times it is called there.
+    pub(crate) uses: u64,
+    /// Why the call must go up.
+    pub(crate) reason: String,
+}
+
+impl fmt::Display for Door {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Door {
+            from,
+            function,
+            to,
+            call,
+            ..
+        } = self;
+        write!(f, "`{function}` in `{from}` -> `{call}` in `{to}`")
+    }
+}
 
 /// The table, as written.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Table {
     pub(crate) families: Vec<String>,
-    pub(crate) doors: Vec<String>,
+    pub(crate) doors: Vec<Door>,
     pub(crate) counts: BTreeMap<String, u64>,
     pub(crate) layers: BTreeMap<String, u32>,
     /// `from` unit, then `to` unit, then uses.
@@ -71,7 +102,7 @@ impl Table {
         for (key, value) in &root {
             let parsed = match key.as_str() {
                 "families" => strings(value, key).map(|v| table.families = v),
-                "doors" => strings(value, key).map(|v| table.doors = v),
+                "doors" => doors(value).map(|v| table.doors = v),
                 "counts" => numbers(value, key).map(|v| table.counts = v),
                 "layers" => numbers(value, key).and_then(|layers| {
                     for (unit, n) in layers {
@@ -103,6 +134,45 @@ impl Table {
     }
 }
 
+/// The doors: each a table of the fields of a [`Door`], none empty, and no call of a
+/// function twice.
+fn doors(value: &toml::Value) -> Result<Vec<Door>, String> {
+    let array = value.as_array().ok_or("`doors` is not a list")?;
+    let mut out: Vec<Door> = Vec::new();
+    for item in array {
+        let item = item.as_table().ok_or("`doors` holds a non-table")?;
+        const KEYS: [&str; 6] = ["from", "function", "to", "call", "uses", "reason"];
+        if let Some(key) = item.keys().find(|key| !KEYS.contains(&key.as_str())) {
+            return Err(format!("`doors` has an unknown key `{key}`"));
+        }
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(toml::Value::as_str)
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .ok_or(format!("a door of `doors` has no `{key}`: {item}"))
+        };
+        let door = Door {
+            from: text("from")?,
+            function: text("function")?,
+            to: text("to")?,
+            call: text("call")?,
+            uses: item
+                .get("uses")
+                .and_then(toml::Value::as_integer)
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or(format!("a door of `doors` has no `uses`: {item}"))?,
+            reason: text("reason")?,
+        };
+        if out.iter().any(|d| d.to_string() == door.to_string()) {
+            return Err(format!("`doors` names {door} twice"));
+        }
+        out.push(door);
+    }
+    Ok(out)
+}
+
 /// The rows: each `from` holds at least one `to`, each with at least one use.
 fn exceptions(value: &toml::Value) -> Result<BTreeMap<String, BTreeMap<String, u64>>, String> {
     let rows = value.as_table().ok_or("`exceptions` is not a table")?;
@@ -132,8 +202,8 @@ pub(crate) struct Found {
     pub(crate) problems: Vec<String>,
 }
 
-/// The dependencies against the order: a unit using a unit in a higher layer, except
-/// a door's calls. A unit with no layer is left out; it is reported on its own.
+/// The dependencies against the order: a unit using a unit in a higher layer, a door's
+/// calls among them. A unit with no layer is left out; it is reported on its own.
 pub(crate) fn found(krate: &Crate, facts: &Facts, table: &Table, measured: &Measured) -> Found {
     let mut out = Found {
         counts: measured.counts.clone(),
@@ -145,7 +215,7 @@ pub(crate) fn found(krate: &Crate, facts: &Facts, table: &Table, measured: &Meas
         let (Some(a), Some(b)) = (table.layers.get(from), table.layers.get(to)) else {
             continue;
         };
-        if a < b && !table.doors.contains(from) {
+        if a < b {
             out.exceptions.insert((from.clone(), to.clone()), n);
         }
     }
@@ -167,15 +237,16 @@ pub(crate) fn check(krate: &Crate, table: &Table, found: &Found) -> Vec<String> 
         }
     }
     for door in &table.doors {
-        if !units.contains(&door) {
-            problems.push(format!("doors: `{door}` is no unit"));
+        for unit in [&door.from, &door.to] {
+            if !units.contains(&unit) {
+                problems.push(format!("doors: {door}: `{unit}` is no unit"));
+            }
         }
-    }
-    if table.doors.len() > MAX_DOORS {
-        problems.push(format!(
-            "doors: {} doors; the most is {MAX_DOORS}",
-            table.doors.len()
-        ));
+        if table.layers.get(&door.from) >= table.layers.get(&door.to) {
+            problems.push(format!(
+                "doors: {door} does not go to a higher layer: remove the door"
+            ));
+        }
     }
     for unit in &units {
         if !table.layers.contains_key(*unit) {

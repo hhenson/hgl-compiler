@@ -297,7 +297,7 @@ lowering: done
 
 lowering: done
 
-- `ServicePlan::order` puts an adaptor after those whose `feed` or `subscribe` it calls.
+- `ServicePlan::order` puts an adaptor after those whose `feed`, `subscribe` or `publish` it calls.
 
 hgraph: partial
 
@@ -547,9 +547,10 @@ analyser: done
 - Declares a `publish` as a service taking one ticking input with no output, no key and no queue. An adaptor that assigns to one is the local `adaptor.output` (item 3).
 - An adaptor serves one as it does any service (item 3), and reads its clients by SVC-52's member.
 
-lowering: planned
+lowering: done
 
-- Tracks `publish` instances and clients with no queue.
+- Items 2 and 3: numbers each instance of a `publish`, with its generic arguments at its path or at none, takes each call as a client of its own, and joins them all to the one adaptor graph that serves it. One called and not bound, or bound twice, fails admission (SVC-11).
+- Item 5: the plan has no queue for one.
 
 hgraph: planned
 
@@ -579,8 +580,9 @@ analyser: done
 lowering: partial
 
 - Items 1 to 3: a `publish`'s dictionary is an input of SVC-23's test, fed back where an output of a service that the adaptor assigns depends on it (`Served::arrives`).
-- Item 5: what a client publishes is a step of a cycle (SVC-39).
-- Left: windows and the order of a `publish`'s adaptor after its clients (#2011).
+- Item 5: what a client publishes is a step of a cycle (SVC-39). A call of a `publish` on a cycle of adaptors fails admission.
+- Item 7: a dictionary of windows takes the same feedback. How a window crosses it is the target's (#2012).
+- Left: as SVC-23 (#2592).
 
 hgraph: planned
 

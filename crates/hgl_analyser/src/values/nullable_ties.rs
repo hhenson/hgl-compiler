@@ -31,6 +31,10 @@ use super::candidates::{Given, Place, Wanted};
 use super::dependent_packs::PackTypes;
 use super::inference::{infer, infer_from_place, mentions, placed, type_pack};
 use super::operands::SourceUse;
+use super::read_state::{
+    AsRead, Ask, Asking, AtRead, NullableTies, OuterReads, PackAsRead, PackEntry, ReadCall,
+    TieFrame,
+};
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
 
@@ -38,64 +42,6 @@ use super::requirements::{CandidateOption, category_disjunction, strip_null_wher
 /// a `T?` argument can change such an operand of a requirement.
 pub(super) fn holds_nullable(ty: &Type) -> bool {
     ty.any_part(&|part| matches!(part, Type::Nullable(_)), &|_| false)
-}
-
-/// GEN-10: on a pass of `each E in types(Ps)` or `any E in types(Ps)`,
-/// the name `E` stands for one entry of the pack `Ps`. GEN-17: on a pass
-/// of `each k in arg_keys(Ps)`, `k` is that entry's key, and `Ps[k]` the
-/// entry. A requirement in the body is asked with one of these for each
-/// such quantifier it is in.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct PackEntry {
-    /// Where the quantifier's name is bound.
-    pub(super) name: Location,
-    /// The generic parameter that declares the pack.
-    pub(super) pack: Location,
-    /// The entry's position in the pack.
-    pub(super) position: usize,
-    /// GEN-17: the entry's key, where the name stands for that and not
-    /// for its type. The key can name an entry of another pack too:
-    /// `Ts[k]` on a pass of `each k in arg_keys(Ps)`.
-    pub(super) key: Option<hir::PackKey>,
-}
-
-/// One requirement as it is asked: where it is written, and the types it
-/// is supplied with and asked to give. A quantifier asks one that is
-/// written once with other types on each pass, in its operands or in its
-/// result arrow alone (GEN-10).
-#[derive(Clone, PartialEq)]
-struct Ask {
-    site: Site,
-    operands: Vec<Type>,
-    result: Option<Type>,
-}
-
-/// What a declaration's generic parameters stand for once the reads under
-/// judgement are made.
-#[derive(Default)]
-struct AsRead {
-    /// The parameters a read changes, each with what it is bound to then.
-    changed: Vec<(Location, Argument)>,
-    /// The declaration's inferred type packs, read or not: how many types
-    /// one takes says which parts of a supplied type are its own (GEN-10).
-    /// `Rc` shares them, unchanged, among the copies made for each
-    /// requirement and quantifier pass.
-    packs: Rc<[PackAsRead]>,
-    /// GEN-17: the key a quantifier pass binds, by where it is bound.
-    members: Vec<(Location, hir::PackKey)>,
-}
-
-/// One type pack as [`AsRead`] has it.
-#[derive(Clone)]
-struct PackAsRead {
-    at: Location,
-    /// How many types it takes.
-    length: usize,
-    /// The types it takes once the reads are made, where those are other
-    /// types.
-    read: Option<Vec<Type>>,
-    /// GEN-17: each type's name or position, in the same order.
-    keys: Vec<hir::PackKey>,
 }
 
 impl AsRead {
@@ -668,80 +614,6 @@ fn result_once_read(
     })
 }
 
-/// What the requirements of the conditions being judged do about ties.
-#[derive(Default)]
-enum Asking {
-    /// The conditions of a candidate for a call. A tie is no more than a
-    /// requirement that does not hold.
-    #[default]
-    Call,
-    /// The same, noting each requirement as it is asked.
-    Noting,
-    /// The conditions of a candidate for a requirement. A tie of one whose
-    /// operands change once `as_read` is read is a tie on the outer
-    /// requirement's operand. A tie on a `T?` the candidate writes itself,
-    /// or infers from the requested result, is not. `at_read` is the trial
-    /// as the outer reads make it, where they change it.
-    Requirement {
-        as_read: AsRead,
-        at_read: Option<Rc<AtRead>>,
-    },
-    /// The same conditions at another reading, asked whether they could
-    /// hold. One that ties, and whose operands change once `as_read` is
-    /// read, is taken to hold. One that does not hold there is told so,
-    /// though the reading under judgement gives it other types: the
-    /// conditions then fail for more than the tie, and the read is called
-    /// for (#1832). While `searching` for a tie none is told, so that each
-    /// one is come to.
-    Proof { as_read: AsRead, searching: bool },
-}
-
-/// A candidate trial for a requirement as the outer reads make it: its
-/// generic arguments, its inferred type packs, and its parameters.
-pub(super) struct AtRead {
-    generics: Vec<Argument>,
-    type_packs: Vec<hir::TypePackArgument>,
-    taken: Signature,
-    /// The operands it is supplied once read, by argument.
-    read: Vec<Type>,
-    /// What the read call asks of its result, and the types the
-    /// operator's own requirement admits for it (GEN-8). `None` where
-    /// that call would be rejected before any candidate is tried.
-    call: ReadCall,
-    /// The `result<T, error>` the read call asks for, where the trial is
-    /// for its success alone and `call` has that `T`.
-    success: Option<Type>,
-}
-
-/// What one trial of a candidate's conditions knows of nullable ties.
-#[derive(Default)]
-pub(super) struct TieFrame {
-    /// The requirements that do not hold for the trial's reading.
-    blocked: Vec<Ask>,
-    asking: Asking,
-    /// What `asking` took note of. For a proof, a requirement that tied
-    /// stands here with the types it is asked with once read.
-    noted: Vec<Ask>,
-    /// The candidate's generic parameters whose read a requirement in
-    /// `blocked` refused.
-    refused: Vec<usize>,
-    /// The types the requirement being tested is asked with once the
-    /// outer reads are made, where those are other types.
-    supplied_read: Option<Vec<Type>>,
-    /// The result it is asked to give once they are made, where that is
-    /// another type.
-    result_read: Option<Type>,
-    /// What the call it names asks of its result once they are made
-    /// (GEN-8), where they are.
-    read_call: Option<ReadCall>,
-}
-
-/// What the call a requirement names asks of its result once the outer
-/// reads are made, and the types the operator's own requirement admits
-/// for it (GEN-8). `None` where that call would be rejected before any
-/// candidate is tried (GEN-13).
-pub(super) type ReadCall = Option<(Option<Type>, Option<Vec<Type>>)>;
-
 impl TieFrame {
     /// Mark in `held` the parameters whose read was refused, and give
     /// whether one was not marked before: a reading that keeps it whole
@@ -754,35 +626,6 @@ impl TieFrame {
         more
     }
 }
-
-/// What the typer knows of nullable ties.
-#[derive(Default)]
-pub(super) struct NullableTies {
-    /// How many requirement tests so far have had no answer for a tie.
-    /// Not rolled back: a test compares it before and after.
-    count: u32,
-    /// The requirements counted, so that a kept answer is counted again
-    /// for the next candidate that asks it. One that tied only below
-    /// itself is counted again for the same outer reads, of its operands
-    /// and of its result (#1886, #1902).
-    requirements: Vec<(Tested, Option<OuterReads>)>,
-    /// Each requirement tested with outer reads, with those reads: whether
-    /// it ties below itself depends on them, so a kept answer tells it only
-    /// for the same reads.
-    tested_reads: Vec<(Tested, OuterReads)>,
-    frame: TieFrame,
-    /// The construct whose search for readings was last reported as too
-    /// long.
-    limited: Option<Location>,
-    /// The quantifier passes the requirement about to be tested is asked
-    /// on (GEN-10). Its test takes them.
-    passes: Vec<PackEntry>,
-}
-
-/// The types a requirement under test is asked with once the outer reads
-/// are made, and the result it is asked to give then, where that is
-/// another.
-type OuterReads = (Vec<Type>, Option<Type>);
 
 /// What [`NullableTies::begin_requirement`] set aside for one test.
 pub(super) struct RequirementScope {

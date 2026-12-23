@@ -6,8 +6,9 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{PackTypes, ResolvedWritten, Selecting, dependent_packs::MemberFault};
-use crate::body::{BodyStore, OwnerId, Site, Slot, TermKey};
+use super::{PackTypes, Selecting, dependent_packs::MemberFault, read_results::ResolvedWritten};
+use crate::body::terms::Match;
+use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, WrittenForm, walk};
 use crate::program::{Binding, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Type};
@@ -402,8 +403,9 @@ impl Program {
     /// body indexes exist. It still selects by owner (TYPE-18).
     fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {
         let store = &self.body_tree;
-        let module =
-            super::required(self.module_by_header[store.owner(root.owner).key.file as usize]);
+        let module = super::typer::required(
+            self.module_by_header[store.owner(root.owner).key.file as usize],
+        );
         if let Some(sites) = self.instance_sites.get(module) {
             let index = if annotations {
                 &sites.annotations
@@ -433,7 +435,7 @@ impl Program {
         owner: OwnerId,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
         let body = self.body_tree.owner(owner);
-        let unit = super::required(self.module_of(owner));
+        let unit = super::typer::required(self.module_of(owner));
         self.lexical_slots(
             Site {
                 owner,
@@ -460,7 +462,7 @@ impl Program {
         owner: OwnerId,
     ) -> impl Iterator<Item = (Location, Location)> {
         let header = self.body_tree.owner(owner).key.file as usize;
-        let module = super::required(self.module_by_header[header]);
+        let module = super::typer::required(self.module_by_header[header]);
         let unit = &self.modules[module];
         self.instance_sites[module]
             .variables
@@ -482,7 +484,7 @@ impl Program {
         owner: OwnerId,
         used: crate::body::Use,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
-        let unit = super::required(self.module_of(owner));
+        let unit = super::typer::required(self.module_of(owner));
         self.lexical_slots(
             Site {
                 owner,
@@ -499,7 +501,7 @@ impl Program {
     pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
         let store = &self.body_tree;
         let body = store.owner(owner);
-        let unit = super::required(self.module_of(owner));
+        let unit = super::typer::required(self.module_of(owner));
         let root = Site {
             owner,
             origin: body.at,
@@ -525,7 +527,7 @@ impl Program {
             if body.parents.root(key.term()) == Some(Slot::Requires)
                 || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
                 || branches
-                    .get_or_init(|| super::pack_key_branches(store, owner))
+                    .get_or_init(|| pack_key_branches(store, owner))
                     .iter()
                     .any(|&branch| store.contains_term(branch, key))
             {
@@ -534,4 +536,34 @@ impl Program {
             Some(ty)
         })
     }
+}
+
+/// CTRL-16: written branch sites of conditionals guarded by pack membership.
+pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<Site> {
+    let body = store.owner(owner);
+    let mut branches = Vec::new();
+    let extras = walk::extras(body);
+    for node in walk::written(body, walk::roots(body)) {
+        if body.origin(node.site).form == WrittenForm::If
+            && let Term::Select { arms, .. } = body.term(node.term)
+            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
+            && walk::form(body, walk::ungrouped(body, *test)) == WrittenForm::PackKeyMembership
+        {
+            for used in arms.iter().map(|arm| arm.body).chain(
+                extras
+                    .get(&node.site)
+                    .into_iter()
+                    .flat_map(|extra| extra.iter().copied()),
+            ) {
+                let origin = walk::own(body, used).at;
+                if body.origin(origin).is_written() {
+                    branches.push(Site { owner, origin });
+                }
+            }
+        }
+    }
+    for &child in &body.children {
+        branches.extend(pack_key_branches(store, child));
+    }
+    branches
 }

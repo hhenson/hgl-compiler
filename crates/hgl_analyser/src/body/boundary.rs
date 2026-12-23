@@ -133,6 +133,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/provisional_types.rs",
     "values/read_flow.rs",
     "values/read_results.rs",
+    "values/read_state.rs",
     "values/selection.rs",
     // Slice 6 (#1442): lexical tables.
     "values/env.rs",
@@ -154,6 +155,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "cycles/callbacks.rs",
     "error_codes.rs",
     "layout_queries.rs",
+    "layout_applications.rs",
     // Services (#1995): declarations, and what a body does with one.
     "services.rs",
     "values/services.rs",
@@ -212,7 +214,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
-    ("values.rs", 2),
+    ("values.rs", 0),
     ("values/typer.rs", 0),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
@@ -295,12 +297,14 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/provisional_types.rs", 0),
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
+    ("values/read_state.rs", 0),
     ("values/selection.rs", 0),
     // Slice 6 (#1442): lexical tables.
     ("values/env.rs", 0),
     ("lookup.rs", 0),
     // Slice 6: instance reads.
-    ("values/tables.rs", 0),
+    // CTRL-16: an `if` a pack membership guards, as written.
+    ("values/tables.rs", 2),
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
@@ -316,6 +320,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("cycles/callbacks.rs", 0),
     ("error_codes.rs", 0),
     ("layout_queries.rs", 0),
+    ("layout_applications.rs", 0),
     // Services (#1995).
     ("services.rs", 0),
     ("values/services.rs", 0),
@@ -461,7 +466,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/children.rs", [3, 0, 0, 0]),
     ("values/endpoints.rs", [1, 0, 0, 0]),
     ("values/format_calls.rs", [0, 3, 0, 0]),
-    ("values/graph_instance.rs", [2, 0, 0, 0]),
+    ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/members.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),

@@ -19,9 +19,9 @@ use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
-use super::forwarded_packs::BoundPack;
 use super::held::held_type;
 use super::inference::{placed, type_pack};
+use super::read_state::BoundPack;
 
 use super::modes::CapturePlace;
 use super::results::proof_binding;

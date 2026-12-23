@@ -56,7 +56,7 @@ fn live_bound(limit: i64) -> i64 {
     return total
 }
 
-# expect-error(type, "list.size")
+# expect-error(type, "for.sequence")
 fn growing_list(values: list<i64>) -> list<i64, 4> => [for item in values: item]
 
 operator selected_extent<T>(value: T) -> i64

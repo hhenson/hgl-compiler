@@ -15,7 +15,8 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod report;
 mod sequence_readings;
-use super::nullable_ties::{CandidateTrial, TieFrame};
+use super::nullable_ties::CandidateTrial;
+use super::read_state::TieFrame;
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 
@@ -67,7 +68,7 @@ use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
 };
-use super::reports::Event;
+use super::read_results::Event;
 use super::requirement_solver::AdmissionFrame;
 use super::requirements::holds;
 use super::requirements::{Condition, passes_value_on};

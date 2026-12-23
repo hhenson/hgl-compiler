@@ -27,10 +27,10 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
-use super::anonymous::LiftedChild;
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
+use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step};
 use super::{BOOL, Fact, Read, Typer};
 use crate::declared::agree;
 use crate::hir::{
@@ -41,18 +41,6 @@ use crate::hir::{
 use crate::program::LocalKind;
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
-
-/// A child of a temporal input that the program names when it is
-/// compiled: the input, and each step from it to the child in turn.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ChildPath {
-    /// The temporal input.
-    pub(super) input: LocalId,
-    /// Which physical input of a pack the path starts at.
-    entry: Option<PackKey>,
-    /// The steps from it, outermost first. None for the input itself.
-    pub(super) steps: Vec<Step>,
-}
 
 impl ChildPath {
     /// The root of one selected input, rather than the whole pack.
@@ -76,18 +64,6 @@ impl ChildPath {
     }
 }
 
-/// One step from a collection to a child of it, named as a constant.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Step {
-    /// A struct's field, by its position among the struct's members.
-    Field(usize),
-    /// A list's or a tuple's position, or a dictionary's integer key.
-    Position(i64),
-    /// A dictionary's key of another kind, by its value: a string, a
-    /// bool, a float or a member of the key's enum.
-    Key(LabelValue),
-}
-
 /// What a child of a temporal input is, as the program names it.
 pub(super) enum Child {
     /// Named when the program is compiled: each step is a field or a
@@ -96,15 +72,6 @@ pub(super) enum Child {
     /// Known only when the program runs: a step's index is no
     /// constant, `parts[i]`.
     Runtime,
-}
-
-/// The input and path captured by an inferred `let` (ERR-14). A path
-/// with a runtime index still has a known root.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ChildOrigin {
-    input: LocalId,
-    entry: Option<PackKey>,
-    steps: Option<Vec<Step>>,
 }
 
 /// True where the temporal form of `ty` has children valid on their own

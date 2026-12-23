@@ -12,12 +12,8 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
-use super::anonymous::{Anonymous, ImmediateBindings};
 use super::arguments::{Slot, Takes};
-use super::children::ChildOrigin;
-use super::control::ValueUse;
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::env::InstanceArguments;
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
 use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
@@ -31,18 +27,17 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
+use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
-use super::{CapturedOutput, Fact, Read, Typer};
+use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{
-    Binding, DeclarationKind, InterfaceKind, LocalKind, OperatorRef, Program, Role,
-};
+use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -58,41 +53,6 @@ pub(super) struct DependentValues {
 
 /// Maximum cached scope variants per pair call site.
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
-
-/// Per call site, each lexical scope and expected type has its own result.
-type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>>;
-
-/// One pair call, including its tentative and committed readings.
-/// Descendant probes can reuse categories in the same lexical scope.
-#[derive(Clone)]
-pub(super) struct PairPhases {
-    scope: Location,
-    call: SourceUse,
-    categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
-    probe_types: PairResults<Type>,
-    /// The value signature's inferred result when checking a callback-dependent
-    /// pair. A discarded reading has no flow or bindings to replay.
-    independent_value_results: PairResults<Option<Type>>,
-    /// #1649: each local's reads by preorder, for membership in a call.
-    local_reads: OnceCell<HashMap<Location, Vec<u32>>>,
-}
-
-// Rollback compares the selection context, not the memoized probe answers.
-impl PartialEq for PairPhases {
-    fn eq(&self, other: &Self) -> bool {
-        self.scope == other.scope && self.call == other.call
-    }
-}
-
-impl std::fmt::Debug for PairPhases {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PairPhases")
-            .field("scope", &self.scope)
-            .field("call", &self.call.span())
-            .finish_non_exhaustive()
-    }
-}
 
 impl PairPhases {
     fn at(list: &SourceUse) -> Self {
@@ -172,47 +132,6 @@ impl PairPhases {
     }
 }
 
-/// The state a phase read starts with. A repeated read can be in a
-/// different block, branch, or candidate trial, with different local
-/// types, assignments or proof of presence.
-#[derive(Clone)]
-struct PairScope {
-    locals: Vec<Local>,
-    assigned: Vec<bool>,
-    facts: Vec<Fact>,
-    aliases: HashMap<LocalId, LocalId>,
-    children: HashMap<LocalId, ChildOrigin>,
-    captures: HashMap<LocalId, CapturedOutput>,
-    anonymous: Option<Anonymous>,
-    immediate_values: Option<ImmediateBindings>,
-    hook: Option<Hook>,
-    callable: Option<crate::body::Site>,
-    naming: Option<Location>,
-    binding_child: Option<Location>,
-    designating: Option<Location>,
-    dynamic: Option<LocalId>,
-    range_bindings: Vec<LocalId>,
-    generic_bindings: Vec<(Location, Argument)>,
-    instance: Option<InstanceArguments>,
-    evaluation: PairEvaluation,
-    returned: bool,
-    projected_locals: bool,
-}
-
-/// Reading a callback, a pack pass, or an eval can change the context of
-/// nested expressions without changing their written location.
-#[derive(Clone, PartialEq, Eq)]
-struct PairEvaluation {
-    graph: bool,
-    testing: bool,
-    value_code: bool,
-    evaluating: bool,
-    integration: bool,
-    generating: bool,
-    valued: u32,
-    under_test: usize,
-}
-
 impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
@@ -260,7 +179,6 @@ impl PairScope {
             naming: typer.modes.naming,
             binding_child: typer.modes.binding_child,
             designating: typer.modes.designating,
-            dynamic: typer.flow.dynamic,
             range_bindings: typer.flow.unrolled_range_bindings.clone(),
             generic_bindings: typer.flow.bound.clone(),
             instance: typer.env.inputs.arguments.clone(),
@@ -297,17 +215,6 @@ impl PairScope {
                     .and_then(|local| typer.flow.locals.get(local))
                     .is_some_and(|local| phases.local_unread_in(typer, local, call))
         };
-        let dynamic_matches = self.dynamic == typer.flow.dynamic
-            || (project_locals
-                && [self.dynamic, typer.flow.dynamic]
-                    .into_iter()
-                    .flatten()
-                    .all(|outside| {
-                        typer.flow.locals.iter().take(outside).all(|local| {
-                            local.kind != LocalKind::Var
-                                || phases.local_unread_in(typer, local, call)
-                        })
-                    }));
         let anonymous_matches = match (&self.anonymous, &typer.env.anonymous) {
             (None, None) => true,
             (Some(probed), Some(current)) => {
@@ -363,7 +270,6 @@ impl PairScope {
             && self.naming == typer.modes.naming
             && self.binding_child == typer.modes.binding_child
             && self.designating == typer.modes.designating
-            && dynamic_matches
             && self.range_bindings == typer.flow.unrolled_range_bindings
             && self.generic_bindings == typer.flow.bound
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()

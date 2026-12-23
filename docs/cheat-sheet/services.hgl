@@ -1,0 +1,107 @@
+module sheet.services
+
+export feed fee() -> i64
+export subscribe price(symbol: str) -> i64
+export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
+channel wire(command: str) -> i64
+
+const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
+    var quotes: dict<str, i64> = {:}
+    for symbol in symbols { quotes[symbol] = prices[symbol] }
+    return quotes
+}
+const fn checked(cost: i64, limit: i64) -> result<i64, error> {
+    if cost > limit { return err(error(message: "over the limit")) }
+    return ok(limit - cost)
+}
+
+export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, price, approve {
+    fee = 5
+    price = quoted(price.keys, prices)
+    approve = map(fn(cost: i64) => checked(cost, limit), approve.requests)
+}
+
+# The whole form at its smallest.
+adaptor desk{rate: i64} serves fee { fee = rate }
+
+const fn left(outcome: result<i64, error>) -> i64 {
+    if is_ok(outcome) { return outcome.value }
+    return -1
+}
+fn order(symbol: str) -> i64 {
+    let cost = price(symbol) + fee()
+    let reply = approve{timeout: 5s}(cost)
+    return left(reply.outcome)
+}
+fn at_b(symbol: str) -> i64 => price{path: "venue.b"}(symbol)
+
+test an_office {
+    bind office{prices: ["VOD.L": 70]}
+    bind office{prices: ["VOD.L": 71]} at "venue.b"
+    assert eval order(symbol: ["VOD.L"]) == [_, _, _, 25]
+    assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
+}
+
+fn charged() -> i64 => fee()
+
+test a_desk {
+    bind desk{rate: 7}
+    assert eval charged() == [7]
+}
+
+# Four readers of one channel. Each starts to read after 1s, when three
+# arrivals wait: 1, 2 and 3.
+export feed seen() -> i64
+export feed link() -> channel_status
+
+fn later() -> bool { yield 1s: true }
+const fn size(arrivals: list<delta<i64>>) -> i64 {
+    var number = 0
+    for arrival in arrivals { number += 1 }
+    return number
+}
+
+adaptor each serves seen { seen = if later() { wire("go") } }
+adaptor newest serves seen { seen = if later() { conflate(wire("go")) } }
+adaptor all serves seen { seen = if later() { size(burst(wire("go"))) } }
+adaptor two serves seen { seen = if later() { size(burst{max_burst: 2}(wire("go"))) } }
+adaptor watcher serves seen, link {
+    seen = wire("go")
+    link = wire.status
+}
+
+fn three() -> i64 {
+    yield 0s: 1
+    yield 1us: 2
+    yield 1us: 3
+}
+adaptor recorded serves wire { wire = three() }
+
+fn reader() -> i64 => seen()
+fn shown() -> str => format("{}", link())
+
+test one_a_cycle {
+    bind recorded
+    bind each
+    assert eval reader() == [1s: 1, 1.000001s: 2, 1.000002s: 3]
+}
+test the_newest_alone {
+    bind recorded
+    bind newest
+    assert eval reader() == [1s: 3]
+}
+test all_at_once {
+    bind recorded
+    bind all
+    assert eval reader() == [1s: 3]
+}
+test two_at_most {
+    bind recorded
+    bind two
+    assert eval reader() == [1s: 2, 1.000001s: 1]
+}
+test the_state_of_the_link {
+    bind recorded
+    bind watcher
+    assert eval shown() == ["connected"]
+}

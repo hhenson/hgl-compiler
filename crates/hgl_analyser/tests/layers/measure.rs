@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::DiGraph;
 
-use super::model::{Crate, Kind};
+use super::model::{Crate, DefId, Kind};
+use super::table::Door;
 use super::walk::Facts;
 
 /// The counts, in the order the table lists them.
@@ -18,6 +19,7 @@ pub(crate) const COUNTS: &[&str] = &[
     "results_writers",
     "program_writers",
     "largest_cycle",
+    "largest_cycle_without_doors",
 ];
 
 /// A function is long above this many lines, from `fn` to its closing brace.
@@ -46,10 +48,13 @@ pub(crate) struct Measured {
 ///
 /// `states` are the shared states whose writers are counted, as [`STATES`]. One that
 /// is not defined in its unit is a problem: a rename must not read as a fall to 0.
+/// `doors` are the calls `largest_cycle_without_doors` leaves out; one that is not
+/// made is a problem too.
 pub(crate) fn measure(
     krate: &Crate,
     facts: &Facts,
     states: &[(&'static str, &str, &str)],
+    doors: &[Door],
 ) -> Measured {
     let mut problems = Vec::new();
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -84,17 +89,67 @@ pub(crate) fn measure(
             .map_or(0, |units| units.len());
         counts.insert(count, writers as u64);
     }
-    counts.insert("largest_cycle", largest_cycle(krate, facts) as u64);
+    counts.insert("largest_cycle", largest_cycle(krate, &facts.uses) as u64);
+    let closed = without_doors(krate, facts, doors, &mut problems);
+    counts.insert(
+        "largest_cycle_without_doors",
+        largest_cycle(krate, &closed) as u64,
+    );
     Measured { counts, problems }
 }
 
 /// The most units in one strongly connected group of the dependency graph: each
-/// reaches each other by uses, whatever their layers. One unit alone is a cycle of 1.
-fn largest_cycle(krate: &Crate, facts: &Facts) -> usize {
+/// reaches each other by `uses`, whatever their layers. One unit alone is a cycle of 1.
+fn largest_cycle(krate: &Crate, uses: &BTreeMap<(usize, usize), u64>) -> usize {
     let mut graph: DiGraph<usize, ()> = DiGraph::new();
     let nodes: Vec<_> = (0..krate.units.len()).map(|u| graph.add_node(u)).collect();
-    for &(from, to) in facts.uses.keys() {
+    for &(from, to) in uses.keys() {
         graph.add_edge(nodes[from], nodes[to], ());
     }
     tarjan_scc(&graph).iter().map(Vec::len).max().unwrap_or(0)
+}
+
+/// The uses less the calls of the doors. A dependency stays while any other use of it
+/// is left, so a door hides its own call and nothing beside it.
+fn without_doors(
+    krate: &Crate,
+    facts: &Facts,
+    doors: &[Door],
+    problems: &mut Vec<String>,
+) -> BTreeMap<(usize, usize), u64> {
+    let mut uses = facts.uses.clone();
+    for door in doors {
+        let mut calls = 0;
+        for ((from, function, def), &n) in &facts.named {
+            let to = krate.modules[krate.defs[*def].module].unit;
+            if krate.units[*from] == door.from
+                && *function == door.function
+                && krate.units[to] == door.to
+                && matches!(krate.defs[*def].kind, Kind::Fn | Kind::Method)
+                && called(krate, *def) == door.call
+            {
+                calls += n;
+                *uses.get_mut(&(*from, to)).expect("a named use is a use") -= n;
+            }
+        }
+        if calls == 0 {
+            problems.push(format!("doors: {door}: no such call: remove the door"));
+        } else if calls != door.uses {
+            problems.push(format!(
+                "doors: {door}: {calls} uses found, the door says {}: a new use needs the architect",
+                door.uses
+            ));
+        }
+    }
+    uses.retain(|_, n| *n > 0);
+    uses
+}
+
+/// A definition as a door names it: `Type::method`, or its name alone.
+pub(crate) fn called(krate: &Crate, def: DefId) -> String {
+    let def = &krate.defs[def];
+    match def.owner {
+        Some(owner) => format!("{}::{}", krate.defs[owner].name, def.name),
+        None => def.name.clone(),
+    }
 }

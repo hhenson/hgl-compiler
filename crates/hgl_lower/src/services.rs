@@ -108,9 +108,12 @@ pub struct ServicePlan {
     /// What the call of the run's entry composes.
     pub entry: Sites,
     /// The graphs, by their places in [`ServicePlan::graphs`], each after
-    /// those whose `feed` or `subscribe` it calls: what serves is ranked
-    /// before what reads it (SVC-22). A call of a `request` may go against
-    /// it (SVC-39 items 4 and 5).
+    /// those whose `feed`, `subscribe` or `publish` it calls (SVC-22, SVC-39
+    /// item 4). A call of a `request` may go against it (SVC-39 item 5).
+    /// This is the order to compose them in. An adaptor reads what its
+    /// clients send or publish after they do, where [`Served::arrives`] is
+    /// [`Delivery::Direct`], whatever its place here: one may both publish
+    /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
 }
 

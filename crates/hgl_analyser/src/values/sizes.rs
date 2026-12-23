@@ -15,12 +15,15 @@
 //! are read.
 
 use super::Written;
+use super::operands::Read;
+use super::typer::absent_type_argument;
 use crate::body::{
-    OwnerRole, Slot, Term,
+    OwnerId, OwnerRole, Slot, Term, Use,
     terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::borrow::Cow;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
@@ -31,7 +34,7 @@ use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
 };
 use crate::{codes, error};
 
@@ -71,7 +74,7 @@ impl<'a> Written<'a> {
     }
 }
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// Checks constant size expressions in declaration-level `rolling_window`
     /// and `list` types where `read` could not establish a type, such as an
     /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
@@ -143,11 +146,7 @@ impl Typer<'_> {
 
     /// TYPE-10, TYPE-11: check annotations, leaving constructor expressions
     /// to the reader of their explicit arguments.
-    pub(super) fn check_written_size_expressions_at(
-        &mut self,
-        owner: crate::body::OwnerId,
-        used: crate::body::Use,
-    ) {
+    pub(super) fn check_written_size_expressions_at(&mut self, owner: OwnerId, used: Use) {
         let node = self.env.program.operand_use(owner, used);
         if node.constructor().is_some()
             || matches!(
@@ -159,6 +158,62 @@ impl Typer<'_> {
             )
         {
             self.check_size_expressions(vec![node], false, false);
+        }
+    }
+
+    /// A type annotation or an explicitly typed constructor in a body.
+    pub(super) fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
+        let written = self.env.written_of(owner, used)?;
+        self.check_written_type(owner, used);
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+            self.check_written_size_expressions_at(owner, used);
+        }
+        if !crate::constant::type_has_deferred_query(written) {
+            return Some(Cow::Borrowed(written));
+        }
+        let at = self.env.program.written_of(owner, used)?.at;
+        let resolved = self.resolve_deferred_in_type(at, written);
+        self.results
+            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
+        Some(Cow::Owned(resolved))
+    }
+
+    /// The explicit generic arguments of a call or callable reference.
+    pub(super) fn call_arguments_at(
+        &mut self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&'a CallArguments> {
+        let call = self.env.call_of(owner, used)?;
+        self.check_written_type(owner, used);
+        let written = self.env.program.operand_use(owner, used);
+        // GEN-8: a provisional projection reads these arguments again.
+        if !call.arguments.is_empty() {
+            self.retain_read(Read::Generics, written.at(), written);
+        }
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+            // GEN-8, ERR-9: the entries pair with the arguments in order.
+            let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
+            for (_, argument) in &call.arguments {
+                let source = entries.next().map(|entry| written.to(entry).site());
+                if matches!(argument, Argument::Type(_))
+                    && let Some(site) = self.carried_site(source)
+                {
+                    self.check_type_size_at(site);
+                }
+            }
+        }
+        Some(call)
+    }
+
+    /// Check a written use when the body reads it, including in the
+    /// selected branch of a concrete pack condition (GEN-1, CTRL-16).
+    pub(super) fn check_written_type(&mut self, owner: OwnerId, used: Use) {
+        if let Some((at, fault)) = self.env.guarded_fault(owner, used) {
+            self.pack_member_fault(*at, fault);
+        }
+        if let Some(at) = self.env.absent_type(owner, used) {
+            self.results.diagnostics.emit(absent_type_argument(at));
         }
     }
 

@@ -11,9 +11,9 @@ use hgl_diagnostics::Location;
 
 use super::Typer;
 use super::arguments::{Slot, Takes};
-use super::children::ChildPath;
 use super::fit::whole;
 use super::lifting::ImmediateValues;
+use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
@@ -23,57 +23,6 @@ use crate::program::LocalKind;
 use crate::types::{FunctionParameter, FunctionType, Type};
 
 mod flow;
-
-/// Ordinary fixed values known by an immediate call, by their lexical local.
-pub(super) type ImmediateBindings = Vec<(LocalId, Rc<Expr>)>;
-
-/// The fixed signature and lexical boundary of an anonymous body.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Anonymous {
-    /// The result the body must give, if any.
-    pub(super) result: Option<Type>,
-    /// FN-17: infer whether a complete, unwritten result exists.
-    pub(super) infer_result: bool,
-    /// The first of its own locals. Earlier locals would be captures.
-    pub(super) first_local: LocalId,
-}
-
-/// The values and calls learned while reading an anonymous body.
-pub(super) struct AnonymousFlow {
-    /// Known ordinary values of a direct call's inputs and immutable locals.
-    pub(super) immediate_values: Option<ImmediateBindings>,
-    /// Direct calls whose category can be revisited along a reached path.
-    pub(super) immediate_calls: Vec<(Location, Rc<flow::ImmediateCall>)>,
-    /// The children of an enclosing hook's inputs a direct call's body
-    /// reads, given it as inputs of its own (FN-14, TIME-1). `None`
-    /// where the body is not a direct call's in a hook.
-    pub(super) lift: Option<ChildLift>,
-}
-
-/// The reads of an enclosing hook's temporal children by a direct call's
-/// body (TIME-1): each is evaluated where the call is, and the body is
-/// given its value, not the whole input, which reads every field.
-pub(super) struct ChildLift {
-    /// What the hook had proved where the call is written. A child is
-    /// lifted only where these admit it; one a test in the body admits
-    /// is read where that test is.
-    pub(super) facts: Vec<super::Fact>,
-    /// Each child lifted, in the order the body is given them.
-    pub(super) reads: Vec<LiftedChild>,
-}
-
-/// A child of an enclosing hook's input that a direct call's body is given.
-#[derive(Clone)]
-pub(super) struct LiftedChild {
-    /// The child, as the hook names it.
-    pub(super) path: ChildPath,
-    /// True where it is read whole, a struct, a tuple or a fixed list.
-    pub(super) whole: bool,
-    /// The local of the body that holds it.
-    pub(super) input: LocalId,
-    /// Its read where the call is.
-    pub(super) read: Expr,
-}
 
 pub(super) struct AnonymousDefinition {
     pub(super) body: Body,
@@ -144,14 +93,6 @@ impl Typer<'_> {
         {
             known.push((local, Rc::new(value)));
         }
-    }
-
-    /// A name from an enclosing scope is captured (FN-14).
-    pub(super) fn is_capture(&self, local: LocalId) -> bool {
-        self.env
-            .anonymous
-            .as_ref()
-            .is_some_and(|scope| local < scope.first_local)
     }
 
     /// The parameters of the anonymous function, each with its written
@@ -313,7 +254,6 @@ impl Typer<'_> {
             .as_ref()
             .is_some_and(|scope| scope.immediate_values.is_some());
         self.flow.temporal = None;
-        self.flow.dynamic = None;
         // FN-20: a graph's condition's own reports start here.
         let reported = self.results.diagnostics.len();
         let (checked, nested_call) = self.with_env(env, |typer| {
@@ -390,7 +330,7 @@ impl Typer<'_> {
                         && outer_knows_values
                 })
                 .and_then(|(at, _)| {
-                    let body = flow::ImmediateCall {
+                    let body = ImmediateCall {
                         first_local,
                         locals: typer.flow.locals.clone(),
                         statements: statements.take()?,

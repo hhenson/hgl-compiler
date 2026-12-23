@@ -97,10 +97,11 @@ fn quiet(open: bool, x: i64) -> i64 {
     if open { sunk(x) }
     return x
 }
-fn quiet_each(xs: dict<str, i64>) -> dict<str, i64> {
-    for name, x in xs { sunk(x) }
-    return xs
+fn passed(x: i64) -> i64 {
+    sunk(x)
+    return x
 }
+fn quiet_each(xs: dict<str, i64>) -> dict<str, i64> => map(passed, xs)
 
 test clients_in_a_branch {
     bind desk

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::read_results::{Event, Reports};
 use super::{Typer, Written};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
@@ -17,22 +18,6 @@ use crate::types::Argument as Binding;
 use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
-
-#[derive(Clone)]
-pub(super) enum Event {
-    /// Open a written site even when checking exits before admission (ERR-9).
-    Site(Rc<Call>),
-    /// The decision for the name or symbol at this location.
-    Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
-    /// GEN-7: this default's call depends on an enclosing parameter.
-    PerInstance(Location),
-    /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
-    OpenPlace(Location),
-    /// An implicit result read at a whole expression (ERR-12, ERR-15).
-    Read(Location, Read),
-    /// A comparison called by a default at this operator token (OPS-12).
-    Comparison(Location, Rc<(Identity, bool, Selected)>),
-}
 
 impl TestEqualities {
     pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
@@ -176,31 +161,7 @@ pub(super) fn open_shape(node: Written<'_>, expected: Option<&Type>) -> Option<T
     }
 }
 
-/// Optional selection output shared by the lexical body readers.
-#[derive(Default)]
-pub(crate) struct Reports(RefCell<Vec<Event>>);
-
 impl Reports {
-    pub(super) fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
-
-    pub(super) fn truncate(&self, len: usize) {
-        self.0.borrow_mut().truncate(len);
-    }
-
-    pub(super) fn since(&self, start: usize) -> Box<[Event]> {
-        self.0.borrow()[start..].into()
-    }
-
-    pub(super) fn replay(&self, reports: &[Event]) {
-        self.0.borrow_mut().extend_from_slice(reports);
-    }
-
-    pub(super) fn push(&self, event: Event) {
-        self.0.borrow_mut().push(event);
-    }
-
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
     pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
@@ -211,7 +172,7 @@ impl Reports {
         let mut implied = HashMap::new();
         let mut pending_places = Vec::new();
         let mut per_instance = std::collections::HashSet::new();
-        for event in self.0.into_inner() {
+        for event in self.into_events() {
             match event {
                 Event::Site(site) => {
                     let site = Rc::unwrap_or_clone(site);
