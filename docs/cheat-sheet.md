@@ -110,6 +110,16 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `default: { return b }` | Any other; with none, fails: `switch.unmatched` | [CTRL-6][ctrl] |
 
+## Loops
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
+| `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
+| `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
+| `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
+| `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
+
 ## Tests
 
 | Write | Get | Rule |
