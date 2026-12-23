@@ -108,7 +108,7 @@ impl Typer<'_> {
         let map: Vec<(Location, &Argument)> = combination.iter().map(|(at, a)| (*at, a)).collect();
         let own: Vec<Location> = combination.iter().map(|(at, _)| *at).collect();
         let in_place = |ty: &Type| {
-            super::inference::placed(no_packs.project(ty, &map).unwrap_or(Type::Unknown), &own)
+            super::fit::placed(no_packs.project(ty, &map).unwrap_or(Type::Unknown), &own)
         };
         let mut selected = false;
         let mut values = Vec::with_capacity(selecting.given().len());

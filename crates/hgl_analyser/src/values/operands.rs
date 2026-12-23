@@ -706,6 +706,15 @@ impl Typer<'_> {
     ) -> crate::hir::Expr {
         self.expression(node, expected)
     }
+
+    /// Dispatch a borrowed operand with the same expected type.
+    pub(super) fn expression_use(
+        &mut self,
+        value: Written<'_>,
+        expected: Option<&crate::Type>,
+    ) -> crate::hir::Expr {
+        self.read_source(&value.retain(), expected)
+    }
 }
 
 impl SourceUse {

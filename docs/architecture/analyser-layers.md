@@ -52,7 +52,7 @@ clean-up itself.
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
-| 13 | Typing: driver | Runs typing over every declaration |
+| 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`) |
 | 14 | Instances | A generic declaration for the types of one call; const inputs |
 | 15 | Whole-program checks | Constant and time cycles |
 | 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
@@ -64,10 +64,11 @@ reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
 
 ## Doors
 
-Three recursions are in the language and cannot be removed: reading an operand
-again for each candidate (R1), settling a value left open in a graph (R2), and
-reading a generic declaration again for each instance (R3). The calls upward
-that they need are plain calls, and the table lists each as a door:
+Three recursions are in the language and cannot be removed: reading an
+expression written inside a form, and an operand again for each candidate (R1),
+settling a value left open in a graph (R2), and reading a generic declaration
+again for each instance (R3). The calls upward that they need are plain calls,
+and the table lists each as a door:
 
 ```toml
 [[doors]]

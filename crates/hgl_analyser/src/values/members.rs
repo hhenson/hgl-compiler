@@ -18,10 +18,10 @@ use super::constants::INTEGER;
 use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
-use super::fit::{hook_payload_type, is_atomic_field, not_null, open, whole};
+use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
 use super::forms::{index_collection, index_result, received_type};
 use super::held::held_type;
-use super::inference::{placed, type_pack};
+use super::inference::type_pack;
 use super::read_state::BoundPack;
 
 use super::modes::CapturePlace;

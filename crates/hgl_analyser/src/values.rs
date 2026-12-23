@@ -55,7 +55,7 @@ pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
+
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
@@ -91,6 +91,9 @@ mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
 mod constants;
+// Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
+mod defaults;
+pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
 // Blocks, `if`, `while`, `for` and `switch` (CTRL-5, CTRL-10 to CTRL-15).
 mod braces;
 mod callback_evidence;
@@ -582,7 +585,7 @@ pub(crate) fn check(
         selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
             if module.has_paired_default_names() {
-                constants::check_default_names(program, module, position, found, diagnostics);
+                defaults::check_default_names(program, module, position, found, diagnostics);
             }
             let read = match module.details.get(position) {
                 Some(Detail::Callable(signature))

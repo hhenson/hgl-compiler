@@ -98,7 +98,7 @@ impl<'a> Typer<'a> {
                         .collect();
                 contexts.iter().rev().find_map(|context| {
                     let mark = self.mark();
-                    self.expression(context, None);
+                    self.read_source(context, None);
                     let field = role(self);
                     self.take_back(mark, false);
                     field

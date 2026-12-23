@@ -13,7 +13,7 @@ use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::evals::{publications, trace_input_type, trace_pack_type};
-use super::fit::{not_null, open, whole};
+use super::fit::{not_null, open, placed, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
@@ -4220,17 +4220,6 @@ fn find(
         && (!matches!(argument, Argument::NoResult) || generics[position].result_only)
     {
         found[position] = Some(argument);
-    }
-}
-
-/// A type once generic arguments are put in place of the parameters
-/// declared at `own`: not known when it still names one of them, which
-/// has then been given no argument.
-pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
-    if mentions(&ty, own) {
-        Type::Unknown
-    } else {
-        ty
     }
 }
 
