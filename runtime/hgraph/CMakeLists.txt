@@ -238,6 +238,7 @@ add_library(hglrt SHARED
     src/checked.cpp
     src/collections.cpp
     src/composing.cpp
+    src/control.cpp
     src/conversions.cpp
     src/failure.cpp
     src/formatting.cpp

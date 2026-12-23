@@ -47,8 +47,9 @@ fn flag_after_selection(open: bool, qty: i64, on: bool) -> bool {
     return enabled
 }
 
-test an_unchanged_binding_stays_quiet_across_activations {
-    assert eval flag_after_selection([true, false, true, _, false], [1, _, _, 4, _], [true, _, _, _, false]) == [true, _, _, _, false]
+# Each activation samples it (CTRL-14).
+test an_unchanged_binding_is_sampled_at_each_activation {
+    assert eval flag_after_selection([true, false, true, _, false], [1, _, _, 4, _], [true, _, _, _, false]) == [true, true, true, _, false]
 }
 
 # EXPR-2, CTRL-13, CTRL-14: the consumed inner condition supplies both the

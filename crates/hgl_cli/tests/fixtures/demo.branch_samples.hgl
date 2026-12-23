@@ -1,0 +1,296 @@
+module demo.branch_samples
+
+# A new branch passes on the price it holds once, also over the connection the
+# old one gave (CTRL-2, CTRL-13, TIME-3, TIME-9, TIME-10, TYPE-11, END-6).
+fn same(side: bool, bid: i64) -> i64 => if side { bid } else { bid }
+fn quote(side: bool, bid: i64, ask: i64) -> i64 => if side { bid } else { ask }
+
+test a_change_of_branch_samples_a_shared_bid {
+    assert eval same([true, false, false, true], [7, _, _, 8]) == [7, 7, _, 8]
+    assert eval same([true, true, false], [7, _, 8]) == [7, _, 8]
+    assert eval same([true, false, false], [7, 7, _]) == [7, 7, _]
+}
+
+# The two replays are one input where they are alike, and a 9 past the end
+# makes them two.
+test two_equal_replays_give_the_same_prices_as_two_apart {
+    assert eval{length: 2us} quote([true, false], [7], [7]) == [7, 7]
+    assert eval{length: 2us} quote([true, false], [7], [7, _, 9]) == [7, 7]
+    assert eval quote([true, false], [7], [8]) == [7, 8]
+}
+
+test the_selected_result_ticks_as_specified {
+    assert eval quote(
+        side: [true, false, _, false, _, _],
+        bid: [7, _, _, _, _, 8],
+        ask: [9, _, 10, _, 10, _],
+    ) == [7, 9, 10, _, 10, _]
+    assert eval quote([_, true], [7], [9]) == [_, 7]
+    assert eval quote([true, false, false], [7], [9, 10]) == [7, 10, _]
+}
+
+# The other routes a selected result takes.
+fn chosen(venue: i64, bid: i64) -> i64 {
+    switch venue {
+        case 1: return bid
+        case 2: return bid
+        default: return bid
+    }
+}
+
+fn returned(side: bool, bid: i64) -> i64 {
+    if side { return bid }
+    return bid
+}
+
+fn while_open(open: bool, bid: i64) -> i64 => if open { bid }
+fn or_none(side: bool, bid: i64) -> i64 => if side { bid } else { -1 }
+fn next(bid: i64) -> i64 { when { return bid + 1 } }
+fn or_next(side: bool, bid: i64) -> i64 => if side { next(bid) } else { bid }
+
+fn captured(side: bool, bid: i64) -> i64 {
+    let taken = capture(same, side, bid)
+    return taken.value
+}
+
+test each_route_of_a_selected_result_samples_once {
+    assert eval chosen([1, 2, 2, 3, 4], [7]) == [7, 7, _, 7, 7]
+    assert eval returned([true, false, false], [7]) == [7, 7, _]
+    assert eval while_open([true, false, true, true], [7]) == [7, _, 7, _]
+    assert eval or_none([true, false, true, false, false], [7]) == [7, -1, 7, -1, _]
+    assert eval or_next([true, false, true, true], [7]) == [8, 7, 8, _]
+    assert eval captured([true, false, false], [7]) == [7, 7, _]
+}
+
+# What a reader outside sees: a visit, a tick, a date and the held value.
+fn visit(price: i64) -> bool { when valid([]) { return modified(price) } }
+fn visits(side: bool, bid: i64) -> bool => visit(same(side, bid))
+fn visits_of(side: bool, bid: i64, ask: i64) -> bool => visit(quote(side, bid, ask))
+
+fn dated(step: i64, price: i64) -> bool {
+    when modified(step) && valid(price) { return last_modified(price) == last_modified(step) }
+}
+
+fn dates(step: i64, side: bool, bid: i64) -> bool => dated(step, same(side, bid))
+
+test a_reader_is_visited_once_and_dates_the_sample {
+    assert eval visits([true, false, false, true], [7, _, _, 8]) == [true, true, _, true]
+    assert eval dates([0, 1, 2], [true, false, false], [7]) == [true, true, false]
+}
+
+# A result that holds nothing gives no sample, and the loss of a price wakes
+# its reader.
+test a_result_without_a_value_gives_no_sample {
+    assert eval visits_of(
+        side: [true, false, false, true, true, false],
+        bid: [_, _, _, _, _, 7],
+        ask: [9],
+    ) == [_, true, _, false, _, true]
+}
+
+fn heard(tick: signal) -> bool { when modified(tick) { return true } }
+fn hears(side: bool, bid: i64) -> bool => heard(same(side, bid))
+fn present(price: i64?) -> i64 {
+    when valid([]) && modified(price) { return if price == null { -1 } else { price } }
+}
+fn presents(side: bool, bid: i64) -> i64 => present(same(side, bid))
+
+test a_signal_and_an_optional_reader_get_the_sample {
+    assert eval hears([true, false, false], [7]) == [true, true, _]
+    assert eval presents([true, false, false], [7]) == [7, 7, _]
+}
+
+# A `ref` reader follows the designation: one that stays gives no tick.
+fn noticed(ref price: i64) -> bool { when modified(price) { return valid(price) } }
+fn notices(side: bool, bid: i64) -> bool => noticed(same(side, bid))
+fn notices_of(side: bool, bid: i64, ask: i64) -> bool => noticed(quote(side, bid, ask))
+fn held(side: bool, ref bid: i64) -> ref i64 { when modified(side) { return bid } }
+
+fn pair(a: bool, b: i64) -> tuple<bool?, i64?> {
+    when valid([]) { return (if modified(a) { a }, if modified(b) { b }) }
+}
+
+fn both_readers(side: bool, bid: i64) -> tuple<bool?, i64?> {
+    let price = if side { bid } else { bid }
+    return pair(noticed(price), price)
+}
+
+test a_repeated_designation_stays_quiet {
+    assert eval notices([true, false, true], [7, _, 8]) == [true, _, _]
+    assert eval notices_of([true, false, true], [7, _, 8], [9]) == [true, true, true]
+    assert eval held([true, false, true], [7, _, 8]) == [7, _, 8]
+    assert eval both_readers([true, false, _], [7]) == [(true, 7), (null, 7), _]
+}
+
+# One `if` as the result of another: its sample passes through the outer one.
+fn nested(a: bool, b: bool, c: bool, bid: i64) -> i64 {
+    if a { bid } else if b { bid } else if c { bid } else { bid }
+}
+
+fn nested_readers(a: bool, b: bool, bid: i64) -> tuple<bool?, i64?> {
+    let price = if a { bid } else if b { bid } else { bid }
+    return pair(noticed(price), price)
+}
+
+fn beside(a: bool, b: bool, bid: i64) -> i64 {
+    if a { bid } else {
+        see(if b { bid } else { bid })
+        bid
+    }
+}
+
+fn see(price: i64) { when modified(price) { } }
+
+test a_sample_passes_through_an_outer_if_once {
+    assert eval nested(
+        a: [true, false, _, _, _, true],
+        b: [true, _, false, _, _, _],
+        c: [true, _, _, _, false, true],
+        bid: [7, _, _, 7, _, _],
+    ) == [7, 7, 7, 7, 7, 7]
+    assert eval nested([true, false, _], [true, _, false], [true], [7]) == [7, 7, 7]
+    assert eval nested_readers([true, false, _], [true, _, false], [7]) ==
+        [(true, 7), (null, 7), (null, 7)]
+    assert eval beside([true, false, _], [true, _, false], [7]) == [7, 7, _]
+}
+
+# A branch composed as it is selected gives the inner result on alike (FN-9).
+const fn checked(n: i64) -> result<i64, error> {
+    if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
+    return ok(n)
+}
+
+fn deferred(open: bool, side: bool, bid: i64, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        if side { return bid }
+        return bid
+    }
+    return bid
+}
+
+fn deferred_made(open: bool, side: bool, bid: i64, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        if side { return bid + size }
+        return bid + size + 1
+    }
+    return bid
+}
+
+fn deferred_notices(open: bool, side: bool, bid: i64) -> bool => noticed(deferred(open, side, bid, 1))
+
+test a_deferred_branch_passes_the_sample_on {
+    assert eval deferred([true, _, _, false], [true, false, false], [7], 1) == [7, 7, _, 7]
+    assert eval deferred_made([true, _, _, false], [true, false, false], [7], 1) == [8, 9, _, 7]
+    assert eval deferred_notices([true, _, _], [true, false, false], [7]) == [true, _, _]
+}
+
+# Several names assigned in the branches (CTRL-14).
+fn both(a: i64, b: i64) -> tuple<i64?, i64?> {
+    when valid([]) { return (if modified(a) { a }, if modified(b) { b }) }
+}
+
+fn routed(side: bool, x: i64, y: i64) -> tuple<i64?, i64?> {
+    var a = x
+    var b = y
+    if side { b = x } else { a = x }
+    return both(a, b)
+}
+
+fn inner_routed(side: bool, inner: bool, x: i64, y: i64) -> tuple<i64?, i64?> {
+    var a = x
+    var b = y
+    if side {
+        a = x
+        b = y
+    } else {
+        if inner { a = x } else { a = x }
+    }
+    return both(a, b)
+}
+
+test each_assigned_name_samples_its_own_binding {
+    assert eval routed([true, false, false], [7], [9]) == [(7, 7), (7, 9), _]
+    assert eval inner_routed([true, false, _], [true, _, false], [7], [9]) ==
+        [(7, 9), (7, 9), (7, null)]
+}
+
+# The sample of a collection or a struct is whole, and so is that of its part.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn same_quote(side: bool, price: Quote) -> Quote => if side { price } else { price }
+
+fn change(price: Quote) -> tuple<i64?, i64?> {
+    when modified(price) { return (delta_value(price).bid, delta_value(price).ask) }
+}
+
+fn changes(side: bool, price: Quote) -> tuple<i64?, i64?> => change(same_quote(side, price))
+fn bid_of(side: bool, price: Quote) -> i64 {
+    let selected = if side { price } else { price }
+    return selected.bid
+}
+
+fn first_of(side: bool, prices: tuple<i64, i64>) -> i64 {
+    let selected = if side { prices } else { prices }
+    return selected[0]
+}
+
+fn level(side: bool, prices: list<i64, 2>) -> i64 {
+    let selected = if side { prices } else { prices }
+    return selected[0]
+}
+
+fn updates(prices: list<i64>) -> list<i64> { when modified(prices) { return delta_value(prices) } }
+fn same_book(side: bool, bids: list<i64>) -> list<i64> => updates(if side { bids } else { bids })
+fn all_added(names: set<i64>) -> bool {
+    when modified(names) {
+        let held: set<i64> = {1, 2}
+        return delta_value(names).added == held
+    }
+}
+fn same_set(side: bool, names: set<i64>) -> bool => all_added(if side { names } else { names })
+fn same_dict(side: bool, prices: dict<str, i64>) -> dict<str, i64> =>
+    if side { prices } else { prices }
+fn per_key(side: bool, prices: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(price: i64) => if side { price } else { price }, prices)
+
+test the_sample_has_a_whole_delta {
+    assert eval changes([true, false, false], [Quote(bid: 7, ask: 9), delta<Quote>(bid: 8)]) ==
+        [(7, 9), (8, 9), _]
+    assert eval bid_of([true, false, false], [Quote(bid: 7, ask: 9)]) == [7, 7, _]
+    assert eval first_of([true, false, false], [(7, 9)]) == [7, 7, _]
+    assert eval level([true, false, false], [[7, 9]]) == [7, 7, _]
+    assert eval same_book(
+        [true, false, false],
+        [[1, 2], delta<list<i64>>(updated: [1: 21]), delta<list<i64>>(updated: [0: 3])],
+    ) == [[1, 2], [1, 21], delta<list<i64>>(updated: [0: 3])]
+    assert eval same_set([true, false, false], [{1, 2}]) == [true, true, _]
+    assert eval same_dict(
+        [true, false, false],
+        [{"a": 7, "b": 9}, delta<dict<str, i64>>(updated: {"a": 8})],
+    ) == [{"a": 7, "b": 9}, {"a": 8, "b": 9}, _]
+    assert eval per_key([true, false, false], [{"a": 7, "b": 9}]) ==
+        [{"a": 7, "b": 9}, {"a": 7, "b": 9}, _]
+}
+
+# A window made in the branch has its arrival as its first tick. One made
+# outside is sampled, and a sample has no arrival.
+fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+fn arrival(prices: rolling_window<i64, 3, 1>) -> i64? {
+    when modified(prices) { return delta_value(prices) }
+}
+fn made_inside(side: bool, bid: i64) -> i64? => arrival(if side { keep(bid) } else { keep(bid) })
+fn made_outside(side: bool, bid: i64) -> i64? {
+    let prices = keep(bid)
+    return arrival(if side { prices } else { prices })
+}
+
+test only_a_window_made_in_the_branch_has_an_arrival_as_it_starts {
+    assert eval made_inside([_, true, _], [1, _, 2]) == [_, 1, 2]
+    assert eval made_inside([true], [1, 2]) == [1, 2]
+    assert eval made_outside([_, true, false, _], [1, _, _, 2]) == [_, null, null, 2]
+}

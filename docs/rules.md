@@ -69,7 +69,8 @@ in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
 command checks the list against the actual run
-([architecture](architecture/hgraph.md)).
+([architecture](architecture/hgraph.md)). Its `[differences]` are Core cases
+whose expected trace Core has still to correct, by issue.
 
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
@@ -251,6 +252,7 @@ the runtime case counts.
 | The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_integration_tests.cpp` |
 | The channels an adaptor of HGL serves: what is sent, the three takes, a call in a child, the status, and an instance that nothing calls, at core's times | CSVC-1, CSVC-3, CSVC-4, CSVC-11 to CSVC-13, CSVC-19, CSVC-20, CSVC-33, CSVC-38, CSVC-39 | `service_channels.h` | `service_channels_tests.cpp`, `services_integration_tests.cpp` |
 | The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value; a deferred child's pass-through or forwarding result given a child-owned terminal | CTRL-3, CTRL-6, CTRL-13, FN-9 | `control.h` | `control_tests.cpp` |
+| The held result a new branch gives a reader outside, once, also over the same connection and through an outer selection | CTRL-2, CTRL-13, CTRL-14, CTRL-15, TIME-3, TIME-10, TYPE-11 | `control.h`, `control.cpp` | `control_tests.cpp`, `demo.branch_samples.hgl` |
 | A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole, by a program's selected equality where one is given; a nullable struct or tuple held whole, a tuple's delta published only where it gives every position or none | TYPE-14, TYPE-15, TYPE-16, TIME-1, TIME-7, OPS-2 | `nullables.h`, `structs.h` | `structs_tests.cpp` |
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
 | A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-3, END-4, END-5, END-6, SET-1, ERR-14, TST-5, TST-9 | `keyed.h`, `key_sets.h` | `keyed_tests.cpp` |
