@@ -214,9 +214,11 @@ hgraph: planned
 
 ## SVC-23
 
-lowering: planned
+lowering: partial
 
+- Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. Where the building of the graph decides, a dependence is possible and not certain.
 - Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input; the result assigned for a served channel is not judged (item 2).
+- Left: the feedbacks of a run's plan (items 2 and 3, #1998).
 
 ## SVC-24
 
@@ -226,9 +228,10 @@ analyser: planned
 
 ## SVC-25
 
-analyser: planned
+lowering: partial
 
-- Treats channel outputs as cycle-independent of channel inputs.
+- Treats channel outputs as cycle-independent of channel inputs: in `services::flow` nothing reaches what a channel call gives, nor a channel's `status` and `error`.
+- Left: the cycle check that reads it (SVC-39, #1998).
 
 ## SVC-27
 
@@ -315,9 +318,11 @@ analyser: done
 
 ## SVC-39
 
-lowering: planned
+lowering: partial
 
+- Items 1 to 3: `services::flow` gives the steps of one graph, an entry's or an adaptor's: what reaches each output and each key, request or value sent.
 - Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed. Separately, rejects any cycle of calls among adaptors containing a `feed`, `subscribe` or `publish` even when feedback breaks every connection cycle (item 4).
+- Left: joining the graphs of a run, the cycle check and the cycle of calls (item 4, #1998).
 
 ## SVC-40
 

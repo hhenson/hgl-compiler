@@ -42,6 +42,9 @@
 //! * [`runs`]: what an eval's run, or an application's run statement,
 //!   evaluates, wires and records, and its bounds (CEVAL-1 to CEVAL-5,
 //!   TST-5, TST-8, UNIT-14, RUN-1, RUN-6);
+//! * [`services`]: what the services of a program need: which connections
+//!   reach which in a graph that calls or serves them (SVC-23, SVC-25,
+//!   SVC-39);
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
@@ -67,6 +70,7 @@ pub mod reasons;
 pub mod references;
 pub mod runs;
 pub mod selection;
+pub mod services;
 pub mod types;
 pub mod wire;
 

@@ -156,6 +156,14 @@ impl Program {
         Some(key)
     }
 
+    /// CTRL-1, UNIT-13: the value of an ordinary expression that analysis
+    /// works out, with the immutable `locals` known beside it: a literal,
+    /// or a tuple, a list, a dictionary or a struct of them. `None` where
+    /// it is known only when the graph is built, or past the reader's budget.
+    pub fn known_value(&self, value: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<Expr> {
+        immediate_value(self, value, &[], locals).ok()
+    }
+
     /// Whether a compile-time check in this declaration needs const inputs.
     pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {
         self.const_demands
