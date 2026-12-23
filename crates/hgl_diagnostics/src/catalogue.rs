@@ -53,6 +53,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Phase, "application.statement"),
     (Category::Phase, "cache.input_read"),
     (Category::Phase, "run.position"),
+    (Category::Phase, "assert.position"),
     (Category::Type, "constant.failure"),
     (Category::Type, "run.entry"),
     (Category::Phase, "run.configuration"),
