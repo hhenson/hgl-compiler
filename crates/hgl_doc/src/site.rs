@@ -630,7 +630,7 @@ fn group(kind: &str) -> &'static str {
         "nativeFunction" | "nativeImplementation" => "Native functions",
         "nativeType" => "Native types",
         "operator" => "Operators",
-        "feed" | "subscribe" | "request" => "Services",
+        "feed" | "subscribe" | "request" | "publish" => "Services",
         "struct" => "Structs",
         "test" => "Tests",
         _ => "Other declarations",

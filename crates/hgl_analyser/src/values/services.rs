@@ -227,6 +227,8 @@ fn member_type(
 fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type) -> Type {
     match kind {
         InterfaceKind::Feed | InterfaceKind::Channel => result,
+        // SVC-50 item 3: nothing is assigned for one, which is reported.
+        InterfaceKind::Publish => Type::Unknown,
         InterfaceKind::Subscribe => Type::Dict {
             key: Box::new(value_type(sent).clone()),
             value: Box::new(result),
@@ -325,6 +327,18 @@ impl<'a> Typer<'a> {
                 self.requires_met(at, interface, &given.generics);
             } else {
                 self.pack_requires_met(at, interface, &given.generics, &given.type_packs);
+            }
+            // A native adaptor's is rejected, whatever it writes (SVC-30).
+            if bound.is_none()
+                && self.results.diagnostics.len() == reported
+                && kind_of(program, interface) == Some(InterfaceKind::Publish)
+                && self.env.declaration.kind == DeclarationKind::Adaptor
+            {
+                self.results.diagnostics.emit(services::publish_unsupported(
+                    at,
+                    "a `serves` of a `publish`",
+                    "SVC-50",
+                ));
             }
         }
     }
@@ -461,6 +475,10 @@ impl<'a> Typer<'a> {
                     "`{declared}.{word}` is a connection, and only the body of `{reader}` reads it"
                 ),
             );
+            return unread;
+        }
+        // Its `serves` is reported as not supported yet (#2010).
+        if kind == InterfaceKind::Publish {
             return unread;
         }
         let signature = signature_of(program, interface)?;
@@ -809,6 +827,14 @@ impl<'a> Typer<'a> {
                     format!("`{}` is a channel, and is given to no parameter", name.text),
                     "SVC-3a",
                 ),
+                Some(InterfaceKind::Publish) => {
+                    self.results.diagnostics.emit(services::publish_unsupported(
+                        node.at(),
+                        "a `publish` given as a function",
+                        "SVC-51",
+                    ));
+                    return true;
+                }
                 None if node.configuration().next().is_some() => {
                     self.options_of_no_service(node, name);
                     return true;
@@ -820,6 +846,21 @@ impl<'a> Typer<'a> {
             .diagnostics
             .emit(local_error(Category::Type, code, node.at(), message, rule));
         true
+    }
+
+    /// Reports the call of `id`, by `name`, where it is a `publish` and
+    /// nothing in the call has been reported since there were `reported`
+    /// diagnostics (ERR-9): a client is not checked yet (#2010).
+    pub(super) fn publish_call(&mut self, id: Id, name: &TokenSite, reported: usize) {
+        if self.results.diagnostics.len() == reported
+            && kind_of(self.env.program, id) == Some(InterfaceKind::Publish)
+        {
+            self.results.diagnostics.emit(services::publish_unsupported(
+                Location::new(self.env.file, name.span),
+                "a call of a `publish`",
+                "SVC-51",
+            ));
+        }
     }
 
     /// Reports the options `node` writes for `name`, a function that is no

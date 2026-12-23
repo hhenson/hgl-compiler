@@ -7,8 +7,9 @@
 //! may stand (SVC-11) are the analyser's.
 //!
 //! None of the chapter's words is reserved (LEX-10): `feed`,
-//! `subscribe`, `request`, `channel`, `adaptor`, `serves`, `bind` and
-//! `at` are names everywhere but in the places this module reads them.
+//! `subscribe`, `request`, `publish`, `channel`, `adaptor`, `serves`,
+//! `bind` and `at` are names everywhere but in the places this module
+//! reads them.
 //! Where a declaration or a `bind` begins is decided in `items`, from the
 //! tokens that follow the word.
 
@@ -16,11 +17,11 @@ use crate::kind::SyntaxKind::{self, *};
 use crate::parser::{Choice, Parser, Verdict};
 
 /// The words that begin an interface's declaration (SVC-2).
-const INTERFACE_WORDS: [&str; 4] = ["feed", "subscribe", "request", "channel"];
+const INTERFACE_WORDS: [&str; 5] = ["feed", "subscribe", "request", "publish", "channel"];
 
 impl Parser<'_> {
     /// True when the token `n` places after the cursor is one of the
-    /// four words that name an interface's kind, and a name follows it
+    /// five words that name an interface's kind, and a name follows it
     /// on its line (SVC-2 item 7, LEX-10). After a line break the name
     /// begins a statement of its own (LEX-5).
     pub(crate) fn at_interface_word(&self, n: usize) -> bool {
@@ -84,7 +85,8 @@ impl Parser<'_> {
 
     /// ```text
     /// interface_decl = [ "export" ], ( feed_decl | subscribe_decl
-    ///                                | request_decl | channel_decl ) ;
+    ///                                | request_decl | publish_decl
+    ///                                | channel_decl ) ;
     /// feed_decl = "feed", callable_name, [ generic_parameters ],
     ///             "(", ")", "->", type, [ requires_clause ] ;
     /// subscribe_decl = "subscribe", callable_name, [ generic_parameters ],
@@ -94,16 +96,18 @@ impl Parser<'_> {
     ///                configuration_parameters,
     ///                "(", IDENTIFIER, ":", type, ")", "->", type,
     ///                [ requires_clause ] ;
+    /// publish_decl = "publish", callable_name, [ generic_parameters ],
+    ///                "(", IDENTIFIER, ":", type, ")", [ requires_clause ] ;
     /// channel_decl = "channel", callable_name, [ generic_parameters ],
     ///                "(", [ IDENTIFIER, ":", type ], ")", [ "->", type ],
     ///                [ requires_clause ] ;
     /// ```
     ///
-    /// The four share one permissive form, a function's head with no
+    /// The five share one permissive form, a function's head with no
     /// body, as a function's parameters are read in one form (FN-8):
     /// how many parameters each kind takes, which marks and defaults
-    /// reject, and whether a result is written, are SVC-2's items 1 to 5,
-    /// which the analyser checks. The kind is the node's first word.
+    /// reject, and whether a result is written, are SVC-2's items 1 to 5
+    /// and 8, which the analyser checks. The kind is the node's first word.
     pub(crate) fn interface_decl(&mut self) {
         self.start(InterfaceDecl);
         self.eat(KwExport);

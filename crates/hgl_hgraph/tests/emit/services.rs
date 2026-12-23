@@ -5,7 +5,7 @@
 //! hgl-compiler#2000). A run that fails admission is reported by
 //! lowering. What the programs do when they run is tested with `hgl_cli`.
 
-use super::{Emitted, analysed, emit_with};
+use super::{CALLABLE_LIMITS, Emitted, analysed, emit_with, read_program, transpile_for};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -255,6 +255,64 @@ test neither {
     assert_eq!(emitted.reported, [told.as_str()]);
     assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
     assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
+    assert_eq!(emitted.blocked("neither"), None);
+}
+
+/// SVC-50, SVC-51, #2010: analysis says that a `publish` served or called is
+/// not supported yet, so no run of one reaches the target. Were one to, the
+/// target says the same in its place: it is no channel, and it is not left
+/// out with nothing said.
+#[test]
+fn a_publish_is_not_supported_yet() {
+    let text = "module m
+publish trades(price: i64)
+feed level() -> i64
+adaptor book serves trades, level { level = 1 }
+adaptor flat serves level { level = 1 }
+fn read() -> i64 => level()
+fn told(x: i64) -> i64 {
+    trades(x)
+    x
+}
+test serves {
+    bind book
+    assert eval read() == [1]
+}
+test calls {
+    bind book
+    assert eval told([1]) == [1]
+}
+test neither {
+    bind flat
+    assert eval read() == [1]
+}
+";
+    let files = [("m.hgl", text)].into_iter();
+    let (sources, program, rejected) = read_program(files.chain(hgl_analyser::CORE_FILES));
+    let rejected = rejected.as_slice().iter().map(|told| &*told.message);
+    let rejected: Vec<_> = rejected.collect();
+    assert_eq!(
+        rejected,
+        [
+            "a `serves` of a `publish` is not supported yet (hgl-compiler#2010)",
+            "a call of a `publish` is not supported yet (hgl-compiler#2010)",
+        ]
+    );
+    let mut told = hgl_diagnostics::Diagnostics::new();
+    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut told);
+    let output = transpile_for(&lowered, &|_| true, None, &mut told);
+    let reported = told.as_slice().iter().map(|told| told.message.clone());
+    let emitted = Emitted {
+        reported: reported.collect(),
+        sources,
+        output,
+    };
+    let form = hgl_lower::reasons::PUBLISHES.text;
+    let told = format!("the hgraph target does not write {form} yet");
+    assert_eq!(emitted.reported, [told.as_str()]);
+    let told = format!("m.hgl:8:5 {told}");
+    assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
+    assert_eq!(emitted.blocked("calls").as_deref(), Some(told.as_str()));
     assert_eq!(emitted.blocked("neither"), None);
 }
 

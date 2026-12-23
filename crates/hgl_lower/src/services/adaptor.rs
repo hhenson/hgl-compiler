@@ -30,8 +30,8 @@
 //! means nothing. It is a connection of the body as any other is, so a
 //! temporal child that holds the call reads it from outside (SVC-40).
 //!
-//! No target knowledge is here. An adaptor that serves a channel has no such
-//! form yet (#2000).
+//! No target knowledge is here. An adaptor that serves a channel (#2000)
+//! or a `publish` has no such form yet.
 
 use hgl_analyser::hir::{
     Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
@@ -45,6 +45,7 @@ use hgl_diagnostics::Location;
 
 use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
+use crate::wire::unwritten_interface;
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -64,7 +65,8 @@ pub struct ServiceTypes {
 
 impl ServiceTypes {
     /// The types of `interface` with its generic arguments in place.
-    /// `None` for a channel, and where analysis read no such interface.
+    /// `None` for a channel and a `publish`, and where analysis read no such
+    /// interface.
     pub(super) fn of(
         program: &Program,
         interface: Id,
@@ -74,7 +76,9 @@ impl ServiceTypes {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
             .interface()
-            .filter(|&kind| kind != InterfaceKind::Channel)?;
+            .filter(|&kind| {
+                kind != InterfaceKind::Channel && unwritten_interface(kind).is_none()
+            })?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
         let result = signature.result.clone()?;
         Some(ServiceTypes {
@@ -182,7 +186,7 @@ impl AdaptorBody {
     /// The body `body` of `adaptor`, whose signature is `signature` and
     /// whose calls are `sites`: those of an instance of it where it is
     /// generic, and `generics` are its arguments then. `None` where it
-    /// serves a channel.
+    /// serves a channel or a `publish`.
     pub fn of(
         program: &Program,
         adaptor: Id,
@@ -208,7 +212,8 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                InterfaceKind::Feed | InterfaceKind::Channel => None,
+                // `ServiceTypes::of` gives none for the last two.
+                InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => None,
             };
             let input = member.and_then(|member| {
                 let ty = program.interface_member(

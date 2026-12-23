@@ -1120,6 +1120,7 @@ fn services_are_documented_under_their_kinds() {
             "export feed ticks() -> i64\n",
             "export subscribe quotes(symbol: str) -> f64\n",
             "export request twice{timeout: duration = 1s}(value: i64) -> response<i64, i64>\n",
+            "export publish audit(value: i64)\n",
             "export adaptor steady{level: i64 = 3} serves ticks { ticks = level }\n",
         ),
     );
@@ -1129,6 +1130,7 @@ fn services_are_documented_under_their_kinds() {
         ("ticks", "feed", json!([]), json!([])),
         ("quotes", "subscribe", json!([]), json!(["symbol"])),
         ("twice", "request", json!(["timeout"]), json!(["value"])),
+        ("audit", "publish", json!([]), json!(["value"])),
         ("steady", "adaptor", json!(["level"]), json!([])),
     ] {
         let found = declaration(services, name);

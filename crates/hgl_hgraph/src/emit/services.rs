@@ -21,7 +21,8 @@
 //!
 //! `channels` writes the calls of channels and the native adaptors a run
 //! binds. An adaptor of HGL that serves a channel is not written yet
-//! (#2000), and is reported once for a program.
+//! (#2000), and is reported once for a program. So is a `publish` (#2010),
+//! which analysis rejects before it gets here.
 
 use std::collections::BTreeMap;
 
@@ -30,10 +31,12 @@ use hgl_analyser::{InterfaceKind, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
+use hgl_lower::reasons::Reason;
 use hgl_lower::services::{
     AdaptorBody, BodyId, ChildKind, Delivery, ServicePlan, ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
+use hgl_lower::wire::unwritten_interface;
 
 use super::Emitter;
 use super::graphs::WIRING;
@@ -162,10 +165,20 @@ impl<'a> Emitter<'a> {
         });
         let Some(adaptor) = adaptor else {
             // A program that binds it is told so where it does.
+            let mut served = program
+                .served_instances((self.module, index), services.adaptor_generics(id))
+                .into_iter();
+            let reason = served
+                .find_map(|served| {
+                    let (module, declaration) = served.interface;
+                    let declaration = &program.modules[module].declarations[declaration];
+                    unwritten_stub(declaration.kind.interface()?)
+                })
+                .unwrap_or(&reasons::CHANNEL_STUB);
             self.piece
                 .reach
                 .broken
-                .get_or_insert_with(|| channels_unwritten(at));
+                .get_or_insert_with(|| interface_unwritten(at, reason));
             return;
         };
         let suffix = instance.map(|instance| instance.suffix.as_str());
@@ -269,7 +282,7 @@ impl<'a> Emitter<'a> {
         let (client, arguments) = match types.kind {
             InterfaceKind::Feed => ("Feed", written.called),
             InterfaceKind::Request => ("Request", written.called),
-            InterfaceKind::Subscribe | InterfaceKind::Channel => {
+            InterfaceKind::Subscribe | InterfaceKind::Channel | InterfaceKind::Publish => {
                 // SVC-37: what the call gives is what `dictionary[key]`
                 // over the adaptor's output gives.
                 let instance = &services.instances()[number];
@@ -344,15 +357,18 @@ impl<'a> Emitter<'a> {
         };
         let program = self.program;
         let services = self.services;
-        // #2000: an adaptor of HGL that serves a channel.
+        // #2000: an adaptor of HGL that serves a channel. #2010: a `publish`
+        // served.
         for (number, binding) in plan.bindings.iter().enumerate() {
-            let mut own = plan.graphs.iter().filter(|graph| graph.binding == number);
-            let serves = own.any(|graph| {
-                let mut served = graph.serves.iter();
-                served.any(|it| services.instances()[it.instance].kind == InterfaceKind::Channel)
+            let own = plan.graphs.iter().filter(|graph| graph.binding == number);
+            let unwritten = own.flat_map(|graph| &graph.serves).find_map(|served| {
+                match services.instances()[served.instance].kind {
+                    InterfaceKind::Channel if binding.native => None,
+                    kind => unwritten_stub(kind),
+                }
             });
-            if serves && !binding.native {
-                self.refuse_channels(binding.at);
+            if let Some(reason) = unwritten {
+                self.refuse_interface(binding.at, reason);
                 return None;
             }
         }
@@ -418,7 +434,7 @@ impl<'a> Emitter<'a> {
                         ));
                         given[graph].push(port);
                     }
-                    InterfaceKind::Feed | InterfaceKind::Channel => {
+                    InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => {
                         run.opening.push(format!("{open}({name});"));
                     }
                 }
@@ -546,12 +562,13 @@ impl<'a> Emitter<'a> {
         Some(name)
     }
 
-    /// Refuses the piece being written, which at `at` binds an adaptor of
-    /// HGL that serves a channel (SVC-32). The program is told so once, at
-    /// the first place found: every other piece that reaches one is left
-    /// out with that report.
-    pub(super) fn refuse_channels(&mut self, at: Location) {
-        let report = channels_unwritten(at);
+    /// Refuses the piece being written, which at `at` reaches what `reason`
+    /// says is not written: an adaptor of HGL that serves a channel (SVC-32)
+    /// or a `publish` (SVC-50). The program is told so once for each, at the
+    /// first place found: every other piece that reaches one is left out
+    /// with that report.
+    pub(super) fn refuse_interface(&mut self, at: Location, reason: &'static Reason) {
+        let report = interface_unwritten(at, reason);
         let first = self
             .diagnostics
             .as_slice()
@@ -576,7 +593,17 @@ pub(super) fn body_id(module: usize, index: usize, instance: Option<&Instance>) 
     }
 }
 
-/// The report that an adaptor at `at` is of HGL and serves a channel.
-fn channels_unwritten(at: Location) -> hgl_diagnostics::Diagnostic {
-    super::unsupported(at, reasons::with(&reasons::CHANNEL_STUB, &[]))
+/// The report that a program reaches, at `at`, an interface that is not
+/// written, for `reason`.
+fn interface_unwritten(at: Location, reason: &'static Reason) -> hgl_diagnostics::Diagnostic {
+    super::unsupported(at, reasons::with(reason, &[]))
+}
+
+/// Why an adaptor of HGL that serves an interface of `kind` is not written,
+/// where it is not.
+fn unwritten_stub(kind: InterfaceKind) -> Option<&'static Reason> {
+    match kind {
+        InterfaceKind::Channel => Some(&reasons::CHANNEL_STUB),
+        _ => unwritten_interface(kind),
+    }
 }
