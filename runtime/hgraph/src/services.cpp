@@ -3,6 +3,7 @@
 #include <hglrt/services.h>
 
 #include "crossing.h"
+#include "map_entries.h"
 
 #include <hglrt/key_sets.h>
 
@@ -329,6 +330,22 @@ PublishBook::Change PublishBook::entries() {
     return change;
 }
 
+void PublishBook::rekey(requestor_id client, datetime now) {
+    if (held_.contains(client.number)) {
+        rekeyed_.insert(client.number);
+        copied_.at(now);
+        cross_.at(now);
+    }
+}
+
+std::vector<requestor_id> PublishBook::rekeyed() {
+    std::vector<requestor_id> clients;
+    for (const std::uint64_t number : std::exchange(rekeyed_, {})) {
+        clients.push_back(requestor_id{number});
+    }
+    return clients;
+}
+
 void PublishBook::cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
     if (std::optional<Crossing> crossing = captured(near, far)) {
         crossing_ = std::make_shared<const Crossing>(std::move(*crossing));
@@ -356,7 +373,8 @@ bool holds_collection(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
-void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries) {
+void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
+                  const std::vector<requestor_id>& rekeyed) {
     const auto now = own.evaluation_time();
     const auto from = entries.as_dict();
     auto mutation = own.as_dict().begin_mutation(now);
@@ -372,8 +390,16 @@ void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& en
             // Each window in it is a sample (SVC-52, item 5), and each part is
             // there though it does not tick (CSVC-45, item 1).
             keyed_detail::sample_map_entry(entry, argument);
+            // The sample leaves out a dictionary with keys alone.
+            keyed_detail::forward_silent_keys(entry, argument);
         } else {
             keyed_detail::forward_map_entry(entry, argument);
+        }
+    }
+    for (const requestor_id& client : rekeyed) {
+        const hgraph::Value key{client};
+        if (from.contains(key.view()) && own.as_dict().contains(key.view())) {
+            keyed_detail::forward_silent_keys(own.as_dict().at(key.view()), from.at(key.view()));
         }
     }
     if (!own.valid()) {

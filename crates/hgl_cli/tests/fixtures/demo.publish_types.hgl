@@ -80,6 +80,72 @@ test a_dictionary_entry {
         [_, ["{\"a\": 1} {,}", "{\"a\": 1} {,}"], ["{\"b\": 2} {\"a\",}", "{\"b\": 2} {\"a\",}"], ["{:} {\"b\",}", "{:} {\"b\",}"]]
 }
 
+# SET-1: a key with no value comes and goes with no tick of its dictionary, and
+# the entry follows it in that cycle, so the adaptor's child for it starts and
+# stops then. Another key ticks after each. `later` is as `now`.
+fn positive(x: i64) -> i64 { when { if x > 0 { return x } } }
+fn positives(d: dict<i64, i64>) -> dict<i64, i64> => map(positive, d)
+const fn count(names: set<i64>) -> i64 {
+    var number = 0
+    for name in names { number += 1 }
+    return number
+}
+fn sized(book: dict<i64, i64>, children: set<i64>) -> str {
+    state ticks: i64 = 0
+    when modified(children) || modified(book) {
+        if modified(book) { ticks += 1 }
+        return format("{} children, tick {}", count(children), ticks)
+    }
+}
+fn child(x: i64) -> i64 => x
+fn children(book: dict<i64, i64>) -> str => sized(book, keys(map(child, book)))
+fn children_of_a(rows: dict<str, dict<i64, i64>>) -> str => children(rows["a"])
+adaptor silent_now serves now<dict<i64, i64>>, line { line = only(map(children, now.event)) }
+adaptor silent_later serves later<dict<i64, i64>>, told_later { told_later = only(map(children, later.event)) }
+adaptor rows_now serves now<dict<str, dict<i64, i64>>>, line { line = only(map(children_of_a, now.event)) }
+adaptor rows_later serves later<dict<str, dict<i64, i64>>>, told_later {
+    told_later = only(map(children_of_a, later.event))
+}
+fn silent(d: dict<i64, i64>) -> list<str, 2> {
+    let event = positives(d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+fn silent_rows(d: dict<str, dict<i64, i64>>) -> list<str, 2> {
+    let event = map(positives, d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_key_without_a_value_leaves {
+    bind silent_now
+    bind silent_later
+    bind teller
+    assert eval silent(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {2: 8})]) ==
+        [_, ["2 children, tick 1", "2 children, tick 1"], ["1 children, tick 1", "1 children, tick 1"],
+         ["1 children, tick 2", "1 children, tick 2"]]
+}
+test a_key_without_a_value_joins {
+    bind silent_now
+    bind silent_later
+    bind teller
+    assert eval silent(d: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {2: 8})]) ==
+        [_, ["1 children, tick 1", "1 children, tick 1"], ["2 children, tick 1", "2 children, tick 1"],
+         ["2 children, tick 2", "2 children, tick 2"]]
+}
+test a_key_without_a_value_in_a_row {
+    bind rows_now
+    bind rows_later
+    bind teller
+    assert eval silent_rows(d: [{"a": {1: 0, 2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0, 4: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {2: 8})})]) ==
+        [_, ["2 children, tick 1", "2 children, tick 1"], ["1 children, tick 1", "1 children, tick 1"],
+         ["3 children, tick 1", "3 children, tick 1"], ["3 children, tick 2", "3 children, tick 2"]]
+}
+
 fn members(events: dict<requestor_id, set<i64>>) -> str {
     when modified(events) {
         for client, change in delta_value(events).updated { return format("{} {}", change.added, change.removed) }

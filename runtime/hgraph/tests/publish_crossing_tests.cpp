@@ -3,6 +3,7 @@
 // kinds of type an argument has. A client publishes one argument to two
 // instances, one of each kind, and each step changes parts of the argument by
 // a number of a fixed sequence, so each run is the same each time.
+#include "../src/map_entries.h"
 #include "service_nodes.h"
 
 #include <hglrt/key_sets.h>
@@ -307,7 +308,8 @@ struct Argument {
 
     static void eval(hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument,
                      hgraph::Scalar<"side", hgraph::Str> side, hgraph::DateTime now) {
-        said(now, side.value() + (view_of(argument).valid() ? held(view_of(argument)) : ""));
+        // hgraph has a tuple valid that held a value and has none left (TIME-9).
+        said(now, side.value() + (hglrt::fn_valid(argument) ? held(view_of(argument)) : ""));
     }
 };
 
@@ -357,6 +359,15 @@ void change(const hgraph::TSOutputView& out, Numbers& numbers) {
     }
     case TSTypeKind::TSD: {
         const auto entries = out.as_dict();
+        if (once_in(numbers, 4)) {
+            // A key with no value comes or goes, which is no tick (SET-1).
+            if (!entries.contains(key.view())) {
+                hglrt::keyed_detail::hold_key(out, key.view());
+            } else if (!entries.at(key.view()).valid()) {
+                hglrt::keyed_detail::drop_key(out, key.view());
+            }
+            return;
+        }
         auto mutation = entries.begin_mutation(now);
         if (once_in(numbers, 3) && entries.contains(key.view())) {
             static_cast<void>(mutation.erase(key.view()));

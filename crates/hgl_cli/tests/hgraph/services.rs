@@ -219,7 +219,7 @@ fn what_a_publish_takes_runs_on_the_sdk() {
     runs(
         "demo.publish_types",
         include_str!("../fixtures/demo.publish_types.hgl"),
-        7,
+        10,
     );
 }
 

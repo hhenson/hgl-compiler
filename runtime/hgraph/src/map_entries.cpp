@@ -206,14 +206,39 @@ hgraph::DateTime keys_changed(const hgraph::TSDataView& data) {
     return data.as_dict().key_set().last_modified_time();
 }
 
+bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// Bring the keys of the dictionary `held`, and of the rows in it, in step with
+/// `row`, and give whether one of these has no value. A node that copies `row`
+/// need not have run when a key changed, so this goes by the time of the last
+/// change and not by the changes of this cycle.
+bool forward_silent_row(const hgraph::TSOutputView& held, const hgraph::TSInputView& row) {
+    const bool behind = keys_changed(row.data_view()) > keys_changed(storage_of(held));
+    if (!row.valid()) {
+        if (held.valid() || behind) {
+            silence(held, row);
+        } else {
+            forward_silent_rows(held, row);
+        }
+        return true;
+    }
+    if (behind) {
+        const auto wanted = row.as_dict();
+        drop_absent(held, wanted);
+        for (const auto& [name, child] : wanted.items()) {
+            if (!child.valid() && !held.as_dict().contains(name)) {
+                silence(hold_key(held, name), child);
+            }
+        }
+    }
+    return forward_silent_rows(held, row);
+}
+
 /// SET-1: a row, at any depth, can change its keys with no tick, which marks no
 /// entry of the dictionary around it. Bring the keys of such rows in step, and
-/// give whether some row has no value. A node that copies the rows need not
-/// have run when a key changed, so this goes by the time of the last change
-/// and not by the changes of this cycle.
+/// give whether some row has no value.
 bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
-    const auto* rows = source.schema()->element_ts();
-    if (!is_dictionary(rows)) {
+    if (!is_dictionary(source.schema()->element_ts())) {
         return false;
     }
     bool found = false;
@@ -221,29 +246,9 @@ bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInp
     const auto input = source.as_dict();
     for (const auto& [key, row] : input.items()) {
         found = found || !row.valid();
-        if (!output.contains(key)) {
-            continue;
+        if (output.contains(key)) {
+            found = forward_silent_row(output.at(key), row) || found;
         }
-        const auto held = output.at(key);
-        const bool behind = keys_changed(row.data_view()) > keys_changed(storage_of(held));
-        if (!row.valid()) {
-            if (held.valid() || behind) {
-                silence(held, row);
-            } else {
-                forward_silent_rows(held, row);
-            }
-            continue;
-        }
-        if (behind) {
-            const auto wanted = row.as_dict();
-            drop_absent(held, wanted);
-            for (const auto& [name, child] : wanted.items()) {
-                if (!child.valid() && !held.as_dict().contains(name)) {
-                    silence(hold_key(held, name), child);
-                }
-            }
-        }
-        found = forward_silent_rows(held, row) || found;
     }
     return found;
 }
@@ -457,10 +462,13 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 }
 
 /// Whether a position of `source`, at any depth, follows another connection from
-/// this cycle on. A list that does so says it of its positions alone.
+/// this cycle on. A fixed list that does so says it of its positions alone. A
+/// growing one owns its elements and says it of itself, so its length is not
+/// looked through: what this costs is set by the type.
 bool a_part_moved(const hgraph::TSInputView& source) {
-    const auto kind = source.schema()->kind;
-    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+    const auto* schema = source.schema();
+    if (schema->kind != hgraph::TSTypeKind::TSB &&
+        (schema->kind != hgraph::TSTypeKind::TSL || schema->is_unbounded_tsl())) {
         return false;
     }
     const auto size = source.data_view().indexed_child_count();
@@ -471,6 +479,19 @@ bool a_part_moved(const hgraph::TSInputView& source) {
         }
     }
     return false;
+}
+
+void forward_silent_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto kind = source.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        forward_silent_row(target, source);
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size =
+            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+        for (std::size_t i = 0; i < size; ++i) {
+            forward_silent_keys(target.indexed_child_at(i), source.indexed_child_at(i));
+        }
+    }
 }
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {

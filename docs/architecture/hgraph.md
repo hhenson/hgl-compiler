@@ -405,6 +405,7 @@ nothing for it. The nodes of an instance:
 | Node | Where | What it does |
 | --- | --- | --- |
 | `Publish` | Beside each call | Gives a reference to its argument while that is valid, and takes it back as it stops |
+| `PublishKeyed` | Beside each call, for a type with a dictionary in it | As `Publish`. It also watches the keys of each dictionary in the argument (`KeyTicks`), as a key with no value comes and goes with no tick (SET-1), and wakes `Copied` and `Cross` |
 | `Published` | Root | Holds each client's reference under its id. It runs only as a client joins, leaves or follows another connection, and an entry ticks as its argument does |
 | `Copied` | Root, for a type with a set, a list or a dictionary in it | Holds the entries themselves. hgraph does not tell in full what is inside such a part where the reference is new |
 | `Cross` | Root, where the plan has a feedback | Compares the far dictionary with the near one, and notes what the far one changes by |
