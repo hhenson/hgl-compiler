@@ -456,10 +456,9 @@ impl<'a> Typer<'a> {
                 if matches!(outcome, Outcome::Null) {
                     let mut value = value;
                     match expected {
-                        Some(expected) if !open(expected) => {
-                            value.ty = nullable(expected.clone());
-                        }
-                        Some(_) => {}
+                        // An `any` place makes it an `any?` (TYPE-8), and a
+                        // type not known leaves it unknown.
+                        Some(expected) => value.ty = nullable(expected.clone()),
                         None => self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::NULL_CONTEXT,
@@ -629,8 +628,9 @@ impl<'a> Typer<'a> {
                         (ExprKind::Literal(Value::Null), expected.clone())
                     }
                     // "It does not make null an admitted value of
-                    // unqualified T."
-                    Some(expected) if !open(expected) => {
+                    // unqualified T." An `any` is one too: its box holds a
+                    // value (TYPE-8). Only a type not known says nothing.
+                    Some(expected) if *expected != Type::Unknown => {
                         let report = error(
                             Category::Type,
                             codes::TYPE_MISMATCH,

@@ -7,7 +7,7 @@ use hgl_lower::types::inherited;
 
 use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
-use crate::emit::expressions::reads_an_element;
+use crate::emit::expressions::{null_only, reads_an_element};
 use crate::emit::names::{self, identifier};
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
@@ -162,12 +162,7 @@ impl Emitter<'_> {
     /// TYPE-5: write the applied default in its own scope (UNIT-7).
     /// Empty collections and null also have the field type available here.
     fn field_default(&mut self, value: &DefaultValue<'_>, field_type: &Type) -> Option<String> {
-        if !self.check_any_type(
-            field_type,
-            &value.ty,
-            matches!(value.kind, ExprKind::Literal(Value::Null)),
-            value.at,
-        ) {
+        if !self.check_any_type(field_type, &value.ty, null_only(value), value.at) {
             return None;
         }
         let empty = matches!(&value.kind, ExprKind::Sequence(entries) if entries.is_empty())
