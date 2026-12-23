@@ -426,7 +426,7 @@ fn a_direct_anonymous_call_gives_what_its_body_gives() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:2:56 operator/operator.no_candidate OPS-2",
+            "m.hgl:2:58 operator/operator.no_candidate OPS-2",
             "m.hgl:5:9 type/type.mismatch EXPR-5",
             "m.hgl:10:12 type/type.mismatch EXPR-5",
             "m.hgl:14:12 type/type.mismatch EXPR-5",
@@ -1664,14 +1664,6 @@ fn a_parameter_that_may_be_omitted_follows_those_that_may_not() {
 
 // ---- Control flow ----
 
-/// CTRL-10: "A block whose last statement is an expression has that
-/// expression's value and type; any other block has none ... the
-/// condition of an `if` or a `while` is a `bool` ... An `if` whose value
-/// is used has the one type its two branches' values have ... With no
-/// `else` it is as if its `else` were null ... A branch that returns from
-/// the function gives the `if` no value and takes no part in its type."
-/// FN-7: "A body that ends in an expression returns that expression ...
-/// one that can reach its end with no value rejects."
 /// CTRL-10, TYPE-8, TYPE-14 (#2121): an `any` holds a value, so a `null`
 /// is none of it, alone or as what a block or an `if` comes to; it is one
 /// of an `any?`. Each null is reported where it is written.
@@ -1762,6 +1754,14 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
     );
 }
 
+/// CTRL-10: "A block whose last statement is an expression has that
+/// expression's value and type; any other block has none ... the
+/// condition of an `if` or a `while` is a `bool` ... An `if` whose value
+/// is used has the one type its two branches' values have ... With no
+/// `else` it is as if its `else` were null ... A branch that returns from
+/// the function gives the `if` no value and takes no part in its type."
+/// FN-7: "A body that ends in an expression returns that expression ...
+/// one that can reach its end with no value rejects."
 #[test]
 fn a_block_and_an_if_have_the_value_of_their_last_expression() {
     let checked = module(concat!(
