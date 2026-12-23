@@ -1,0 +1,717 @@
+//! The walk over a graph's statements and expressions.
+
+use hgl_analyser::hir::{
+    Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
+};
+use hgl_analyser::{ConstantValue, Detail, NamedKind, Type};
+
+use super::shape::{Flow, Join, Shape, Source};
+use super::state::{Known, Path, State};
+use super::{Children, Flows};
+use crate::references::passes::{PassCount, pass_count};
+use crate::types::fixed_list_size;
+
+/// A way through a selection, walked from the point it starts at.
+pub(super) type Arm<'b, 'a> = Box<dyn FnMut(&mut Flows<'a>, &mut Path) -> Shape + 'b>;
+
+/// What a composition loop goes over.
+struct Members {
+    /// What reaches them.
+    shape: Shape,
+    /// The first of a range, and the bound that says it.
+    first: Option<(i64, Expr)>,
+    /// The values of the names at each member, where they are known.
+    values: Vec<Vec<Option<Known>>>,
+}
+
+/// What the passes of a loop gave.
+enum Passes {
+    /// Each pass, in order.
+    Each(Vec<Shape>),
+    /// Any one of them.
+    Any(Shape),
+}
+
+impl<'a> Flows<'a> {
+    pub(super) fn statements(&mut self, statements: &[Stmt], path: &mut Path) {
+        for statement in statements {
+            if path.state.is_none() {
+                return;
+            }
+            self.statement(statement, path);
+        }
+    }
+
+    fn statement(&mut self, statement: &Stmt, path: &mut Path) {
+        match statement {
+            Stmt::Output {
+                interface, value, ..
+            } => {
+                let flow = self.expression(value, path).whole();
+                if let Some(state) = &mut path.state {
+                    let flow = flow.with(&state.gate);
+                    state
+                        .record
+                        .outputs
+                        .entry(*interface)
+                        .or_default()
+                        .add(&flow);
+                }
+            }
+            // SVC-49 item 7: a status that is set is no step of a cycle.
+            // What its expression calls is composed all the same.
+            Stmt::ChannelStatus { value, .. } | Stmt::Expr(value) => {
+                self.expression(value, path);
+            }
+            Stmt::Declare { local, value } => {
+                let (shape, known) = self.bound(value.as_ref(), path);
+                if let Some(state) = &mut path.state {
+                    state.bind(*local, shape, known);
+                }
+            }
+            Stmt::Assign { local, value, .. } => {
+                let (shape, known) = self.bound(Some(value), path);
+                if let Some(state) = &mut path.state {
+                    state.assign(*local, shape, known);
+                }
+            }
+            // EXPR-3: a place is inside an ordinary value, which nothing
+            // reaches. What it holds is not known afterwards.
+            Stmt::AssignPlace { place, value, .. } => {
+                let given = self.expression(value, path).whole();
+                let mut root = place;
+                while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+                    root = base;
+                }
+                if let (Some(local), Some(state)) = (root.local_read(), &mut path.state) {
+                    let held = state.bindings.get(&local).cloned().unwrap_or_default();
+                    state.assign(local, held.gated(&given.possible()), None);
+                }
+            }
+            Stmt::Return { value, .. } => {
+                let result = value.as_ref().map(|value| self.expression(value, path));
+                path.leave(result);
+            }
+            Stmt::For {
+                names,
+                sequence,
+                body,
+                ..
+            } => {
+                self.passes(names, sequence, path, &mut |flows, path| {
+                    flows.statements(body, path);
+                    Shape::default()
+                });
+            }
+            Stmt::While {
+                condition, body, ..
+            } => self.repeated(condition.as_ref(), body, path),
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } => self.switch(selector, cases, default.as_deref(), path),
+            // A node's, a source's or a test's: a graph has none.
+            Stmt::Assert { .. }
+            | Stmt::AssertRaises { .. }
+            | Stmt::Bind(_)
+            | Stmt::Hook { .. }
+            | Stmt::Inject { .. }
+            | Stmt::Yield { .. }
+            | Stmt::Unread { .. } => {}
+        }
+    }
+
+    /// What a local is bound to by `value`.
+    fn bound(&mut self, value: Option<&Expr>, path: &mut Path) -> (Shape, Option<Known>) {
+        let Some(value) = value else {
+            return Default::default();
+        };
+        let known = self.known(value, path.state.as_ref());
+        (self.expression(value, path), known)
+    }
+
+    /// The value of the ordinary `value` at `state`, where it is known
+    /// before the graph is built.
+    pub(super) fn known(&self, value: &Expr, state: Option<&State>) -> Option<Known> {
+        if value.is_connection() {
+            return None;
+        }
+        let locals = state.map(State::known_locals).unwrap_or_default();
+        self.known_as(self.program.known_value(value, &locals)?)
+    }
+
+    fn known_as(&self, value: Expr) -> Option<Known> {
+        Some(Known {
+            key: self.program.collection_key(&value, &[])?,
+            value: value.into(),
+        })
+    }
+
+    fn known_bool(&self, value: &Expr, path: &Path) -> Option<bool> {
+        match self.known(value, path.state.as_ref())?.value.kind {
+            ExprKind::Literal(Value::Bool(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// CTRL-1: composes one of `arms`, as a value decides that is not known.
+    fn choose(&mut self, path: &mut Path, arms: Vec<Arm<'_, 'a>>) -> Shape {
+        let start = Path {
+            state: path.state.take(),
+            ..Path::default()
+        };
+        let walked = arms.into_iter().map(|mut arm| {
+            let mut path = start.clone();
+            let given = arm(self, &mut path);
+            (given, path)
+        });
+        let walked = walked.collect();
+        path.chosen(walked)
+    }
+
+    /// CTRL-2: composes every one of `arms`, children that `selector`
+    /// selects among and that read `reads` too.
+    pub(super) fn select(
+        &mut self,
+        selector: &Flow,
+        reads: &Flow,
+        path: &mut Path,
+        arms: Vec<Arm<'_, 'a>>,
+    ) -> Shape {
+        let whole = self.children == Children::Whole;
+        let Some(entered) = path.select(selector, reads, whole) else {
+            return Shape::default();
+        };
+        let walked = arms.into_iter().map(|mut arm| {
+            let mut path = Path::at(entered.start.clone());
+            let given = arm(self, &mut path);
+            (given, path)
+        });
+        let walked = walked.collect();
+        path.selected(entered, walked)
+    }
+
+    fn switch(
+        &mut self,
+        selector: &Expr,
+        cases: &[Case],
+        default: Option<&[Stmt]>,
+        path: &mut Path,
+    ) {
+        let known = self.known(selector, path.state.as_ref());
+        let flow = self.expression(selector, path).whole();
+        // CTRL-6: with no default a value that no label has fails, so
+        // nothing is composed after it.
+        if let Some(label) = known.and_then(|known| label(&known.value))
+            && cases.iter().all(|case| case.value.is_some())
+        {
+            let case = cases
+                .iter()
+                .find(|case| case.value.as_ref() == Some(&label));
+            match case.map(|case| case.body.as_slice()).or(default) {
+                Some(body) => self.statements(body, path),
+                None => path.state = None,
+            }
+            return;
+        }
+        let bodies = cases.iter().map(|case| case.body.as_slice()).chain(default);
+        let arms = bodies.map(|body| -> Arm<'_, 'a> {
+            Box::new(move |flows, path| {
+                flows.statements(body, path);
+                Shape::default()
+            })
+        });
+        let arms = arms.collect();
+        if selector.is_connection() {
+            self.select(&flow, &Flow::default(), path, arms);
+        } else {
+            self.choose(path, arms);
+        }
+    }
+
+    fn branch(
+        &mut self,
+        condition: &Expr,
+        then: &Expr,
+        otherwise: Option<&Expr>,
+        path: &mut Path,
+    ) -> Shape {
+        let known = self.known_bool(condition, path);
+        let flow = self.expression(condition, path).whole();
+        let one = |flows: &mut Self, arm: Option<&Expr>, path: &mut Path| match arm {
+            Some(arm) => flows.expression(arm, path),
+            None => Shape::default(),
+        };
+        if let Some(holds) = known {
+            return one(self, if holds { Some(then) } else { otherwise }, path);
+        }
+        let arms = [Some(then), otherwise]
+            .map(|arm| -> Arm<'_, 'a> { Box::new(move |flows, path| one(flows, arm, path)) });
+        if condition.is_connection() {
+            self.select(&flow, &Flow::default(), path, arms.into())
+        } else {
+            self.choose(path, arms.into())
+        }
+    }
+
+    pub(super) fn expression(&mut self, value: &Expr, path: &mut Path) -> Shape {
+        if path.state.is_none() {
+            return Shape::default();
+        }
+        match &value.kind {
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::EndpointOf(local)
+            | ExprKind::BoundChild(local)
+            | ExprKind::DeferredPresent(local) => read(*local, path),
+            ExprKind::ServiceMember {
+                interface, member, ..
+            } => match member {
+                ServiceMember::Keys | ServiceMember::Requests | ServiceMember::Sent => {
+                    source(Source::Input(*interface), path)
+                }
+                // SVC-39 item 1: what comes from what serves a channel is
+                // an arrival.
+                ServiceMember::Status | ServiceMember::Error => Shape::default(),
+            },
+            ExprKind::Block { statements, value } => {
+                self.statements(statements, path);
+                match value {
+                    Some(value) => self.expression(value, path),
+                    None => Shape::default(),
+                }
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => self.branch(condition, then, otherwise.as_deref(), path),
+            ExprKind::Call { .. } => self.invoke(value, path),
+            ExprKind::Capture(call) => self.capture(call, path),
+            ExprKind::Captured { capture, error } => {
+                self.expression(capture, path).part(usize::from(*error))
+            }
+            ExprKind::Receive {
+                max_burst, call, ..
+            } => {
+                if let Some(limit) = max_burst {
+                    self.expression(limit, path);
+                }
+                self.expression(call, path)
+            }
+            ExprKind::Field { base, member } => {
+                let from = self.expression(base, path);
+                match &base.ty {
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    } => from.part(*member),
+                    _ => node(from.whole(), path),
+                }
+            }
+            ExprKind::Index { base, index } => self.index(base, index, path),
+            ExprKind::Tuple(entries) => {
+                let entries = entries.iter();
+                Shape::parts(entries.map(|entry| self.expression(entry, path)).collect())
+            }
+            ExprKind::Sequence(entries) => {
+                let entries = entries.iter();
+                let entries = entries.map(|entry| self.expression(entry, path)).collect();
+                assembled(entries, &value.ty)
+            }
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => self.constructed((*module, *declaration), arguments, value, path),
+            ExprKind::ListComprehension {
+                names,
+                sequence,
+                entry,
+                ..
+            } => {
+                let passes = self.passes(names, sequence, path, &mut |flows, path| {
+                    flows.expression(entry, path)
+                });
+                match passes {
+                    Passes::Each(entries) => assembled(entries, &value.ty),
+                    Passes::Any(entry) if element(&value.ty) => Shape::each(entry),
+                    Passes::Any(entry) => Shape::Leaf(entry.whole()),
+                }
+            }
+            // EXPR-6: an ordinary left operand can leave the right one out.
+            ExprKind::Binary {
+                operator: BinaryOperator::And | BinaryOperator::Or,
+                left,
+                right,
+                ..
+            } if !value.is_connection() => {
+                self.expression(left, path);
+                let arms: Vec<Arm<'_, 'a>> = vec![
+                    Box::new(|flows, path| flows.expression(right, path)),
+                    Box::new(|_, _| Shape::default()),
+                ];
+                self.choose(path, arms)
+            }
+            ExprKind::PresentChild(inner) => self.expression(inner, path),
+            ExprKind::Eval { call, .. } => self.expression(call, path),
+            // GEN-7: only a body that no graph composes holds one.
+            ExprKind::DeferredMember { base, .. } => {
+                let from = self.expression(base, path).whole();
+                Shape::Leaf(from.possible())
+            }
+            ExprKind::DeferredEnumFrom(inner) => {
+                let from = self.expression(inner, path).whole();
+                Shape::Leaf(from.possible())
+            }
+            ExprKind::DeferredNegation { operand, .. } => {
+                let from = self.expression(operand, path).whole();
+                Shape::Leaf(from.possible())
+            }
+            ExprKind::DeferredBinary { left, right, .. } => {
+                let from = self.joined([&**left, right], path);
+                Shape::Leaf(from.possible())
+            }
+            ExprKind::Endpoint { inputs, .. } => {
+                let mut taken = Flow::default();
+                for local in inputs.iter().flatten() {
+                    taken.add(&read(*local, path).whole());
+                }
+                node(taken, path)
+            }
+            ExprKind::PackedEndpoint { inputs, .. } => self.node(inputs, path),
+            ExprKind::Unary { operand: inner, .. }
+            | ExprKind::Widen(inner)
+            | ExprKind::ParentList(inner)
+            | ExprKind::EnumFrom { value: inner, .. }
+            | ExprKind::Tagged { payload: inner, .. }
+            | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::Payload { result: inner, .. }
+            | ExprKind::ErrorPart { base: inner, .. }
+            | ExprKind::Raised { result: inner, .. }
+            | ExprKind::OrNull { result: inner, .. }
+            | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ChildEndpoint { child: inner, .. }
+            | ExprKind::ChildEndpointOf(inner)
+            | ExprKind::CheckedChild { read: inner, .. }
+            | ExprKind::CheckedWindow(inner)
+            | ExprKind::CheckedWhole(inner)
+            | ExprKind::CheckedDelta(inner)
+            | ExprKind::Publications(inner) => self.node([&**inner], path),
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range {
+                lower: left,
+                upper: right,
+            }
+            | ExprKind::TraceCompare { left, right, .. } => self.node([&**left, right], path),
+            ExprKind::Delta { arguments } => {
+                self.node(arguments.iter().map(|argument| &argument.value), path)
+            }
+            ExprKind::Error { message, code } => {
+                self.node(std::iter::once(&**message).chain(code.as_deref()), path)
+            }
+            // A dictionary is one connection.
+            ExprKind::Pairs(entries) => {
+                let entries = entries.iter().flat_map(|(key, value)| [key, value]);
+                Shape::Leaf(self.joined(entries, path))
+            }
+            ExprKind::Literal(_)
+            | ExprKind::StaticCallable(_)
+            | ExprKind::Constant { .. }
+            | ExprKind::PackEntry { .. }
+            | ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
+            | ExprKind::DeferredPackCondition
+            | ExprKind::GenericValue { .. }
+            | ExprKind::EnumMember { .. }
+            | ExprKind::Trace(_)
+            | ExprKind::Unread => Shape::default(),
+        }
+    }
+
+    /// What reaches any of `values`, read in order.
+    fn joined<'e>(&mut self, values: impl IntoIterator<Item = &'e Expr>, path: &mut Path) -> Flow {
+        let mut all = Flow::default();
+        for value in values {
+            all.add(&self.expression(value, path).whole());
+        }
+        all
+    }
+
+    /// A node that takes `values`.
+    fn node<'e>(&mut self, values: impl IntoIterator<Item = &'e Expr>, path: &mut Path) -> Shape {
+        let taken = self.joined(values, path);
+        node(taken, path)
+    }
+
+    /// EXPR-7: an element of a tuple or a fixed list at a position that
+    /// composition settles is selected by structure. Any other is a node's.
+    fn index(&mut self, base: &Expr, index: &Expr, path: &mut Path) -> Shape {
+        let from = self.expression(base, path);
+        let known = self.known(index, path.state.as_ref());
+        let by = self.expression(index, path).whole();
+        let count = match &base.ty {
+            Type::Tuple(parts) => Some(parts.len() as i64),
+            Type::List { size, .. } => match fixed_list_size(size.as_ref()).map(|size| &size.value)
+            {
+                Some(ConstantValue::Int(size)) => Some(*size),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(count) = count.filter(|_| !index.is_connection()) else {
+            return node(from.whole().with(&by), path);
+        };
+        match known.map(|known| known.value.kind.clone()) {
+            Some(ExprKind::Literal(Value::Int(position))) => {
+                let position = if position < 0 {
+                    position + count
+                } else {
+                    position
+                };
+                from.part(usize::try_from(position).unwrap_or(usize::MAX))
+            }
+            _ => from.some_part(),
+        }
+    }
+
+    /// TYPE-9: a struct of connections is assembled with no node.
+    fn constructed(
+        &mut self,
+        (module, declaration): super::Id,
+        arguments: &[Argument],
+        value: &Expr,
+        path: &mut Path,
+    ) -> Shape {
+        let program = self.program;
+        let structural = matches!(
+            &value.ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        );
+        let count = match program.modules[module].details.get(declaration) {
+            Some(Detail::Struct(read)) if structural => read.members.len(),
+            _ => return self.node(arguments.iter().map(|argument| &argument.value), path),
+        };
+        let mut parts = vec![Shape::default(); count];
+        for argument in arguments {
+            let given = self.expression(&argument.value, path);
+            if let Some(part) = argument.parameter.and_then(|field| parts.get_mut(field)) {
+                *part = given;
+            }
+        }
+        Shape::parts(parts)
+    }
+
+    /// Composes `body` once for each pass over `sequence` (CTRL-7,
+    /// CTRL-15, EXPR-17).
+    fn passes(
+        &mut self,
+        names: &[LocalId],
+        sequence: &Expr,
+        path: &mut Path,
+        body: &mut dyn FnMut(&mut Self, &mut Path) -> Shape,
+    ) -> Passes {
+        let Some(state) = &path.state else {
+            return Passes::Each(Vec::new());
+        };
+        let locals = state.known_locals();
+        let bound = |bound: &Expr| self.program.range_bound(bound, &locals);
+        let count = pass_count(sequence, &bound, &|key| {
+            self.program.collection_key(key, &locals)
+        });
+        let first = match &sequence.kind {
+            ExprKind::Range { lower, .. } => bound(lower).map(|first| (first, (**lower).clone())),
+            _ => None,
+        };
+        let known = self.known(sequence, path.state.as_ref());
+        let shape = self.expression(sequence, path);
+        let settled = count.filter(|count| count.optional == 0);
+        let values = match known.map(|known| known.value.kind.clone()) {
+            Some(ExprKind::Sequence(members)) => members.into_iter().map(|one| vec![one]).collect(),
+            Some(ExprKind::Pairs(entries)) => entries
+                .into_iter()
+                .map(|(key, value)| vec![key, value])
+                .collect(),
+            _ => Vec::new(),
+        };
+        // EXPR-9: two entries with one key are one member.
+        let values = match settled {
+            Some(count) if count.required == values.len() as u64 => values
+                .into_iter()
+                .map(|names| names.into_iter().map(|one| self.known_as(one)).collect())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let members = Members {
+            shape,
+            first,
+            values,
+        };
+        let mut pass = |flows: &mut Self, number: Option<u64>, path: &mut Path| {
+            flows.bind(names, &members, number, path);
+            body(flows, path)
+        };
+        let PassCount { required, optional } = count.unwrap_or(PassCount {
+            required: 0,
+            optional: u64::MAX,
+        });
+        if optional == 0 && required <= self.room {
+            let room = self.room;
+            self.room /= required.max(1);
+            let given = (0..required).map(|number| pass(self, Some(number), path));
+            let given = given.collect();
+            self.room = room;
+            return Passes::Each(given);
+        }
+        let mut given: Option<Shape> = None;
+        if required > 0 {
+            // The first pass is there whatever the number.
+            given = Some(pass(self, None, path));
+        }
+        self.any_number(path, &mut |flows, path| {
+            let one = pass(flows, None, path);
+            let before = given.take().unwrap_or_default();
+            given = Some(Join::Choice.shape(before, one));
+        });
+        Passes::Any(given.unwrap_or_default())
+    }
+
+    /// Binds `names` to the one of `members` at `number`, or to any.
+    fn bind(&self, names: &[LocalId], members: &Members, number: Option<u64>, path: &mut Path) {
+        let Some(state) = &mut path.state else {
+            return;
+        };
+        let number = number.and_then(|number| usize::try_from(number).ok());
+        for (place, &name) in names.iter().enumerate() {
+            let shape = match number {
+                Some(number) => members.shape.part(number),
+                None => members.shape.some_part(),
+            };
+            let known = number.and_then(|number| match &members.first {
+                Some((first, bound)) => {
+                    let value = first.checked_add(i64::try_from(number).ok()?)?;
+                    self.known_as(Expr {
+                        kind: ExprKind::Literal(Value::Int(value)),
+                        ..bound.clone()
+                    })
+                }
+                None => members.values.get(number)?.get(place)?.clone(),
+            });
+            state.bind(name, shape, known);
+        }
+    }
+
+    /// Composes `pass` any number of times, none among them: until one
+    /// more adds nothing to what may be.
+    fn any_number(&mut self, path: &mut Path, pass: &mut dyn FnMut(&mut Self, &mut Path)) {
+        loop {
+            let before = path.clone();
+            pass(self, path);
+            let joined = before.clone().choice(std::mem::take(path));
+            let settled = joined == before;
+            *path = joined;
+            if settled || path.state.is_none() {
+                return;
+            }
+        }
+    }
+
+    /// CTRL-15: a `while` of a graph composes its body while an ordinary
+    /// condition holds. `None` is one that always does.
+    fn repeated(&mut self, condition: Option<&Expr>, body: &[Stmt], path: &mut Path) {
+        let room = self.room;
+        let turns = room.min(KNOWN_TURNS);
+        self.room /= turns.max(1);
+        for _ in 0..turns {
+            let holds = match condition {
+                Some(condition) => {
+                    let holds = self.known_bool(condition, path);
+                    self.expression(condition, path);
+                    holds
+                }
+                None => Some(true),
+            };
+            match holds {
+                Some(true) => self.statements(body, path),
+                Some(false) => {}
+                None => break,
+            }
+            if holds == Some(false) || path.state.is_none() {
+                self.room = room;
+                return;
+            }
+        }
+        self.room = room;
+        self.any_number(path, &mut |flows, path| {
+            flows.statements(body, path);
+            if let Some(condition) = condition {
+                flows.expression(condition, path);
+            }
+        });
+    }
+}
+
+/// The passes of a `while` that are walked one by one.
+const KNOWN_TURNS: u64 = 64;
+
+/// What reaches `local`.
+pub(super) fn read(local: LocalId, path: &mut Path) -> Shape {
+    let Some(state) = &mut path.state else {
+        return Shape::default();
+    };
+    let shape = state.bindings.get(&local).cloned().unwrap_or_default();
+    state.read(&shape.whole());
+    shape
+}
+
+/// A connection that is `source`.
+pub(super) fn source(source: Source, path: &mut Path) -> Shape {
+    let flow = Flow::of(source);
+    if let Some(state) = &mut path.state {
+        state.read(&flow);
+    }
+    Shape::Leaf(flow)
+}
+
+/// What a node gives that takes `taken`: all of it reaches the whole.
+pub(super) fn node(taken: Flow, path: &mut Path) -> Shape {
+    if let Some(state) = &mut path.state {
+        state.record.taken.add(&taken);
+    }
+    Shape::Leaf(taken)
+}
+
+/// EXPR-9: a fixed list of connections is assembled by element. Any other
+/// collection is one connection.
+fn assembled(entries: Vec<Shape>, ty: &Type) -> Shape {
+    if element(ty) {
+        return Shape::parts(entries);
+    }
+    let mut whole = Flow::default();
+    entries.iter().for_each(|entry| whole.add(&entry.whole()));
+    Shape::Leaf(whole)
+}
+
+/// True where an element of `ty` is a child selected by structure.
+fn element(ty: &Type) -> bool {
+    matches!(ty, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some())
+}
+
+/// The label a known selector matches (CTRL-6).
+fn label(value: &Expr) -> Option<LabelValue> {
+    match &value.kind {
+        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
+        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
+        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
+        ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
+        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
+        _ => None,
+    }
+}

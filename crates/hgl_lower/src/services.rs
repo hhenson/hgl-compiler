@@ -24,6 +24,9 @@
 //!
 //! A run that fails admission (RUN-2) is reported where it is found, and
 //! has no plan.
+//!
+//! [`flow`] stands beside these: which connections reach which in a graph
+//! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +37,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 mod admission;
 mod bodies;
+pub mod flow;
 
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,

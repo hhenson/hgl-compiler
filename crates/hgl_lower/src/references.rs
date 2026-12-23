@@ -18,9 +18,7 @@ use hgl_analyser::hir::{
     AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
     UnaryOperator, Value,
 };
-use hgl_analyser::{
-    ConstantValue, DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type,
-};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::calls::{KeyedMapInput, keyed_map_call};
@@ -30,7 +28,7 @@ use crate::nodes::{Designated, designations, is_reference};
 use crate::selection::{Branch, Output, Selection, Step};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
-mod passes;
+pub(crate) mod passes;
 use passes::PassCount;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
@@ -1371,47 +1369,18 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
-    // EXPR-16: a half-open range with reversed bounds is empty.
     fn range_count(&self, lower: &Expr, upper: &Expr, demand: &DemandGraph) -> Option<PassCount> {
-        let bound =
-            |expr| demand.with_known_locals(|locals| self.program.range_bound(expr, locals));
-        let (start, end) = (bound(lower)?, bound(upper)?);
-        Some(PassCount::exact(if start < end {
-            start.abs_diff(end)
-        } else {
-            0
-        }))
+        passes::range_count(lower, upper, &|bound| self.known_bound(bound, demand))
+    }
+
+    fn known_bound(&self, bound: &Expr, demand: &DemandGraph) -> Option<i64> {
+        demand.with_known_locals(|locals| self.program.range_bound(bound, locals))
     }
 
     fn pass_count(&self, sequence: &Expr, demand: &DemandGraph) -> Option<PassCount> {
-        let identity = |key: &Expr| {
+        passes::pass_count(sequence, &|bound| self.known_bound(bound, demand), &|key| {
             demand.with_known_locals(|locals| self.program.collection_key(key, locals))
-        };
-        match &sequence.kind {
-            ExprKind::Range { lower, upper } => self.range_count(lower, upper, demand),
-            // EXPR-9: the checked collection type distinguishes keyed
-            // collections from lists, including lists of pairs.
-            ExprKind::Sequence(entries) => Some(match &sequence.ty {
-                Type::Set(member) => PassCount::keyed(entries.iter().map(identity), member),
-                _ => PassCount::exact(entries.len() as u64),
-            }),
-            ExprKind::Pairs(entries) => Some(match &sequence.ty {
-                Type::Dict { key, .. } => {
-                    PassCount::keyed(entries.iter().map(|(k, _)| identity(k)), key)
-                }
-                _ => PassCount::exact(entries.len() as u64),
-            }),
-            _ => {
-                let Type::List { size, .. } = &sequence.ty else {
-                    return None;
-                };
-                let ConstantValue::Int(count) = crate::types::fixed_list_size(size.as_ref())?.value
-                else {
-                    return None;
-                };
-                u64::try_from(count).ok().map(PassCount::exact)
-            }
-        }
+        })
     }
 
     fn collect_each(
