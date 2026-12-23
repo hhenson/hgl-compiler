@@ -9,7 +9,7 @@
 //! | `adaptor desk serves scaled { scaled = f(scaled.keys) }` | a graph, `w_::desk`, given its options, the name of each instance it serves, and `keys` or `requests` as a port; `const ::hgraph::Port<S> scaled = ...;` and, at the end of its body, `::hglrt::services::serve_subscribe<K, S>(wiring_, scaled_instance, scaled)` |
 //! | `limit()` (SVC-4) | `::hglrt::services::Feed<S>{"m::limit"}(wiring_)` |
 //! | `scaled(key)` (SVC-5, SVC-37) | `::hglrt::services::Subscribe<K, S, selected_00_>{"m::scaled"}(wiring_, key)`, where the node `selected_00_` is that of `dictionary[key]` (`references`) |
-//! | `doubled{timeout: 2s}(value)` (SVC-6, SVC-7) | `::hglrt::services::Request<R, Req, Resp>{"m::doubled"}(wiring_, value, timeout)` |
+//! | `doubled{timeout: 2s}(value)` (SVC-6, SVC-7) | `::hglrt::services::Request<R, Req, Resp>{"m::doubled"}(wiring_, timeout, value)` |
 //! | An `if`, a `switch`, a `for`, a `map`, a `capture` or a `reduce` that holds a client at any depth | its node named by `::hglrt::services::holding(wiring_, port, {"m::doubled"})`; one with no result is given one that never ticks (`::hglrt::services::Sink`) and `holding_sink` reads it; one composed while the run is under way is composed by `::hglrt::services::deferred_composer` |
 //! | `bind desk{level: 1}` (SVC-11) | in each run of the test or the application, before its bounds: `const T option_00_ = 1;` |
 //! | A run whose plan has services | in its entry: `const ::hglrt::services::Composing services_;`, each instance opened, each adaptor's graph composed, the entry's call, and each instance closed |

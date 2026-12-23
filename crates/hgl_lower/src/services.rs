@@ -194,21 +194,24 @@ impl ServicePlan {
         (0..self.graphs.len()).collect()
     }
 
-    /// The number of the instance that `interface` is in the graph at
-    /// `graph`: one it serves, or a channel it calls (SVC-17).
-    pub fn instance_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
-        let served = self.graphs[graph].serves.iter();
-        served
-            .filter(|served| served.interface == interface)
-            .map(|served| served.instance)
-            .chain(
-                self.sends
-                    .iter()
-                    .filter(|send| send.graph == graph)
-                    .map(|send| send.instance)
-                    .filter(|&instance| services.instances()[instance].interface == interface),
-            )
-            .next()
+    /// The number of the instance of `interface` that the graph at `graph`
+    /// serves: that of `quotes.keys` and `wire.send`, and of what is
+    /// assigned to `wire.status` (SVC-9, SVC-49 item 8).
+    pub fn served_in(&self, graph: usize, interface: Id) -> Option<usize> {
+        let mut served = self.graphs[graph].serves.iter();
+        let served = served.find(|served| served.interface == interface)?;
+        Some(served.instance)
+    }
+
+    /// The number of the instance of the channel `interface` that the graph
+    /// at `graph` calls, of which it reads `wire.status` and `wire.error`
+    /// (SVC-17, SVC-33). An adaptor may serve the channel at one path and
+    /// call it at another (SVC-49 item 8), so it is not
+    /// [`ServicePlan::served_in`]'s.
+    pub fn called_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
+        let sent = self.sends.iter().filter(|send| send.graph == graph);
+        let mut called = sent.map(|send| send.instance);
+        called.find(|&instance| services.instances()[instance].interface == interface)
     }
 }
 

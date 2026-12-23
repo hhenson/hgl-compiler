@@ -1,113 +1,197 @@
-//! A program that reaches a service (SVC-2, SVC-11): the hgraph target
-//! writes none yet, and says so once (hgl-compiler#1996; #1999 writes
-//! them). A run that fails admission is reported by lowering.
+//! A program that reaches a service (SVC-4 to SVC-11): what the hgraph
+//! target writes for the clients, the adaptors and a run, and the channels
+//! and native adaptors that it writes none of yet, which it says once
+//! (SVC-12, hgl-compiler#2000). A run that fails admission is reported by
+//! lowering. What the programs do when they run is tested with `hgl_cli`.
 
 use super::{Emitted, emit_with};
 
-/// The interfaces a program below reaches, and one that serves.
+/// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
 export feed ticks() -> i64
+export feed heard() -> i64
 export subscribe quotes(symbol: str) -> f64
 export request placed{timeout: duration = 5s}(x: i64) -> response<i64, i64>
 export channel wire(send: i64) -> i64
+fn priced(keys: set<str>) -> dict<str, f64> { when { } }
+fn done(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> { when { } }
 export adaptor steady{level: i64} serves ticks { ticks = level }
-export adaptor linked serves ticks { ticks = wire(1) }
+export adaptor desk serves quotes, placed {
+    quotes = priced(quotes.keys)
+    placed = done(placed.requests)
+}
+export adaptor linked serves heard { heard = wire(1) }
 export native adaptor socket serves wire
 ";
 
-/// What the target says of `text`, the module `m` beside [`MARKET`].
+/// What the target makes of `text`, the module `m` beside [`MARKET`].
 fn emit(text: &str) -> Emitted {
     let text = format!("module m\nuse market as market\n{text}");
     emit_with(&[("market.hgl", MARKET), ("m.hgl", &text)], &|_| true)
 }
 
-/// Declaring interfaces and adaptors reaches none: the rest of the
-/// program is written.
-#[test]
-fn a_declared_service_blocks_nothing() {
-    let emitted = emit("test plain { assert 1 == 1 }\n");
-    assert_eq!(emitted.reported, [""; 0]);
-    assert_eq!(emitted.blocked("plain"), None);
+/// All that the target wrote of `text`, which it wrote whole.
+fn written(text: &str) -> String {
+    let emitted = emit(text);
+    assert_eq!(emitted.reported, [""; 0], "{text}");
+    emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// Each way a graph calls a service, alone in its program.
+/// Asserts that `text` holds each of `parts`, in this order.
+fn in_order(text: &str, parts: &[&str]) {
+    let mut from = 0;
+    for part in parts {
+        let at = text[from..]
+            .find(part)
+            .unwrap_or_else(|| panic!("no `{part}` after the ones before it in\n{text}"));
+        from += at + part.len();
+    }
+}
+
+/// Declaring interfaces and adaptors reaches none.
 #[test]
-fn a_graph_that_reaches_a_service_is_refused() {
-    for (text, place) in [
-        ("fn read() -> i64 => market::ticks()\n", "3:21"),
+fn a_declared_service_blocks_nothing() {
+    let text = written("test plain { assert 1 == 1 }\n");
+    assert!(!text.contains("Composing"), "{text}");
+}
+
+/// SVC-3 to SVC-6: each kind of call makes its client by the name of its
+/// instance, with its path and its time-out.
+#[test]
+fn a_call_makes_a_client() {
+    for (text, client) in [
         (
-            "fn read(s: str) -> f64 => market::quotes{path: \"x\"}(s)\n",
-            "3:27",
+            "fn read() -> i64 => market::ticks()\ntest t {\n    bind market::steady{level: 1}\n    assert eval read() == [1]\n}\n",
+            "::hglrt::services::Feed<::hgraph::TS<::hgraph::Int>>{\"market::ticks\"}(wiring_)",
         ),
         (
-            "fn read(x: i64) -> i64 {\n    let held = market::placed{timeout: 1s}(x)\n    return x\n}\n",
-            "4:16",
+            "fn read(s: str) -> f64 => market::quotes{path: \"x\"}(s)\ntest t {\n    bind market::desk at \"x\"\n    assert eval read([\"a\"]) == []\n}\n",
+            ">{\"market::quotes at \\\"x\\\"\"}(wiring_, s_hgl)",
         ),
         (
-            "fn read(s: list<str>) -> list<f64> => map(market::quotes, s)\n",
-            "3:43",
-        ),
-        (
-            "fn read(x: bool) -> i64 { if x { return market::ticks() } else { return 1 } }\n",
-            "3:41",
+            "fn read(x: i64) -> response<i64, i64> => market::placed{timeout: 1s}(x)\ntest t {\n    bind market::desk\n    let made = eval read([1])\n}\n",
+            "{\"market::placed\"}(wiring_, ::hgraph::TimeDelta{1000000}, x_hgl)",
         ),
     ] {
-        assert_eq!(emit(text).reported, [refused(place)], "{text}");
+        in_order(&written(text), &[client]);
     }
+}
+
+/// SVC-13: the outermost child that holds a client is named, and one with
+/// no result is given one.
+#[test]
+fn a_child_that_holds_a_client_is_named() {
+    let bind =
+        "test t {\n    bind market::steady{level: 1}\n    assert eval read([true]) == [1]\n}\n";
+    let text = written(&format!(
+        "fn read(x: bool) -> i64 {{ if x {{ return market::ticks() }} else {{ return 1 }} }}\n{bind}"
+    ));
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::holding(wiring_, ",
+            "{\"market::ticks\"})",
+        ],
+    );
+    let text = written(&format!(
+        "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
+    ));
+    assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
+    // A child with none is as it was.
+    let text = written(&format!(
+        "fn read(x: bool) -> i64 {{\n    let level = market::ticks()\n    if x {{ return level }}\n    return 1\n}}\n{bind}"
+    ));
+    assert!(!text.contains("::hglrt::services::holding"), "{text}");
+}
+
+/// SVC-11: a run evaluates the options, opens the instances, composes each
+/// adaptor, whether or not anything calls it, and the entry, and closes them.
+#[test]
+fn a_run_composes_its_adaptors() {
+    let text = written(
+        "fn read(s: str) -> f64 => market::quotes(s)\ntest t {\n    bind market::steady{level: 7}\n    bind market::desk\n    assert eval read([\"a\"]) == []\n}\n",
+    );
+    in_order(
+        &text,
+        &[
+            " = 7;",
+            "const ::hglrt::services::Composing services_;",
+            "::hglrt::services::open_feed<",
+            "::hglrt::services::open_subscribe<",
+            "::hglrt::services::open_request<",
+            "::steady_hgl(wiring_, ",
+            "::desk_hgl(wiring_, ",
+            "::read_hgl(wiring_, ",
+            "::hglrt::services::close(wiring_, \"market::ticks\");",
+            "::hglrt::services::close(wiring_, \"market::placed\");",
+        ],
+    );
 }
 
 /// The report at `place` of `m.hgl`.
 fn refused(place: &str) -> String {
-    let form = hgl_lower::reasons::SERVICES.text;
+    let form = hgl_lower::reasons::CHANNELS.text;
     format!("m.hgl:{place} the hgraph target does not write {form} yet")
 }
 
-/// A program is told once, however many places reach a service, and
-/// each test that reaches one or binds an adaptor is not run for that
-/// reason. A test that does neither is written.
+/// SVC-12: a program is told once, however many of its runs reach a
+/// channel, and none of them is run. A test that reaches none is written.
 #[test]
-fn a_program_is_told_once() {
+fn a_channel_is_refused_once() {
     let emitted = emit(
-        "fn read() -> i64 => market::ticks()
-fn again() -> i64 => market::ticks() + 1
-fn plain(x: i64) -> i64 => x + 1
+        "fn read() -> i64 => market::heard()
+fn plain() -> i64 => market::ticks()
+adaptor echo serves market::wire { market::wire = market::wire.send }
 test reaches {
-    bind market::steady{level: 1}
-    assert eval again() == [2]
+    bind market::linked
+    bind echo
+    assert eval read() == [2]
 }
-test binds {
+test serves {
     bind market::steady{level: 1}
-    assert eval plain([1]) == [2]
+    bind echo
+    assert eval plain() == [1]
 }
-test neither { assert eval plain([1]) == [2] }
+test neither {
+    bind market::steady{level: 1}
+    assert eval plain() == [1]
+}
 ",
     );
-    let told = refused("3:21");
+    let told = refused("7:5");
     assert_eq!(emitted.reported, [told.as_str()]);
     assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("binds").as_deref(), Some(told.as_str()));
+    assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
     assert_eq!(emitted.blocked("neither"), None);
 }
 
-/// SVC-11: an application that binds an adaptor is not run without it.
+/// SVC-11: an application that binds a native adaptor is not run without it.
 #[test]
-fn an_application_that_binds_is_refused() {
-    let emitted = emit_with(
-        &[
-            ("market.hgl", MARKET),
-            (
-                "m.hgl",
-                "application live
-use market as market
-fn strategy() -> i64 => 1
-bind market::steady{level: 1}
-run strategy()
-",
-            ),
-        ],
-        &|_| true,
-    );
-    let told = refused("4:1");
-    assert_eq!(emitted.reported, [told]);
+fn an_application_that_binds_a_native_adaptor_is_refused() {
+    let application = |bind: &str| {
+        emit_with(
+            &[
+                ("market.hgl", MARKET),
+                (
+                    "m.hgl",
+                    &format!(
+                        "application live\nuse market as market\nfn strategy() -> i64 => 1\n{bind}\nrun strategy()\n"
+                    ),
+                ),
+            ],
+            &|_| true,
+        )
+    };
+    let emitted = application("bind market::socket");
+    assert_eq!(emitted.reported, [refused("4:1")]);
     assert!(emitted.output.applications[0].blocked.is_some());
+    let emitted = application("bind market::steady{level: 1}");
+    assert_eq!(emitted.reported, [""; 0]);
+    assert!(emitted.output.applications[0].blocked.is_none());
 }

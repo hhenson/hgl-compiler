@@ -14,6 +14,7 @@ mod instances;
 mod nodes;
 mod runs;
 mod selection;
+mod service_bodies;
 mod service_plans;
 mod services;
 mod types;
