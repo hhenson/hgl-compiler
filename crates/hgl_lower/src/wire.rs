@@ -13,6 +13,7 @@ mod mapping;
 pub mod readers;
 mod reads;
 
+pub use calls::unwritten_interface;
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};

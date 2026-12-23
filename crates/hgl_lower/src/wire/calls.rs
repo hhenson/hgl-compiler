@@ -14,7 +14,7 @@ use super::{
 };
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
-use crate::reasons;
+use crate::reasons::{self, Reason};
 use crate::selection::bind_expression;
 use crate::types::unwidened;
 
@@ -35,6 +35,16 @@ impl Order {
         let changing = changes(value);
         self.changing |= changing;
         changing
+    }
+}
+
+/// Why an interface of `kind` is not written yet: the one report a program
+/// that calls or serves it gets. `None` for a kind that is written.
+pub fn unwritten_interface(kind: InterfaceKind) -> Option<&'static Reason> {
+    match kind {
+        InterfaceKind::Channel => Some(&reasons::CHANNELS),
+        InterfaceKind::Publish => Some(&reasons::PUBLISHES),
+        InterfaceKind::Feed | InterfaceKind::Subscribe | InterfaceKind::Request => None,
     }
 }
 
@@ -73,8 +83,8 @@ impl Builder<'_, '_> {
                 // Admission says what serves it (`crate::services`), and a
                 // target makes a client of what a run opens for it.
                 if let Some(kind) = kind.interface() {
-                    if kind == InterfaceKind::Channel {
-                        return Err(Unwritten::new(expr.at, &reasons::CHANNELS));
+                    if let Some(reason) = unwritten_interface(kind) {
+                        return Err(Unwritten::new(expr.at, reason));
                     }
                     signature = interface_signature(
                         program,

@@ -519,8 +519,8 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
-        if error.reason == &lowering::CHANNELS {
-            self.refuse_channels(error.at);
+        if [&lowering::CHANNELS, &lowering::PUBLISHES].contains(&error.reason) {
+            self.refuse_interface(error.at, error.reason);
             return "0".to_string();
         }
         self.missing_reason(error.at, error.reason)
