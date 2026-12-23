@@ -28,7 +28,7 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
-| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 46 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
+| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 47 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:

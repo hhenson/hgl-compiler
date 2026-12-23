@@ -135,6 +135,7 @@ crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	11	compiler	Hgraph record
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/review.anonymous_routes.hgl	64	compiler	Hgraph `*_refs_` forms of anonymous functions, REF inputs of map and reduce children, and captures of a fold in a branch #2120
 crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	83	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
 crates/hgl_hgraph/tests/fixtures/review.routes.hgl	12	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms, multiple outputs and fixed-list iteration #2051 #2119
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)

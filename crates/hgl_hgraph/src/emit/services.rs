@@ -20,17 +20,20 @@
 //! before them (SVC-22).
 //!
 //! A channel and a native adaptor are not written yet (#2000, #2001), and
-//! are reported once for a program.
+//! are reported once for a program. So is a `publish` (#2010), which
+//! analysis rejects before it gets here.
 
 use hgl_analyser::hir::{Bind, Body, ExprKind};
-use hgl_analyser::{InterfaceKind, Signature};
+use hgl_analyser::{InterfaceKind, Program, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
+use hgl_lower::reasons::{CHANNELS, Reason};
 use hgl_lower::services::{
     AdaptorBody, BodyId, ChildKind, Delivery, ServedBody, ServicePlan, ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
+use hgl_lower::wire::unwritten_interface;
 
 use super::Emitter;
 use super::graphs::WIRING;
@@ -155,10 +158,16 @@ impl<'a> Emitter<'a> {
         );
         let Some(adaptor) = adaptor.filter(|_| !calls) else {
             // A program that binds it is told so where it does.
+            let mut served = program
+                .served_instances((self.module, index), services.adaptor_generics(id))
+                .into_iter();
+            let reason = served
+                .find_map(|served| unwritten_service(program, served.interface))
+                .unwrap_or(&CHANNELS);
             self.piece
                 .reach
                 .broken
-                .get_or_insert_with(|| channels_unwritten(at));
+                .get_or_insert_with(|| interface_unwritten(at, reason));
             return;
         };
         let suffix = instance.map(|instance| instance.suffix.as_str());
@@ -323,17 +332,22 @@ impl<'a> Emitter<'a> {
         let program = self.program;
         let services = self.services;
         // #2000, #2001: a channel, called or served, and a native adaptor.
+        // #2010: a `publish` served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let graphs = plan.graphs.iter().enumerate();
-            let channel = |graph: usize| {
-                plan.sends.iter().any(|send| send.graph == graph)
-                    || plan.graphs[graph].serves.iter().any(|served| {
-                        services.instances()[served.instance].kind == InterfaceKind::Channel
+            let unwritten = |graph: usize| {
+                let sends = plan.sends.iter().any(|send| send.graph == graph);
+                sends.then_some(&CHANNELS).or_else(|| {
+                    let mut serves = plan.graphs[graph].serves.iter();
+                    serves.find_map(|served| {
+                        unwritten_interface(services.instances()[served.instance].kind)
                     })
+                })
             };
             let mut own = graphs.filter(|(_, graph)| graph.binding == number);
-            if binding.native || own.any(|(graph, _)| channel(graph)) {
-                self.refuse_channels(binding.at);
+            let native = binding.native.then_some(&CHANNELS);
+            if let Some(reason) = native.or_else(|| own.find_map(|(graph, _)| unwritten(graph))) {
+                self.refuse_interface(binding.at, reason);
                 return None;
             }
         }
@@ -513,11 +527,13 @@ impl<'a> Emitter<'a> {
         Some(name)
     }
 
-    /// Refuses the piece being written, which reaches a channel at `at`
-    /// (SVC-12). The program is told so once, at the first place found:
-    /// every other piece that reaches one is left out with that report.
-    pub(super) fn refuse_channels(&mut self, at: Location) {
-        let report = channels_unwritten(at);
+    /// Refuses the piece being written, which at `at` reaches an interface
+    /// that `reason` says is not written: a channel (SVC-12) or a `publish`
+    /// (SVC-50). The program is told so once for each, at the first place
+    /// found: every other piece that reaches one is left out with that
+    /// report.
+    pub(super) fn refuse_interface(&mut self, at: Location, reason: &'static Reason) {
+        let report = interface_unwritten(at, reason);
         let first = self
             .diagnostics
             .as_slice()
@@ -542,10 +558,14 @@ pub(super) fn body_id(module: usize, index: usize, instance: Option<&Instance>) 
     }
 }
 
-/// The report that a program reaches a channel at `at`.
-fn channels_unwritten(at: Location) -> hgl_diagnostics::Diagnostic {
-    super::unsupported(
-        at,
-        super::reasons::Refusal::from(&hgl_lower::reasons::CHANNELS),
-    )
+/// The report that a program reaches, at `at`, an interface that is not
+/// written, for `reason`.
+fn interface_unwritten(at: Location, reason: &'static Reason) -> hgl_diagnostics::Diagnostic {
+    super::unsupported(at, super::reasons::Refusal::from(reason))
+}
+
+/// Why `interface` is not written, where it is not.
+fn unwritten_service(program: &Program, interface: (usize, usize)) -> Option<&'static Reason> {
+    let declaration = &program.modules[interface.0].declarations[interface.1];
+    unwritten_interface(declaration.kind.interface()?)
 }

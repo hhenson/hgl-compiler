@@ -16,8 +16,8 @@
 //! interface is a binding of it, which a target gives to the instance once
 //! the body is composed: SVC-38 has each assigned once, in the body itself.
 //!
-//! No target knowledge is here. An adaptor that calls or serves a channel
-//! has no such form yet.
+//! No target knowledge is here. An adaptor that calls or serves a channel,
+//! or serves a `publish`, has no such form yet.
 
 use hgl_analyser::hir::{
     Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt, ValueCategory,
@@ -30,6 +30,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::Id;
+use crate::wire::unwritten_interface;
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -60,7 +61,7 @@ impl ServiceTypes {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
             .interface()
-            .filter(|&kind| !matches!(kind, InterfaceKind::Channel | InterfaceKind::Publish))?;
+            .filter(|&kind| unwritten_interface(kind).is_none())?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
         let result = signature.result.clone()?;
         Some(ServiceTypes {
@@ -105,7 +106,7 @@ type Member = ((Id, ServiceMember), LocalId, Type);
 impl AdaptorBody {
     /// The body `body` of `adaptor`, whose signature is `signature`: those
     /// of an instance of it where it is generic, and `generics` are its
-    /// arguments then. `None` where it serves a channel.
+    /// arguments then. `None` where it serves a channel or a `publish`.
     pub fn of(
         program: &Program,
         adaptor: Id,
@@ -131,7 +132,7 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                // Analysis rejects an adaptor of a `publish` so far (#2010).
+                // `ServiceTypes::of` gives none for the last two.
                 InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => None,
             };
             let input = member.and_then(|member| {

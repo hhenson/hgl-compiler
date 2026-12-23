@@ -291,3 +291,66 @@ fn held_seed_is_widened_in_the_parent() {
     ));
     check_child(&fold.child, &[0, 1], &[]);
 }
+
+/// MAP-2, RED-5, FN-14, FN-16: a whole argument or a capture that reaches a
+/// reference reader keeps its designation, and a value route where the
+/// callback also projects it. Splits and ordinary inputs take neither.
+#[test]
+fn whole_inputs_of_a_callback_keep_their_routes() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Pair {
+    left: i64
+    right: i64
+}
+fn read(probe: i64, ref whole: Pair, side: i64) -> i64 {
+    when modified(whole) && valid(probe) && valid(side) { return side }
+}
+fn mapped(items: list<i64>, x: Pair, y: Pair, z: i64) -> list<i64> =>
+    map(fn(m: i64, p: Pair) => read(m, p, p.left) + read(z, y, m), items, x)
+fn folded(items: list<i64>, x: Pair, y: Pair, z: i64) -> i64 =>
+    reduce(fn(acc: i64, m: i64) => read(m, x, x.left) + read(z, y, m), items, 0)
+"#,
+    )]);
+    let at = At::new(&program, "mapped", 0);
+    let run = steps(&program, "mapped");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    let routes = crate::references::map_references(&program, &at.instances, at.body, map);
+    let given = |of: usize| {
+        map.inputs
+            .iter()
+            .position(|input| match &input.source {
+                MapSource::Whole(parent) | MapSource::Split(parent) => {
+                    matches!(parent.binding.from, Ok(Operand::Local { local, .. }) if local == of)
+                }
+                MapSource::Captured(from) => {
+                    matches!(from, Ok(Operand::Local { local, .. }) if *local == of)
+                }
+                _ => false,
+            })
+            .expect("an input for each parameter")
+    };
+    let (items, x, y, z) = (given(0), given(1), given(2), given(3));
+    assert_eq!(routes.preserved, [x, y].into());
+    assert_eq!(routes.projected, [x].into());
+    assert!(!routes.preserved.contains(&items) && !routes.preserved.contains(&z));
+
+    let at = At::new(&program, "folded", 0);
+    let run = steps(&program, "folded");
+    let [Step::Wire(_), Step::Reduction(fold)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    let routes = crate::references::reduction_references(&program, &at.instances, at.body, fold);
+    let given = |of: usize| {
+        2 + fold
+            .captures
+            .iter()
+            .position(|input| matches!(input.from, Ok(Operand::Local { local, .. }) if local == of))
+            .expect("a capture for each parameter")
+    };
+    assert_eq!(routes.preserved, [given(1), given(2)].into());
+    assert_eq!(routes.projected, [given(1)].into());
+}

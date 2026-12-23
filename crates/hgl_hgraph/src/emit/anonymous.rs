@@ -12,11 +12,15 @@ use super::statements::Scope;
 impl Emitter<'_> {
     /// Give an invoked function a private C++ helper in the current
     /// piece. Each invocation binds its lexical captures as extra
-    /// ordinary parameters, without a runtime callable object.
+    /// ordinary parameters, without a runtime callable object. The helper
+    /// is its one call's own, so a graph's is written in the one form that
+    /// call uses: with `split`, the `*_refs_` form, which takes a separate
+    /// designation of each parameter `graph_routes` names (FN-16, EXPR-7).
     pub(super) fn anonymous_helper(
         &mut self,
         function: &AnonymousFunction,
         signature: &Signature,
+        split: bool,
     ) -> Option<String> {
         let name = names::temporary("anonymous", self.anonymous_number);
         self.anonymous_number += 1;
@@ -27,12 +31,23 @@ impl Emitter<'_> {
         let definition = if function.template.value {
             self.anonymous_value(function, signature, &name)
         } else {
+            // An anonymous function has no `expect` lines (FN-20).
+            let routes = split.then(|| {
+                hgl_lower::references::graph_routes(
+                    self.program,
+                    self.instances,
+                    signature,
+                    &function.body,
+                    false,
+                )
+            });
             self.graph_definition(
                 &name,
                 signature,
                 &function.body,
                 function.at,
                 function.at.span.end,
+                routes.as_ref(),
             )
         };
         self.temporal = outer;

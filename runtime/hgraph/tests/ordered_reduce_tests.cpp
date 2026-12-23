@@ -18,6 +18,7 @@
 #include <hgraph/types/generated.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <exception>
@@ -568,6 +569,57 @@ TEST_CASE("RED-2, RED-5, FN-14: a captured divisor evaluates only while the step
     };
     CHECK(hglrt::testing::evaluate<i64>(gap_safe).entries ==
           Recorded<i64>{{start + 0us, 6}, {start + 3us, 3}});
+}
+
+/// `fn(acc: i64, m: i64) => acc + m * scale + offset`, over two captures.
+struct FoldScaledNode {
+    static constexpr auto name = "test::fold_scaled";
+
+    static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"member", TS<i64>> member,
+                     hgraph::In<"scale", TS<i64>> scale, hgraph::In<"offset", TS<i64>> offset,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(acc.value() + member.value() * scale.value() + offset.value());
+    }
+};
+
+struct FoldScaled {
+    using captures_type = hglrt::captures<Port<TS<i64>>, Port<TS<i64>>>;
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member,
+                                 hgraph::Scalar<"captures", captures_type> captures) {
+        return hgraph::wire<FoldScaledNode>(wiring, acc, member, std::get<0>(captures.value()),
+                                            std::get<1>(captures.value()));
+    }
+};
+
+/// A branch whose own inputs, at indices 0 and 3, its fold captures.
+struct FoldBranch {
+    static constexpr auto name = "test::fold_branch";
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> scale, Port<Growing> items,
+                                 Port<TS<i64>> seed, Port<TS<i64>> offset) {
+        return hglrt::ordered_list_reduce<FoldScaled>(wiring, items, seed,
+                                                      FoldScaled::captures_type{scale, offset});
+    }
+};
+
+TEST_CASE("RED-5, FN-14, CTRL-2: a fold in a branch captures the branch's own inputs") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        const auto items = list_from(wiring, {whole({1, 2}), quiet(), quiet()});
+        const auto seed = seed_from(wiring, Dense<i64>{5});
+        const auto scale = replayed(wiring, Dense<i64>{10, 20});
+        const auto offset = replayed(wiring, Dense<i64>{100, std::nullopt, 200});
+        const std::array inputs{scale.erased(), items.erased(), seed.erased(), offset.erased()};
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<FoldBranch>(wiring)});
+        const Port<TS<i64>> folded{
+            wiring, hgraph::compiled::switch_(wiring, replayed(wiring, Dense<i64>{1}).erased(), inputs,
+                                              std::move(branches))};
+        hgraph::wire<hglrt_test::Record>(wiring, folded, hglrt::str{hglrt::testing::run_output});
+    };
+    // 5 + 1 * scale + offset, then + 2 * scale + offset.
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start + 0us, 235}, {start + 1us, 265}, {start + 2us, 465}});
 }
 
 TEST_CASE("RED-2, END-7: a bundle accumulator with no valid fields stops the fold step") {
