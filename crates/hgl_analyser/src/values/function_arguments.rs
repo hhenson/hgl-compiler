@@ -342,41 +342,6 @@ impl<'a> Typer<'a> {
         callbacks
     }
 
-    /// OPS-2: keep `statements`, read at `at`, for the part checks that
-    /// wait ([`Modes::defer_parts`]): a direct anonymous call's body, or a
-    /// `type(...)` query's operand, which its type replaces (TYPE-18).
-    /// Each distinct reading is kept once, as a field loop's for each field
-    /// (CTRL-12); a reading with the checks on has made them, so it clears
-    /// the earlier ones. A trial's `take_back` drops what it kept.
-    ///
-    /// [`Modes::defer_parts`]: super::Modes::defer_parts
-    pub(super) fn keep_deferred_body(&mut self, at: Location, statements: &[crate::hir::Stmt]) {
-        if !self.modes.defer_parts {
-            self.deferred_bodies.push((at, None));
-        } else if !self
-            .deferred_bodies(at)
-            .iter()
-            .any(|kept| kept.as_slice() == statements)
-        {
-            self.deferred_bodies.push((at, Some(statements.to_vec())));
-        }
-    }
-
-    /// The bodies kept for the direct anonymous call at `at` since its
-    /// journal was last cleared ([`Typer::deferred_bodies`]).
-    pub(super) fn deferred_bodies(&self, at: Location) -> Vec<Vec<crate::hir::Stmt>> {
-        let mut bodies = Vec::new();
-        for (call, body) in &self.deferred_bodies {
-            if *call == at {
-                match body {
-                    Some(body) => bodies.push(body.clone()),
-                    None => bodies.clear(),
-                }
-            }
-        }
-        bodies
-    }
-
     /// OPS-2, GEN-16: the part check of the function `(module,
     /// declaration)` given as a callback at `at`, specialized with
     /// `generics` and `type_packs`, whose requirements `requirements`

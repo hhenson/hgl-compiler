@@ -146,7 +146,6 @@ results_writers = 12
 "constant/left_out" = 5
 "constant/parts" = 5
 "constant_terms" = 5
-"laws" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6
@@ -155,6 +154,7 @@ results_writers = 12
 "signatures" = 6
 "documentation" = 6
 "key_types" = 6
+"laws" = 6
 "layout_queries" = 6
 "pack_types" = 6
 "type_parts" = 6
@@ -271,9 +271,6 @@ results_writers = 12
 [exceptions."declared"]
 "values/type_queries" = 2
 
-[exceptions."laws"]
-"declared" = 2
-
 [exceptions."values"]
 "const_inputs" = 1
 "store_keys" = 2
@@ -369,7 +366,7 @@ results_writers = 12
 "values/calls" = 2
 "values/endpoints" = 1
 "values/evals" = 6
-"values/expressions" = 2
+"values/expressions" = 1
 "values/forwarded_packs" = 2
 "values/function_arguments" = 3
 
@@ -382,7 +379,7 @@ results_writers = 12
 [exceptions."values/lifting"]
 "const_inputs" = 2
 "values/arguments" = 1
-"values/calls" = 2
+"values/calls" = 1
 "values/members" = 1
 "values/operators" = 1
 "values/symbols" = 1
@@ -400,7 +397,7 @@ results_writers = 12
 "instance" = 4
 
 [exceptions."values/operators"]
-"values/expressions" = 7
+"values/expressions" = 6
 "values/readings" = 1
 
 [exceptions."values/requirements"]
@@ -421,4 +418,4 @@ results_writers = 12
 "values/expressions" = 3
 
 [exceptions."values/type_queries"]
-"values/expressions" = 1
+"values/provisional_types" = 1
