@@ -1616,6 +1616,7 @@ impl<'a> Typer<'a> {
                     ConstantValue::Named {
                         module,
                         declaration,
+                        ..
                     },
                 ..
             }) = given
@@ -1953,6 +1954,26 @@ impl<'a> Typer<'a> {
                             "a `switch` label is a compile-time constant, and this is known \
                              only when the program runs"
                                 .to_string(),
+                            "CTRL-12",
+                        ));
+                    } else if let Ok(value) = &read
+                        && !crate::constant::worked_out(value)
+                        && crate::constant::reads_left_out_offset(
+                            self.env.program,
+                            (written.owner, written.used),
+                            &crate::constant::Followed::default(),
+                        )
+                    {
+                        // LEX-12: a constant computed from a zoned datetime
+                        // with no offset "is worked out as the program runs".
+                        self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::SWITCH_LABEL_CONSTANT,
+                            label.at,
+                            format!(
+                                "a `switch` label is a compile-time constant, and this is none: {}",
+                                crate::constant::LEFT_OUT
+                            ),
                             "CTRL-12",
                         ));
                     } else if read.is_ok() {

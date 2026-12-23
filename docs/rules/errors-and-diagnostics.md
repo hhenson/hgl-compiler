@@ -198,6 +198,7 @@ analyser: partial
 
 - `operator.sequence_reading` warns at the literal when a unique list winner and a set reading both fit. It shows a typed set binding and can be acknowledged on the declaration.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
+- `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - Left: An unknown suppression string and a dropped expression with no call,
   assignment or return both pass without a diagnostic (#898).
 

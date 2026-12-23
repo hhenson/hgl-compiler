@@ -6,7 +6,7 @@ use hgl_source::Span;
 use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
-use crate::constant::{Fault, Typed};
+use crate::constant::{Fault, Followed, LEFT_OUT, Typed, reads_left_out_offset};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -603,6 +603,9 @@ impl Reader<'_> {
                 value: ConstantValue::Int(count),
                 ..
             }) if *count < 0 => Some("a list's size is not negative".to_string()),
+            Ok(read) if self.left_out_offset(used, read) => Some(format!(
+                "a list's size is a compile-time count, and this is none: {LEFT_OUT}"
+            )),
             Ok(_) if deferred_operator => None,
             Ok(read) => self
                 .other_kind(used, read, &[Scalar::I64])
@@ -635,6 +638,14 @@ impl Reader<'_> {
             text: self.text(used),
             value,
         }
+    }
+
+    /// LEX-12: true where the size `used` is a constant computed from a
+    /// `zoned_datetime` written without its offset, and so has no value
+    /// where the program is compiled.
+    fn left_out_offset(&self, used: Use, read: &Typed) -> bool {
+        !crate::constant::worked_out(&read.value)
+            && reads_left_out_offset(self.program, (self.owner, used), &Followed::default())
     }
 
     /// What a constant read as `read` is, where its type is none of
@@ -867,6 +878,9 @@ impl Reader<'_> {
             return Some(SizeKind::Unknown);
         };
         let wrong = match read.ty() {
+            _ if self.left_out_offset(node, read) => {
+                format!("this is no compile-time constant: {LEFT_OUT}")
+            }
             Some(Type::Scalar(Scalar::I64)) => return Some(SizeKind::Ticks),
             Some(Type::Scalar(Scalar::Duration)) => return Some(SizeKind::Time),
             _ => match &read.value {

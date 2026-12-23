@@ -1607,7 +1607,7 @@ impl<'a> Typer<'a> {
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
             let value = self.source_constant(given.source(), None);
-            if let Some(why) = Self::not_constant(&value) {
+            if let Some(why) = self.not_constant(&value, given.source().view()) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,

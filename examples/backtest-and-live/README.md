@@ -30,6 +30,8 @@ editing the application file.
   ([SOURCE-4][sources]).
 - `inject clock` for the cycle's evaluation time
   ([CAP-3][core-capabilities], [CAP-8][core-capabilities]).
+- Opening hours by a zone's wall clock, with no offset written
+  ([LEX-11][source-text], [LEX-12][source-text]).
 - Formatting blotter lines with `format` ([FMT-1][core-formatting],
   [FMT-2][core-formatting], [FMT-5][core-formatting],
   [FMT-6][core-formatting]).
@@ -206,6 +208,29 @@ test an_empty_store_fails_at_start {
 }
 ```
 
+The desk keeps London's hours. A `zoned_datetime` may leave out its offset,
+which the run then takes from the zone ([LEX-12][source-text]), so the
+clock change of the day before needs no thought:
+
+```hgl
+const opens: zoned_datetime = @2026-10-26T08:00[Europe/London]
+```
+
+New York changes its clocks a week later, so it is four hours behind that
+morning and not five. `=={utc: true}` compares the instants:
+
+```hgl
+test the_desk_keeps_londons_hours {
+    assert opens == @2026-10-26T08:00+00:00[Europe/London]
+    assert closes == @2026-10-26T16:30[Europe/London]
+    assert opens =={utc: true} @2026-10-26T04:00[America/New_York]
+}
+```
+
+The clocks go back on 25 October, so `@2026-10-25T01:30[Europe/London]`
+occurs twice. The first is taken, and the run's log warns with
+`date_time.offset_chosen`; writing the offset says which is meant.
+
 A simulation cannot show the session on the host clock. An integration test
 can: it writes `run` where a test writes `eval`, and runs in real time
 ([TST-17][tests], [RUN-3][execution]). A trace given to a value function is
@@ -299,8 +324,9 @@ passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_
 passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
+passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
 rejection cases: 0 passed, 0 failed
-executable cases: 6 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 `--integration` adds the integration test, which takes about a second of
@@ -314,9 +340,10 @@ passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_
 passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
+passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
 passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_clock
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 Because this directory contains two applications, pass `--application` to
@@ -361,6 +388,7 @@ $ hgl run . --application examples.backtest_and_live.live
 ran examples.backtest_and_live.live on hgraph: 3 publications
 ```
 
+[source-text]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

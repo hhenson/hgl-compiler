@@ -77,24 +77,40 @@ parser: partial
 
 lexer: done
 
-- Date, time and offset fields; civil and zoned forms
+- Date, time and offset fields; civil and zoned forms, a zoned datetime with its offset or without one
+
+analyser: done
+
+- The type goes by the parts written: a date, a time and a zone are a `zoned_datetime`, with an offset or without one (`type_facts.rs`)
 
 ## LEX-12
 
 lexer: done
 
-- Zone name source form
+- Zone name source form. A `[` directly after a time or an offset that begins no zone is one malformed literal (LEX-18)
+
+analyser: partial
+
+- No value is known of a `zoned_datetime` written without its offset, nor of a constant computed from one, by an operator, a construction or a call: it is `generic.argument_constant`, `switch.label_constant`, `list.size` or `rolling_window.size_kind` where one is required, and the message says to write the offset. It is no duplicate key or member, and no `==` that reads it is folded. A part of a struct that holds one is read as ever (`constant/left_out.rs`, tested in `tests/analyser/left_out_offsets.rs`).
+- Left: the compiler's own warning of a choice, from its own zone data (#2560). A size or a label computed from a property, `opens.hour`, waits for the property (#2499).
 
 lowering: partial
 
 - Says where building a graph can check a literal that can fail, so that its child graph is composed where it is selected (`hgl_lower::graphs`). An `if` or `switch` arm composing one is deferred (`fallible_ordinary_work_in_an_arm_defers_it`, #2070).
 - Left: a returning argument's continuing arm that composes one is still refused (`builds_fallible_literal` in `argument_arms`, #1863).
 
-hgraph: done
+hgraph: partial
 
 - Emits a literal's exact zone name for provider lookup. A zoned datetime with a written
   offset checks it against the zone at that instant. Either failure is
   `date_time.zone_resolution`.
+- One with no offset takes the zone's, that before the change where its local time occurs
+  twice or not at all, and the process's log warns of either once for each literal
+  (`date_time.offset_chosen`). An instant outside the years 1 to 9999 is
+  `date_time.zone_resolution` (`hglrt::zoned_datetime_from_local`).
+- The log states the zone data at a process's first use of the provider.
+- Left: one with no offset in a year after 2037 fails with `date_time.zone_resolution`, as
+  hgraph's zone data ends there (#2559). `hgl test` does not show a run's log (#2560).
 
 ## LEX-13
 
