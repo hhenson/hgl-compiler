@@ -426,7 +426,7 @@ fn a_direct_anonymous_call_gives_what_its_body_gives() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:2:58 operator/operator.no_candidate OPS-2",
+            "m.hgl:2:56 operator/operator.no_candidate OPS-2",
             "m.hgl:5:9 type/type.mismatch EXPR-5",
             "m.hgl:10:12 type/type.mismatch EXPR-5",
             "m.hgl:14:12 type/type.mismatch EXPR-5",
@@ -1672,6 +1672,96 @@ fn a_parameter_that_may_be_omitted_follows_those_that_may_not() {
 /// the function gives the `if` no value and takes no part in its type."
 /// FN-7: "A body that ends in an expression returns that expression ...
 /// one that can reach its end with no value rejects."
+/// CTRL-10, TYPE-8, TYPE-14 (#2121): an `any` holds a value, so a `null`
+/// is none of it, alone or as what a block or an `if` comes to; it is one
+/// of an `any?`. Each null is reported where it is written.
+#[test]
+fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
+    // One function for each value and each place, in one module.
+    let mut functions = String::new();
+    let mut nulls = 0;
+    for (index, value) in [
+        "null",
+        "{ null }",
+        "{ { null } }",
+        "if c { null }",
+        "if c { null } else { null }",
+        "if c { if c { null } } else { { null } }",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (place, body) in [
+            "-> any => VALUE",
+            "-> any {\n    return VALUE\n}",
+            "-> any {\n    VALUE\n}",
+            "{\n    let x: any = VALUE\n}",
+            "{\n    var x: any = 1\n    x = VALUE\n}",
+            "-> i64 => taken(VALUE)",
+            "-> list<any> => [VALUE, 1]",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = body.replace("VALUE", value);
+            functions += &format!("const fn f{index}_{place}(c: bool) {body}\n");
+            nulls += value.matches("null").count();
+        }
+    }
+    functions += "const fn taken(p: any) -> i64 => 1\n";
+    // Every `null` is reported, where it is written, and nothing else is.
+    let rejected = module(&functions);
+    let text = format!("module m\n{functions}");
+    let expected: Vec<_> = text
+        .lines()
+        .enumerate()
+        .flat_map(|(line, written)| {
+            written.match_indices("null").map(move |(column, _)| {
+                format!(
+                    "m.hgl:{}:{} type/type.mismatch TYPE-14",
+                    line + 1,
+                    column + 1
+                )
+            })
+        })
+        .collect();
+    assert_eq!(expected.len(), nulls);
+    assert_eq!(rejected.summary(), expected, "{}", rejected.report);
+    assert!(
+        messages(&rejected)
+            .iter()
+            .all(|message| *message == "`null` is no value of `any`: write `any?`"),
+        "{}",
+        rejected.report
+    );
+    let accepted = module(&functions.replace("any", "any?"));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+    // GEN-5: nor is it one where a call has made a generic parameter `any`.
+    let checked = module("const fn f(d: dict<any, i64>) -> result<i64, error> => get(d, null)\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:56 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    // CTRL-10, ERR-12: with no `else` and a branch that returns, no null is
+    // written: the `if` is an `any?`, read where an `any` is expected.
+    let checked = module("const fn f(c: bool) {\n    let x: any = if c { return }\n}\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let [
+        Stmt::Declare {
+            value: Some(value), ..
+        },
+    ] = body(&checked, "f").statements.as_slice()
+    else {
+        panic!("a `let`")
+    };
+    assert_eq!(
+        value.ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::Any)))
+    );
+}
+
 #[test]
 fn a_block_and_an_if_have_the_value_of_their_last_expression() {
     let checked = module(concat!(

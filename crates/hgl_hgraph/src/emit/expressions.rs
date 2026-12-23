@@ -782,12 +782,7 @@ impl Emitter<'_> {
     /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
     /// unboxing `any` into a narrower type. Returns `false` after reporting.
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
-        self.check_any_type(
-            expected,
-            &value.ty,
-            matches!(value.kind, ExprKind::Literal(Value::Null)),
-            value.at,
-        )
+        self.check_any_type(expected, &value.ty, null_only(value), value.at)
     }
 
     /// Type-level check shared by [`Self::check_any_conversion`] and struct
@@ -973,7 +968,7 @@ impl Emitter<'_> {
                     && !self.check_any_type(
                         &parameter.ty,
                         &default.ty,
-                        matches!(default.kind, ExprKind::Literal(Value::Null)),
+                        null_only(&default),
                         default.at,
                     )
                 {
@@ -1227,6 +1222,21 @@ fn returning(value: &Expr) -> Option<Vec<Stmt>> {
 /// True for `null`, written as itself.
 fn is_null(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Literal(Value::Null))
+}
+
+/// True where `value` can only be null: `null` itself, a block whose value
+/// is, or an `if` whose every branch is, with an `else` or without
+/// (CTRL-10, TYPE-14).
+pub(super) fn null_only(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => null_only(tail),
+        ExprKind::If {
+            then, otherwise, ..
+        } => null_only(then) && otherwise.as_deref().is_none_or(null_only),
+        _ => is_null(value),
+    }
 }
 
 /// True where `branch`, a branch of an `if`, is a value alone: a block
