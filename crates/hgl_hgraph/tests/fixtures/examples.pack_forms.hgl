@@ -173,7 +173,9 @@ test an_unselected_if_needs_a_nullable_place {
 }
 
 test an_unselected_if_cannot_infer_its_type {
+    # In the pass of key 1 the branch is an i64, which is never null.
     # expect-error(type, "null.context_type")
+    # expect-error(operator, "operator.no_candidate")
     assert selected_if_lacks_context(0, 0, 0) == 0
 }
 

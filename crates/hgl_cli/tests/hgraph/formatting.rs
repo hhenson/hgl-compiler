@@ -702,11 +702,8 @@ fn value_debug_print_runs_on_the_sdk() {
         return;
     }
     let root = scratch("value-debug-print");
-    let file = write(
-        &root,
-        "diagnostics.hgl",
-        include_str!("../../../../spec/hgl_core/tests/core_conformance/diagnostics.hgl"),
-    );
+    let source = include_str!("../../../../spec/hgl_core/tests/core_conformance/diagnostics.hgl");
+    let file = write(&root, "diagnostics.hgl", source);
     let kept = root.join("build");
     let report = hgl_in(
         &[
@@ -722,9 +719,14 @@ fn value_debug_print_runs_on_the_sdk() {
     );
     let stdout = text(&report.stdout);
     assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
+    // Core owns the file and adds cases to it: each one it declares passes.
+    let declared = source
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with('{'))
+        .count();
     assert_eq!(
         stdout.lines().last(),
-        Some("executable cases: 15 passed, 0 failed, 0 not run"),
+        Some(format!("executable cases: {declared} passed, 0 failed, 0 not run").as_str()),
         "{stdout}"
     );
 
