@@ -33,6 +33,9 @@ time = "60m"
 parser = "cargo"
 needs = ["tool:tar", "tool:python3", "tool:git"]
 
+# `time` fits a Mac that gives the step 2 jobs, the least on a busy host. With 2 jobs v2's
+# step was cut at 60 minutes on mac256, in its last long test program; mac192 needs about
+# 1.4 times as long for `test`.
 [[step]]
 name = "test-full"
 on = ["nightly", "release"]
@@ -41,7 +44,7 @@ parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 6144
 memcap_gb = 8
-time = "60m"
+time = "120m"
 parser = "cargo"
 needs = ["tool:tar", "tool:python3", "tool:git"]
 

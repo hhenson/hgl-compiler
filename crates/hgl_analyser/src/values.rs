@@ -188,7 +188,9 @@ mod tables;
 #[cfg(test)]
 pub(crate) use tables::INDEX_BUILDS;
 mod type_queries;
-pub(crate) use type_queries::{query_type_of, resolve_declared_type_queries};
+pub(crate) use type_queries::{
+    query_type_of, resolve_declared_type_queries, settle_served_arguments,
+};
 // The state of one read and its undo: `Typer`, `Mark`, `take_back` (layer 7).
 mod typer;
 // The files under `values` name these as `super::Typer` and so on.

@@ -487,10 +487,8 @@ impl Reader<'_> {
             let arguments = super::scan::generic_list(body, root)
                 .map(|list| {
                     // ERR-9: a recovered token takes no place.
-                    let places: Vec<Location> =
-                        super::scan::call_entries(body, list.entries.iter().copied())
-                            .map(|argument| self.location(argument))
-                            .collect();
+                    let places: Vec<Use> =
+                        super::scan::call_entries(body, list.entries.iter().copied()).collect();
                     let read = self.arguments(
                         &list,
                         Position::OPEN,
@@ -499,7 +497,16 @@ impl Reader<'_> {
                         false,
                         &mut Tries::default(),
                     );
-                    places.into_iter().zip(read).collect()
+                    let mut arguments = Vec::with_capacity(places.len());
+                    for (place, argument) in places.into_iter().zip(read) {
+                        // A constant is read again once its type is
+                        // known (`values::settle_served_arguments`).
+                        if matches!(argument, crate::types::Argument::Constant(_)) {
+                            self.program.keep_query_source(self.owner, place);
+                        }
+                        arguments.push((self.location(place), argument));
+                    }
+                    arguments
                 })
                 .unwrap_or_default();
             self.served.push(Served {
