@@ -173,9 +173,9 @@ hgraph: done
 
 ## NUM-13
 
-hgraph: planned
+hgraph: done
 
-- `abs` of an `i64`, an `f64` and a `duration`. Core declares none yet (hgl_core#742).
+- Writes core's `abs` of an `i64`, an `f64` and a `duration`, in value code and lifted. Core writes it in HGL; the target has no code of its own for it.
 
 ## NUM-14
 
@@ -548,15 +548,16 @@ hgraph: planned
 
 ## TEN-11
 
-hgraph: planned
+hgraph: partial
 
-- `day_of_week`. Core declares none yet (hgl_core#743, hgl_core#744).
+- Writes core's `day_of_week` of a `date`, a `datetime` and a `civil_datetime`, in value code and lifted. Core writes it in HGL.
+- Left: a `zoned_datetime`. Core declares no candidate for it yet (hgl_core#744).
 
 ## TEN-12
 
-hgraph: planned
+hgraph: done
 
-- `DayOfWeek`. Core does not declare it yet (hgl_core#743).
+- Writes core's enum `DayOfWeek`, numbered from 1, with its conversion to `i64`.
 
 ## END-1
 
@@ -2123,3 +2124,46 @@ hgraph: planned
 hgraph: planned
 
 - Emits only the removal, never a tick, when an entry of a `publish`'s dictionary leaves in a cycle.
+
+## FILT-1
+
+hgraph: done
+
+- Writes `ok_value`, `err_value` and `not_null`. Core writes them in HGL; the target has no code of its own for them. Core's `tests/core_conformance/value_filters.hgl` checks what they publish.
+
+## FILT-2
+
+hgraph: done
+
+- A drop leaves the node's output as it is, with no tick.
+
+## FILT-3
+
+hgraph: done
+
+- The output is invalidated in the cycle its input loses its value.
+
+## FILT-4
+
+hgraph: done
+
+- `ok_value` and `err_value` publish each value whole: an equal scalar ticks and an equal set does not.
+
+## FILT-5
+
+hgraph: partial
+
+- `not_null` of a scalar `T?` passes on each value.
+- Left: a `Quote?` (#1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+
+## FILT-6
+
+analyser: partial
+
+- `ok_value` of a plain T rejects (`type.mismatch`).
+- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599), and of a `signal` (#1276).
+
+hgraph: partial
+
+- Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
+- Left: `not_null` of an `atomic<T?>` for a composite T (#2562), and of a result with no T expected (#2600); of a `result<i64?, error>` where an `i64` is expected (#2157).

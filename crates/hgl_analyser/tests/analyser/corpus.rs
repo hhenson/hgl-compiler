@@ -153,14 +153,9 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
     ),
     (
-        "hgl_core/spec/numeric-operators.md",
-        "examples.money",
-        "NUM-13: Core does not declare `abs` yet (hgl_core#742)",
-    ),
-    (
         "hgl_core/spec/tenor-operations.md",
         "examples.fiscal",
-        "TEN-10, TEN-11: Core does not declare `day_of_week` or `end_of_month` yet (hgl_core#743, hgl_core#744)",
+        "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
     ),
     (
         "hgl_spec/spec/language/control-flow-and-sources.md",
