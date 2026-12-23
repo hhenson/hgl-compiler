@@ -156,6 +156,14 @@ fn dump_module(out: &mut String, program: &Program, index: usize, module: &Modul
             field(out, "body", body);
         }
     }
+    for (number, bind) in module.binds.iter().enumerate() {
+        let what = format!("bind {number}");
+        header(out, program, module, &what, "", bind.at);
+        field(out, "test/file", &(bind.test, bind.file));
+        if let Some(Some(body)) = module.bind_bodies.get(number) {
+            field(out, "body", body);
+        }
+    }
     if let Some(run) = &module.run {
         header(out, program, module, "run", "", run.at);
         if let Some(body) = &module.run_body {

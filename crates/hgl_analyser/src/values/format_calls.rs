@@ -262,6 +262,23 @@ pub(super) fn retry_module_patterns(
                 tests.push((position, body));
             }
         }
+        let mut binds = Vec::new();
+        for (position, bind) in module.binds.iter().enumerate() {
+            let mut owner = crate::Declaration::stand_in(
+                "bind",
+                bind.at,
+                bind.file,
+                bind.span(),
+                Some(bind.owner),
+                bind.test.is_some(),
+            );
+            owner.test_owner = bind.test;
+            if let Some(body) = module.bind_bodies.get(position).and_then(Option::as_ref)
+                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty, Part::Body)
+            {
+                binds.push((position, body));
+            }
+        }
         let store_owners = super::store_stand_ins(&program.body_tree, module);
         let store = match (&module.store_body, store_owners.is_empty()) {
             (Some(body), false) => retry(body, &store_owners, &empty, Part::Body),
@@ -310,6 +327,9 @@ pub(super) fn retry_module_patterns(
         }
         for (position, body) in tests {
             module.test_bodies[position] = Some(body);
+        }
+        for (position, body) in binds {
+            module.bind_bodies[position] = Some(body);
         }
         if let Some(body) = store {
             module.store_body = Some(body);

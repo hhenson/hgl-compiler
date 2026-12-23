@@ -1260,8 +1260,9 @@ impl Parameter {
     }
 
     /// True for the option `path` that every interface has and none
-    /// writes (SVC-3 item 1): it stands at an empty place, the end of the
-    /// interface's name, and no listing of a signature writes it.
+    /// writes (SVC-3 item 1), and for the `reset` of every channel
+    /// (SVC-47): each stands at an empty place, an end of the interface's
+    /// name, and no listing of a signature writes it.
     pub fn unwritten(&self) -> bool {
         self.configuration && self.at.span.start == self.at.span.end
     }

@@ -1,0 +1,678 @@
+//! Services, stage 1c (hgl-compiler#1996): what a channel is declared as,
+//! where it is called, how its arrivals are received, and what is read
+//! and assigned through its name (SVC-13 to SVC-17, SVC-32, SVC-33,
+//! SVC-40, SVC-41, SVC-43, SVC-47 to SVC-49). Native adaptors and `bind`
+//! are [`super::native_adaptors`]'s and [`super::binds`]'s.
+//!
+//! A source with `#!` comments says what is reported of each line, and
+//! nothing else is (`common::marked`).
+
+use crate::common;
+
+use common::{Checked, body, example_modules, marked};
+
+use hgl_analyser::hir::{ExprKind, Stmt};
+
+/// The channels the adaptors call and serve, and what they are given.
+const CHANNELS: &str = r#"module m
+struct Pair { a: i64
+ b: i64 }
+feed heard() -> i64
+feed other() -> i64
+channel wire(send: i64) -> i64
+channel inbound() -> i64
+channel sink(send: i64)
+channel pairs(send: atomic<Pair>) -> Pair
+channel wholes() -> atomic<Pair>
+channel batches<T>() -> dict<str, T>
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+fn open() -> bool { when { return true } }
+fn link(sent: i64) -> result<channel_status, error> { when valid(sent) { } }
+"#;
+
+/// Checks `text` after [`CHANNELS`], as [`marked`] does.
+#[track_caller]
+fn channels(text: &str) -> Checked {
+    marked(&[("m.hgl", &format!("{CHANNELS}{text}"))])
+}
+
+// ---- The chapter's module ----
+
+/// The chapter's `examples.services.wire`.
+fn wire() -> String {
+    example_modules()
+        .into_iter()
+        .find(|sample| sample.text.starts_with("module examples.services.wire\n"))
+        .expect("the specification has the module")
+        .text
+}
+
+/// `wire` with `from` written as `to`, once.
+#[track_caller]
+fn changed(from: &str, to: &str) {
+    let wire = wire();
+    assert_eq!(wire.matches(from).count(), 1, "{from}");
+    marked(&[("wire.hgl", &wire.replacen(from, to, 1))]);
+}
+
+#[test]
+fn the_chapters_wire_is_accepted() {
+    marked(&[("wire.hgl", &wire())]);
+}
+
+/// The chapter's rejections after `wire` that the source shows, each made
+/// of the module by one change. The rest are admission's (#1997).
+#[test]
+fn the_chapters_changes_to_wire_reject() {
+    let heard = "    heard = wire(7)\n";
+    changed(
+        "export fn listened() -> i64 => heard()\n",
+        concat!(
+            "export fn listened() -> i64 => heard()\n",
+            "fn tapped() -> i64 => wire(1) #! local:type/channel.call SVC-13\n",
+            "channel wide(a: i64, b: i64) -> i64 #! local:type/interface.form SVC-14\n",
+            "struct Quote { bid: f64 }\n",
+            "channel samples() -> rolling_window<f64, 5> #! local:type/channel.type SVC-41\n",
+            "channel held(send: atomic<Quote>?) -> i64 #! local:type/channel.type SVC-41\n",
+        ),
+    );
+    changed(
+        heard,
+        "    heard = wire(7)\n    let more = wire(8) #! local:type/channel.call SVC-13\n",
+    );
+    changed(
+        heard,
+        concat!(
+            "    heard = 1\n    for i in 0..<2 {\n",
+            "        let got = wire(i) #! local:type/channel.call SVC-13\n    }\n",
+        ),
+    );
+    changed(
+        heard,
+        concat!(
+            "    let got = wire(7)\n",
+            "    heard = conflate(got) #! local:type/channel.receiving SVC-16\n",
+        ),
+    );
+    changed(
+        "export adaptor listener serves heard {\n    heard = wire(7)\n",
+        concat!(
+            "fn last(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }\n",
+            "export adaptor listener serves heard {\n",
+            "    inject global_state\n",
+            "    let n = get<i64>(global_state, \"n\")\n",
+            "    heard = last(burst{max_burst: n}(wire(7))) #! local:type/channel.receiving SVC-16\n",
+        ),
+    );
+    changed(
+        "export adaptor listener serves heard {\n    heard = wire(7)\n",
+        concat!(
+            "fn open() -> bool { when { return true } }\n",
+            "export adaptor listener serves heard {\n",
+            "    let on = open()\n",
+            "    heard = if on { wire(7) } else { wire(8) } #! local:type/channel.call SVC-13\n",
+        ),
+    );
+    changed(
+        "    bind echo\n",
+        "    bind{max_pending: 8} echo #! local:type/bind.bound SVC-20\n",
+    );
+}
+
+/// The chapter's `echo` with the status it sets, and the rejections of
+/// SVC-49.
+#[test]
+fn the_chapters_statuses_of_wire() {
+    let echo = "adaptor echo serves wire {\n    wire = wire.send\n";
+    let with = |statements: &str| {
+        format!(
+            "fn link(sent: i64) -> result<channel_status, error> {{ when valid(sent) {{ }} }}\n\
+             fn failures(sent: i64) -> error {{ when valid(sent) {{ }} }}\n{echo}{statements}"
+        )
+    };
+    changed(echo, &with("    wire.status = link(wire.send)\n"));
+    changed(
+        echo,
+        &with(concat!(
+            "    wire.status = link(wire.send)\n",
+            "    wire.status = link(wire.send) #! local:type/adaptor.status SVC-49\n",
+        )),
+    );
+    changed(
+        echo,
+        &with(
+            "    if wire.send > 0 { wire.status = link(wire.send) } #! local:type/adaptor.status SVC-49\n",
+        ),
+    );
+    changed(
+        echo,
+        &with("    wire.error = failures(wire.send) #! local:type/adaptor.status SVC-49\n"),
+    );
+    changed(
+        "    heard = wire(7)\n",
+        "    heard = wire(7)\n    wire.status = 1 #! local:type/adaptor.status SVC-49\n",
+    );
+}
+
+// ---- What a channel is declared as ----
+
+/// SVC-14: "at most one input and at most one output". SVC-15: "It has no
+/// configuration parameter." SVC-47: "No declaration writes `reset`".
+#[test]
+fn a_channel_is_declared_with_one_plain_parameter_at_most() {
+    channels(
+        r#"channel two(a: i64, b: i64) -> i64 #! local:type/interface.form SVC-14
+channel hosted{host: str}() -> i64 #! local:type/interface.form SVC-15
+channel kept{path: str = "a"}() -> i64 #! local:type/interface.form SVC-15
+channel again{reset: i64}() -> i64 #! local:type/interface.form SVC-15
+channel fixed(const send: i64) -> i64 #! local:type/interface.form SVC-2
+channel filled(send: i64 = 1) -> i64 #! local:type/interface.form SVC-2
+channel nothing()
+"#,
+    );
+}
+
+/// SVC-48: "A channel's parameter is not named `status`", and item 3:
+/// that of a `subscribe` may be.
+#[test]
+fn a_channels_parameter_is_not_named_status() {
+    channels(
+        r#"channel named(status: i64) -> i64 #! local:type/interface.form SVC-48
+subscribe held(status: str) -> i64
+"#,
+    );
+}
+
+/// SVC-41: no `rolling_window` and no `signal` at any depth, the argument
+/// of a `delta` aside, and the parameter no `T?` of a T that is no
+/// ordinary value type.
+#[test]
+fn a_channel_carries_no_window_and_no_signal() {
+    channels(
+        r#"channel windows(send: rolling_window<i64, 3>) #! local:type/channel.type SVC-41
+channel nested() -> dict<str, rolling_window<i64, 3>> #! local:type/channel.type SVC-41
+channel beats() -> signal #! type/signal.position TYPE-12
+channel deltas(send: delta<rolling_window<i64, 3>>) -> i64
+channel left_out(send: atomic<Pair>?) #! local:type/channel.type SVC-41
+channel maybe(send: i64?) -> i64?
+channel structured(send: Pair) -> list<Pair>
+"#,
+    );
+}
+
+/// SVC-41: "Each instantiation is tested, wherever a call, a `serves` or a
+/// `bind` gives its arguments".
+#[test]
+fn each_instantiation_of_a_channel_is_tested() {
+    channels(
+        r#"adaptor calls serves heard {
+    heard = quiet<i64>(1)
+    let bad = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
+}
+adaptor called serves heard {
+    heard = quiet<i64>(1)
+    let good = batches<i64>()
+}
+adaptor stub serves batches<i64> { batches = quiet<dict<str, i64>>(1) }
+adaptor bad serves batches<rolling_window<i64, 2>> { #! local:type/channel.type SVC-41
+    batches = quiet<dict<str, rolling_window<i64, 2>>>(1)
+}
+"#,
+    );
+}
+
+// ---- Where a channel is called ----
+
+/// SVC-13 item 1: "A channel is called only in an adaptor's body, and in
+/// no function that the body calls or writes, an anonymous one included."
+#[test]
+fn a_channel_is_called_in_an_adaptors_body_alone() {
+    channels(
+        r#"fn helper(x: i64) -> i64 => wire(x) #! local:type/channel.call SVC-13
+const fn value() -> i64 => inbound() #! function-kind/call.role FN-3
+fn node(x: i64) { when valid(x) { sink(x) } } #! function-kind/call.role FN-3
+fn defaulted{limit: i64 = inbound()}() -> i64 => 1 #! function-kind/call.role FN-3
+adaptor inside serves heard {
+    heard = quiet<i64>(1)
+    let each = map(fn(x: i64) => wire(x), quiet<dict<str, i64>>(1)) #! local:type/channel.call SVC-13
+}
+test direct {
+    assert eval wire(send: [1]) == [1] #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// SVC-14: "A channel with no input is called with no argument ... A call
+/// of one with no output is a statement and gives no connection."
+#[test]
+fn a_channel_call_takes_what_the_channel_declares() {
+    channels(
+        r#"adaptor shaped serves heard {
+    heard = inbound()
+    sink(wire(1))
+}
+adaptor extra serves heard {
+    heard = inbound(1) #! type/argument.unexpected EXPR-2
+}
+adaptor lacking serves heard {
+    heard = wire() #! type/argument.missing EXPR-2
+}
+adaptor taken serves heard {
+    heard = quiet<i64>(1)
+    let none = sink(1) #! type/type.mismatch FN-7
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2 and SVC-40 items 1 and 2: the sites counted are those
+/// composed, both branches of a temporal `if` or `switch` among them.
+#[test]
+fn a_channel_has_one_call_site() {
+    channels(
+        r#"adaptor child serves heard {
+    heard = if open() { wire(7) } else { 1 }
+}
+adaptor cases serves heard {
+    heard = quiet<i64>(1)
+    switch quiet<i64>(2) {
+        case 1: sink(1)
+        case 2: sink(2) #! local:type/channel.call SVC-13
+        default: inbound()
+    }
+}
+adaptor paths serves heard {
+    heard = wire{path: "a"}(1)
+    let b = wire{path: "b"}(1) #! local:type/channel.call SVC-13
+}
+adaptor argument serves heard {
+    heard = wire(wire(1)) #! local:type/channel.call SVC-13
+}
+adaptor listed serves heard {
+    heard = quiet<i64>(1)
+    let both = [for i in 0..<2: wire(i)] #! local:type/channel.call SVC-13
+}
+adaptor single serves heard {
+    heard = quiet<i64>(1)
+    for i in 0..<1 { sink(i) }
+    for i in 0..<0 { let a = wire(i)
+        let b = wire(i) }
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2: of an `if` over an ordinary value one branch is
+/// composed, so a site in each is one call. A site beside it is counted
+/// where the graph is built (#1997).
+#[test]
+fn a_branch_chosen_when_the_graph_is_built_is_counted_by_itself() {
+    channels(
+        r#"adaptor chosen{fast: bool} serves heard {
+    heard = if fast { wire(1) } else { wire(2) }
+}
+adaptor twice{fast: bool} serves heard {
+    heard = if fast { wire(1) } else { wire(2) }
+    let more = wire(3) #! local:type/channel.call SVC-13
+}
+adaptor within{fast: bool} serves heard {
+    heard = if fast { wire(wire(1)) } else { 2 } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+// ---- The receiving forms (SVC-16) ----
+
+/// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for
+/// `conflate`. For a scalar and an `atomic<V>` the delta is the value.
+#[test]
+fn the_receiving_forms_have_the_types_of_the_table() {
+    channels(
+        r#"fn values(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+fn wholes_of(taken: atomic<list<Pair>>) -> i64 { when valid(taken) { } }
+fn deltas_of(taken: atomic<list<delta<Pair>>>) -> i64 { when valid(taken) { } }
+fn pair_of(taken: Pair) -> i64 { when valid(taken) { } }
+adaptor typed{most: i64 = 5} serves heard, other {
+    heard = values(burst{max_burst: most * 2}(wire(1)))
+    let a = wholes_of(burst(wholes()))
+    let b = deltas_of(burst(pairs(quiet<atomic<Pair>>(1))))
+    other = conflate(inbound())
+}
+adaptor merged serves heard {
+    heard = pair_of(conflate(pairs(quiet<atomic<Pair>>(1))))
+}
+adaptor mistaken serves heard {
+    heard = pair_of(burst(pairs(quiet<atomic<Pair>>(1)))) #! type/type.mismatch EXPR-5
+}
+"#,
+    );
+}
+
+/// SVC-16 items 1 and 6: a form takes the channel call itself, and one
+/// that has a result.
+#[test]
+fn a_receiving_form_takes_a_channel_call() {
+    channels(
+        r#"adaptor bound serves heard {
+    let got = wire(1)
+    heard = conflate(got) #! local:type/channel.receiving SVC-16
+}
+adaptor served serves heard {
+    heard = conflate(other()) #! local:type/channel.receiving SVC-16
+}
+adaptor empty serves heard {
+    heard = conflate() #! local:type/channel.receiving SVC-16
+}
+adaptor again serves heard {
+    heard = conflate(conflate(wire(1))) #! local:type/channel.receiving SVC-16
+}
+adaptor silent serves heard {
+    heard = quiet<i64>(1)
+    burst(sink(1)) #! local:type/channel.receiving SVC-16
+}
+adaptor grouped serves heard { heard = conflate((wire(1))) }
+adaptor options serves heard {
+    heard = conflate{max_burst: 1}(wire(1)) #! name/argument.unknown SVC-16
+}
+adaptor typed serves heard {
+    heard = conflate<i64>(wire(1)) #! type/generic.argument_count SVC-16
+}
+"#,
+    );
+}
+
+/// SVC-16 item 1 and LEX-10: the callee of a call in an adaptor's body is
+/// the form "whatever else binds it. In any other position it is an
+/// ordinary name".
+#[test]
+fn a_receiving_form_is_one_in_an_adaptors_body_alone() {
+    channels(
+        r#"fn conflate(x: i64) -> i64 => x
+fn elsewhere(x: i64) -> i64 => conflate(x)
+fn first(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+adaptor named{burst: i64 = 3} serves heard, other {
+    heard = first(burst{max_burst: burst}(wire(1)))
+    other = conflate(inbound())
+}
+adaptor called serves heard {
+    heard = conflate(other()) #! local:type/channel.receiving SVC-16
+}
+"#,
+    );
+}
+
+/// SVC-16 items 2 and 3: `max_burst` is an `i64` more than zero, a
+/// constant expression that may read the adaptor's options.
+#[test]
+fn a_max_burst_is_a_constant_more_than_zero() {
+    channels(
+        r#"const LIMIT: i64 = 4
+fn first(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+const fn computed() -> i64 => 3
+adaptor constant serves heard { heard = first(burst{max_burst: LIMIT}(wire(1))) }
+adaptor zero serves heard {
+    heard = first(burst{max_burst: 0}(wire(1))) #! local:type/channel.receiving SVC-16
+}
+adaptor typed serves heard {
+    heard = first(burst{max_burst: "5"}(wire(1))) #! type/type.mismatch EXPR-5
+}
+adaptor connected serves heard {
+    heard = first(burst{max_burst: other()}(wire(1))) #! local:type/channel.receiving SVC-16
+}
+adaptor called serves heard {
+    heard = first(burst{max_burst: computed()}(wire(1))) #! local:type/channel.receiving SVC-16
+}
+adaptor again serves heard {
+    heard = first(burst{max_burst: 1, max_burst: 2}(wire(1))) #! name/argument.duplicate EXPR-2
+}
+"#,
+    );
+}
+
+// ---- What is read through a channel's name ----
+
+/// SVC-17 and SVC-33: `status` is a connection of `channel_status` and
+/// `error` one of `error`, of the channel the body calls. SVC-32: what is
+/// sent on a channel it serves is read by the parameter's name.
+#[test]
+fn a_channels_members_have_their_types() {
+    channels(
+        r#"fn code(failure: error, status: channel_status) -> i64 { when valid(failure) { } }
+adaptor caller serves heard {
+    heard = if open() { wire(1) } else { code(wire.error, wire.status) }
+}
+adaptor stub serves wire { wire = wire.send }
+adaptor pairing serves pairs { pairs = quiet<Pair>(pairs.send.a) }
+adaptor both serves wire {
+    wire = code(wire.error, wire.status)
+    let on = wire{path: "far"}(wire.send)
+}
+adaptor quietly serves inbound, sink {
+    inbound = sink.send
+}
+"#,
+    );
+}
+
+/// SVC-10 item 3 and SVC-48 items 1 and 2: `status` and `error` are of the
+/// channel the adaptor calls, the parameter's member of the one it
+/// serves, and any other member rejects.
+#[test]
+fn a_channel_has_no_other_member() {
+    channels(
+        r#"adaptor caller serves heard {
+    heard = wire(1)
+    let sent = wire.send #! local:name/adaptor.member SVC-10
+    let none = inbound.status #! local:name/adaptor.member SVC-10
+}
+adaptor stub serves wire {
+    wire = wire.sent #! local:name/adaptor.member SVC-10
+    let link_state = wire.status #! local:name/adaptor.member SVC-10
+}
+adaptor quietly serves inbound {
+    inbound = inbound.send #! local:name/adaptor.member SVC-10
+}
+fn outside() -> channel_status => wire.status #! local:name/adaptor.member SVC-10
+"#,
+    );
+}
+
+// ---- What an adaptor assigns for a channel ----
+
+/// SVC-9 item 6 and SVC-10 item 6: a served channel with a result type is
+/// assigned once, and one with none is not.
+#[test]
+fn a_served_channel_is_assigned_as_its_result_says() {
+    channels(
+        r#"adaptor unassigned serves wire { #! local:type/adaptor.output SVC-10
+}
+adaptor twice serves wire {
+    wire = 1
+    wire = 2 #! local:type/adaptor.output SVC-10
+}
+adaptor mistyped serves wire {
+    wire = "a" #! type/type.mismatch EXPR-5
+}
+adaptor drain serves sink { }
+adaptor given serves sink {
+    sink = 1 #! local:type/adaptor.output SVC-9
+}
+adaptor caller serves heard {
+    heard = wire(1)
+    wire = 2 #! local:type/adaptor.output SVC-10
+}
+"#,
+    );
+}
+
+/// SVC-49: the status of a served channel, of type
+/// `result<channel_status, error>`, assigned by a statement of the body
+/// itself, once.
+#[test]
+fn a_status_is_assigned_once_in_the_body_itself() {
+    channels(
+        r#"adaptor sets serves sink { sink.status = link(sink.send) }
+adaptor fixed serves sink { sink.status = ok(.connected) }
+adaptor value serves sink { sink.status = channel_status.connected } #! type/type.mismatch EXPR-5
+adaptor typed serves sink {
+    sink.status = 1 #! type/type.mismatch EXPR-5
+}
+adaptor compound serves sink {
+    sink.status += link(1) #! local:type/adaptor.status SVC-49
+}
+adaptor elsewhere serves sink {
+    wire.status = link(1) #! local:type/adaptor.status SVC-49
+}
+adaptor both serves wire {
+    wire = wire{path: "far"}(wire.send)
+    wire.status = link(quiet<i64>(1))
+    let seen = wire.status
+}
+fn outside() { sink.status = link(1) } #! local:type/adaptor.output SVC-10
+"#,
+    );
+}
+
+/// SVC-49 item 1: a binding that hides the name makes it EXPR-3's
+/// assignment, and a channel read through an alias is assigned through it.
+#[test]
+fn a_status_is_told_by_what_its_name_resolves_to() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel wire(send: i64) -> i64\n"),
+        (
+            "m.hgl",
+            r#"module m
+use a as market
+struct Held { status: i64 }
+fn link(sent: i64) -> result<channel_status, error> { when valid(sent) { } }
+const fn local() -> i64 {
+    var wire = Held(status: 1)
+    wire.status = 2
+    return wire.status
+}
+adaptor stub serves market::wire {
+    market::wire = market::wire.send
+    market::wire.status = link(market::wire.send)
+}
+"#,
+        ),
+    ]);
+}
+
+// ---- `reset` (SVC-47) ----
+
+/// SVC-47: every channel call takes `reset`, "taken as a `signal`
+/// parameter takes" a connection of any type.
+#[test]
+fn a_channel_call_takes_a_reset() {
+    channels(
+        r#"adaptor again serves heard, other {
+    heard = wire{reset: open()}(1)
+    other = conflate(inbound{path: "a", reset: heard()}())
+}
+adaptor unknown serves heard {
+    heard = wire{host: "a"}(1) #! name/argument.unknown EXPR-2
+}
+fn no_channel() -> i64 => heard{reset: open()}() #! name/argument.unknown EXPR-2
+"#,
+    );
+}
+
+// ---- Names (SVC-43) ----
+
+/// SVC-43: no binding of an adaptor takes the name of a channel its body
+/// calls, or an alias one is called through.
+#[test]
+fn nothing_hides_a_channel_an_adaptor_calls() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel wire(send: i64) -> i64\n"),
+        (
+            "m.hgl",
+            r#"module m
+use a as market
+use a::{wire}
+feed heard() -> i64
+adaptor option{wire: i64 = 1} serves heard { heard = wire(1) } #! local:name/adaptor.hides_served SVC-43
+adaptor local serves heard {
+    let wire = 1 #! local:name/adaptor.hides_served SVC-43
+    heard = wire(2)
+}
+adaptor alias serves heard {
+    let market = 1 #! local:name/adaptor.hides_served SVC-43
+    heard = market::wire(7)
+}
+adaptor qualified serves heard {
+    let wire = 1
+    heard = market::wire(7)
+}
+adaptor uncalled serves heard {
+    let wire = 1
+    heard = wire
+}
+"#,
+        ),
+    ]);
+}
+
+/// RUN-1: an entry is a function, so a run statement calls no channel.
+#[test]
+fn a_run_statement_calls_no_channel() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel inbound() -> i64\n"),
+        (
+            "live.hgl",
+            "application a.live\nuse a as a\nrun a::inbound() #! type/run.entry RUN-1\n",
+        ),
+    ]);
+}
+
+// ---- The typed bodies ----
+
+/// The type of each receiving form the adaptor `name` binds, in order.
+fn received(checked: &Checked, name: &str) -> Vec<String> {
+    let statements = &body(checked, name).statements;
+    let received = statements.iter().filter_map(|statement| match statement {
+        Stmt::Declare {
+            value: Some(value), ..
+        } if matches!(value.kind, ExprKind::Receive { .. }) => Some(value.ty.to_string()),
+        _ => None,
+    });
+    received.collect()
+}
+
+/// SVC-16 items 1 and 3: `burst` has the type `atomic<list<delta<R>>>`,
+/// for a struct R, a scalar R and an `atomic<V>` R, and `conflate` has R.
+#[test]
+fn a_receiving_form_has_its_type() {
+    let checked = channels(
+        r#"adaptor takes serves heard {
+    heard = quiet<i64>(1)
+    let scalar = burst(wire(1))
+    let last = conflate(inbound())
+}
+adaptor structured serves heard {
+    heard = quiet<i64>(1)
+    let fields = burst(pairs(quiet<atomic<Pair>>(1)))
+    let whole = burst{max_burst: 5}(wholes())
+}
+"#,
+    );
+    assert_eq!(received(&checked, "takes"), ["atomic<list<i64>>", "i64"]);
+    assert_eq!(
+        received(&checked, "structured"),
+        ["atomic<list<delta<Pair>>>", "atomic<list<Pair>>"]
+    );
+}
+
+/// SVC-49 item 3: the status assigned is a statement of its own, whose
+/// value is a `result<channel_status, error>`.
+#[test]
+fn an_assigned_status_is_typed() {
+    let checked = channels("adaptor sets serves sink { sink.status = link(sink.send) }\n");
+    let [Stmt::ChannelStatus { value, .. }] = body(&checked, "sets").statements.as_slice() else {
+        panic!("one status assignment");
+    };
+    assert_eq!(value.ty.to_string(), "result<channel_status, error>");
+}

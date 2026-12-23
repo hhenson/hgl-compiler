@@ -156,6 +156,12 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Services (#1995): declarations, and what a body does with one.
     "services.rs",
     "values/services.rs",
+    // Channels, native adaptors and `bind` (#1996).
+    "channels.rs",
+    "channel_sites.rs",
+    "values/channels.rs",
+    "values/receiving.rs",
+    "values/binds.rs",
     // A place inside a value, moved out of values/statements.rs (#1995).
     "values/places.rs",
 ];
@@ -177,14 +183,15 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// `type_position` (TYPE-1 to TYPE-3, GEN-3) from `read.rs` and
 /// `predicate_term` (GEN-18) from `laws.rs` into `resolve.rs`, and their
 /// reads with them: six into `resolve.rs`, five out of `laws.rs` and one
-/// out of `read.rs`, so the rows hold their total.
+/// out of `read.rs`, so the rows hold their total. #1996 raised that of
+/// `resolve.rs` by one for the adaptor a `bind` names (SVC-11 item 9).
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 29),
+    ("resolve.rs", 30),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
@@ -310,6 +317,12 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Services (#1995).
     ("services.rs", 0),
     ("values/services.rs", 0),
+    // Services (#1996).
+    ("channels.rs", 0),
+    ("channel_sites.rs", 0),
+    ("values/channels.rs", 0),
+    ("values/receiving.rs", 0),
+    ("values/binds.rs", 0),
     ("values/places.rs", 0),
 ];
 

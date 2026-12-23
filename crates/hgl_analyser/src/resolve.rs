@@ -43,8 +43,8 @@ use crate::body::{
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
-    Binding, Decision, DeclarationKind, ImportKind, Injectable, LocalKind, Module, NameUse,
-    PreludeName, Program,
+    Binding, Decision, DeclarationKind, ImportKind, Injectable, InterfaceKind, LocalKind, Module,
+    NameUse, PreludeName, Program,
 };
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
@@ -73,7 +73,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             configures: false,
             frames: Vec::new(),
             hidden: Vec::new(),
-            served_names: Vec::new(),
+            held_names: Vec::new(),
             inherited: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
@@ -263,6 +263,13 @@ pub(crate) fn warn_hidden_callables(
                 report(None, &bound.name, bound.at, &bound.ty, false);
             });
         }
+        for (bind, body) in module.binds.iter().zip(&module.bind_bodies) {
+            if let Some(body) = body {
+                visit_body_bindings(body, &mut |bound| {
+                    report(Some(bind.owner), &bound.name, bound.at, &bound.ty, false);
+                });
+            }
+        }
         if let (Some(statement), Some(run)) = (&module.run, &module.run_body) {
             let mut local = |bound: &hir::Local| {
                 report(
@@ -345,9 +352,10 @@ struct Resolver<'a> {
     frames: Vec<Frame>,
     hidden: Vec<Hidden>,
     /// The names no binding of the adaptor being resolved takes: each
-    /// interface its `serves` writes alone, and each alias it writes one
-    /// through (SVC-43).
-    served_names: Vec<TokenSite>,
+    /// interface its `serves` writes alone, each channel its body calls by
+    /// its name alone, and each alias one of them is written through
+    /// (SVC-43).
+    held_names: Vec<HeldName>,
     /// UNIT-7: each struct's fields, those it inherits included, worked
     /// out once per module and kept (see `inherited_fields`).
     inherited: HashMap<(usize, usize), Vec<Hidden>>,
@@ -737,6 +745,26 @@ pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
         }
 }
 
+/// A name that no binding of an adaptor takes (SVC-43).
+struct HeldName {
+    /// The name, where the adaptor writes it.
+    token: TokenSite,
+    /// True where its `serves` writes it, and false where a channel call
+    /// of its body does.
+    served: bool,
+}
+
+/// True where an anonymous function around `term` has a parameter named
+/// `name`.
+fn names_a_parameter_around(body: &OwnerBody, term: TermId, name: &str) -> bool {
+    body.parents.ancestors(term).any(|around| {
+        matches!(body.term(around.term), Term::Lambda { params, .. }
+        if params.iter().any(|parameter| {
+            parameter.parameter_name().is_some_and(|own| *own.text == *name)
+        }))
+    })
+}
+
 /// An unqualified call that keeps its language meaning in any scope
 /// (ERR-13, UNIT-10, TIME-9).
 fn reserved_call(name: &str) -> bool {
@@ -893,6 +921,14 @@ impl Resolver<'_> {
             }
             self.frames.pop();
         }
+        // SVC-11: a `bind`'s options are value code read as a constant's
+        // is, so no local and no `run_config` is in scope. A test's `bind`
+        // sees what the test declares (item 9).
+        for bind in &module.binds {
+            self.enter(bind.file, bind.owner, bind.test.is_some());
+            self.test_owner = bind.test;
+            self.roots(Within::default());
+        }
         for &(file, owner) in &module.instantiations {
             self.enter(file, owner, false);
             self.roots(Within::default());
@@ -933,7 +969,8 @@ impl Resolver<'_> {
             | OwnerRole::Operator
             | OwnerRole::NativeFunction
             | OwnerRole::Interface
-            | OwnerRole::Adaptor => {
+            | OwnerRole::Adaptor
+            | OwnerRole::NativeAdaptor => {
                 self.callable();
             }
             OwnerRole::Struct => self.structure(declaration),
@@ -949,15 +986,23 @@ impl Resolver<'_> {
         let body = store.owner(self.owner());
         self.frames.push(Frame::default());
         // SVC-43: the first identifier of `market::ticks` is the alias.
-        self.served_names = body
+        self.held_names = body
             .roots
             .iter()
             .filter(|(slot, _)| matches!(slot, Slot::Served(_)))
             .filter_map(|(_, served)| {
                 let path = crate::body::walk::written_path(body, *served)?;
-                identifiers(path).next().cloned()
+                let token = identifiers(path).next().cloned()?;
+                Some(HeldName {
+                    token,
+                    served: true,
+                })
             })
             .collect();
+        if body.declaration.role == OwnerRole::Adaptor {
+            let called = self.called_channels(body);
+            self.held_names.extend(called);
+        }
         // GEN-18: a law default needs the bound function parameter.
         let (law_defaults, mut defaults): (Vec<Use>, Vec<Use>) = self
             .generic_params()
@@ -1070,8 +1115,65 @@ impl Resolver<'_> {
                 _ => self.walk(root, Parent::Other, Within::default()),
             }
         }
-        self.served_names.clear();
+        self.held_names.clear();
         self.frames.pop();
+    }
+
+    /// The names the body of an adaptor calls channels by (SVC-43): of
+    /// `wire(7)` the name, and of `market::wire(7)` the alias. Each is
+    /// looked up where nothing the adaptor binds hides it, so that a
+    /// binding that would is found; a parameter of an anonymous function
+    /// is what a call inside that function calls, and no channel.
+    fn called_channels(&mut self, body: &OwnerBody) -> Vec<HeldName> {
+        let roots = body
+            .roots
+            .iter()
+            .filter(|(slot, _)| *slot == Slot::Body)
+            .map(|(_, root)| *root);
+        // Outside the adaptor's own scope, and with nothing reported: the
+        // walk of the body reports what it finds.
+        let frames = std::mem::take(&mut self.frames);
+        let before = self.diagnostics.len();
+        let mut found = Vec::new();
+        for node in crate::body::walk::written(body, roots) {
+            let Term::Apply {
+                head: Head::Callable(callee),
+                ..
+            } = body.term(node.term)
+            else {
+                continue;
+            };
+            let Some(path) = crate::body::walk::written_path(body, *callee) else {
+                continue;
+            };
+            let mut names = identifiers(path);
+            let Some(first) = names.next() else {
+                continue;
+            };
+            let binding = if is_qualified(path) {
+                names
+                    .next()
+                    .and_then(|name| self.qualified(first, name, None))
+            } else if names_a_parameter_around(body, node.term, &first.text) {
+                None
+            } else {
+                self.lookup(first, None)
+            };
+            let channel = matches!(&binding, Some(Binding::Declarations { module, declarations })
+            if declarations.iter().any(|&index| {
+                self.program.modules[*module].declarations[index].kind
+                    == DeclarationKind::Interface(InterfaceKind::Channel)
+            }));
+            if channel {
+                found.push(HeldName {
+                    token: first.clone(),
+                    served: false,
+                });
+            }
+        }
+        self.diagnostics.truncate(before);
+        self.frames = frames;
+        found
     }
 
     /// Binds generic names and resolves their types. The caller walks their
@@ -1555,6 +1657,11 @@ impl Resolver<'_> {
                         Some(Some(_)) => (),
                         None => self.own_name(*callee, Named::Undecided, parent, within),
                     },
+                    // SVC-11 item 9: the adaptor is named as any
+                    // declaration is.
+                    WrittenForm::BindTarget => {
+                        self.own_name(*callee, Named::Reference, parent, within)
+                    }
                     // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
                     // the scope binds.
@@ -1957,9 +2064,11 @@ impl Resolver<'_> {
         let form = match body.term(callee.term) {
             Term::Ref(NameKey::Lexical(path)) => {
                 !is_qualified(path)
-                    && identifiers(path)
-                        .next()
-                        .is_some_and(|name| reserved_call(&name.text))
+                    && identifiers(path).next().is_some_and(|name| {
+                        reserved_call(&name.text)
+                            || (crate::hir::ReceivingForm::of(&name.text).is_some()
+                                && self.in_adaptor_body(callee.term))
+                    })
             }
             _ => false,
         };
@@ -2429,17 +2538,26 @@ impl Resolver<'_> {
         // SVC-43: the name stays the interface's, or the alias's, so it
         // is not bound. A parameter of an anonymous function is: nothing
         // in there assigns an output, and its uses are not reported too.
-        if let Some(served) = self.served_names.iter().find(|each| *each.text == *name) {
-            let served = self.at(served);
+        if let Some(held) = self
+            .held_names
+            .iter()
+            .find(|each| *each.token.text == *name)
+        {
+            let written = self.at(&held.token);
+            let (what, related) = if held.served {
+                ("the adaptor's `serves` is written with", "served here")
+            } else {
+                ("the adaptor calls a channel by", "called here")
+            };
             self.diagnostics.emit(
                 crate::local_error(
                     Category::Name,
                     codes::local::ADAPTOR_HIDES_SERVED,
                     at,
-                    format!("`{name}` hides a name the adaptor's `serves` is written with"),
+                    format!("`{name}` hides a name {what}"),
                     "SVC-43",
                 )
-                .with_related(served, "served here")
+                .with_related(written, related)
                 .with_note(format!(
                     "{} of an adaptor takes another name",
                     kind.describe()
@@ -2669,6 +2787,14 @@ impl Resolver<'_> {
         if reserved_call(&name.text) && node.is_callee() {
             return None;
         }
+        // SVC-16 item 1, LEX-10: "As the callee of a call in an adaptor's
+        // body each name is its form, whatever else binds it."
+        if crate::hir::ReceivingForm::of(&name.text).is_some()
+            && node.is_callee()
+            && self.in_adaptor_body(node.key.term())
+        {
+            return None;
+        }
         // GEN-17: in a requirement `arg_keys(Ps)` is a language form.
         // The argument still uses normal name resolution.
         if &*name.text == "arg_keys"
@@ -2716,6 +2842,12 @@ impl Resolver<'_> {
             _ => MissingName::Unknown,
         };
         self.lookup_name(name, key, missing)
+    }
+
+    /// True where `term` of this owner is in the body of an adaptor.
+    fn in_adaptor_body(&self, term: TermId) -> bool {
+        let body = self.store.owner(self.owner());
+        body.declaration.role == OwnerRole::Adaptor && body.parents.root(term) == Some(Slot::Body)
     }
 
     /// A GEN-18 predicate of one bare function parameter, `associative(f)`

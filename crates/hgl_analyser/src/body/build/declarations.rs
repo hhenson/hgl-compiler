@@ -29,6 +29,8 @@ pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
         K::ConstantDecl => OwnerRole::Constant,
         K::InterfaceDecl => OwnerRole::Interface,
         K::AdaptorDecl => OwnerRole::Adaptor,
+        K::NativeAdaptorDecl => OwnerRole::NativeAdaptor,
+        K::BindStmt => OwnerRole::Bind,
         K::ErrorCodesDecl => OwnerRole::ErrorCodes,
         K::InstantiateDecl => OwnerRole::Instantiate,
         K::TestDecl => OwnerRole::Test,
@@ -137,7 +139,12 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
         lower.body.declaration.annotations.push(at);
     }
     match root.kind() {
-        K::FnDecl | K::NativeFnDecl | K::OperatorDecl | K::InterfaceDecl | K::AdaptorDecl => {
+        K::FnDecl
+        | K::NativeFnDecl
+        | K::OperatorDecl
+        | K::InterfaceDecl
+        | K::AdaptorDecl
+        | K::NativeAdaptorDecl => {
             lower.callable(root, &mut kids);
         }
         K::StructDecl => {
@@ -214,6 +221,14 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
             };
             lower.root(Slot::Body, body);
         }
+        K::BindStmt => {
+            // SVC-11: `bind` is a name with a meaning only here (LEX-10).
+            if let Some(word) = tokens(root).find(|token| token.kind() == K::Ident) {
+                lower.retag(site, word.span(), TokenRole::Keyword);
+            }
+            let body = lower.bind(root, &mut kids);
+            lower.root(Slot::Body, body);
+        }
         K::RunStmt | K::StoreStmt => {
             let body = match kids.take(|_| true) {
                 Some(body) => lower.lower(&body),
@@ -263,8 +278,13 @@ impl Lower<'_> {
             _ => None,
         };
         let name = match root.kind() {
-            // `native type Name`: both words are identifiers (LEX-10).
-            K::NativeTypeDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(2),
+            // `native type Name`, `native adaptor name`: both words are
+            // identifiers (LEX-10).
+            K::NativeTypeDecl | K::NativeAdaptorDecl => {
+                words.iter().filter(|word| word.kind() == K::Ident).nth(2)
+            }
+            // A `bind` declares no name.
+            K::BindStmt => None,
             // `const name`: `const` is an identifier.
             K::ConstantDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(1),
             // `feed name`, `adaptor name`: the word before the name is
@@ -333,6 +353,7 @@ impl Lower<'_> {
             Item::Constant(item) => (item.name(), item.export()),
             Item::Interface(item) => (item.name(), item.export()),
             Item::Adaptor(item) => (item.name(), item.export()),
+            Item::NativeAdaptor(item) => (item.name(), item.export()),
             Item::Test(test) => {
                 declaration.integration = test.is_integration();
                 declaration.timeout = test.timeout().map(site);

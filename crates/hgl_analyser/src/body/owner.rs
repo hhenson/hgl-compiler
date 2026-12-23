@@ -2,7 +2,7 @@
 //!
 //! A *source owner* is a declaration, a named test (a runnable
 //! documentation example included), a test context, an application's run
-//! or store statement, or an `instantiate` item. Each has one immutable
+//! or store statement, a `bind`, or an `instantiate` item. Each has one immutable
 //! tree of core terms and its own origin table; [`TermId`]s and
 //! [`OriginId`]s are local to it. Owner IDs follow file order and lexical
 //! preorder, before module assembly. A descriptor carries the
@@ -65,29 +65,6 @@ pub(crate) struct FileHeader {
     /// The documentation comment attached to an origin of the header
     /// (SDOC-1), by origin, in order.
     pub(crate) comments: Vec<(OriginId, TokenSite)>,
-    /// The native adaptors and `bind`s written in the file, in source
-    /// order, which no pass checks yet (hgl-compiler#1996).
-    pub(crate) services: Vec<ServiceConstruct>,
-}
-
-/// One construct of the services chapter's syntax, which the analyser
-/// does not check yet (hgl-compiler#1996): the parser reads it,
-/// and the analyser reports it and reads no further into it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ServiceConstruct {
-    /// What it is.
-    pub(crate) kind: ServiceKind,
-    /// Its bytes in the file.
-    pub(crate) span: Span,
-}
-
-/// The kinds of [`ServiceConstruct`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ServiceKind {
-    /// `native adaptor ... serves ...` (SVC-30).
-    NativeAdaptor,
-    /// `bind ...` (SVC-11).
-    Bind,
 }
 
 impl FileHeader {
@@ -482,6 +459,9 @@ pub(crate) enum OwnerRole {
     Interface,
     /// `adaptor name serves a, b { … }` (SVC-10).
     Adaptor,
+    /// `native adaptor name serves c`, with or without a contract body
+    /// (SVC-30).
+    NativeAdaptor,
     /// `errors { … }` (ERR-16).
     ErrorCodes,
     /// `test name { … }` or `integration_test name { … }`.
@@ -494,6 +474,8 @@ pub(crate) enum OwnerRole {
     RunItem,
     /// An application's store statement (UNIT-14).
     StoreItem,
+    /// A `bind`, an application's or a test's (SVC-11).
+    Bind,
 }
 
 impl OwnerRole {
@@ -510,12 +492,14 @@ impl OwnerRole {
             OwnerRole::Instantiate => "instantiate",
             OwnerRole::Interface => "interface",
             OwnerRole::Adaptor => "adaptor",
+            OwnerRole::NativeAdaptor => "native_adaptor",
             OwnerRole::ErrorCodes => "error_codes",
             OwnerRole::Test => "test",
             OwnerRole::Example => "example",
             OwnerRole::TestContext => "test_context",
             OwnerRole::RunItem => "run",
             OwnerRole::StoreItem => "store",
+            OwnerRole::Bind => "bind",
         }
     }
 }
@@ -564,7 +548,7 @@ pub(crate) enum Slot {
     Instantiation(u32),
     /// Code `n` of an `errors` block (ERR-16).
     ErrorCode(u32),
-    /// A native implementation's contract body (NATIVE-3).
+    /// A native implementation's contract body (NATIVE-3, SVC-30).
     Contract,
     /// The body.
     Body,

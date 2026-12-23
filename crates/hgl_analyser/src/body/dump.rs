@@ -526,6 +526,7 @@ fn primitive_text(primitive: Primitive) -> String {
         Primitive::Eval => "eval".to_string(),
         Primitive::Run => "run".to_string(),
         Primitive::Instantiate => "instantiate".to_string(),
+        Primitive::Bind => "bind".to_string(),
     }
 }
 

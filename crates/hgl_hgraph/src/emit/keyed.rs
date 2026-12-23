@@ -185,6 +185,12 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::StaticCallable(_)
         | ExprKind::ServiceMember { .. }
         | ExprKind::Unread => Writes::NONE,
+        ExprKind::Receive {
+            max_burst, call, ..
+        } => max_burst
+            .as_deref()
+            .map_or(Writes::NONE, |limit| expression_writes(limit, out))
+            .followed_by(expression_writes(call, out)),
         ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
             value
                 .as_deref()
@@ -344,7 +350,12 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
                     maximum: evaluated.followed_by(publish).maximum,
                 }
             }
+            Stmt::Bind(bind) => bind
+                .values()
+                .map(|value| expression_writes(value, out))
+                .fold(Writes::NONE, Writes::followed_by),
             Stmt::Output { value, .. }
+            | Stmt::ChannelStatus { value, .. }
             | Stmt::Expr(value)
             | Stmt::Assign { value, .. }
             | Stmt::Assert {

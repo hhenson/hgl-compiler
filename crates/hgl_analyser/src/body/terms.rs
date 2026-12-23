@@ -321,6 +321,9 @@ pub(crate) enum Primitive {
     Run,
     /// `instantiate name<…>` (GEN-8).
     Instantiate,
+    /// `bind name{…} at "path"` (SVC-11): the adaptor is its `target`,
+    /// the path its `value`.
+    Bind,
 }
 
 /// The aggregate constructions.

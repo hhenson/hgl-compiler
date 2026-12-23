@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 96
+largest_cycle = 100
 modes_writers = 14
 program_writers = 23
 results_writers = 12
@@ -78,6 +78,7 @@ results_writers = 12
 "type_parts" = 6
 "type_values" = 6
 "services" = 6
+"channels" = 6
 # 7 Typing: state
 "values/env" = 7
 "values/modes" = 7
@@ -128,6 +129,7 @@ results_writers = 12
 "values/attribute_reads" = 10
 "values/position_selection" = 10
 "values/services" = 10
+"values/channels" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
 "values/members" = 11
@@ -136,6 +138,7 @@ results_writers = 12
 "values/endpoints" = 11
 "values/readings" = 11
 "values/collection_constants" = 11
+"values/receiving" = 11
 # 12 Typing: statements and flow
 "values/statements" = 12
 "values/control" = 12
@@ -144,6 +147,7 @@ results_writers = 12
 "values/expectations" = 12
 "values/graph_instance" = 12
 "values/callback_phases" = 12
+"values/binds" = 12
 # 13 Typing: driver
 "values" = 13
 "values/instantiations" = 13
@@ -156,6 +160,7 @@ results_writers = 12
 "formatting" = 14
 # 15 Whole-program checks
 "cycles" = 15
+"channel_sites" = 15
 "store_keys" = 15
 # 16 Output
 "monomorphise" = 16

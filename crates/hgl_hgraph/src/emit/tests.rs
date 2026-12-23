@@ -55,6 +55,9 @@ impl Emitter<'_> {
             self.unsupported(test.at, "a test with no block");
             return;
         };
+        if self.refuse_binds(Some(index)) {
+            return;
+        }
         let mut scope = Scope::cold(self.program, body);
         scope.testing = true;
         let mut text = format!("void {}()\n{{\n", names::test_identifier(test, index));

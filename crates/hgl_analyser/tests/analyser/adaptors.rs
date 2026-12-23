@@ -35,15 +35,13 @@ fn adaptors(text: &str) {
 
 // ---- The chapter's module ----
 
-/// The chapter's `examples.services.desk` without its test, which binds
-/// `desk` (#1996).
+/// The chapter's `examples.services.desk`.
 fn desk() -> String {
-    let desk = example_modules()
+    example_modules()
         .into_iter()
         .find(|sample| sample.text.starts_with("module examples.services.desk"))
-        .expect("the specification has the module");
-    let (declarations, _) = desk.text.split_once("\ntest timing").expect("its test");
-    format!("{declarations}\n")
+        .expect("the specification has the module")
+        .text
 }
 
 #[test]

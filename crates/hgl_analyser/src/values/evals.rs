@@ -23,7 +23,9 @@ use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value,
     ValueCategory,
 };
-use crate::program::{Declaration, DeclarationKind, Injectable, LocalKind, Role, StoreStatement};
+use crate::program::{
+    Declaration, DeclarationKind, Injectable, InterfaceKind, LocalKind, Role, StoreStatement,
+};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
@@ -618,7 +620,7 @@ impl<'a> Typer<'a> {
                 None => (ExprKind::Unread, Type::Unknown),
             };
         };
-        if called.declined() {
+        if called.declined() || !self.may_be_called((module, declaration), &called) {
             return self.unread_call(&called.arguments);
         }
         // FN-15: a function that declares a `var` parameter "is no
@@ -828,6 +830,13 @@ impl<'a> Typer<'a> {
         of_role(Role::Temporal)
             .or_else(|| of_role(Role::Value))
             .map(|declaration| (module, declaration))
+    }
+
+    /// SVC-13 item 1: an `eval` calls no channel. False where `function` is one, which is reported.
+    fn may_be_called(&mut self, function: (usize, usize), called: &Called<'a>) -> bool {
+        let kind = self.env.program.modules[function.0].declarations[function.1].kind;
+        kind.interface() != Some(InterfaceKind::Channel)
+            || self.channel_call_stands(&called.name, &called.arguments)
     }
 
     /// True for a call of a name nothing binds, which is left for the

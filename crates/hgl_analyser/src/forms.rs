@@ -71,14 +71,12 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             integer_range(body, roots(body), module.files[run.file].file, diagnostics);
         }
         // UNIT-14: and so are the statements that set its store.
-        for statement in &module.store {
-            let body = store.owner(statement.owner);
-            integer_range(
-                body,
-                roots(body),
-                module.files[statement.file].file,
-                diagnostics,
-            );
+        let statements = module.store.iter().map(|store| (store.owner, store.file));
+        // SVC-11: and what a `bind` gives.
+        let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
+        for (owner, file) in statements.chain(binds) {
+            let body = store.owner(owner);
+            integer_range(body, roots(body), module.files[file].file, diagnostics);
         }
     }
 }
