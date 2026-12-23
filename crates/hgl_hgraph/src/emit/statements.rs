@@ -715,7 +715,8 @@ impl Emitter<'_> {
             Stmt::Yield { at, .. } => self.refuse(*at, &reasons::VALUE_YIELD),
             Stmt::Hook { at, .. } => self.refuse(*at, &reasons::VALUE_HOOK),
             Stmt::Inject { at, .. } => self.refuse(*at, &reasons::VALUE_INJECT),
-            Stmt::Output { at, .. } | Stmt::Unread { at } => {
+            Stmt::Bind(bind) => self.refuse(bind.at, &reasons::VALUE_STATEMENT),
+            Stmt::Output { at, .. } | Stmt::ChannelStatus { at, .. } | Stmt::Unread { at } => {
                 self.refuse(*at, &reasons::VALUE_STATEMENT)
             }
         }
@@ -946,7 +947,9 @@ pub(super) fn statement_at(
         | Stmt::While { at, .. }
         | Stmt::Switch { at, .. }
         | Stmt::Output { at, .. }
+        | Stmt::ChannelStatus { at, .. }
         | Stmt::Unread { at } => *at,
+        Stmt::Bind(bind) => bind.at,
         Stmt::Expr(value) => value.at,
     }
 }

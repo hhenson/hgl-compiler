@@ -510,6 +510,10 @@ impl Monomorphised {
             if let Some(body) = &module.store_body {
                 waiting.extend(self.asked(program, layouts, &body.statements));
             }
+            // SVC-11 item 4: the options of a `bind` are value code too.
+            for body in module.bind_bodies.iter().flatten() {
+                waiting.extend(self.asked(program, layouts, &body.statements));
+            }
             // Generic struct defaults ask for instances at omitted
             // fields, with the struct's arguments in place (TYPE-5).
             let defaults = module.defaults.iter().enumerate().filter(|(index, _)| {

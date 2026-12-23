@@ -16,8 +16,8 @@ use crate::body::{
 pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
 use crate::declared::{names_one_of, same_type};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role as BindingRole,
-    Served,
+    Binding, CHANNEL_RESET, Declaration, DeclarationKind, INTERFACE_PATH, InterfaceKind, LocalKind,
+    Program, Role as BindingRole, Served,
 };
 use crate::type_facts::plain_value_type;
 use crate::types::{
@@ -77,7 +77,8 @@ pub(super) fn declaration_kinds(program: &Program, store: &BodyStore) -> Kinds {
             if declaration.kind == DeclarationKind::Struct
                 || declaration.kind == DeclarationKind::Operator
                 || declaration.kind.role().is_some()
-                || declaration.kind == DeclarationKind::Adaptor
+                || declaration.kind.is_adaptor()
+                || declaration.kind == DeclarationKind::NativeAdaptorImplementation
             {
                 let Some(owner) = declaration.owner else {
                     continue;
@@ -243,7 +244,7 @@ impl Reader<'_> {
                 Detail::Callable(self.signature())
             }
             OwnerRole::Interface => Detail::Callable(self.interface(declaration)),
-            OwnerRole::Adaptor => {
+            OwnerRole::Adaptor | OwnerRole::NativeAdaptor => {
                 self.serves();
                 Detail::Callable(self.fixed_signature())
             }
@@ -461,6 +462,28 @@ impl Reader<'_> {
                 var: false,
                 reference: false,
                 ty: Type::Scalar(Scalar::Str),
+                pack: None,
+                pack_bounds: (0, None),
+                has_default: true,
+            });
+        }
+        // SVC-47: every channel has `reset`, "taken as a `signal`
+        // parameter takes one", so it is no `const` parameter. It stands
+        // at the start of the name, a place of its own.
+        if declaration.kind == DeclarationKind::Interface(InterfaceKind::Channel)
+            && !signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.configuration && parameter.name == CHANNEL_RESET)
+        {
+            signature.parameters.push(Parameter {
+                name: CHANNEL_RESET.to_string(),
+                at: Location::new(declaration.at.file, Span::empty(declaration.at.span.start)),
+                configuration: true,
+                constant: false,
+                var: false,
+                reference: false,
+                ty: Type::Signal,
                 pack: None,
                 pack_bounds: (0, None),
                 has_default: true,

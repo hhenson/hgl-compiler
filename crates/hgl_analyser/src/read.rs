@@ -106,6 +106,10 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             reader.enter(module.files[statement.file].file, statement.owner);
             reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
         }
+        for bind in &module.binds {
+            reader.enter(module.files[bind.file].file, bind.owner);
+            reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
+        }
         for (file, owner) in &module.instantiations {
             reader.enter(module.files[*file].file, *owner);
             reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());

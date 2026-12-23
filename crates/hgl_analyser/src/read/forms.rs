@@ -89,14 +89,14 @@ impl Reader<'_> {
                 } else if parameter.policy == Policy::Configuration
                     && matches!(
                         body.declaration.role,
-                        OwnerRole::Interface | OwnerRole::Adaptor
+                        OwnerRole::Interface | OwnerRole::Adaptor | OwnerRole::NativeAdaptor
                     )
                 {
                     // Fixed when the graph is built, marked or not.
-                    if body.declaration.role == OwnerRole::Adaptor {
-                        Position::value("an option of an adaptor", "SVC-10")
-                    } else {
+                    if body.declaration.role == OwnerRole::Interface {
                         Position::value("an option of an interface", "SVC-7")
+                    } else {
+                        Position::value("an option of an adaptor", "SVC-10")
                     }
                 } else if parameter.passing == Passing::Const {
                     // FN-1: "Parameter-level `const` instead fixes

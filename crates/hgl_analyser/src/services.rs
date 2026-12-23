@@ -1,10 +1,9 @@
-//! Services and adaptors (hgl-compiler#1995): what an interface and an
+//! Services and adaptors: what an interface and an
 //! adaptor are declared as.
 //!
 //! ```text
-//! body store   --[services::unsupported]--> channels, native adaptors, `bind`
-//! read types   --[services::settle]-------> kinds of adaptors' parameters
-//! checked types --[services::check]-------> the chapter's declaration rules
+//! read types    --[services::settle]--> kinds of adaptors' parameters
+//! checked types --[services::check]---> the chapter's declaration rules
 //! ```
 //!
 //! An interface is a temporal function with no body to every pass that
@@ -15,8 +14,8 @@
 //! is assigned (SVC-10, SVC-38). The types of an output and of the
 //! members an adaptor reads are `values::services`'s.
 //!
-//! Channels, native adaptors and `bind` are reported as not supported yet
-//! (hgl-compiler#1996).
+//! What a channel and a native adaptor have of their own is
+//! `channels`'s, and a `bind` is typed by `values::binds`.
 
 use std::cell::RefCell;
 
@@ -25,7 +24,7 @@ use hgl_source::{FileId, Span};
 
 use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::walk::{own, written};
-use crate::body::{BodyStore, OwnerBody, OwnerId, ServiceKind, Slot, Term, Use};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenRole, Use};
 use crate::constant::{Constants, Scope};
 use crate::declared::{agree_as_read, substitute_within};
 use crate::key_types;
@@ -42,40 +41,6 @@ use crate::{codes, error, local_error};
 
 /// A declaration: its module and its place there.
 type Id = (usize, usize);
-
-/// Reports every native adaptor and `bind` in `store`'s files, but those
-/// inside an omitted item: `omitted[i]` lists the spans of the items
-/// omitted from the store's file `i` (TST-13).
-pub(crate) fn unsupported(store: &BodyStore, omitted: &[&[Span]], diagnostics: &mut Diagnostics) {
-    for (index, header) in store.files.iter().enumerate() {
-        let omit = omitted.get(index).copied().unwrap_or_default();
-        for construct in &header.services {
-            let span = construct.span;
-            if omit
-                .iter()
-                .any(|item| item.start <= span.start && span.end <= item.end)
-            {
-                continue;
-            }
-            let (what, rule) = match construct.kind {
-                ServiceKind::NativeAdaptor => ("a native adaptor's declaration", "SVC-30"),
-                ServiceKind::Bind => ("a `bind`", "SVC-11"),
-            };
-            diagnostics.emit(not_supported(Location::new(header.file, span), what, rule));
-        }
-    }
-}
-
-/// The report of a construct stage 1c checks (hgl-compiler#1996).
-pub(crate) fn not_supported(at: Location, what: &str, rule: &'static str) -> Diagnostic {
-    local_error(
-        Category::Module,
-        codes::local::SERVICES_UNSUPPORTED,
-        at,
-        format!("{what} is not supported yet (hgl-compiler#1996)"),
-        rule,
-    )
-}
 
 /// The signature of the declaration `id`, when it is callable.
 pub(crate) fn signature_of(program: &Program, (module, declaration): Id) -> Option<&Signature> {
@@ -288,8 +253,12 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 DeclarationKind::Interface(kind) => {
                     interface(program, store, (module, index), kind, diagnostics);
                 }
-                DeclarationKind::Adaptor => {
+                DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => {
                     adaptor(program, store, (module, index), diagnostics);
+                    continue;
+                }
+                DeclarationKind::NativeAdaptorImplementation => {
+                    crate::channels::implementation(program, store, (module, index), diagnostics);
                     continue;
                 }
                 _ => {}
@@ -311,7 +280,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
 
 /// True where an error inside `at` has been reported: it is not reported
 /// again in another rule's words (ERR-9).
-fn reported(diagnostics: &Diagnostics, at: Location) -> bool {
+pub(crate) fn reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|report| {
         report.primary.file == at.file
             && at.span.start <= report.primary.span.start
@@ -332,14 +301,6 @@ fn interface(
     let (Some(signature), Some(owner)) = (signature_of(program, id), declaration.owner) else {
         return;
     };
-    if kind == InterfaceKind::Channel {
-        diagnostics.emit(not_supported(
-            declaration.at,
-            "a channel's declaration",
-            "SVC-13",
-        ));
-        return;
-    }
     let body = store.owner(owner);
     if body.declaration.unread_shape {
         return;
@@ -353,6 +314,10 @@ fn interface(
         kind,
         diagnostics,
     };
+    if kind == InterfaceKind::Channel {
+        shape.channel();
+        return;
+    }
     shape.parameters();
     shape.options();
     shape.result();
@@ -361,19 +326,19 @@ fn interface(
 }
 
 /// One interface whose shape is being checked.
-struct Shape<'a> {
-    program: &'a Program,
-    body: &'a OwnerBody,
+pub(crate) struct Shape<'a> {
+    pub(crate) program: &'a Program,
+    pub(crate) body: &'a OwnerBody,
     owner: OwnerId,
-    declaration: &'a Declaration,
-    signature: &'a Signature,
+    pub(crate) declaration: &'a Declaration,
+    pub(crate) signature: &'a Signature,
     kind: InterfaceKind,
-    diagnostics: &'a mut Diagnostics,
+    pub(crate) diagnostics: &'a mut Diagnostics,
 }
 
 impl<'a> Shape<'a> {
     /// Reports a form the kind does not have, at `at`.
-    fn reject(&mut self, at: Location, message: String, rule: &'static str) {
+    pub(crate) fn reject(&mut self, at: Location, message: String, rule: &'static str) {
         if !reported(self.diagnostics, at) {
             self.diagnostics.emit(local_error(
                 Category::Type,
@@ -386,7 +351,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The parameters written in parentheses.
-    fn sent(&self) -> impl Iterator<Item = &'a Parameter> + use<'a> {
+    pub(crate) fn sent(&self) -> impl Iterator<Item = &'a Parameter> + use<'a> {
         self.signature
             .parameters
             .iter()
@@ -394,12 +359,12 @@ impl<'a> Shape<'a> {
     }
 
     /// Where `written` is, in the interface's file.
-    fn at(&self, written: Use) -> Location {
+    pub(crate) fn at(&self, written: Use) -> Location {
         Location::new(self.declaration.at.file, self.body.origin(written.at).span)
     }
 
-    /// SVC-2 items 1 to 3: how many parameters the kind has, and item 5:
-    /// "The parameter in parentheses is a plain one".
+    /// SVC-2 items 1 to 3: how many parameters the kind has, each a
+    /// plain one.
     fn parameters(&mut self) {
         let name = &self.declaration.name;
         let word = self.kind.as_str();
@@ -426,6 +391,12 @@ impl<'a> Shape<'a> {
             );
             self.reject(second.at, message, "SVC-2");
         }
+        self.plain();
+    }
+
+    /// SVC-2 item 5: "The parameter in parentheses is a plain one".
+    pub(crate) fn plain(&mut self) {
+        let word = self.kind.as_str();
         for parameter in self.sent() {
             let marked = if parameter.constant {
                 "is marked `const`"
@@ -590,6 +561,14 @@ impl<'a> Shape<'a> {
         }
     }
 
+    /// Where the type of `parameter`, the one in parentheses, is written.
+    pub(crate) fn sent_type_at(&self, parameter: &Parameter) -> Location {
+        let binder = self.body.declaration.parameters.first();
+        binder
+            .and_then(|binder| binder.annotation)
+            .map_or(parameter.at, |ty| self.at(ty))
+    }
+
     /// SVC-42 item 4. A type that is written with a generic parameter is
     /// tested again for each instantiation (item 5).
     fn parameter_type(&mut self) {
@@ -603,10 +582,7 @@ impl<'a> Shape<'a> {
         let Some(fault) = parameter_fault(self.program, self.kind, &parameter.ty) else {
             return;
         };
-        let binder = self.body.declaration.parameters.first();
-        let at = binder
-            .and_then(|binder| binder.annotation)
-            .map_or(parameter.at, |ty| self.at(ty));
+        let at = self.sent_type_at(parameter);
         if !reported(self.diagnostics, at) {
             let what = format!("the parameter of `{}`", self.declaration.name);
             self.diagnostics.emit(fault.report(at, &what));
@@ -770,6 +746,9 @@ pub(crate) fn projected_fault(
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Option<Diagnostic> {
     let kind = kind_of(program, id)?;
+    if kind == InterfaceKind::Channel {
+        return crate::channels::instance_fault(program, id, at, project);
+    }
     if !matches!(kind, InterfaceKind::Subscribe | InterfaceKind::Request) {
         return None;
     }
@@ -782,11 +761,12 @@ pub(crate) fn projected_fault(
     Some(fault.report(at, &format!("the parameter of this `{name}`")))
 }
 
-/// True for an interface whose instances are tested (SVC-42 item 5).
+/// True for an interface whose instances are tested (SVC-41, SVC-42
+/// item 5).
 pub(crate) fn tests_instances(program: &Program, id: Id) -> bool {
     matches!(
         kind_of(program, id),
-        Some(InterfaceKind::Subscribe | InterfaceKind::Request)
+        Some(InterfaceKind::Subscribe | InterfaceKind::Request | InterfaceKind::Channel)
     ) && signature_of(program, id).is_some_and(|signature| !signature.generics.is_empty())
 }
 
@@ -827,15 +807,12 @@ fn adaptor(program: &Program, store: &BodyStore, id: Id, diagnostics: &mut Diagn
             continue;
         }
         named.push((interface, each.at));
-        if kind_of(program, interface) == Some(InterfaceKind::Channel) {
-            diagnostics.emit(not_supported(
-                each.at,
-                "an adaptor that serves a channel",
-                "SVC-28",
-            ));
-        }
     }
     served_generics(program, id, served, diagnostics);
+    if declaration.kind == DeclarationKind::NativeAdaptor {
+        crate::channels::native(program, declaration, served, diagnostics);
+        return;
+    }
     outputs(program, store, id, (served, &named), diagnostics);
 }
 
@@ -1093,6 +1070,9 @@ struct Output {
     at: Location,
     /// True where the place is a member or an element, `ticks.keys = x`.
     projected: bool,
+    /// The member's name and where it is written, where the place is one
+    /// member of the name and no more, `wire.status = x`.
+    member: Option<(String, Location)>,
     /// True for a compound assignment, `ticks += x`.
     compound: bool,
     /// The assignment's own term.
@@ -1131,7 +1111,8 @@ fn assignments(
             continue;
         };
         let mut root = own(body, place);
-        let mut projected = false;
+        // Each step from the name to the place, with its member's name.
+        let mut steps: Vec<Option<(String, Location)>> = Vec::new();
         while let Term::Apply {
             head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
             inputs,
@@ -1143,7 +1124,14 @@ fn assignments(
             else {
                 break;
             };
-            projected = true;
+            let origin = body.origin(root.at);
+            let named = origin
+                .tokens
+                .iter()
+                .find(|(role, _)| *role == TokenRole::Name);
+            steps.push(
+                named.map(|(_, name)| (name.text.to_string(), Location::new(file, name.span))),
+            );
             root = own(body, base.value);
         }
         let Some(Binding::Declarations {
@@ -1178,12 +1166,23 @@ fn assignments(
             binding: (*of, index),
             name: path.iter().map(|token| &*token.text).collect(),
             at: Location::new(file, body.origin(root.at).span),
-            projected,
+            projected: !steps.is_empty(),
+            member: match steps.as_slice() {
+                [Some(member)] => Some(member.clone()),
+                _ => None,
+            },
             compound: body.term_site(value.term) == node.site,
             statement: node.term,
         });
     }
     found
+}
+
+/// True where an adaptor that serves the interface `id` assigns an
+/// output for it: a channel with no result type has none (SVC-9 item 6).
+fn has_output(program: &Program, id: Id) -> bool {
+    kind_of(program, id) != Some(InterfaceKind::Channel)
+        || signature_of(program, id).is_some_and(|signature| signature.result.is_some())
 }
 
 /// A report of an output's assignment.
@@ -1252,10 +1251,35 @@ fn outputs(
     };
     // Where each output is first assigned.
     let mut assigned: Vec<(Id, Location)> = Vec::new();
+    // Where the status of each channel is first assigned (SVC-49).
+    let mut set: Vec<(Id, Location)> = Vec::new();
     for output in assignments(module, (owner, body), program, file) {
         let name = &output.name;
-        let kind = kind_of(program, output.binding);
-        if !served.iter().any(|(id, _)| *id == output.binding) {
+        let is_served = served.iter().any(|(id, _)| *id == output.binding);
+        let stands = steps.iter().any(|step| step.term == output.statement);
+        let channel = kind_of(program, output.binding) == Some(InterfaceKind::Channel);
+        if channel && let Some((member, member_at)) = &output.member {
+            let first = set.iter().find(|(id, _)| *id == output.binding);
+            let report = crate::channels::StatusAssignment {
+                adaptor: &declaration.name,
+                channel: name,
+                at: output.at,
+                member: (member, *member_at),
+                served: is_served,
+                compound: output.compound,
+                stands,
+                first: first.map(|(_, at)| *at),
+            }
+            .fault();
+            if let Some(report) = report {
+                diagnostics.emit(report);
+            }
+            if first.is_none() {
+                set.push((output.binding, output.at));
+            }
+            continue;
+        }
+        if !is_served {
             diagnostics.emit(output_report(
                 output.at,
                 format!(
@@ -1266,9 +1290,15 @@ fn outputs(
             ));
             continue;
         }
-        if kind == Some(InterfaceKind::Channel) {
-            // Its output and its `status` are stage 1c's, and the
-            // `serves` that names it is reported.
+        if !has_output(program, output.binding) {
+            diagnostics.emit(output_report(
+                output.at,
+                format!(
+                    "`{name}` has no result type, and an adaptor that serves it assigns nothing \
+                     for it"
+                ),
+                "SVC-9",
+            ));
             continue;
         }
         // The name `serves` writes the interface with, where this is
@@ -1300,7 +1330,7 @@ fn outputs(
                 ),
                 "SVC-10",
             ));
-        } else if !steps.iter().any(|step| step.term == output.statement) {
+        } else if !stands {
             diagnostics.emit(output_report(
                 output.at,
                 format!("the output of `{name}` is assigned in the adaptor's body itself, and this is in a block inside it"),
@@ -1321,9 +1351,7 @@ fn outputs(
         assigned.push((output.binding, output.at));
     }
     for (interface, at) in served {
-        if kind_of(program, *interface) != Some(InterfaceKind::Channel)
-            && !assigned.iter().any(|(id, _)| id == interface)
-        {
+        if has_output(program, *interface) && !assigned.iter().any(|(id, _)| id == interface) {
             let name = &program.modules[interface.0].declarations[interface.1].name;
             diagnostics.emit(output_report(
                 *at,

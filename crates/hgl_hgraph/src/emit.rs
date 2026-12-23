@@ -315,6 +315,8 @@ impl Emitter<'_> {
             DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::Adaptor
+            | DeclarationKind::NativeAdaptor
+            | DeclarationKind::NativeAdaptorImplementation
             | DeclarationKind::NativeFunction(_)
             | DeclarationKind::NativeImplementation(_)
             | DeclarationKind::NativeCandidate(..)
@@ -331,6 +333,37 @@ impl Emitter<'_> {
     /// Reports a catalogued refusal and omits the broken piece.
     fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
         self.report_unsupported(at, refusal.into());
+    }
+
+    /// Refuses the piece being written, which reaches a service at `at`
+    /// (SVC-2). The program is told so once, at the first place found:
+    /// every other piece that reaches one is left out with that report.
+    fn refuse_services(&mut self, at: Location) {
+        let report = unsupported(at, reasons::Refusal::from(&hgl_lower::reasons::SERVICES));
+        let first = self
+            .diagnostics
+            .as_slice()
+            .iter()
+            .find(|told| told.message == report.message)
+            .cloned();
+        if first.is_none() {
+            self.diagnostics.emit(report.clone());
+        }
+        self.piece
+            .reach
+            .broken
+            .get_or_insert(first.unwrap_or(report));
+    }
+
+    /// Refuses the piece of a test, or of the application where `test`
+    /// is `None`, that binds an adaptor (SVC-11). True where one does.
+    fn refuse_binds(&mut self, test: Option<usize>) -> bool {
+        let binds = &self.program.modules[self.module].binds;
+        let first = binds.iter().find(|bind| bind.test == test);
+        if let Some(bind) = first {
+            self.refuse_services(bind.at);
+        }
+        first.is_some()
     }
 
     /// Reports an uncatalogued refusal and gives a stand-in for the expression.

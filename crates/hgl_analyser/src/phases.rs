@@ -349,6 +349,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             .iter()
             .map(|run| (run.owner, run.file))
             .chain(module.store.iter().map(|store| (store.owner, store.file)))
+            .chain(module.binds.iter().map(|bind| (bind.owner, bind.file)))
         {
             let body = store.owner(owner);
             yield_placement(

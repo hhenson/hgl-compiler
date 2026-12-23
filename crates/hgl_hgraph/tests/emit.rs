@@ -47,6 +47,8 @@ mod providers;
 mod ref_start;
 #[path = "emit/same_state.rs"]
 mod same_state;
+#[path = "emit/services.rs"]
+mod services;
 
 // Whole atomics as a struct's fields (#2433).
 #[path = "emit/atomic_fields.rs"]

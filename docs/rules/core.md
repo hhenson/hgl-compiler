@@ -1808,7 +1808,7 @@ hgraph: planned
 
 analyser: partial
 
-- Binds the `channel_status` enum. The calling adaptor's status connection awaits #1996.
+- Binds the `channel_status` enum. `wire.status` in the calling adaptor is a connection of it (SVC-17, SVC-48).
 
 hgraph: planned
 

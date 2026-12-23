@@ -65,6 +65,11 @@ impl Builder<'_, '_> {
                 // be wired here. Leave other natives (including MAP-6 packs)
                 // to the target to diagnose at the call, before binding slots.
                 let kind = &program.modules[module].declarations[declaration].kind;
+                // SVC-2: an interface has no body. What serves it is
+                // chosen by admission (#1997).
+                if kind.interface().is_some() {
+                    return Err(Unwritten::new(expr.at, &reasons::SERVICES));
+                }
                 if matches!(kind, DeclarationKind::NativeFunction(_))
                     || matches!(kind, DeclarationKind::NativeCandidate(..))
                         && (declared.parameters.iter().any(|p| p.pack.is_some())

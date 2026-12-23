@@ -141,9 +141,8 @@ impl Program {
             for body in module
                 .bodies
                 .iter()
-                .chain(&module.test_bodies)
                 .flatten()
-                .chain(&module.store_body)
+                .chain(module.statement_bodies())
             {
                 layout.body(body);
             }

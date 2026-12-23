@@ -360,6 +360,10 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Callable(_),
                 ..
+            } if let Some(form) = self.receiving_form(node, expected) => form,
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
             } if node.callee().is_some() => self.call(node, expected, value_use.is_used(), fit),
             Term::Apply {
                 head: Head::Callable(callee),
@@ -734,7 +738,7 @@ impl<'a> Typer<'a> {
                 };
             }
             let declared = &owner.declarations[declaration];
-            if declared.kind == DeclarationKind::Adaptor {
+            if declared.kind.is_adaptor() {
                 self.adaptor_use(name.text.as_ref(), at, declared.at, "is no value");
                 return unread;
             }

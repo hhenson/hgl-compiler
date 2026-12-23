@@ -1,14 +1,8 @@
 file 0 SourceFile@0..367/70 module demo.services ModuleDecl@0..20/2
-  items=[o0, o1, o2, o3, o4] examples=[]
+  items=[o0, o1, o2, o3, o4, o5] examples=[]
   #0 SourceFile@0..367/70 order=0
   #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="services"@12..20
-  #3 NativeAdaptorDecl@201..252/6 order=41 modifier="export"@201..207 name="native"@208..214 name="adaptor"@215..222 name="socket"@223..229
-  #4 ConfigParamList@229..240/3 order=42 open="{"@229..230 close="}"@239..240
-  #5 Param@230..239/2 order=43 name="host"@230..234 colon=":"@234..235
-  #6 ScalarType@236..239/1 order=44 keyword="str"@236..239
-  #7 ServesClause@241..252/2 order=45 name="serves"@241..247
-  #8 Served@248..252/1 order=46 name="wire"@248..252
 owner o0 demo.services.ticks interface file=0 InterfaceDecl@22..48/4 name="ticks"@34..39 modifier="export"@22..28 modifier="feed"@29..33
   result=n0
 n0 Ref builtin(i64) ScalarType@45..48/1
@@ -85,7 +79,20 @@ n19 Atom member("keys") Member@184..195/2
   #25 Arg@184..195/3 order=38 scope=#11 wrapped=#26
   #26 Member@184..195/2 order=39 scope=#11 dot="."@190..191 name="keys"@191..195
   #27 Name@184..190/1 order=40 scope=#11 name="latest"@184..190
-owner o3 demo.services.one function file=0 FnDecl@254..280/6 name="one"@263..266 modifier="const"@254..259
+owner o3 demo.services.socket native_adaptor file=0 NativeAdaptorDecl@201..252/6 name="socket"@223..229 modifier="export"@201..207 modifier="native"@208..214 modifier="adaptor"@215..222
+  config[0] "host"@230..234 type=n0
+  served[0]=n1
+n0 Ref builtin(str) ScalarType@236..239/1
+n1 Apply instantiate Served@248..252/1
+  target -> n2
+n2 Ref lexical(wire) Served@248..252/1
+  #0 NativeAdaptorDecl@201..252/6 order=41 scope=#0 modifier="export"@201..207 modifier="native"@208..214 modifier="adaptor"@215..222 name="socket"@223..229
+  #1 ConfigParamList@229..240/3 order=42 scope=#0 open="{"@229..230 close="}"@239..240
+  #2 Param@230..239/2 order=43 scope=#0 name="host"@230..234 colon=":"@234..235
+  #3 ScalarType@236..239/1 order=44 scope=#0 keyword="str"@236..239
+  #4 ServesClause@241..252/2 order=45 scope=#0 keyword="serves"@241..247
+  #5 Served@248..252/1 order=46 scope=#0 name="wire"@248..252
+owner o4 demo.services.one function file=0 FnDecl@254..280/6 name="one"@263..266 modifier="const"@254..259
   result=n0 body=n1
 n0 Ref builtin(i64) ScalarType@272..275/1
 n1 Region ArrowBody@276..280/2 arrow="=>"@276..278 steps=[] tail=n2
@@ -96,31 +103,41 @@ n2 Atom integer("1") Integer@279..280/1
   #3 ScalarType@272..275/1 order=50 scope=#0 keyword="i64"@272..275
   #4 ArrowBody@276..280/2 order=51 scope=#4 arrow="=>"@276..278
   #5 Integer@279..280/1 order=52 scope=#4 literal="1"@279..280
-owner o4 demo.services.stubbed test file=0 TestDecl@282..366/17 name="stubbed"@287..294
+owner o5 demo.services.stubbed test file=0 TestDecl@282..366/17 name="stubbed"@287..294
   body=n0
-n0 Region Block@295..366/16 open="{"@295..296 close="}"@365..366 steps=[n1, n2]
-n1 Gap Bind@301..342/9 surviving=[]
-n2 Apply assert Assert@347..364/6
-  operand -> n3
-n3 Apply identity(eq_) Binary@354..364/5 operator="=="@360..362
-  left -> n4   right -> n6
-n4 Apply callable(n5) Call@354..359/3
-n5 Ref lexical(one) Name@354..357/1
-n6 Atom integer("1") Integer@363..364/1
+  children=[o6]
+n0 Region Block@295..366/16 open="{"@295..296 close="}"@365..366 steps=[n1]
+n1 Apply assert Assert@347..364/6
+  operand -> n2
+n2 Apply identity(eq_) Binary@354..364/5 operator="=="@360..362
+  left -> n3   right -> n5
+n3 Apply callable(n4) Call@354..359/3
+n4 Ref lexical(one) Name@354..357/1
+n5 Atom integer("1") Integer@363..364/1
   #0 TestDecl@282..366/17 order=53 scope=#0 keyword="test"@282..286 name="stubbed"@287..294
   #1 Block@295..366/16 order=54 scope=#0 open="{"@295..296 close="}"@365..366
-  #2 Bind@301..342/9 order=55 scope=#0 name="bind"@301..305 name="at"@336..338
-  #3 OperatorConfig@305..321/3 order=56 scope=#0 open="{"@305..306 close="}"@320..321
-  #4 ConfigArg@306..320/2 order=57 scope=#0 name="max_pending"@306..317 colon=":"@317..318
-  #5 Integer@319..320/1 order=58 scope=#0 literal="8"@319..320
-  #6 BindTarget@322..335/4 order=59 scope=#0 name="fix"@322..325
-  #7 OperatorConfig@325..335/3 order=60 scope=#0 open="{"@325..326 close="}"@334..335
-  #8 ConfigArg@326..334/2 order=61 scope=#0 name="depth"@326..331 colon=":"@331..332
-  #9 Integer@333..334/1 order=62 scope=#0 literal="2"@333..334
-  #10 String@339..342/1 order=63 scope=#0 literal="\"b\""@339..342
-  #11 Assert@347..364/6 order=64 scope=#0 keyword="assert"@347..353
-  #12 Binary@354..364/5 order=65 scope=#0 operator="=="@360..362
-  #13 Call@354..359/3 order=66 scope=#0
-  #14 Name@354..357/1 order=67 scope=#0 name="one"@354..357
-  #15 ArgList@357..359/1 order=68 scope=#0 open="("@357..358 close=")"@358..359
-  #16 Integer@363..364/1 order=69 scope=#0 literal="1"@363..364
+  #2 Assert@347..364/6 order=64 scope=#0 keyword="assert"@347..353
+  #3 Binary@354..364/5 order=65 scope=#0 operator="=="@360..362
+  #4 Call@354..359/3 order=66 scope=#0
+  #5 Name@354..357/1 order=67 scope=#0 name="one"@354..357
+  #6 ArgList@357..359/1 order=68 scope=#0 open="("@357..358 close=")"@358..359
+  #7 Integer@363..364/1 order=69 scope=#0 literal="1"@363..364
+owner o6 demo.services._ bind file=0 Bind@301..342/9 parent=o5 ordinal=0 modifier="bind"@301..305 modifier="at"@336..338
+  body=n0
+n0 Apply bind Bind@301..342/9
+  config "max_pending"@306..317 -> n1 ConfigArg@306..320/2   target -> n2   value -> n5
+n1 Atom integer("8") Integer@319..320/1
+n2 Apply callable(n3) BindTarget@322..335/4
+  config "depth"@326..331 -> n4 ConfigArg@326..334/2
+n3 Ref lexical(fix) BindTarget@322..335/4
+n4 Atom integer("2") Integer@333..334/1
+n5 Atom string("\"b\"") String@339..342/1
+  #0 Bind@301..342/9 order=55 scope=#0 keyword="bind"@301..305 modifier="at"@336..338
+  #1 OperatorConfig@305..321/3 order=56 scope=#0 open="{"@305..306 close="}"@320..321
+  #2 ConfigArg@306..320/2 order=57 scope=#0 wrapped=#3 label="max_pending"@306..317 colon=":"@317..318
+  #3 Integer@319..320/1 order=58 scope=#0 literal="8"@319..320
+  #4 BindTarget@322..335/4 order=59 scope=#0 name="fix"@322..325
+  #5 OperatorConfig@325..335/3 order=60 scope=#0 open="{"@325..326 close="}"@334..335
+  #6 ConfigArg@326..334/2 order=61 scope=#0 wrapped=#7 label="depth"@326..331 colon=":"@331..332
+  #7 Integer@333..334/1 order=62 scope=#0 literal="2"@333..334
+  #8 String@339..342/1 order=63 scope=#0 literal="\"b\""@339..342
