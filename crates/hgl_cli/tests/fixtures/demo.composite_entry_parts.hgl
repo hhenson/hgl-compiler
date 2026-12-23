@@ -229,3 +229,5 @@ test a_mapped_struct {
     assert eval per_key(xs: [["a": 1, "b": 2], ["a": 5]]) ==
         [["a": Quote(bid: 1, size: 2), "b": Quote(bid: 2, size: 3)], ["a": Quote(bid: 5, size: 6)]]
 }
+
+# eval-run: compiler, 23 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708
