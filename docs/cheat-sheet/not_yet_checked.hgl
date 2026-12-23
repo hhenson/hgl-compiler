@@ -1,0 +1,42 @@
+module sheet.not_yet_checked
+
+# What the specification has and `hgl check` refuses. A form that comes to
+# be taken fails here, and its row of the page is then corrected.
+
+# expect-error(parse, "syntax.expected_token")
+# expect-error(name, "name.unknown")
+# expect-error(parse, "syntax.expected_token")
+fn quiet(c: bool, a: i64, b: i64) -> i64 => if{tick_on_change: false} c { a } else { b }
+
+# expect-error(type, "format.unused")
+fn whole(book: dict<str, i64>) -> str => format{print_delta: false}("{}", book)
+
+# expect-error(type, "type.mismatch")
+const fn doubled(sizes: list<i64>) -> list<i64> => map(mul_, sizes, 2)
+
+# expect-error(operator, "operator.no_candidate")
+const fn total(sizes: list<i64>) -> i64 => reduce(add_, sizes, 0)
+
+fn third(value: f64) -> f64 => value / 3.0
+fn beats(beat: signal) -> i64 {
+    when { return 1 }
+}
+
+test traces {
+    # expect-error(operator, "operator.no_candidate")
+    assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
+    # expect-error(type, "type.mismatch")
+    assert eval beats(beat: [true]) == [1]
+}
+
+test assignments {
+    var n = 7
+    # expect-error(operator, "operator.no_candidate")
+    # expect-error(name, "name.unknown")
+    # expect-error(parse, "syntax.expected_token")
+    n //={zero: .fail} 2
+}
+
+# `log` is to come with a standard library, which is not written.
+# expect-error(name, "name.unknown")
+const fn decades(value: f64) -> f64 => log{base: 10}(value)

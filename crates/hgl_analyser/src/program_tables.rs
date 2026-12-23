@@ -289,7 +289,7 @@ impl crate::Program {
 }
 
 // Layout and storage summaries (TYPE-1, TYPE-18): filled by
-// `layout_queries`, `key_types` and `type_values`.
+// `layout_applications`, `key_types` and `type_values`.
 
 /// A query's location and the identities of the arguments it is checked with.
 pub(crate) type QueryKey = (Location, Vec<(Location, String)>);
@@ -413,8 +413,6 @@ pub(crate) enum Read {
     /// FN-19, TIME-9: a pack selection an endpoint reads, wrapper included.
     /// Read from the pack read's record.
     Selection,
-    /// EXPR-15: an assignment whose place a later check reports.
-    Assignment,
     /// GEN-8: a call written with explicit generic arguments.
     Generics,
 }

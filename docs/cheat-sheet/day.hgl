@@ -1,0 +1,7 @@
+application sheet.day
+
+use sheet.tests::{beats}
+
+inject run_config{length: 3s}
+
+eval beats()

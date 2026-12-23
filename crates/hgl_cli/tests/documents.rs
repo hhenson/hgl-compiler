@@ -12,9 +12,10 @@ use std::fs;
 use std::path::Path;
 
 use common::checked::{
-    Checked, Document, architecture_stage_links, checked_document, checked_documents, commands,
-    documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, sources_accepted, unregistered,
+    Checked, Document, architecture_stage_links, cheat_sheet, checked_document, checked_documents,
+    commands, documentation_files, documentation_links, example_directories, example_sections,
+    examples_index, index, links, run_commands, shown_code, sources_accepted, table_code,
+    unexpected_results, unregistered,
 };
 use common::{scratch, workspace, write};
 
@@ -68,6 +69,11 @@ fn every_example_has_its_sections() {
 #[test]
 fn the_index_links_every_example_once() {
     assert_none(index(&examples_index(), &example_directories()));
+}
+
+#[test]
+fn the_cheat_sheets_tables_show_its_sources() {
+    assert_none(table_code(&cheat_sheet()));
 }
 
 #[test]
@@ -395,4 +401,62 @@ fn a_broken_documentation_link_or_heading_fails() {
         architecture_stage_links(&index_path, &root.join("architecture")),
         "is not linked from",
     );
+}
+
+/// Item 7: a row whose code is in no source, one that shows as taken
+/// what is refused, and one that says "not yet" of what is taken.
+#[test]
+fn a_table_row_that_its_sources_do_not_bear_out_fails() {
+    let problems = |test: &str, row: &str| {
+        let root = scratch(test);
+        write(
+            &root,
+            "README.md",
+            &format!("`prose`\n\n| Write | Get |\n| --- | --- |\n{row}\n\n`more prose`\n"),
+        );
+        write(&root, "demo.hgl", SOURCE);
+        write(&root, "not_yet_run.hgl", "module not_yet_run\n\nday.year\n");
+        table_code(&Checked::example(&root))
+    };
+    assert_none(problems("row-held", "| `const fn one()` | `anything` |"));
+    assert_none(problems("row-refused", "| `day.year` | **Not yet** |"));
+    assert_one(
+        problems("row-in-no-source", "| `const fn two()` | |"),
+        "README.md:5: `const fn two()` is in no source",
+    );
+    assert_one(
+        problems("row-part-of-a-word", "| `const fn on` | |"),
+        "`const fn on` is in no source",
+    );
+    assert_one(
+        problems("row-unmarked", "| `day.year` | The year |"),
+        "does not say \"not yet\"",
+    );
+    assert_one(
+        problems("row-out-of-date", "| `one()` | **Not yet** |"),
+        "none of its code is in a source named",
+    );
+}
+
+/// Item 7: what the run of the cheat sheet's sources may print.
+#[test]
+fn a_source_that_does_not_run_as_the_cheat_sheet_says_fails() {
+    let held = "passed   executable  sheet.values::held\n";
+    let declined = "not run  executable  sheet.not_yet_run::a_publish\n    why\n";
+    assert_none(unexpected_results(&format!("{held}{declined}")));
+    assert_one(
+        unexpected_results(&format!("{held}FAILED   executable  sheet.values::other\n")),
+        "it is to pass",
+    );
+    assert_one(
+        unexpected_results(&format!("{held}not run  executable  sheet.values::other\n")),
+        "it is to pass",
+    );
+    assert_one(
+        unexpected_results(&format!(
+            "{held}passed   executable  sheet.not_yet_run::a_publish\n"
+        )),
+        "it runs now",
+    );
+    assert_one(unexpected_results(declined), "no test passed");
 }

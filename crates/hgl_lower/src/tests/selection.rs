@@ -1329,7 +1329,6 @@ fn folded(open: bool, initial: i64, fixed: list<i64, 2>, const table: dict<str, 
     return total
 }
 fn record(value: i64) {}
-fn changing(items: list<i64>) { for item in items { record(item) } }
 fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
 fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
 fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(item) } }
@@ -1381,13 +1380,6 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
         matches!(values.over, Over::Values(Expr { kind: ExprKind::Local(id), .. }) if id == at.local("table"))
     );
 
-    assert!(matches!(
-        At::new(&program, "changing", 0).lower(0),
-        Lowered::Step {
-            step: Step::Hir(Stmt::For { .. }),
-            ends: false
-        }
-    ));
     assert!(matches!(
         At::new(&program, "nonlocal", 0).lower(0),
         Lowered::Step {

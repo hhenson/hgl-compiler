@@ -88,8 +88,7 @@ reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
 the compiler bounds nesting. The analyser lists its local codes in
-`hgl_analyser::codes::local`. They are `loop.carried` (CTRL-15),
-`schemas.form` (GEN-10), `generic.choice_limit` (GEN-14),
+`hgl_analyser::codes::local`. They are `schemas.form` (GEN-10), `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
 (hhenson/hgl_spec#479) and `application.value` (UNIT-14).
@@ -186,7 +185,7 @@ the job the way the design needs is dropped.
 | `petgraph` | `hgl_analyser`, `hgl_lower` | the graph of imports and the groups of modules in a cycle; the cycles among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_analyser` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings and links of a checked document ([examples](examples.md)) |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`'s and `hgl_manifest`'s tests | temporary files and atomic staging for documentation, builds, releases, fetched library trees, the lock and tests |

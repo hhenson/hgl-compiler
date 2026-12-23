@@ -1139,7 +1139,7 @@ fn settle_loop_bindings(
     if over == Unsettled || over == Connection && open(ty) {
         return changed;
     }
-    let (categories, _) = bound_by_loop(over, ty, names.len());
+    let categories = bound_by_loop(over, ty, names.len());
     for (&local, given) in names.iter().zip(categories) {
         if locals[local].category == Unsettled && given != Unsettled {
             locals[local].category = given;

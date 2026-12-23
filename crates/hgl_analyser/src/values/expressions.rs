@@ -34,11 +34,7 @@ use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExpressionFit {
-    Value,
-    InputPattern,
-}
+pub(super) use super::read_state::ExpressionFit;
 
 impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {

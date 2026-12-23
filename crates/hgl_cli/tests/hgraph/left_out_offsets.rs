@@ -57,8 +57,14 @@ fn values_run_on_the_sdk() {
             "    assert eval echo([@2026-10-25T01:30[Europe/London]]) == [opens]\n",
             "}\n",
             "test a_year_after_2037 {\n",
-            "    let at = @2038-01-01T00:00[Europe/London]\n",
-            "    assert at == at\n",
+            "    assert @2050-07-01T09:30[Europe/London] == @2050-07-01T09:30+01:00[Europe/London]\n",
+            "    assert @2050-01-01T09:30[Europe/London] == @2050-01-01T09:30+00:00[Europe/London]\n",
+            "    assert @2050-10-30T01:30[Europe/London] == @2050-10-30T01:30+01:00[Europe/London]\n",
+            "    assert @2050-03-27T01:30[Europe/London] == @2050-03-27T02:30+01:00[Europe/London]\n",
+            "}\n",
+            "test a_duration_over_a_clock_change_after_2037 {\n",
+            "    assert @2050-03-26T12:00[Europe/London] + 24h == @2050-03-27T13:00+01:00[Europe/London]\n",
+            "    assert @2050-10-29T12:00[Europe/London] + 24h == @2050-10-30T11:00+00:00[Europe/London]\n",
             "}\n",
         ),
     );
@@ -69,6 +75,8 @@ fn values_run_on_the_sdk() {
         "two_times_in_one_zone_are_two_keys",
         "a_condition_is_a_guard",
         "a_cell_of_a_trace",
+        "a_year_after_2037",
+        "a_duration_over_a_clock_change_after_2037",
     ] {
         let row = format!("passed   executable  demo.left_out::{test}");
         assert!(out.contains(&row), "{row}\n{out}\n{err}");
@@ -76,10 +84,6 @@ fn values_run_on_the_sdk() {
     assert!(
         out.contains("FAILED   executable  demo.left_out::the_text_has_the_offset")
             && out.contains("2026-10-25T01:30:00+01:00[Europe/London]"),
-        "{out}"
-    );
-    assert!(
-        out.contains("date_time.zone_resolution: the zone data ends in 2037"),
         "{out}"
     );
 }
