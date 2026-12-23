@@ -43,7 +43,7 @@ function = "Typer::read_source"
 to = "values/expressions"
 call = "Typer::expression"
 uses = 1
-reason = "R1: a call reads an operand again for each candidate (GEN-5, EXPR-5)"
+reason = "R1: a form reads an expression written inside it, and a call reads its operand again for each candidate (EXPR-5, GEN-5)"
 
 [[doors]]
 from = "values/lifting"

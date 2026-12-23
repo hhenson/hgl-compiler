@@ -64,10 +64,11 @@ reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
 
 ## Doors
 
-Three recursions are in the language and cannot be removed: reading an operand
-again for each candidate (R1), settling a value left open in a graph (R2), and
-reading a generic declaration again for each instance (R3). The calls upward
-that they need are plain calls, and the table lists each as a door:
+Three recursions are in the language and cannot be removed: reading an
+expression written inside a form, and an operand again for each candidate (R1),
+settling a value left open in a graph (R2), and reading a generic declaration
+again for each instance (R3). The calls upward that they need are plain calls,
+and the table lists each as a door:
 
 ```toml
 [[doors]]
