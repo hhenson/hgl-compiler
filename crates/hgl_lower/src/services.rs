@@ -163,8 +163,9 @@ pub struct Served {
     /// its generic arguments (SVC-3b item 6): this graph is built with no
     /// client of it, and what it assigns for it goes nowhere.
     pub displaced: bool,
-    /// How the key or the request that a client sends reaches this graph:
-    /// fed back where an output of the graph depends on it (SVC-23).
+    /// How what a client sends, a key or a request, or publishes reaches
+    /// this graph: fed back where an output of a service that the graph
+    /// assigns depends on it (SVC-23, SVC-53).
     /// `None` for a `feed`, which takes nothing, and for a channel, whose
     /// sends are never fed back (SVC-25).
     pub arrives: Option<Delivery>,
