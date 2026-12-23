@@ -43,7 +43,7 @@ crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	37	compiler	Hgraph map slo
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
-crates/hgl_cli/tests/fixtures/demo.publish_types.hgl	10	compiler	The C++ schema and the reference or owned copy of each type an emitted `publish` takes, and the silent keys of the copy (SVC-50, SVC-53, SET-1, #2012)
+crates/hgl_cli/tests/fixtures/demo.publish_types.hgl	12	compiler	The C++ schema and the reference or owned copy of each type an emitted `publish` takes, and the silent keys of the copy (SVC-50, SVC-53, SET-1, #2012)
 crates/hgl_cli/tests/fixtures/demo.publish_windows.hgl	14	compiler	A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)
 crates/hgl_cli/tests/fixtures/demo.publishes.hgl	15	compiler	The emitted nodes of a `publish`: its calls, dictionary, adaptor and feedback (SVC-50 to SVC-55, #2012)
 crates/hgl_cli/tests/fixtures/demo.restored_entries.hgl	11	compiler	Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227

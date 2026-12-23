@@ -580,6 +580,10 @@ TEST_CASE("a dictionary's entries cross apart (SVC-52, SVC-53, CSVC-46)") {
     check<Pair<Book<TS<i64>>>>();
     check<Grown<Book<TS<i64>>>>();
     check<Book<Tuple<TS<i64>, Set>>>();
+    check<Book<Book<Book<TS<i64>>>>>();
+    check<Book<Book<Book<Book<TS<i64>>>>>>();
+    check<Book<Book<Book<Count>>>>();
+    check<Book<Tuple<TS<i64>, Book<TS<i64>>>>>();
 }
 
 } // namespace
