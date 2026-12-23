@@ -729,7 +729,7 @@ impl<'a> Typer<'a> {
                 {
                     let unit = &program.modules[operator.module];
                     let op = &unit.declarations[operator.declaration];
-                    reports.push(crate::values::reports::Event::Comparison(
+                    reports.push(crate::values::read_results::Event::Comparison(
                         site,
                         std::rc::Rc::new((
                             crate::values::reports::identity(unit, op),
@@ -1535,7 +1535,9 @@ impl<'a> Typer<'a> {
                         *code = codes::OPERATOR_NO_CANDIDATE;
                     }
                 }
-                reports.push(crate::values::reports::Event::Site(std::rc::Rc::new(call)));
+                reports.push(crate::values::read_results::Event::Site(std::rc::Rc::new(
+                    call,
+                )));
             } else if Some(operator.module) == program.core()
                 && matches!(op.name.as_str(), "eq_" | "compare_")
                 && let Outcome::Selected(report) =

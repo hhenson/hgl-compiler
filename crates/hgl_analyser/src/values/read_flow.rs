@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{CapturedOutput, Fact, children::ChildOrigin, forwarded_packs::BoundPack};
+use super::read_state::{BoundPack, ChildOrigin};
+use super::{CapturedOutput, Fact};
 use crate::{
     hir::{Local, LocalId, PackKey},
     types::{Argument, Type},
