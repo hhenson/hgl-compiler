@@ -1180,6 +1180,7 @@ hgraph: partial
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole (EXPR-7, EXPR-9, EXPR-15, #2617). Left: one made outside a branch that reads the part (#2049).
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
