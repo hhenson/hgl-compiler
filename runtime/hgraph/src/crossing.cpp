@@ -20,19 +20,6 @@ using Far = const hgraph::TSInputView*;
 
 std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool sampled);
 
-/// Whether `schema` has a dictionary in it, whose keys can change with no tick
-/// of what is around it (SET-1).
-bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
-    switch (schema.kind) {
-    case TSTypeKind::TSD: return true;
-    case TSTypeKind::TSL: return holds_dictionary(*schema.element_ts());
-    case TSTypeKind::TSB:
-        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
-                           [](const auto& field) { return holds_dictionary(*field.type); });
-    default: return false;
-    }
-}
-
 /// Whether the far part has a value.
 bool holds(Far far) {
     return far != nullptr && far->valid();
@@ -133,7 +120,7 @@ bool keys_behind(const hgraph::TSInputView& near, Far far) {
 /// (CSVC-45), so its keys change with a tick alone.
 std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far far, bool sampled, bool clients) {
     const bool ticked = sampled || near.modified();
-    const bool rows = holds_dictionary(*near.schema()->element_ts());
+    const bool rows = keyed_detail::holds_dictionary(*near.schema()->element_ts());
     const bool behind = !clients && (far == nullptr || keys_behind(near, far));
     if (!ticked && !behind && !rows) {
         return std::nullopt;

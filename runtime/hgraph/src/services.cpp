@@ -390,8 +390,6 @@ void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& en
             // Each window in it is a sample (SVC-52, item 5), and each part is
             // there though it does not tick (CSVC-45, item 1).
             keyed_detail::sample_map_entry(entry, argument);
-            // The sample leaves out a dictionary with keys alone.
-            keyed_detail::forward_silent_keys(entry, argument);
         } else {
             keyed_detail::forward_map_entry(entry, argument);
         }

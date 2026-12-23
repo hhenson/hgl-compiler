@@ -65,6 +65,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
@@ -914,9 +915,17 @@ struct KeyTicks<hgraph::TSL<V, N>> {
     static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<V, N>>& list)
         requires any
     {
-        // hgraph runs a child for each element of a list, of either form.
-        return {wiring, hgraph::compiled::map_(wiring, list.erased(), {},
-                                               hgraph::compile_subgraph<RowKeyTicks<V>>(wiring))};
+        if constexpr (hglrt::detail::list_schema<hgraph::TSL<V, N>>::growing) {
+            return {wiring, hgraph::compiled::map_(wiring, list.erased(), {},
+                                                   hgraph::compile_subgraph<RowKeyTicks<V>>(wiring))};
+        } else {
+            // One with no position never changes.
+            std::vector<hgraph::Port<void>> parts;
+            for (std::size_t i = 0; i < hglrt::detail::list_schema<hgraph::TSL<V, N>>::size; ++i) {
+                parts.push_back(KeyTicks<V>::of(wiring, element_port(list, static_cast<i64>(i))));
+            }
+            return parts.empty() ? hgraph::Port<void>{wiring, list.erased()} : all_key_ticks(wiring, parts);
+        }
     }
 };
 

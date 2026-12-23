@@ -9,6 +9,10 @@
 
 namespace hglrt::keyed_detail {
 
+/// Whether `schema` has a dictionary in it, at any depth, whose keys
+/// can change with no tick of what is around it (SET-1).
+bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema);
+
 /// SET-1, MAP-10: hold `key` with no value. Its key set ticks if the key is
 /// new, and the dictionary itself does not.
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
