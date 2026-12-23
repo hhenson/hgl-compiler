@@ -93,10 +93,9 @@ lowering: done
 
 - Joins each call site of a `request` to what serves its instance, with the `timeout` it gives (`ServicePlan`).
 
-hgraph: partial
+hgraph: done
 
-- Sends one request for each tick of the argument, a tick of an equal value included.
-- Left: a request that is an atomic struct, whose `response` has no temporal form yet (#2593).
+- Sends one request for each tick of the argument, a tick of an equal value included, a struct sent whole among them (#2593).
 
 ## SVC-7
 

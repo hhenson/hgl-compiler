@@ -61,7 +61,7 @@ use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::types::{cpp_type, cpp_type_in};
+use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
 use crate::runtime;
 use hgl_diagnostics::Location;
@@ -285,33 +285,33 @@ fn bundle_field(
 }
 
 /// TYPE-9: the held schema of a field of type `ty` of a generic struct,
-/// written in the struct's template (`queries` as `cpp_type_in` has them):
+/// written in the struct's template (`within` as `cpp_type_in` has it):
 /// the library's `bundle_value` of its C++ type, but for a window
 /// ([`generic_window_field`]), and a tuple, each of whose positions keeps
 /// its own schema, a window's among them, and whose position that names a
 /// type pack (GEN-10) stands for each of the pack's types. Each concrete
 /// instance holds the schema [`bundle_field`] writes for the same field.
-fn generic_field(program: &Program, ty: &Type, queries: &[ConstantValue]) -> Option<String> {
+fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
     let ns = runtime::NAMESPACE;
     match ty {
         Type::RollingWindow { value, maximum, .. } => {
-            generic_window_field(program, value, maximum, queries)
+            generic_window_field(program, value, maximum, within)
         }
         Type::Tuple(positions) => {
             let parts = positions
                 .iter()
                 .map(|position| {
                     if super::composites::names_pack(program, position) {
-                        let written = cpp_type_in(program, position, Some(queries))?;
+                        let written = cpp_type_in(program, position, Some(within))?;
                         Some(format!("::{ns}::bundle_value<{written}>..."))
                     } else {
-                        generic_field(program, position, queries)
+                        generic_field(program, position, within)
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(format!("::{ns}::tuple_value<{}>", parts.join(", ")))
         }
-        _ => cpp_type_in(program, ty, Some(queries))
+        _ => cpp_type_in(program, ty, Some(within))
             .map(|written| format!("::{ns}::bundle_value<{written}>")),
     }
 }
@@ -326,10 +326,10 @@ fn generic_window_field(
     program: &Program,
     value: &Type,
     maximum: &Constant,
-    queries: &[ConstantValue],
+    within: Declaring,
 ) -> Option<String> {
     let ns = runtime::NAMESPACE;
-    let element = cpp_type_in(program, value, Some(queries))?;
+    let element = cpp_type_in(program, value, Some(within))?;
     generic_maximum(&maximum.value)
         .then(|| format!("::{ns}::list_value<::{ns}::bundle_value<{element}>>"))
 }
@@ -414,6 +414,42 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
         .then_some(schema)
 }
 
+/// True where the temporal form of the struct `ty` is not of the ordinary
+/// bundle's own name in hgraph, which holds one form of each: `ty` is a
+/// generic struct applied to an atomic, whose field is one endpoint where
+/// the same struct applied to the plain value has a child of each field
+/// (TYPE-3, TYPE-9), or a field of it, or of a list or a tuple in it, is of
+/// such a struct.
+fn held_form(program: &Program, ty: &Type) -> bool {
+    fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty {
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                if super::composites::changes_whole(ty) {
+                    return true;
+                }
+                // TYPE-6: each struct is looked into once.
+                if seen.contains(ty) {
+                    return false;
+                }
+                seen.push(ty.clone());
+                fields_of(program, ty).is_some_and(|fields| {
+                    fields.iter().any(|(_, field)| part(program, field, seen))
+                })
+            }
+            Type::List { element, .. } => part(program, element, seen),
+            Type::Dict { value, .. } => part(program, value, seen),
+            Type::Tuple(positions) => positions
+                .iter()
+                .any(|position| part(program, position, seen)),
+            _ => false,
+        }
+    }
+    part(program, ty, &mut Vec::new())
+}
+
 /// Whether a tuple constant would need to publish an empty tuple endpoint
 /// (#1173). Tuples and lists expose their members as child endpoints (TYPE-9).
 fn has_empty_tuple_endpoint(ty: &Type) -> bool {
@@ -483,7 +519,21 @@ impl Family for Structs {
                 // `NativeTSB` where each is as its mapping has it, and
                 // otherwise, an optional field or an atomic one, at any
                 // depth, `NominalTSB` of each field's own form.
-                if !native {
+                if held_form(program, ty) {
+                    // hgraph's held form of the struct (RFC 0046): its
+                    // name, with these fields' forms.
+                    let ns = runtime::NAMESPACE;
+                    let origin = if super::composites::changes_whole(ty) {
+                        let delta = cpp_type(program, &Type::delta(ty.clone()))?;
+                        format!("::{ns}::applied_t<{written}, {delta}>")
+                    } else {
+                        written
+                    };
+                    let parts = parts.join(", ");
+                    Some(format!(
+                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>, {parts}>, {parts}>"
+                    ))
+                } else if !native {
                     Some(format!(
                         "::hgraph::NominalTSB<{written}, {}>",
                         parts.join(", ")
@@ -995,7 +1045,13 @@ impl Emitter<'_> {
         let mut checked = Vec::new();
         for member in &read.members {
             let field = match &member.ty {
-                ty if generic => generic_field(program, ty, queries),
+                ty if generic => {
+                    let within = Declaring {
+                        queries,
+                        delta: false,
+                    };
+                    generic_field(program, ty, within)
+                }
                 ty => bundle_field(program, ty, 0, &mut checked),
             };
             let Some(field) = field else {

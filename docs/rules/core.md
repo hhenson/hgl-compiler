@@ -1858,10 +1858,9 @@ analyser: done
 
 - Binds `response<Req, Resp>` with fields `request: Req` and `outcome: result<Resp, error>`. Request calls are tracked under SVC-7.
 
-hgraph: partial
+hgraph: done
 
-- `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call.
-- Left: a `response` whose request is an atomic struct (#2593).
+- `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call. A request that is an atomic struct is one endpoint of the `response` (#2593).
 
 ## CSVC-8
 

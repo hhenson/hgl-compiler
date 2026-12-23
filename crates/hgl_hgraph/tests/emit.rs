@@ -33,6 +33,8 @@ mod any_values;
 mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
+#[path = "emit/atomic_arguments.rs"]
+mod atomic_arguments;
 #[path = "emit/atomic_constants.rs"]
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]

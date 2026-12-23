@@ -1,0 +1,190 @@
+module demo.atomic_arguments
+
+# TYPE-3, TYPE-9, TYPE-16 (hgl-compiler#2593): a generic struct applied to
+# an atomic struct keeps the atomic of its argument: the field is one
+# endpoint of the whole struct, whose delta is the struct. The same struct
+# applied to the plain struct is another type, with a child of each field,
+# and both are used here. A value of either is a `Box<Order>`.
+struct Order {
+    id: str
+    lots: i64
+}
+
+struct Box<T> {
+    value: T
+    count: i64
+}
+
+fn whole(order: atomic<Order>) -> Box<atomic<Order>> {
+    when { return Box<Order>(value: order, count: order.lots) }
+}
+
+fn changed(order: atomic<Order>) -> Box<atomic<Order>> {
+    when { return delta<Box<atomic<Order>>>(value: order) }
+}
+
+fn assigned(order: atomic<Order>) -> Box<atomic<Order>> {
+    inject out
+    when { out.value = order }
+}
+
+fn parts(lots: i64) -> Box<Order> {
+    when { return delta<Box<Order>>(value: delta<Order>(lots: lots), count: lots) }
+}
+
+test published {
+    assert eval whole(order: [Order(id: "a", lots: 2), _, Order(id: "a", lots: 3)]) ==
+        [Box<Order>(value: Order(id: "a", lots: 2), count: 2), _,
+         delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 3), count: 3)]
+    assert eval changed(order: [Order(id: "a", lots: 2)]) ==
+        [delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2))]
+    assert eval assigned(order: [Order(id: "a", lots: 2)]) ==
+        [delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2))]
+    assert eval parts(lots: [1, 2]) ==
+        [delta<Box<Order>>(value: delta<Order>(lots: 1), count: 1),
+         delta<Box<Order>>(value: delta<Order>(lots: 2), count: 2)]
+}
+
+const fn weight(box: Box<Order>) -> i64 => box.value.lots * 10 + box.count
+
+fn read_whole(box: Box<atomic<Order>>) -> i64 {
+    when all_valid(box) { return weight(box) }
+}
+
+fn read_delta(box: Box<atomic<Order>>) -> str {
+    when modified(box) {
+        let change = delta_value(box)
+        let order = change.value
+        if order != null { return format("{} {}", order.id, order.lots) }
+        return "count"
+    }
+}
+
+fn passed(box: Box<atomic<Order>>) -> Box<atomic<Order>> {
+    when all_valid(box) { return box }
+}
+
+test read {
+    assert eval read_whole(box: [
+        Box<Order>(value: Order(id: "a", lots: 2), count: 1),
+        delta<Box<atomic<Order>>>(count: 5),
+        delta<Box<atomic<Order>>>(value: Order(id: "b", lots: 3)),
+    ]) == [21, 25, 35]
+    assert eval read_delta(box: [
+        Box<Order>(value: Order(id: "a", lots: 2), count: 1),
+        delta<Box<atomic<Order>>>(count: 5),
+        delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2)),
+    ]) == ["a 2", "count", "a 2"]
+    assert eval passed(box: [
+        delta<Box<atomic<Order>>>(count: 5),
+        delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2)),
+    ]) == [_, Box<Order>(value: Order(id: "a", lots: 2), count: 5)]
+}
+
+# A graph wires the field as its one endpoint.
+fn lots_of(order: atomic<Order>) -> i64 { when { return order.lots } }
+fn through(order: atomic<Order>) -> i64 => lots_of(whole(order).value)
+
+# A field that names another generic struct gives its argument on.
+struct Outer<T> {
+    inner: Box<T>
+}
+
+fn nested(order: atomic<Order>) -> Outer<atomic<Order>> {
+    when { return Outer<Order>(inner: Box<Order>(value: order, count: 1)) }
+}
+
+fn nested_lots(outer: Outer<atomic<Order>>) -> i64 {
+    when all_valid(outer.inner) { return outer.inner.value.lots }
+}
+
+fn nested_through(order: atomic<Order>) -> i64 => nested_lots(nested(order))
+
+# A plain struct that holds an application.
+struct Desk {
+    box: Box<atomic<Order>>
+    open: bool
+}
+
+fn desk(order: atomic<Order>) -> Desk {
+    when { return Desk(box: Box<Order>(value: order, count: 1), open: true) }
+}
+
+# GEN-8: a value argument beside the atomic one.
+struct Sized<T, const N: i64> {
+    value: T
+}
+
+fn sized(order: atomic<Order>) -> Sized<atomic<Order>, 3> {
+    when { return Sized<Order, 3>(value: order) }
+}
+
+# TYPE-9: `atomic<T>` of a parameter is the atomic, or a scalar itself, once
+# T is known.
+struct Pair<T> {
+    first: atomic<T>
+    second: Box<atomic<T>>
+}
+
+fn orders(order: atomic<Order>) -> Pair<Order> {
+    when { return Pair<Order>(first: order, second: Box<Order>(value: order, count: 1)) }
+}
+
+fn counts(count: i64) -> Pair<i64> {
+    when { return Pair<i64>(first: count, second: Box<i64>(value: count, count: 1)) }
+}
+
+fn listed(order: atomic<Order>) -> list<Box<atomic<Order>>> {
+    when { return [Box<Order>(value: order, count: 1)] }
+}
+
+fn paired(order: atomic<Order>) -> tuple<i64, Box<atomic<Order>>> {
+    when { return (1, Box<Order>(value: order, count: 1)) }
+}
+
+test held {
+    assert eval through(order: [Order(id: "a", lots: 2), Order(id: "a", lots: 2)]) == [2, 2]
+    assert eval nested_through(order: [Order(id: "a", lots: 2)]) == [2]
+    assert eval nested(order: [Order(id: "a", lots: 2)]) == [
+        delta<Outer<atomic<Order>>>(inner: delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2), count: 1)),
+    ]
+    assert eval desk(order: [Order(id: "a", lots: 2)]) ==
+        [Desk(box: Box<Order>(value: Order(id: "a", lots: 2), count: 1), open: true)]
+    assert eval desk(order: [Order(id: "a", lots: 2)]) ==
+        [delta<Desk>(box: delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2), count: 1), open: true)]
+    assert eval sized(order: [Order(id: "a", lots: 2)]) == [Sized<Order, 3>(value: Order(id: "a", lots: 2))]
+    assert eval orders(order: [Order(id: "a", lots: 2)]) ==
+        [Pair<Order>(first: Order(id: "a", lots: 2), second: Box<Order>(value: Order(id: "a", lots: 2), count: 1))]
+    assert eval counts(count: [3]) == [Pair<i64>(first: 3, second: Box<i64>(value: 3, count: 1))]
+    assert eval listed(order: [Order(id: "a", lots: 2)]) == [[Box<Order>(value: Order(id: "a", lots: 2), count: 1)]]
+    assert eval paired(order: [Order(id: "a", lots: 2)]) == [(1, Box<Order>(value: Order(id: "a", lots: 2), count: 1))]
+}
+
+# CSVC-7, SVC-6, SVC-42: a request of a struct. Its `response` holds the
+# struct whole, and publishes it with the outcome.
+request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>
+
+fn answer(requests: dict<tuple<requestor_id, request_id>, atomic<Order>>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(requests) {
+        var replies: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+        for key, order in delta_value(requests).updated { replies[key] = ok(order.lots) }
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: replies)
+    }
+}
+
+adaptor book serves place { place = answer(place.requests) }
+
+const fn told(order: Order, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return format("{} {}", order.id, outcome.value) }
+    return "no"
+}
+
+fn asks(order: atomic<Order>) -> str {
+    let reply = place(order)
+    return told(reply.request, reply.outcome)
+}
+
+test requested {
+    bind book
+    assert eval asks(order: [Order(id: "a", lots: 2), Order(id: "b", lots: 3)]) == [_, _, "a 2", "b 3"]
+}
