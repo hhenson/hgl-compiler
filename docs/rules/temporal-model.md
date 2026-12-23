@@ -171,7 +171,7 @@ hgraph: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including after invalidation. A repeat while valid is quiet.
-- Top-level scalar dictionaries write directly. On hgraph 0.9.38 a handler
+- Top-level scalar dictionaries write directly. On hgraph 0.9.39 a handler
   reads its own writes, adding then removing a new key by delta on a
   valid dictionary is silent (hgraph#2009), and subscribers wake only
   once an evaluation's writes settle (hgraph#2198).
@@ -193,7 +193,7 @@ hgraph: partial
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and
-  invalidate (hgraph#2198); 0.9.38 agrees with staging there. An atomic entry
+  invalidate (hgraph#2198); 0.9.39 agrees with staging there. An atomic entry
   publishes the whole struct (TYPE-16). CLI traces of these dictionaries
   remain unsupported (#1429).
   Staged cancellation leaves an already valid result silent, including

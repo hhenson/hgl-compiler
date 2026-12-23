@@ -925,7 +925,7 @@ TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) w
           });
 }
 
-// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.38 (TIME-7, END-3) -----
+// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.39 (TIME-7, END-3) -----
 
 using IntBook = hglrt::dict<i64, i64>;
 using IntBookDelta = hglrt::dict_delta<i64, i64>;
@@ -1196,7 +1196,7 @@ TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictiona
     }
 }
 
-// ---- Nested and atomic dictionaries on hgraph 0.9.38 (#1812) --------------
+// ---- Nested and atomic dictionaries on hgraph 0.9.39 (#1812) --------------
 
 /// As in generated code, the atomic endpoint carries the native bundle whole.
 /// Its entry delta is Fill, not the field-by-field delta of a struct (TYPE-16).
@@ -1404,7 +1404,7 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const Replay::Step cancel{{one, D{{}, {1}}}, V{}, std::nullopt};
     const Replay::Step publish{{one}, one, D{one, {}}};
     const Replay::Step restore{{V{}, update}, restored, update};
-    // Direct replay agrees since hgraph 0.9.38 (hgraph#2199).
+    // Direct replay agrees since hgraph 0.9.39 (hgraph#2199).
     Replay::both({empty, cancel, publish, restore});
 
     // Reverse order: remove by delta, then restore by whole assignment.
@@ -1412,7 +1412,7 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
 
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
     // Restoring the same keys publishes the changed entries alone. Direct
-    // replay agrees since hgraph 0.9.38, which settles an evaluation's
+    // replay agrees since hgraph 0.9.39, which settles an evaluation's
     // writes before it wakes a subscriber (hgraph#2198).
     Replay::both({
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
@@ -1493,7 +1493,7 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     // Direct restore drops the old key 10 and names its removal (#2227).
     Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
     // Direct invalidation and republication updates the unchanged empty
-    // sibling. The key-set subscriber stays quiet since hgraph 0.9.38
+    // sibling. The key-set subscriber stays quiet since hgraph 0.9.39
     // (SET-1, hgraph#2198).
     const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
     Replay::check<true>({seeded, restore});
@@ -1672,7 +1672,7 @@ TEST_CASE("KeyedEvaluation keeps a set whose evaluation leaves it unchanged sile
 TEST_CASE("direct replay and KeyedEvaluation both stay silent on set cancellation (TIME-7)") {
     // Up to hgraph 0.9.36 a direct replay marked the set modified and woke
     // direct subscribers with an empty delta when same-cycle writes cancelled.
-    // hgraph 0.9.38 leaves it quiet (hgraph#2188).
+    // hgraph 0.9.39 leaves it quiet (hgraph#2188).
     const auto expect_silent = [](SetReplayCase scenario,
                                   const std::vector<Seen<Members, MembersDelta>>& silent) {
         const auto direct = run_set_replay<DirectSetReplayWriter>(scenario, Dense<i64>{1, 2});
