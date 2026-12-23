@@ -736,8 +736,10 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
         "void f(const Order_hgl& value)",
     );
     write(&root, source, &without);
+    // GCC and Apple clang both call the class abstract. What else they say
+    // differs, and a report is shown only up to a number of lines.
     refused(&[
-        "abstract class type",
+        "abstract class",
         "demo/wires.cpp is the provider of module demo.wires",
     ]);
 
