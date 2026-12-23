@@ -47,10 +47,6 @@ impl ExpressionFit {
 }
 
 impl<'a> Typer<'a> {
-    /// Dispatch a borrowed operand with the same expected type.
-    pub(super) fn expression_use(&mut self, value: Written<'_>, expected: Option<&Type>) -> Expr {
-        self.expression(&value.retain(), expected)
-    }
     // ---- Expressions ----
 
     /// The expression `node`, typed. `expected` is the type its place
@@ -366,9 +362,9 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(callee),
                 ..
             } => match node.body().term(callee.term) {
-                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => {
-                    self.delta_constructor(node.view())
-                }
+                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => self
+                    .delta_constructor(node.view())
+                    .unwrap_or_else(|| self.unread_call(node)),
                 Term::Ref(NameKey::Builtin(_)) => {
                     self.type_call(self.env.program.operand_use(node.owner, node.used))
                 }

@@ -21,11 +21,11 @@ use super::dependent_packs::{
     MemberFault, PackTypes, callback_slot, dependent_slot, named_packs, operator_packs,
     pack_exclusions, reflects, specialize_named_pack,
 };
-use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
+use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, placed, whole};
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, default_fails, defaulted_argument, failing_default, infer,
-    infer_from_place, mentions, placed, type_pack, unsaid, widening_input,
+    infer_from_place, mentions, type_pack, unsaid, widening_input,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;

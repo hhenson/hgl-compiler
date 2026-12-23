@@ -9,8 +9,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::Takes;
 use super::evals::holds_trace;
-use super::fit::whole;
-use super::inference::placed;
+use super::fit::{placed, whole};
 use super::places::child_loop_write;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;

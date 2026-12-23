@@ -1305,3 +1305,14 @@ pub(super) fn open_slot(ty: &Type) -> bool {
         Some(Type::Parameter { .. } | Type::PackMember { .. })
     )
 }
+
+/// A type once generic arguments are put in place of the parameters
+/// declared at `own`: not known when it still names one of them, which
+/// has then been given no argument.
+pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
+    if crate::type_facts::mentions(&ty, own) {
+        Type::Unknown
+    } else {
+        ty
+    }
+}

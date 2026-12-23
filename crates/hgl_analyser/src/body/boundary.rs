@@ -59,6 +59,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/written.rs",
     "values/braces.rs",
     "values/constants.rs",
+    "values/defaults.rs",
     "values/deltas.rs",
     "values/collection_constants.rs",
     "values/results.rs",
@@ -223,7 +224,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C1: literals, results and aggregates.
     ("values/written.rs", 2),
     ("values/braces.rs", 0),
-    ("values/constants.rs", 2),
+    ("values/constants.rs", 0),
+    ("values/defaults.rs", 2),
     ("values/deltas.rs", 0),
     ("values/collection_constants.rs", 0),
     ("values/results.rs", 0),

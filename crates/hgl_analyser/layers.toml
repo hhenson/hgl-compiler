@@ -99,7 +99,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
-largest_cycle = 85
+largest_cycle = 86
 largest_cycle_without_doors = 60
 modes_writers = 14
 program_writers = 23
@@ -237,6 +237,7 @@ results_writers = 12
 "values" = 13
 "values/instantiations" = 13
 "values/application_views" = 13
+"values/defaults" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
 "instance" = 14
@@ -293,11 +294,7 @@ results_writers = 12
 "values/results" = 1
 
 [exceptions."values/attribute_reads"]
-"values/expressions" = 1
 "values/members" = 4
-
-[exceptions."values/braces"]
-"values/expressions" = 1
 
 [exceptions."values/call_checks"]
 "const_inputs" = 1
@@ -311,7 +308,7 @@ results_writers = 12
 "values/anonymous" = 1
 "values/endpoints" = 4
 "values/evals" = 2
-"values/expressions" = 3
+"values/expressions" = 2
 "values/node" = 1
 "values/results" = 2
 
@@ -327,23 +324,8 @@ results_writers = 12
 "values/results" = 2
 "values/symbols" = 1
 
-[exceptions."values/capabilities"]
-"values/expressions" = 1
-
-[exceptions."values/children"]
-"values/expressions" = 1
-
 [exceptions."values/constants"]
-"values/candidates" = 2
-"values/expressions" = 6
-"values/inference" = 1
-"values/reports" = 2
 "values/requirements" = 1
-
-[exceptions."values/deltas"]
-"values/calls" = 2
-"values/expressions" = 2
-"values/inference" = 1
 
 [exceptions."values/dependent_packs"]
 "values/expressions" = 1
@@ -421,9 +403,6 @@ results_writers = 12
 "values/expressions" = 7
 "values/readings" = 1
 
-[exceptions."values/reports"]
-"values/expressions" = 4
-
 [exceptions."values/requirements"]
 "const_inputs" = 10
 "formatting" = 1
@@ -435,9 +414,6 @@ results_writers = 12
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
-
-[exceptions."values/sizes"]
-"values/expressions" = 2
 
 [exceptions."values/symbols"]
 "values/control" = 1

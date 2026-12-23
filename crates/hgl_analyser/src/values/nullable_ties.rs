@@ -29,7 +29,8 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::candidates::{Given, Place, Wanted};
 use super::dependent_packs::PackTypes;
-use super::inference::{infer, infer_from_place, mentions, placed, type_pack};
+use super::fit::placed;
+use super::inference::{infer, infer_from_place, mentions, type_pack};
 use super::operands::SourceUse;
 use super::read_state::{
     AsRead, Ask, Asking, AtRead, NullableTies, OuterReads, PackAsRead, PackEntry, ReadCall,

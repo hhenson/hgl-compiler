@@ -16,12 +16,14 @@ use super::arguments::{Slot, Takes};
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
-use super::fit::{display_sized_type, not_null, open, removes, unsized_at_sized_pattern, whole};
+use super::fit::{
+    display_sized_type, not_null, open, placed, removes, unsized_at_sized_pattern, whole,
+};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
-    infer_from_place, may_widen, mentions, pack_bounds, placed, revisit_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
+    infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
+    tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::operands::generic_default;
