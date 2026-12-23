@@ -22,7 +22,7 @@ uses = 1
 reason = "R3: a constant can hold `type(e)`, and needs the type of any expression `e` at that point (TYPE-18)"
 
 [[doors]]
-from = "declared"
+from = "substitution"
 function = "Program::resolve_instance_type"
 to = "values/type_queries"
 call = "Program::instance_query_type"
@@ -30,7 +30,7 @@ uses = 1
 reason = "R3: a type being specialised can hold `type(e)`, whose type depends on the instance's arguments (TYPE-18)"
 
 [[doors]]
-from = "declared"
+from = "substitution"
 function = "Program::specialize_query"
 to = "values/type_queries"
 call = "Program::instance_query_type"
@@ -99,7 +99,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
-largest_cycle = 86
+largest_cycle = 87
 largest_cycle_without_doors = 60
 modes_writers = 14
 program_writers = 23
@@ -146,6 +146,7 @@ results_writers = 12
 "constant/left_out" = 5
 "constant/parts" = 5
 "constant_terms" = 5
+"substitution" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6
@@ -265,10 +266,9 @@ results_writers = 12
 "store_keys" = 3
 
 [exceptions."constant"]
-"declared" = 1
 "values/type_queries" = 1
 
-[exceptions."declared"]
+[exceptions."substitution"]
 "values/type_queries" = 2
 
 [exceptions."values"]
