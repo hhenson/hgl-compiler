@@ -1,0 +1,26 @@
+module notes.filters
+
+/** The lots of an order, or an error for part of a lot. */
+const fn lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 { return err(error(message: "part of a lot")) }
+    return ok(quantity // 100)
+}
+
+const fn message(problem: error) -> str => problem.message
+
+fn checked(quantity: i64) -> result<i64, error> => lots(quantity)
+
+/** The lots of each good order. */
+fn accepted(quantity: i64) -> i64 => ok_value(checked(quantity))
+
+/** Why each bad order was refused. */
+fn refused(quantity: i64) -> str => message(err_value(checked(quantity)))
+
+/** Each price that is not null. */
+fn traded(price: f64?) -> f64 => not_null(price)
+
+test a_filter_keeps_one_side {
+    assert eval accepted(quantity: [300, 250, 200]) == [3, _, 2]
+    assert eval refused(quantity: [300, 250, 200]) == [_, "part of a lot", _]
+    assert eval traded(price: [70.0, null, 70.5]) == [70.0, _, 70.5]
+}
