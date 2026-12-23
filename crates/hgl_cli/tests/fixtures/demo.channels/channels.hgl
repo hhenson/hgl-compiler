@@ -119,9 +119,9 @@ integration_test two_paths {
 }
 
 # SVC-17, SVC-33: the status and its error, tick for tick.
-channel link(send: i64)
+export channel link(send: i64)
 export native adaptor flaky serves link
-fn told(status: channel_status, failure: error) -> str {
+export fn told(status: channel_status, failure: error) -> str {
     when {
         if modified(failure) {
             let code = failure.code
@@ -362,7 +362,7 @@ integration_test an_enum {
 
 # SVC-14: a channel with no parameter. SVC-13 item 4, CSVC-39: one whose
 # call no cycle selects, and one that nothing calls.
-channel counted() -> i64
+export channel counted() -> i64
 export native adaptor counting{upto: i64} serves counted
 adaptor all serves heard { heard = shown(counted()) }
 integration_test no_parameter {

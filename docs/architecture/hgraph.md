@@ -435,6 +435,15 @@ cycle due for either. `emit/channels.rs` writes what serves and calls it
    each call receives (`receives`), as a call in a child may be composed
    later or never.
 
+An ordinary value may choose one of several calls of a channel as the graph is
+built (CTRL-15). The graph then says all of them together (`CallSites`), and
+each `Call`, `Beside` and held child gives its place among them. Composing one
+makes it the call (SVC-13): its instance takes its form and its bound, what is
+sent beside its child is sent for it alone, and the node behind each member
+the body reads (`CallSites::member`) follows its instance. A second one fails
+the construction. A child composed while the run is under way says so before
+(`deferred_composer`), and may hold one site of an instance (#2733).
+
 A call is two nodes with no edge between: one takes, on the wake, and one
 sends. So what is sent may depend on what is received (SVC-25). hgraph ranks
 a temporal child as one node after all it reads, which would close that
@@ -881,7 +890,7 @@ fails where a public header brings it in.
 | `testing.h` | The rest of the test host: `check`, `raises`, `expect_same`, a run in simulation or in real time, from no earlier than the earliest start to no later than the latest end (one with no end ends there), its recording, and the values its result held; `stop_run`, with which the provider of a test ends a run in real time by an event | TST-2 to TST-11, TST-17, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
 | `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
 | `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. A delta is taken to be its value (#2483). `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
-| `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`); `receives`, the form of a call; `Call`, and `Beside`, what a call in a child sends from outside it. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Where an adaptor of HGL serves the instance, each is that of `service_channels.h`. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
+| `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`); `receives`, the form of a call, and `CallSites`, those of several of which one is composed; `Call`, and `Beside`, what a call in a child sends from outside it. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Where an adaptor of HGL serves the instance, each is that of `service_channels.h`. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
 | `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the test host's run of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 

@@ -223,6 +223,42 @@ adaptor plain serves heard { heard = wire(7) }
     assert_eq!(sends, [[SEND, CALLED, WAKE]]);
 }
 
+/// SVC-13 item 2, SVC-17, CTRL-15 (hgl-compiler#2729): the body is given the
+/// members of each call that an ordinary value chooses between, and reads a
+/// local of its own for the one composed. One call has its parameters alone.
+#[test]
+fn a_member_of_one_of_several_calls_is_a_local_of_its_own() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+fn told(value: i64, status: channel_status) -> i64 { when { return value } }
+adaptor either{on: bool} serves heard {
+    heard = told(if on { wire{path: \"a\"}(7) } else { wire{path: \"b\"}(7) }, wire.status)
+}
+adaptor plain serves heard { heard = told(wire(7), wire.status) }
+",
+    )]);
+    let either = graph(&program, "either").expect("a graph");
+    let [chosen] = &either.chosen[..] else {
+        panic!("one member: {:?}", either.chosen);
+    };
+    // `on`, the served instance, and for each call its name, wake and status.
+    assert_eq!(chosen.of, [(0, 4), (1, 7)]);
+    assert!(chosen.local >= either.signature.parameters.len());
+    let mut reads = Vec::new();
+    walk_statements(&either.body.statements, &mut |value: &Expr| {
+        if let ExprKind::Local(local) = value.kind
+            && [4, 7, chosen.local].contains(&local)
+        {
+            reads.push(local);
+        }
+    });
+    assert_eq!(reads, [chosen.local]);
+    assert!(graph(&program, "plain").expect("a graph").chosen.is_empty());
+}
+
 /// SVC-25, SVC-40: what is made outside the child a call stands in is sent
 /// beside it, before the outermost child, and a call that makes it sends it.
 #[test]

@@ -28,3 +28,27 @@ integration_test no_adaptor_made {
     bind channels::socket{absent: true}
     let seen = run{length: 100ms} channels::listened()
 }
+# SVC-13 item 2: at most one call of a channel, though the two name two instances.
+adaptor two_links{a: bool, b: bool} serves channels::heard {
+    if a { channels::link{path: "a"}(1) }
+    if b { channels::link{path: "b"}(1) }
+    channels::heard = channels::told(channels::link.status, channels::link.error)
+}
+integration_test two_links_of_one_channel {
+    bind two_links{a: true, b: true}
+    bind channels::flaky at "a"
+    bind channels::flaky at "b"
+    let seen = run{length: 100ms} channels::listened()
+}
+# SVC-40: a child composed as it is selected, which may hold either site (hgl-compiler#2733).
+fn opens() -> bool { yield 1ms: true }
+adaptor undecided{n: i64} serves channels::heard {
+    let open = opens()
+    let got = if open { if 6 / n > 2 { channels::wire(1) } else { conflate(channels::wire(1)) } }
+    channels::heard = channels::shown(got)
+}
+integration_test a_site_chosen_under_way {
+    bind undecided{n: 2}
+    bind channels::socket
+    let seen = run{length: 100ms} channels::listened()
+}

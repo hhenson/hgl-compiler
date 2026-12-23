@@ -200,9 +200,10 @@ lowering: done
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
-hgraph: done
+hgraph: partial
 
-- Item 2: fails the graph's construction on a second call that only building it shows (RUN-4).
+- Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
+- Left: two sites of one instance, or two whose members are read, in a child composed while the run is under way (#2733). Such a run fails its construction and says so.
 - Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14

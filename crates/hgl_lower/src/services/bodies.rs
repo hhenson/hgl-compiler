@@ -438,6 +438,18 @@ impl Sites {
         inputs.any(|input| input.interface == interface && input.member == member)
     }
 
+    /// The channel calls that are each one of several of its channel's,
+    /// `call` among them, by their places in [`Sites::channels`]. At most
+    /// one of them is composed (SVC-13 item 2). Empty where `call` is the
+    /// one call of its channel.
+    pub fn alternatives(&self, call: usize) -> Vec<usize> {
+        let channel = self.channels[call].channel;
+        let all: Vec<usize> = (0..self.channels.len())
+            .filter(|&other| self.channels[other].channel == channel)
+            .collect();
+        if all.len() > 1 { all } else { Vec::new() }
+    }
+
     /// The outermost child that `child` stands in, itself where it stands
     /// in none.
     pub fn outermost(&self, mut child: usize) -> usize {
