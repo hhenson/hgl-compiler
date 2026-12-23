@@ -619,6 +619,14 @@ pub struct Module {
     /// it binds, and each call as a statement. `None` where there are
     /// none.
     pub store_body: Option<Body>,
+    /// Each `bind` of an application and of the module's tests, as it is
+    /// written (SVC-11), in the order written. One that stands where none
+    /// may is reported and is not here.
+    pub binds: Vec<BindStatement>,
+    /// Those statements, typed: one entry for each of `binds`, in the
+    /// same order, a body of the one statement [`crate::hir::Stmt::Bind`].
+    /// `None` for one that could not be read.
+    pub bind_bodies: Vec<Option<Body>>,
     /// The defaults each declaration writes: one entry for each of
     /// `declarations`, in the same order. A callable's has one for each
     /// of its parameters (UNIT-8), and a struct's one for each of its
@@ -679,6 +687,17 @@ pub struct Module {
 }
 
 impl Module {
+    /// The typed bodies of what is no declaration, but for the run
+    /// statement: each test's block, the statements that set an
+    /// application's store, and each `bind`.
+    pub(crate) fn statement_bodies(&self) -> impl Iterator<Item = &Body> {
+        self.test_bodies
+            .iter()
+            .flatten()
+            .chain(&self.store_body)
+            .chain(self.bind_bodies.iter().flatten())
+    }
+
     /// True when `code` is an accepted code of the module: an execution
     /// code of the catalogue, a code of its registry, or one of a module
     /// it imports, directly or through their imports (ERR-16).
@@ -825,6 +844,10 @@ impl Role {
 /// The option every interface has and none declares (SVC-3 item 1).
 pub const INTERFACE_PATH: &str = "path";
 
+/// The option every channel has and none declares (SVC-47): each tick of
+/// what it is given is a reset.
+pub const CHANNEL_RESET: &str = "reset";
+
 /// The one configuration parameter a `request` declares (SVC-7 item 4).
 pub(crate) const REQUEST_TIMEOUT: &str = "timeout";
 
@@ -902,6 +925,12 @@ pub enum DeclarationKind {
     Interface(InterfaceKind),
     /// `adaptor` (SVC-10). It is no function: only a `bind` names it.
     Adaptor,
+    /// `native adaptor` with no body: the shared declaration (SVC-30).
+    NativeAdaptor,
+    /// `native adaptor` with a contract body: a part's implementation. It
+    /// completes the native adaptor of its name (SVC-30 item 4) and binds
+    /// no name of its own.
+    NativeAdaptorImplementation,
 }
 
 impl DeclarationKind {
@@ -911,6 +940,15 @@ impl DeclarationKind {
             DeclarationKind::Interface(kind) => Some(kind),
             _ => None,
         }
+    }
+
+    /// True for an adaptor's declaration, HGL or native: what a `bind`
+    /// names (SVC-11).
+    pub fn is_adaptor(self) -> bool {
+        matches!(
+            self,
+            DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor
+        )
     }
 
     /// The declaration's role, when it is a function that binds its
@@ -934,6 +972,7 @@ impl DeclarationKind {
                 | DeclarationKind::NativeImplementation(_)
                 | DeclarationKind::NativeCandidate(..)
                 | DeclarationKind::NativeCandidateImplementation(_)
+                | DeclarationKind::NativeAdaptorImplementation
         )
     }
 
@@ -989,6 +1028,10 @@ impl DeclarationKind {
             DeclarationKind::Constant => "constant".to_string(),
             DeclarationKind::Interface(kind) => kind.as_str().to_string(),
             DeclarationKind::Adaptor => "adaptor".to_string(),
+            DeclarationKind::NativeAdaptor => "native adaptor".to_string(),
+            DeclarationKind::NativeAdaptorImplementation => {
+                "native adaptor implementation".to_string()
+            }
         }
     }
 }
@@ -1152,6 +1195,29 @@ pub struct StoreStatement {
 }
 
 impl StoreStatement {
+    /// The byte span the statement covers in its source file.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+}
+
+/// A `bind`, as it is written (SVC-11).
+#[derive(Debug, Clone)]
+pub struct BindStatement {
+    /// Where the statement starts.
+    pub at: Location,
+    /// The position of its file in [`Module::files`].
+    pub file: usize,
+    /// The test it binds for, by its position in [`Module::tests`];
+    /// `None` for an application's (SVC-11 item 2).
+    pub test: Option<usize>,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
+    /// The statement's owner in the body store.
+    pub(crate) owner: OwnerId,
+}
+
+impl BindStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
         self.span

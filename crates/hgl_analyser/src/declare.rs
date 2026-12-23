@@ -22,8 +22,8 @@ use crate::body::{
 };
 use crate::hir::EndpointOperation;
 use crate::program::{
-    Declaration, DeclarationKind, Import, ImportKind, InterfaceKind, Module, Program, Role,
-    RunStatement, StoreStatement, Test,
+    BindStatement, Declaration, DeclarationKind, Import, ImportKind, InterfaceKind, Module,
+    Program, Role, RunStatement, StoreStatement, Test,
 };
 use crate::{codes, error};
 
@@ -48,6 +48,8 @@ pub(crate) fn declare(
         application: module.application,
         runs: Vec::new(),
         stores: Vec::new(),
+        binds: Vec::new(),
+        test_binds: Vec::new(),
         diagnostics,
     };
     let mut run_omitted = false;
@@ -125,6 +127,31 @@ pub(crate) fn declare(
             None => module.store.push(store.statement),
         }
     }
+    // SVC-11 items 2 and 3: a `bind` stands where a store statement does,
+    // or in a test, whose order the parser checks (TST-3).
+    module.binds.clear();
+    for bind in walk.binds {
+        let wrong = if !module.application {
+            Some("stands in a module: an application or a test binds an adaptor")
+        } else if bind.late {
+            Some("follows the run statement: an adaptor is bound before the run")
+        } else if bind.followed {
+            Some("stands before a declaration: an adaptor is bound after the declarations")
+        } else {
+            None
+        };
+        match wrong {
+            Some(why) => walk.diagnostics.emit(error(
+                Category::Phase,
+                codes::APPLICATION_STATEMENT,
+                bind.statement.at,
+                format!("this `bind` {why}"),
+                "SVC-11",
+            )),
+            None => module.binds.push(bind.statement),
+        }
+    }
+    module.binds.extend(walk.test_binds);
     module.declarations = walk.declarations;
     module.declarations.extend(walk.test_declarations);
     module.tests = walk.tests;
@@ -277,6 +304,7 @@ fn owner_name(owner: &OwnerBody, origin: crate::body::OriginId) -> String {
                 | OwnerRole::NativeFunction
                 | OwnerRole::Interface
                 | OwnerRole::Adaptor
+                | OwnerRole::NativeAdaptor
                 | OwnerRole::Test
         );
     let name = if named {
@@ -422,7 +450,21 @@ struct Walk<'a> {
     runs: Vec<WalkedRun>,
     /// Each statement that sets the run's store, in the same order.
     stores: Vec<WalkedStore>,
+    /// Each `bind` among a file's items, in the same order.
+    binds: Vec<WalkedBind>,
+    /// Each `bind` of a named test, in the same order.
+    test_binds: Vec<BindStatement>,
     diagnostics: &'a mut Diagnostics,
+}
+
+/// A `bind` among a file's items, which the walk has met.
+struct WalkedBind {
+    /// The statement, as written.
+    statement: BindStatement,
+    /// True when a declaration of its file follows it (UNIT-14).
+    followed: bool,
+    /// True when a run statement of its file stands before it.
+    late: bool,
 }
 
 /// A statement that sets the run's store, which the walk has met.
@@ -453,6 +495,17 @@ impl Walk<'_> {
         for &child in &store.owner(test.owner).children {
             let body = store.owner(child);
             if left_out(body) {
+                continue;
+            }
+            // SVC-11 item 2: it binds for the runs of this test.
+            if body.declaration.role == OwnerRole::Bind {
+                self.test_binds.push(BindStatement {
+                    at: Location::new(test.at.file, body.first_token),
+                    file: test.file,
+                    test: Some(owner),
+                    span: body.span(),
+                    owner: child,
+                });
                 continue;
             }
             let Some((name, kind, _)) = declaration(body) else {
@@ -528,12 +581,20 @@ impl Walk<'_> {
         let role = body.declaration.role;
         // UNIT-14: the run statement "follows its declarations". A
         // declaration of the file after one is marked against it.
-        if !in_test && !matches!(role, OwnerRole::RunItem | OwnerRole::StoreItem) {
+        if !in_test
+            && !matches!(
+                role,
+                OwnerRole::RunItem | OwnerRole::StoreItem | OwnerRole::Bind
+            )
+        {
             for run in &mut self.runs {
                 run.followed = true;
             }
             for store in &mut self.stores {
                 store.followed = true;
+            }
+            for bind in &mut self.binds {
+                bind.followed = true;
             }
         }
         // Each arm gives the item's name, what it is, and its `export`
@@ -572,6 +633,24 @@ impl Walk<'_> {
                             supplied: self.store.files[body.key.file as usize]
                                 .supplied_configuration
                                 == Some(body.first_token.start),
+                        },
+                        followed: false,
+                        late: !self.runs.is_empty(),
+                    });
+                }
+                return;
+            }
+            // SVC-11: a `bind` declares nothing. One in a test context has
+            // been rejected by the parser (TST-1).
+            OwnerRole::Bind => {
+                if !in_test {
+                    self.binds.push(WalkedBind {
+                        statement: BindStatement {
+                            at: Location::new(file, body.first_token),
+                            file: index,
+                            test: None,
+                            span: body.span(),
+                            owner,
                         },
                         followed: false,
                         late: !self.runs.is_empty(),
@@ -762,6 +841,15 @@ fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<
             DeclarationKind::Interface(InterfaceKind::of(&descriptor.modifiers.last()?.text)?)
         }
         OwnerRole::Adaptor => DeclarationKind::Adaptor,
+        // SVC-30 items 2 and 3: the declaration has no body, and the
+        // part's implementation one that lists the hooks.
+        OwnerRole::NativeAdaptor => {
+            if body.root(Slot::Contract).is_some() {
+                DeclarationKind::NativeAdaptorImplementation
+            } else {
+                DeclarationKind::NativeAdaptor
+            }
+        }
         _ => return None,
     };
     Some((descriptor.name.as_ref()?, kind, descriptor.export.as_ref()))
@@ -958,22 +1046,38 @@ fn duplicate(
     diagnostic
 }
 
-/// NATIVE-2: a native implementation completes exactly one declaration,
-/// that of its name and role, and a part implements it once.
+/// What a native implementation completes: a native function of its role
+/// (NATIVE-2), or a native adaptor (SVC-30 item 4). `None` for any other
+/// declaration.
+fn completed_kind(kind: DeclarationKind) -> Option<DeclarationKind> {
+    match kind {
+        DeclarationKind::NativeImplementation(role) => Some(DeclarationKind::NativeFunction(role)),
+        DeclarationKind::NativeAdaptorImplementation => Some(DeclarationKind::NativeAdaptor),
+        _ => None,
+    }
+}
+
+/// NATIVE-2, SVC-30 item 4: a native implementation completes exactly one
+/// declaration, that of its name and role, and a part implements it once.
 fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostics) {
     // For each declaration completed, the files that implement it.
     let mut implemented: HashMap<usize, Vec<(usize, Location)>> = HashMap::new();
     for index in 0..module.declarations.len() {
         let implementation = &module.declarations[index];
-        let DeclarationKind::NativeImplementation(role) = implementation.kind else {
+        let Some(wanted) = completed_kind(implementation.kind) else {
             continue;
+        };
+        let what = match wanted {
+            DeclarationKind::NativeAdaptor => "native adaptor",
+            _ => "native function",
         };
         let name = &implementation.name;
         let bound = module.scope.get(name).map(Vec::as_slice).unwrap_or(&[]);
         // The declaration it completes: a native one of its role.
-        let completes = bound.iter().copied().find(|&other| {
-            module.declarations[other].kind == DeclarationKind::NativeFunction(role)
-        });
+        let completes = bound
+            .iter()
+            .copied()
+            .find(|&other| module.declarations[other].kind == wanted);
         if let Some(declaration) = completes {
             let files = implemented.entry(declaration).or_default();
             // Two implementations in one part would both be selected
@@ -988,7 +1092,7 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
                         Category::Name,
                         codes::NAME_DUPLICATE,
                         implementation.at,
-                        format!("native function `{name}` is implemented twice in one part"),
+                        format!("{what} `{name}` is implemented twice in one part"),
                         "NATIVE-2",
                     )
                     .with_related(earlier, "first implemented here"),
@@ -1001,7 +1105,7 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
         let other = bound
             .iter()
             .map(|&other| &module.declarations[other])
-            .find(|other| clashes(other.kind, DeclarationKind::NativeFunction(role)));
+            .find(|other| clashes(other.kind, wanted));
         let diagnostic = match other {
             Some(first) => error(
                 Category::Name,
@@ -1024,13 +1128,15 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
                 ),
                 "NATIVE-2",
             )
-            .with_note(format!(
-                "declare it without a body: `native {}fn {name}(...)`",
-                match role {
-                    Role::Temporal => "",
-                    Role::Value => "const ",
+            .with_note(match wanted {
+                DeclarationKind::NativeAdaptor => {
+                    format!("declare it without a body: `native adaptor {name} serves ...`")
                 }
-            )),
+                DeclarationKind::NativeFunction(Role::Value) => {
+                    format!("declare it without a body: `native const fn {name}(...)`")
+                }
+                _ => format!("declare it without a body: `native fn {name}(...)`"),
+            }),
         };
         diagnostics.emit(diagnostic);
     }

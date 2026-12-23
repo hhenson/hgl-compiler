@@ -1711,7 +1711,7 @@ pub(super) fn check_instances(
                 super::walk_body_calls(body, &mut |value| record(value, in_forwarding_body));
             }
         }
-        for body in unit.test_bodies.iter().flatten().chain(&unit.store_body) {
+        for body in unit.statement_bodies() {
             super::walk_body_calls(body, &mut |value| record(value, false));
         }
         if let Some(run) = &unit.run_body {

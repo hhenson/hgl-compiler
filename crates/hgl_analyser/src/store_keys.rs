@@ -106,7 +106,14 @@ pub(crate) fn key_types(
                     .zip(&module.test_bodies)
                     .filter_map(|(test, body)| body.as_ref().map(|body| (Some(test.owner), body))),
             )
-            .chain(module.store_body.as_ref().map(|body| (None, body)));
+            .chain(module.store_body.as_ref().map(|body| (None, body)))
+            .chain(
+                module
+                    .binds
+                    .iter()
+                    .zip(&module.bind_bodies)
+                    .filter_map(|(bind, body)| body.as_ref().map(|body| (Some(bind.owner), body))),
+            );
         let mut read = |owner: Option<OwnerId>, body: &Body| {
             walk_statements(&body.statements, &mut |expression| {
                 uses.extend(key_use(program, owner, expression, &[]));

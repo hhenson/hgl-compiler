@@ -3047,7 +3047,7 @@ fn resolved_store_changes(
                         read.root(Some((module, declaration)), signature, body)?;
                     }
                 }
-                for body in unit.test_bodies.iter().flatten().chain(&unit.store_body) {
+                for body in unit.statement_bodies() {
                     read.root(None, &empty, body)?;
                 }
                 if let Some(run) = &unit.run_body {

@@ -1,0 +1,250 @@
+//! One call site for each channel an adaptor's body calls (SVC-13 item 2,
+//! SVC-40 items 1 and 2).
+//!
+//! ```text
+//! typed bodies --[check]--> a second site of one channel, where it is
+//!                           written
+//! ```
+//!
+//! "The calls counted are those composed." A temporal `if` or `switch`
+//! composes each of its branches, so its sites are counted together. One
+//! over an ordinary value composes the branch selected when the graph is
+//! built, and a loop a body for each pass: this pass counts what the
+//! source shows, a branch by itself and a loop whose number of passes is
+//! written. What only the building of the graph shows fails its
+//! construction (hgl-compiler#1997).
+
+use std::collections::BTreeMap;
+
+use hgl_diagnostics::{Category, Diagnostics, Location};
+
+use crate::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, ValueCategory, walk_block_nodes_if};
+use crate::program::{DeclarationKind, InterfaceKind, Program};
+use crate::services::kind_of;
+use crate::types::{ConstantValue, Type};
+use crate::{codes, local_error};
+
+/// A channel: its module and its declaration there.
+type Id = (usize, usize);
+
+/// The channels that some statements call however the graph is built, each
+/// with its first site.
+type Sites = BTreeMap<Id, Location>;
+
+/// Reports each second site of a channel in the body of an adaptor.
+pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+    for unit in &program.modules {
+        for (declaration, body) in unit.declarations.iter().zip(&unit.bodies) {
+            if declaration.kind == DeclarationKind::Adaptor
+                && let Some(body) = body
+            {
+                let mut count = Count {
+                    program,
+                    adaptor: &declaration.name,
+                    diagnostics,
+                };
+                count.block(&body.statements, None, &mut Sites::new());
+            }
+        }
+    }
+}
+
+/// One adaptor's body, being counted.
+struct Count<'a> {
+    program: &'a Program,
+    adaptor: &'a str,
+    diagnostics: &'a mut Diagnostics,
+}
+
+impl Count<'_> {
+    /// Adds the sites of `statements` and `tail` to `sites`, those that
+    /// come before them.
+    fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, sites: &mut Sites) {
+        walk_block_nodes_if(statements, tail, &mut |node| self.node(node, sites));
+    }
+
+    fn expression(&mut self, value: &Expr, sites: &mut Sites) {
+        self.block(&[], Some(value), sites);
+    }
+
+    /// Adds the sites of `node`. True where the walk goes on inside it.
+    fn node(&mut self, node: Node<'_>, sites: &mut Sites) -> bool {
+        match node {
+            Node::Expression(value) => match &value.kind {
+                ExprKind::Call { callee, .. } => {
+                    self.site(callee, value.at, sites);
+                    true
+                }
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                } if condition.category != ValueCategory::Connection => {
+                    self.expression(condition, sites);
+                    let then = self.apart(&[], Some(then));
+                    let otherwise = otherwise
+                        .as_deref()
+                        .map_or_else(Sites::new, |branch| self.apart(&[], Some(branch)));
+                    self.selected([then, otherwise], sites);
+                    false
+                }
+                ExprKind::ListComprehension {
+                    sequence, entry, ..
+                } => {
+                    self.expression(sequence, sites);
+                    self.passes(sequence, &[], Some(entry), sites);
+                    false
+                }
+                _ => true,
+            },
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            }) if selector.category != ValueCategory::Connection => {
+                self.expression(selector, sites);
+                let default = default
+                    .as_deref()
+                    .map_or_else(Sites::new, |body| self.apart(body, None));
+                let mut branches = vec![default];
+                for case in cases {
+                    branches.push(self.apart(&case.body, None));
+                }
+                self.selected(branches, sites);
+                false
+            }
+            Node::Statement(Stmt::For { sequence, body, .. }) => {
+                self.expression(sequence, sites);
+                self.passes(sequence, body, None, sites);
+                false
+            }
+            Node::Statement(_) => true,
+        }
+    }
+
+    /// The sites of what is composed or not by itself.
+    fn apart(&mut self, statements: &[Stmt], tail: Option<&Expr>) -> Sites {
+        let mut sites = Sites::new();
+        self.block(statements, tail, &mut sites);
+        sites
+    }
+
+    /// Adds what every one of `branches` calls: one of them is composed,
+    /// and which is known when the graph is built.
+    fn selected(&mut self, branches: impl IntoIterator<Item = Sites>, sites: &mut Sites) {
+        let mut branches = branches.into_iter();
+        let mut all = branches.next().unwrap_or_default();
+        for branch in branches {
+            all.retain(|channel, _| branch.contains_key(channel));
+        }
+        for (channel, at) in all {
+            self.add(channel, at, sites);
+        }
+    }
+
+    /// Adds the sites of a loop's body, "one for each pass the loop is
+    /// unrolled to". A loop whose number of passes is not written here is
+    /// counted when it is unrolled.
+    fn passes(
+        &mut self,
+        sequence: &Expr,
+        statements: &[Stmt],
+        tail: Option<&Expr>,
+        sites: &mut Sites,
+    ) {
+        let Some(passes) = passes(sequence).filter(|passes| *passes > 0) else {
+            return;
+        };
+        // ERR-9: a body that calls one twice says so once.
+        let reported = self.diagnostics.len();
+        let body = self.apart(statements, tail);
+        let reported = self.diagnostics.len() != reported;
+        for (channel, at) in body {
+            if passes > 1 && !reported && !sites.contains_key(&channel) {
+                let name = self.name(channel);
+                self.report(
+                    at,
+                    None,
+                    format!(
+                        "this loop calls the channel `{name}` {passes} times, and `{}` calls it \
+                         at one place",
+                        self.adaptor
+                    ),
+                );
+            }
+            self.add(channel, at, sites);
+        }
+    }
+
+    /// Adds the call of `callee` at `at`, where it is a channel's.
+    fn site(&mut self, callee: &Callee, at: Location, sites: &mut Sites) {
+        if let Callee::Function {
+            module,
+            declaration,
+            ..
+        } = callee
+            && kind_of(self.program, (*module, *declaration)) == Some(InterfaceKind::Channel)
+        {
+            self.add((*module, *declaration), at, sites);
+        }
+    }
+
+    /// Adds one site of `channel`, and reports a second.
+    fn add(&mut self, channel: Id, at: Location, sites: &mut Sites) {
+        let Some(&first) = sites.get(&channel) else {
+            sites.insert(channel, at);
+            return;
+        };
+        let name = self.name(channel);
+        let message = format!(
+            "`{}` calls the channel `{name}` at a second place, and calls it at one",
+            self.adaptor
+        );
+        self.report(at, Some(first), message);
+    }
+
+    fn name(&self, (module, declaration): Id) -> String {
+        self.program.modules[module].declarations[declaration]
+            .name
+            .clone()
+    }
+
+    fn report(&mut self, at: Location, first: Option<Location>, message: String) {
+        let report = local_error(
+            Category::Type,
+            codes::local::CHANNEL_CALL,
+            at,
+            message,
+            "SVC-13",
+        );
+        self.diagnostics.emit(match first {
+            Some(first) => report
+                .with_related(first, "first called here")
+                .with_note("two branches of one `if` or `switch` over a connection are two places"),
+            None => report,
+        });
+    }
+}
+
+/// How many passes a loop over `sequence` is unrolled to, where that is
+/// written: a range of two literals, or a list of a fixed size.
+fn passes(sequence: &Expr) -> Option<i64> {
+    let literal = |bound: &Expr| match bound.kind {
+        ExprKind::Literal(Value::Int(value)) => Some(value),
+        _ => None,
+    };
+    if let ExprKind::Range { lower, upper } = &sequence.kind {
+        return Some(literal(upper)?.saturating_sub(literal(lower)?));
+    }
+    match &sequence.ty {
+        Type::List {
+            size: Some(size), ..
+        } => match size.value {
+            ConstantValue::Int(size) => Some(size),
+            _ => None,
+        },
+        _ => None,
+    }
+}

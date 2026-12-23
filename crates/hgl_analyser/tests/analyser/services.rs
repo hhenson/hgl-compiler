@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{check, check_broken, marked, module};
+use common::{check_broken, marked, module};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -47,51 +47,6 @@ fn service_ids_have_distinct_types_and_limited_operations() {
             "m.hgl:3:64 operator/operator.no_candidate OPS-2",
             "m.hgl:4:49 operator/operator.no_candidate GEN-5",
         ],
-        "{}",
-        checked.report
-    );
-}
-
-/// What stage 1c checks (#1996) is reported once each: a channel's
-/// declaration and its call, a native adaptor, an adaptor that serves a
-/// channel, and a `bind`. The rest of the chapter's
-/// `examples.services.wire` is checked, and nothing else is reported.
-#[test]
-fn each_construct_of_stage_1c_is_reported_once() {
-    marked(&[(
-        "wire.hgl",
-        r#"module examples.services.wire
-export feed heard() -> i64
-channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
-export adaptor listener serves heard {
-    heard = wire(7) #! local:module/services.unsupported SVC-13
-}
-export native adaptor socket{host: str, port: i64 = 9000} serves wire #! local:module/services.unsupported SVC-30
-export fn listened() -> i64 => heard()
-test stubbed {
-    adaptor echo serves wire { #! local:module/services.unsupported SVC-28
-        wire = wire.send
-    }
-    bind echo #! local:module/services.unsupported SVC-11
-    assert eval listened() == [_]
-}
-"#,
-    )]);
-}
-
-#[test]
-fn an_applications_bind_is_reported() {
-    // SVC-11 item 2: a `bind` among an application's statements.
-    let checked = check(&[
-        ("m.hgl", "module m\nexport fn beat() -> i64 => 1\n"),
-        (
-            "live.hgl",
-            "application m.live\nuse m as m\nbind{max_pending: 8} m::fix{port: 1} at \"b\"\nrun m::beat()\n",
-        ),
-    ]);
-    assert_eq!(
-        checked.summary(),
-        ["live.hgl:3:1 local:module/services.unsupported SVC-11"],
         "{}",
         checked.report
     );
@@ -697,7 +652,7 @@ fn given_i(x: i64) -> f64 => counted(plain{n: 2}, x) #! local:type/service.refer
 #[test]
 fn a_service_is_no_value_and_a_channel_no_argument() {
     clients(
-        r#"channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
+        r#"channel wire(send: i64) -> i64
 fn once(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
 fn named() -> i64 {
     let q = quotes #! type/function.value FN-17

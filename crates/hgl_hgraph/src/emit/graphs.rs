@@ -26,6 +26,7 @@ use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
@@ -472,6 +473,10 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
+        if error.reason == &lowering::SERVICES {
+            self.refuse_services(error.at);
+            return "0".to_string();
+        }
         self.missing_reason(error.at, error.reason)
     }
 
@@ -484,6 +489,12 @@ impl Emitter<'_> {
         let program = self.program;
         match program.modules[module].declarations[declaration].kind {
             DeclarationKind::Function(_) | DeclarationKind::Implementation(..) => {}
+            // SVC-3a: a service given to a parameter that takes a
+            // function is called there.
+            DeclarationKind::Interface(_) => {
+                self.refuse_services(at);
+                return None;
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {

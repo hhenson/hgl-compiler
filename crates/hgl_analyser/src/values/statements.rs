@@ -828,6 +828,13 @@ impl<'a> Typer<'a> {
             (stored, None, node.at())
         };
         if place.projection() {
+            // SVC-49 item 1: `wire.status = link` of a served channel is
+            // no assignment of EXPR-3 either.
+            if operator.is_none()
+                && let Some(status) = self.status_assignment(node, &place, &value)
+            {
+                return status;
+            }
             return self.place_assignment(node, &place, &value, operator, operator_at);
         }
         let local = place.is_name().then(|| self.source_local(&place)).flatten();

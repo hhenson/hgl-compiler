@@ -1967,8 +1967,8 @@ fn a_file_owned_case_is_declaration_owned() {
 /// TST-12, TST-13: an interface, an adaptor and a test that holds one
 /// and its `bind` each own a case (SVC-2, SVC-10, SVC-11). Left out, the
 /// construct is no part of the surviving source, so what is reported of
-/// it stops nothing; put back, the report that the analyser does not
-/// check a `bind` yet (hgl-compiler#1996) is that case's.
+/// it stops nothing; put back, the test is one case with the report it
+/// expects.
 #[test]
 fn a_services_construct_owns_a_case() {
     let ran = run_all(&[(
@@ -1995,8 +1995,7 @@ fn a_services_construct_owns_a_case() {
         ran.cases,
         [
             "passed rejection cases.hgl:3 feed ticks",
-            "failed rejection examples.services::stubbed",
-            "  unexpected module/services.unsupported cases.hgl:11:5",
+            "passed rejection examples.services::stubbed",
         ]
     );
 }

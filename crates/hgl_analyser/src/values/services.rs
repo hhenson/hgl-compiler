@@ -20,7 +20,7 @@ use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
 };
-use crate::services::{self, kind_of, not_supported, sent, signature_of, value_type};
+use crate::services::{self, kind_of, sent, signature_of, value_type};
 use crate::types::{Argument, GenericKind, NamedKind, Parameter, Signature, Type};
 use crate::{codes, error, local_error};
 
@@ -92,20 +92,26 @@ impl ServedArguments {
 }
 
 /// The type of core's opaque `name`, `requestor_id` or `request_id`
-/// (SVC-9 item 5, core's CSVC-6).
-fn core_type(program: &Program, name: &str) -> Type {
+/// (SVC-9 item 5, core's CSVC-6), or of its enum `channel_status`
+/// (SVC-17, core's CSVC-4).
+pub(super) fn core_type(program: &Program, name: &str) -> Type {
     let found = program.core().and_then(|module| {
         let core = &program.modules[module];
-        let declaration = core.scope.get(name)?.iter().copied().find(|&index| {
+        let (declaration, kind) = core.scope.get(name)?.iter().copied().find_map(|index| {
             let declaration = &core.declarations[index];
-            declaration.kind == DeclarationKind::NativeType && declaration.is_public()
+            let kind = match declaration.kind {
+                DeclarationKind::NativeType => NamedKind::Native,
+                DeclarationKind::Enum => NamedKind::Enum,
+                _ => return None,
+            };
+            declaration.is_public().then_some((index, kind))
         })?;
         Some(Type::Named {
             name: name.to_string(),
             module,
             declaration,
             arguments: Vec::new(),
-            kind: NamedKind::Native,
+            kind,
         })
     });
     found.unwrap_or(Type::Unknown)
@@ -145,14 +151,14 @@ fn member_type(
 
 /// The type of the output of an interface of `kind` whose parameter is
 /// of type `sent` and whose result `result`, the generic arguments in
-/// place, by SVC-9's table. `None` for a channel, which stage 1c checks.
-fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type) -> Option<Type> {
+/// place, by SVC-9's table.
+fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type) -> Type {
     match kind {
-        InterfaceKind::Feed => Some(result),
-        InterfaceKind::Subscribe => Some(Type::Dict {
+        InterfaceKind::Feed | InterfaceKind::Channel => result,
+        InterfaceKind::Subscribe => Type::Dict {
             key: Box::new(value_type(sent).clone()),
             value: Box::new(result),
-        }),
+        },
         InterfaceKind::Request => {
             let reply = services::response(program, &result)
                 .map_or(Type::Unknown, |(_, reply)| reply.clone());
@@ -160,9 +166,8 @@ fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type
                 value: Box::new(reply),
                 error: Box::new(Type::Error),
             };
-            Some(by_request(program, outcome))
+            by_request(program, outcome)
         }
-        InterfaceKind::Channel => None,
     }
 }
 
@@ -170,16 +175,8 @@ impl<'a> Typer<'a> {
     // ---- What an adaptor serves ----
 
     /// What the adaptor being read serves; `None` in any other body.
-    fn serving(&self) -> Option<&'a [Served]> {
-        if self.env.declaration.kind != DeclarationKind::Adaptor {
-            return None;
-        }
-        let module = self.env.module;
-        let position = module
-            .declarations
-            .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
-        module.served.get(position).map(Vec::as_slice)
+    pub(super) fn serving(&self) -> Option<&'a [Served]> {
+        (self.env.declaration.kind == DeclarationKind::Adaptor).then(|| self.serves())
     }
 
     /// Holds the generic arguments of each `serves` to what a call that
@@ -191,8 +188,26 @@ impl<'a> Typer<'a> {
     /// parameters (GEN-7c). An interface with no generic parameter may
     /// state a `requires` too.
     pub(super) fn check_served(&mut self) {
+        self.check_instances(self.serves(), None);
+    }
+
+    /// What the adaptor being read serves, a native one too: `check_served`
+    /// asks the same of both (SVC-30).
+    fn serves(&self) -> &'a [Served] {
+        let module = self.env.module;
+        module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))
+            .and_then(|position| module.served.get(position))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Tests each instance `served` names (SVC-41, SVC-42 item 5): at its
+    /// `serves`, or at `bound`, the `bind` that gives its arguments.
+    pub(super) fn check_instances(&mut self, served: &[Served], bound: Option<Location>) {
         let program = self.env.program;
-        for served in self.serving().unwrap_or_default() {
+        for served in served {
             let Some(interface) = served.interface else {
                 continue;
             };
@@ -202,6 +217,7 @@ impl<'a> Typer<'a> {
             let Some(given) = ServedArguments::of(served, signature) else {
                 continue;
             };
+            let at = bound.unwrap_or(served.at);
             let reported = self.results.diagnostics.len();
             let own: Vec<Location> = signature
                 .generics
@@ -209,7 +225,7 @@ impl<'a> Typer<'a> {
                 .map(|generic| generic.at)
                 .collect();
             self.instance_parts(
-                (served.at, &served.name),
+                (at, &served.name),
                 interface,
                 (&own, &given.generics, &given.type_packs),
             );
@@ -234,9 +250,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             if given.type_packs.is_empty() {
-                self.requires_met(served.at, interface, &given.generics);
+                self.requires_met(at, interface, &given.generics);
             } else {
-                self.pack_requires_met(served.at, interface, &given.generics, &given.type_packs);
+                self.pack_requires_met(at, interface, &given.generics, &given.type_packs);
             }
         }
     }
@@ -296,7 +312,7 @@ impl<'a> Typer<'a> {
     }
 
     /// The interface a name denotes where it is read, if it is one's.
-    fn interface_named(&self, node: Written<'_>) -> Option<Id> {
+    pub(super) fn interface_named(&self, node: Written<'_>) -> Option<Id> {
         if !matches!(node.term(), Term::Ref(NameKey::Lexical(_))) {
             return None;
         }
@@ -342,28 +358,28 @@ impl<'a> Typer<'a> {
             reject(
                 self.results.diagnostics,
                 format!(
-                    "`{declared}` is a `{}`, whose members only an adaptor that serves it reads",
-                    kind.as_str()
+                    "`{declared}` is a `{}`, whose members only an adaptor that serves it{} reads",
+                    kind.as_str(),
+                    if kind == InterfaceKind::Channel {
+                        " or calls it"
+                    } else {
+                        ""
+                    }
                 ),
             );
             return unread;
         };
-        if kind == InterfaceKind::Channel {
-            self.results
-                .diagnostics
-                .emit(not_supported(at, "a member of a channel", "SVC-10"));
-            return unread;
-        }
-        let Some(served) = serving
+        let served = serving
             .iter()
-            .find(|served| served.interface == Some(interface))
-        else {
+            .find(|served| served.interface == Some(interface));
+        // A channel gives members to an adaptor that calls it too.
+        if served.is_none() && kind != InterfaceKind::Channel {
             reject(
                 self.results.diagnostics,
                 format!("`{reader}` does not serve `{declared}`, and reads no member of it"),
             );
             return unread;
-        };
+        }
         // A default and a `requires` are cold: no connection is read there
         // (UNIT-8).
         if base.body().parents.root(base.used.term) != Some(Slot::Body) {
@@ -377,38 +393,57 @@ impl<'a> Typer<'a> {
         }
         let signature = signature_of(program, interface)?;
         // What does not match is reported where it is declared (SVC-35).
-        let sent = ServedArguments::of(served, signature)
-            .map_or(Type::Unknown, |given| given.sent(signature));
-        let read = [ServiceMember::Keys, ServiceMember::Requests]
-            .into_iter()
-            .filter(|member| member.as_str() == word)
-            .find_map(|member| Some((member, member_type(program, kind, &sent, member)?)));
-        let Some((member, ty)) = read else {
-            let has = match kind {
-                InterfaceKind::Subscribe => "gives an adaptor `keys`",
-                InterfaceKind::Request => "gives an adaptor `requests`",
-                _ => "gives an adaptor nothing to read",
-            };
-            reject(
-                self.results.diagnostics,
+        let sent = served.map(|served| {
+            ServedArguments::of(served, signature)
+                .map_or(Type::Unknown, |given| given.sent(signature))
+        });
+        let read = if kind == InterfaceKind::Channel {
+            self.channel_member(interface, word, sent)
+        } else {
+            let sent = sent.unwrap_or(Type::Unknown);
+            let read = [ServiceMember::Keys, ServiceMember::Requests]
+                .into_iter()
+                .filter(|member| member.as_str() == word)
+                .find_map(|member| Some((member, member_type(program, kind, &sent, member)?)));
+            read.map(|(member, ty)| {
+                // Of a type that is not read, neither is the member.
+                let ty = if sent == Type::Unknown { sent } else { ty };
+                (member, ty)
+            })
+            .ok_or_else(|| {
+                let has = match kind {
+                    InterfaceKind::Subscribe => "gives an adaptor `keys`",
+                    InterfaceKind::Request => "gives an adaptor `requests`",
+                    _ => "gives an adaptor nothing to read",
+                };
                 format!(
                     "`{declared}` has no member `{word}`: a `{}` {has}",
                     kind.as_str()
-                ),
-            );
-            return unread;
+                )
+            })
         };
-        if sent == Type::Unknown {
+        let (member, ty) = match read {
+            Ok(read) => read,
+            Err(message) => {
+                reject(self.results.diagnostics, message);
+                return unread;
+            }
+        };
+        if ty == Type::Unknown {
             return unread;
         }
+        // `status` and `error` are of the instance the adaptor calls, and
+        // the generic arguments of its `serves` are not that one's.
+        let arguments = served
+            .filter(|_| !matches!(member, ServiceMember::Status | ServiceMember::Error))
+            .map(|served| {
+                let written = served.arguments.iter();
+                written.map(|(_, argument)| argument.clone()).collect()
+            });
         Some((
             ExprKind::ServiceMember {
                 interface,
-                arguments: served
-                    .arguments
-                    .iter()
-                    .map(|(_, argument)| argument.clone())
-                    .collect(),
+                arguments: arguments.unwrap_or_default(),
                 member,
             },
             ty,
@@ -437,9 +472,8 @@ impl<'a> Typer<'a> {
             Some(given) => {
                 let result = signature.result.as_ref();
                 let result = result.map_or(Type::Unknown, |ty| given.project(signature, ty));
-                output_type(program, kind, &given.sent(signature), result)?
+                output_type(program, kind, &given.sent(signature), result)
             }
-            None if kind == InterfaceKind::Channel => return None,
             None => Type::Unknown,
         };
         let value = self.expression(value, Some(&ty));
@@ -477,6 +511,21 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Reports the path written at `node`, of a call or of a `bind`, which
+    /// is no compile-time constant (SVC-3 item 2).
+    pub(super) fn path_not_constant(&mut self, node: &SourceUse) {
+        self.results.diagnostics.emit(
+            local_error(
+                Category::Phase,
+                codes::local::SERVICE_PATH,
+                node.at(),
+                "a `path` is a compile-time constant, and this is none".to_string(),
+                "SVC-3",
+            )
+            .with_note("write a literal, or a module's constant"),
+        );
+    }
+
     /// Holds one option of a service, given `value` at `node`, to its
     /// rule: a `path` is a compile-time constant (SVC-3 item 2), and a
     /// `timeout` more than zero (SVC-7 item 4). A connection is reported
@@ -490,16 +539,7 @@ impl<'a> Typer<'a> {
         let read = self.source_constant(node, Some(&parameter.ty));
         if parameter.name == INTERFACE_PATH {
             if matches!(read, Err(Fault::NotConstant)) {
-                self.results.diagnostics.emit(
-                    local_error(
-                        Category::Phase,
-                        codes::local::SERVICE_PATH,
-                        node.at(),
-                        "a `path` is a compile-time constant, and this is none".to_string(),
-                        "SVC-3",
-                    )
-                    .with_note("write a literal, or a module's constant"),
-                );
+                self.path_not_constant(node);
             }
         } else if parameter.name == REQUEST_TIMEOUT
             && let Ok(value) = read
@@ -670,7 +710,7 @@ impl<'a> Typer<'a> {
         };
         let kind_at = |index: usize| program.modules[module].declarations[index].kind;
         let mut kinds = declarations.iter().map(|&index| kind_at(index));
-        let (code, message, rule) = if kinds.clone().any(|kind| kind == DeclarationKind::Adaptor) {
+        let (code, message, rule) = if kinds.clone().any(DeclarationKind::is_adaptor) {
             (
                 codes::local::ADAPTOR_USE,
                 format!(

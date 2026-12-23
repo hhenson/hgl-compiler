@@ -79,7 +79,9 @@ pub(crate) mod calls;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
 // The candidate of an operator a call selects (GEN-5).
+mod binds;
 mod candidates;
+mod channels;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
 // The read of a child of a type with children, and the endpoint a child is
@@ -167,6 +169,8 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+// The receiving forms of a channel, and the status of a served one (SVC-16, SVC-49).
+mod receiving;
 mod reports;
 pub(crate) use reports::{Reports, TestEqualities};
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
@@ -379,6 +383,13 @@ pub(crate) fn check(
                         typer.node_body()
                     }
                 }
+                // SVC-30: a native adaptor has no body, and what it
+                // serves is tested as another's is.
+                (DeclarationKind::NativeAdaptor, Some(Detail::Callable(signature))) => {
+                    Typer::new(program, module, declaration, signature, found, diagnostics)
+                        .check_served();
+                    None
+                }
                 // FN-2: a graph, whose body describes composition.
                 // SVC-10: an adaptor's body is one too.
                 (
@@ -511,6 +522,22 @@ pub(crate) fn check(
                 .test();
             test_bodies.push(body);
         }
+        // SVC-11: a `bind` is no declaration either. Each is read alone,
+        // under its own owner, with what its test declares in reach.
+        let mut bind_bodies: Vec<Option<hir::Body>> = module
+            .binds
+            .iter()
+            .map(|bind| {
+                let in_test = bind.test.is_some();
+                let mut stand_in = stand_in(&tree, "bind", bind.at, bind.file, bind.owner, in_test);
+                stand_in.test_owner = bind.test;
+                Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+                    .report_calls(reports, Part::Body)
+                    .record_resolved_written(&resolved_written)
+                    .record_direct_anonymous(&direct)
+                    .bind_statement()
+            })
+            .collect();
         // UNIT-14: the statements an application sets its run's store
         // with are no declaration either. They are read together, as
         // the statements of one block are.
@@ -604,6 +631,7 @@ pub(crate) fn check(
         for body in test_bodies
             .iter_mut()
             .chain(std::iter::once(&mut store_body))
+            .chain(&mut bind_bodies)
             .flatten()
         {
             lifting::record(program, body, false);
@@ -635,6 +663,7 @@ pub(crate) fn check(
         program.modules[index].test_bodies = test_bodies;
         program.modules[index].run_body = run_body;
         program.modules[index].store_body = store_body;
+        program.modules[index].bind_bodies = bind_bodies;
         program.modules[index].defaults = defaults;
         program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;

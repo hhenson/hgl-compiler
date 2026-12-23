@@ -7,14 +7,14 @@ use crate::body::terms::{Head, Predicate, Primitive};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Program};
-use crate::types::{Argument, Detail, GenericKind, Signature, Type};
+use crate::program::{Declaration, DeclarationKind, Program, Served};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
-        for (part, detail) in module.declarations.iter().zip(&module.details) {
+        for (own, (part, detail)) in module.declarations.iter().zip(&module.details).enumerate() {
             let Detail::Callable(written) = detail else {
                 continue;
             };
@@ -22,6 +22,7 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 part.kind,
                 DeclarationKind::NativeImplementation(_)
                     | DeclarationKind::NativeCandidateImplementation(_)
+                    | DeclarationKind::NativeAdaptorImplementation
             ) {
                 continue;
             }
@@ -46,12 +47,22 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         DeclarationKind::NativeCandidateImplementation(role),
                         DeclarationKind::NativeCandidate(of, _),
                     ) => role == of,
+                    // SVC-30 item 4.
+                    (
+                        DeclarationKind::NativeAdaptorImplementation,
+                        DeclarationKind::NativeAdaptor,
+                    ) => true,
                     _ => false,
                 };
                 let (true, Detail::Callable(contract)) = (completes, detail) else {
                     continue;
                 };
-                let reason = difference(contract, written).or_else(|| {
+                // SVC-30 item 4: the options and the served channel too.
+                let served = || {
+                    let [public, part] = [index, own].map(|each| module.served.get(each));
+                    serves_another((contract, public?), (written, part?))
+                };
+                let reason = difference(contract, written).or_else(served).or_else(|| {
                     finite_constraints_differ(store, program, (public, contract), (part, written))
                         .then(|| {
                             "this declaration and its implementation admit different types".into()
@@ -179,6 +190,81 @@ fn difference(contract: &Signature, written: &Signature) -> Option<String> {
         (Some(public), None) => Some(format!("this declaration returns `{public}`")),
         _ => None,
     }
+}
+
+/// SVC-30 item 4: an implementation of a native adaptor "completes the
+/// declaration of its name whose options and served channel it repeats".
+/// A known difference between the channels the two serve, with the
+/// generic arguments of each. What a native adaptor serves that is no one
+/// channel is reported where it is written, and is not compared.
+fn serves_another(
+    (contract, public): (&Signature, &[Served]),
+    (written, part): (&Signature, &[Served]),
+) -> Option<String> {
+    let ([public], [part]) = (public, part) else {
+        return None;
+    };
+    let (Some(channel), Some(repeated)) = (public.interface, part.interface) else {
+        return None;
+    };
+    // GEN-8: a generic parameter is one with the declaration's at its
+    // position, whatever name the part gives it.
+    let renamed: Vec<_> = contract
+        .generics
+        .iter()
+        .zip(&written.generics)
+        .map(|(public, part)| {
+            let (name, at) = (public.name.clone(), public.at);
+            let argument = match part.kind {
+                GenericKind::Value(_) => Argument::Constant(Constant {
+                    text: name.clone(),
+                    value: ConstantValue::Parameter { name, at },
+                }),
+                _ => Argument::Type(Type::Parameter { name, at }),
+            };
+            (part.at, argument)
+        })
+        .collect();
+    let map: Vec<_> = renamed
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
+    let differs = |public: &Argument, part: &Argument| match (public, part) {
+        (Argument::Type(public), Argument::Type(part)) => {
+            let part = substitute_within(part, &map);
+            // A parameter may be any type, and is still not the one type
+            // that the other declaration writes in its place.
+            let open = [public, &part].map(|ty| matches!(ty, Type::Parameter { .. }));
+            open[0] != open[1] || same_type(public, &part) == Some(false)
+        }
+        (Argument::Constant(public), Argument::Constant(part)) => {
+            let given = map
+                .iter()
+                .find_map(|(at, argument)| match (&part.value, argument) {
+                    (ConstantValue::Parameter { at: own, .. }, Argument::Constant(given))
+                        if own == at =>
+                    {
+                        Some(given)
+                    }
+                    _ => None,
+                });
+            public.value.same(&given.unwrap_or(part).value) == Some(false)
+        }
+        _ => false,
+    };
+    let same = channel == repeated
+        && public.arguments.len() == part.arguments.len()
+        && !public
+            .arguments
+            .iter()
+            .zip(&part.arguments)
+            .any(|((_, public), (_, part))| differs(public, part));
+    (!same).then(|| {
+        format!(
+            "this declaration serves another channel, or `{}` with other arguments",
+            public.name
+        )
+    })
 }
 
 /// Structural callback equality cannot compare symbolic parts bound in

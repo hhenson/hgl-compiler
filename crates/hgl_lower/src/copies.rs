@@ -379,8 +379,16 @@ impl Copies {
                         self.nested(program, locals, value, loops);
                     }
                 }
-                Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
+                Stmt::Assign { value, .. }
+                | Stmt::Output { value, .. }
+                | Stmt::ChannelStatus { value, .. }
+                | Stmt::Expr(value) => {
                     self.nested(program, locals, value, loops);
+                }
+                Stmt::Bind(bind) => {
+                    for value in bind.values() {
+                        self.nested(program, locals, value, loops);
+                    }
                 }
                 Stmt::Assert { condition, .. } => self.nested(program, locals, condition, loops),
                 Stmt::AssignPlace { place, value, .. } => {
@@ -716,6 +724,12 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
             for cell in cells {
                 into.extend([&cell.time, &cell.value].into_iter().flatten());
             }
+        }
+        ExprKind::Receive {
+            max_burst, call, ..
+        } => {
+            into.extend(max_burst.iter().map(|limit| &**limit));
+            into.push(call);
         }
         ExprKind::Block { .. }
         | ExprKind::Literal(_)
