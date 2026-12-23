@@ -88,58 +88,9 @@ impl Files {
     }
 
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
-        let unread = |path: &Path, error: &dyn std::fmt::Display| {
-            format!(
-                "{} may hold a provider's files and cannot be read: {error}",
-                path.display()
-            )
-        };
         let mut digests = BTreeMap::new();
         for root in roots.iter().filter(|root| root.is_dir()) {
-            // A link is followed, as the compiler follows it.
-            for entry in WalkDir::new(root).follow_links(true) {
-                let (path, digest) = match entry {
-                    // `link/../a.hpp` is found from where the link leads,
-                    // which its files, read under the link, do not say.
-                    Ok(entry) if entry.file_type().is_dir() && entry.path_is_symlink() => {
-                        let digest =
-                            led_to(entry.path()).map_err(|error| unread(entry.path(), &error))?;
-                        (entry.into_path(), digest)
-                    }
-                    Ok(entry) if entry.file_type().is_dir() => continue,
-                    // To open a pipe waits for its writer.
-                    Ok(entry) if !entry.file_type().is_file() => {
-                        (entry.into_path(), "not a regular file".to_string())
-                    }
-                    Ok(entry) => {
-                        let digest = match file_digest(entry.path()) {
-                            Ok(hash) => hash.to_string(),
-                            Err(error) if unopened(&error) => error.kind().to_string(),
-                            Err(error) => return Err(unread(entry.path(), &error)),
-                        };
-                        (entry.into_path(), digest)
-                    }
-                    Err(error) => {
-                        let path = error.path().unwrap_or(root).to_path_buf();
-                        let digest = match error.io_error() {
-                            // A link to a directory above it, whose files
-                            // are read there and not again under the link.
-                            None => led_to(&path).map_err(|error| unread(&path, &error))?,
-                            // A directory that is there and is not listed
-                            // may hold files the compiler finds by name.
-                            Some(error)
-                                if path.is_dir()
-                                    || !(unopened(error) || leads_nowhere(&path, error)) =>
-                            {
-                                return Err(unread(&path, error));
-                            }
-                            Some(error) => error.kind().to_string(),
-                        };
-                        (path, digest)
-                    }
-                };
-                digests.insert(path, digest);
-            }
+            read_directory(root, &mut Vec::new(), &mut digests)?;
         }
         Ok(Self { roots, digests })
     }
@@ -157,6 +108,97 @@ impl Files {
     }
 }
 
+/// Directories one inside the other, from the first to the second, by their
+/// own paths with no link in them.
+type Inside = (PathBuf, PathBuf);
+
+/// Adds to `digests` what is under `directory`, which may be a link. `through`
+/// is how it was reached: the directories passed before each link on the way.
+///
+/// A link is followed, as the compiler follows it. That is done here and not
+/// by `walkdir`, which opens every directory above the first one to look for
+/// a loop: it fails where one of those cannot be listed, and takes a link to
+/// one for a loop, though nothing has read what is there.
+fn read_directory(
+    directory: &Path,
+    through: &mut Vec<Inside>,
+    digests: &mut BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
+    let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
+    let first = real(directory)?;
+    for entry in WalkDir::new(directory) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let path = error.path().unwrap_or(directory);
+                match error.io_error() {
+                    // It is gone, or in a directory nothing can be opened in.
+                    Some(error) if unopened(error) && !path.is_dir() => {
+                        digests.insert(path.to_path_buf(), error.kind().to_string());
+                        continue;
+                    }
+                    Some(error) => return Err(unseen(path, error)),
+                    // A loop, which there is none of with no link followed.
+                    None => return Err(unseen(path, &error)),
+                }
+            }
+        };
+        let path = entry.path();
+        // The directory itself comes first.
+        if entry.depth() == 0 || entry.file_type().is_dir() {
+            continue;
+        }
+        let kind = if entry.path_is_symlink() {
+            match fs::metadata(path) {
+                Ok(found) => found.file_type(),
+                Err(error) if unopened(&error) || leads_nowhere(&error) => {
+                    digests.insert(path.to_path_buf(), error.kind().to_string());
+                    continue;
+                }
+                Err(error) => return Err(unseen(path, &error)),
+            }
+        } else {
+            entry.file_type()
+        };
+        let digest = if kind.is_dir() {
+            let target = real(path)?;
+            through.push((first.clone(), real(path.parent().unwrap_or(directory))?));
+            // A directory on the way here is being read already.
+            let read = through
+                .iter()
+                .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
+            if !read {
+                read_directory(path, through, digests)?;
+            }
+            through.pop();
+            // `link/../a.hpp` is found from where the link leads, which the
+            // files under it do not say. Hashed, as a path need not be text.
+            let hash = blake3::hash(target.as_os_str().as_encoded_bytes());
+            format!("a link to the directory {hash}")
+        } else if kind.is_file() {
+            match file_digest(path) {
+                Ok(hash) => hash.to_string(),
+                Err(error) if unopened(&error) => error.kind().to_string(),
+                Err(error) => return Err(unseen(path, &error)),
+            }
+        } else {
+            // To open a pipe waits for its writer.
+            "not a regular file".to_string()
+        };
+        digests.insert(path.to_path_buf(), digest);
+    }
+    Ok(())
+}
+
+/// Why a build stops at `path`: a directory that is there and is not listed
+/// may hold files the compiler finds by name.
+fn unseen(path: &Path, error: &dyn std::fmt::Display) -> String {
+    format!(
+        "{} may hold a provider's files and cannot be read: {error}",
+        path.display()
+    )
+}
+
 /// Whether `error` says a path leads to nothing, or to nothing this user
 /// may open. The compiler, which is run by the same user, fails on it too.
 fn unopened(error: &std::io::Error) -> bool {
@@ -164,13 +206,12 @@ fn unopened(error: &std::io::Error) -> bool {
     matches!(error.kind(), NotFound | PermissionDenied)
 }
 
-/// Whether `path` is a link that `error`, of following it, says can lead to
-/// no file: it leads to itself, or on through a file. Any other error may
-/// pass, and the compiler then find what was not seen here.
-fn leads_nowhere(path: &Path, error: &std::io::Error) -> bool {
+/// Whether `error`, of following a link, says that it can lead to no file:
+/// it leads to itself, or on through a file, or to a name no file can have.
+/// Any other error may pass, and the compiler then find what was not seen.
+fn leads_nowhere(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{InvalidFilename, NotADirectory};
-    path.is_symlink()
-        && (matches!(error.kind(), NotADirectory | InvalidFilename) || is_link_loop(error))
+    matches!(error.kind(), NotADirectory | InvalidFilename) || is_link_loop(error)
 }
 
 /// Whether `error` is of links that lead to each other. The standard
@@ -184,15 +225,6 @@ fn is_link_loop(error: &std::io::Error) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn is_link_loop(_: &std::io::Error) -> bool {
     false
-}
-
-/// What stands for the link to a directory at `path` among the digests:
-/// where it leads, through every link on the way.
-fn led_to(path: &Path) -> std::io::Result<String> {
-    let directory = fs::canonicalize(path)?;
-    // Hashed, as a path need not be text.
-    let hash = blake3::hash(directory.as_os_str().as_encoded_bytes());
-    Ok(format!("a link to the directory {hash}"))
 }
 
 /// One provider of a build.
@@ -722,6 +754,90 @@ mod tests {
             assert!(!files.unchanged().unwrap(), "{now} to {then}");
             fs::remove_file(&link).unwrap();
         }
+    }
+
+    /// Nothing can be opened in a directory that lists its names and no
+    /// more, by the compiler either: it hides nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_entered_is_no_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        let closed = root.join("closed");
+        fs::create_dir_all(closed.join("inner")).unwrap();
+        fs::write(closed.join("a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("inner", closed.join("pick")).unwrap();
+        let set = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o444);
+        let read = Files::read(BTreeSet::from([root]));
+        set(0o755);
+        assert_eq!(read.err(), None);
+    }
+
+    /// A link to a directory that cannot be listed stops the build, and is
+    /// what is named: where it leads is not the user's to look for.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_that_cannot_be_listed_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let (root, hidden) = (dir.path().join("native/hgraph"), dir.path().join("hidden"));
+        fs::create_dir_all(root.join("demo")).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        std::os::unix::fs::symlink(&hidden, root.join("demo/pick")).unwrap();
+        let set = |mode| fs::set_permissions(&hidden, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o311);
+        // Root lists it all the same.
+        let listed = fs::read_dir(&hidden).is_ok();
+        let read = Files::read(BTreeSet::from([root]));
+        set(0o755);
+        if !listed {
+            let said = read.err().expect("it is not listed");
+            assert!(
+                said.contains("demo/pick may hold a provider's files"),
+                "{said}"
+            );
+        }
+    }
+
+    /// The compiler needs no list of a directory above the providers, so one
+    /// that cannot be listed is no reason to stop, with a link here or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_above_the_providers_need_not_be_listed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let above = dir.path().join("above");
+        let root = above.join("native/hgraph");
+        fs::create_dir_all(root.join("one")).unwrap();
+        fs::write(root.join("one/a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("one", root.join("pick")).unwrap();
+        let set = |mode| fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o311);
+        let read = Files::read(BTreeSet::from([root.clone()]));
+        set(0o755);
+        let files = read.unwrap_or_else(|said| panic!("{said}"));
+        let paths: Vec<_> = files.digests().map(|(path, _)| path).collect();
+        let wanted = ["one/a.hpp", "pick", "pick/a.hpp"].map(|name| root.join(name));
+        assert_eq!(paths, wanted);
+    }
+
+    /// LIB-15, NATIVE-7: what a link leads to above the provider directory
+    /// is read, as the compiler reads it there.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_link_leads_to_above_the_providers_is_seen() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("project");
+        let root = project.join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(project.join("a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        assert!(files.unchanged().unwrap());
+        fs::write(project.join("a.hpp"), "b").unwrap();
+        assert!(!files.unchanged().unwrap());
     }
 
     /// A link that can lead to no file hides none, and is no reason to stop.

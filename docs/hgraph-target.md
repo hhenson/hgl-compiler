@@ -271,9 +271,10 @@ prepare` does not read.
 An edit to any file under a tree's `native/hgraph/` is built by the next
 command, whatever time the file has, and so is a link there moved to another
 directory. A file kept elsewhere is seen only when something else changes. A
-directory there that cannot be listed stops the build, as the compiler could
-read a file in it by name. What is not a regular file, such as a pipe, is not
-read, and a link that leads nowhere is passed over.
+directory there, or one a link there leads to, that cannot be listed stops the
+build, as the compiler could read a file in it by name. What is not a regular
+file, such as a pipe, is not read, and a link that leads nowhere is passed
+over.
 
 A provider raises an HGL failure with `::hglrt::fail(code, message)` of
 `<hglrt/failure.h>`, with a code of the catalogue (ERR-1). Any other C++
