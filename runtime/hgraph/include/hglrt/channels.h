@@ -198,7 +198,8 @@ class Instance {
     /// nor in the cycle of the reset that starts it (CSVC-40, CSVC-42).
     [[nodiscard]] bool receives();
 
-    /// Makes a cycle due for an arrival, where the call is live (CSVC-19).
+    /// Makes a cycle due for an arrival, where the call is live (CSVC-19). It is
+    /// a later one than any under way (SVC-19).
     void arrived(const Lock& held);
 
     /// Whether the run is calling the adaptor on this thread.

@@ -31,7 +31,7 @@ use hgl_analyser::{InterfaceKind, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
-use hgl_lower::reasons::Reason;
+use hgl_lower::reasons as lowering;
 use hgl_lower::services::{
     AdaptorBody, BodyId, ChildKind, Delivery, ServicePlan, ServiceTypes, Sites,
 };
@@ -567,7 +567,7 @@ impl<'a> Emitter<'a> {
     /// or a `publish` (SVC-50). The program is told so once for each, at the
     /// first place found: every other piece that reaches one is left out
     /// with that report.
-    pub(super) fn refuse_interface(&mut self, at: Location, reason: &'static Reason) {
+    pub(super) fn refuse_interface(&mut self, at: Location, reason: &'static lowering::Reason) {
         let report = interface_unwritten(at, reason);
         let first = self
             .diagnostics
@@ -595,13 +595,16 @@ pub(super) fn body_id(module: usize, index: usize, instance: Option<&Instance>) 
 
 /// The report that a program reaches, at `at`, an interface that is not
 /// written, for `reason`.
-fn interface_unwritten(at: Location, reason: &'static Reason) -> hgl_diagnostics::Diagnostic {
+fn interface_unwritten(
+    at: Location,
+    reason: &'static lowering::Reason,
+) -> hgl_diagnostics::Diagnostic {
     super::unsupported(at, reasons::with(reason, &[]))
 }
 
 /// Why an adaptor of HGL that serves an interface of `kind` is not written,
 /// where it is not.
-fn unwritten_stub(kind: InterfaceKind) -> Option<&'static Reason> {
+fn unwritten_stub(kind: InterfaceKind) -> Option<&'static lowering::Reason> {
     match kind {
         InterfaceKind::Channel => Some(&reasons::CHANNEL_STUB),
         _ => unwritten_interface(kind),

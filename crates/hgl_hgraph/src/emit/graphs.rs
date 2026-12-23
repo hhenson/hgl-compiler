@@ -26,6 +26,7 @@ use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, Stmt, ValueCatego
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
@@ -544,7 +545,7 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
-        if error.reason == &hgl_lower::reasons::PUBLISHES {
+        if error.reason == &lowering::PUBLISHES {
             self.refuse_interface(error.at, error.reason);
             return "0".to_string();
         }
