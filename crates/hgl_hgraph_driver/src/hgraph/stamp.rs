@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
 use super::plan::{Action, Program, TestCase};
-use super::providers::{Files, roots};
+use super::providers::{Files, Root};
+use crate::LimitArgs;
 use crate::replace::Replacements;
-use crate::{LimitArgs, ProgramSources};
 
 const FILE: &str = ".hgl-built.json";
 const PREVIOUS: &str = ".hgl-previous-build.json";
@@ -440,8 +440,11 @@ fn remove(path: &Path) -> Result<(), String> {
 
 /// The build key, over source and compiler content in a framed sequence.
 /// Named selectors and other run-only controls are independent of it.
+/// `sources` holds each file's name and bytes, and `roots` each file's root.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn key(
-    sources: &ProgramSources,
+    sources: &[(String, Vec<u8>)],
+    roots: impl Iterator<Item = Root>,
     providers: &Files,
     limits: LimitArgs,
     toolchain: &str,
@@ -462,8 +465,8 @@ pub(super) fn key(
     add(&[u8::from(debug)]);
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
-    add(&(sources.files.len() as u64).to_le_bytes());
-    for (name, bytes) in &sources.files {
+    add(&(sources.len() as u64).to_le_bytes());
+    for (name, bytes) in sources {
         add(name.as_bytes());
         if debug {
             add(debug_source_path(name).as_bytes());
@@ -472,7 +475,7 @@ pub(super) fn key(
     }
     // LIB-12: the manifest decides whether a file's natives have a provider,
     // and where, and is itself no source.
-    for root in roots(&sources.trees) {
+    for root in roots {
         let (kept, root) = match &root {
             Ok(root) => (1, root.as_str()),
             Err(reason) => (0, *reason),
@@ -533,37 +536,15 @@ pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use hgl_driver::tree::{SourcePath, Tree, TreeKind};
-    use tempfile::tempdir;
-
     use super::*;
 
-    /// LIB-12, NATIVE-7: a root the manifest moves from `source` to `tests`
-    /// has no provider, and one in another tree has another, though every
-    /// source and every provider's file is as it was.
+    /// LIB-12, NATIVE-7: a source whose provider is kept elsewhere, or that
+    /// has none, or none for another reason, has another key, though its own
+    /// text is as it was.
     #[test]
-    fn a_source_is_keyed_with_its_tree() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("m.hgl");
-        fs::write(&path, "module m\n").unwrap();
-        let key = |tree: Option<(&str, TreeKind)>| {
-            let tree = tree.map(|(name, kind)| {
-                Arc::new(Tree {
-                    directory: dir.path().join(name),
-                    library: None,
-                    release: None,
-                    kind,
-                })
-            });
-            let source = SourcePath {
-                path: path.clone(),
-                tree,
-            };
-            let Ok(sources) = ProgramSources::read_paths(&[source]) else {
-                panic!("the source is read");
-            };
+    fn a_source_is_keyed_with_its_providers_root() {
+        let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
+        let key = |root: &Root| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
@@ -573,26 +554,26 @@ mod tests {
                 arguments: &[],
                 configuration: &[],
             };
-            let files = Files::of(&sources.trees).unwrap();
             super::key(
                 &sources,
-                &files,
+                std::iter::once(root.clone()),
+                &Files::default(),
                 limits,
                 "",
-                dir.path(),
+                Path::new("cache"),
                 false,
                 &replacements,
             )
             .unwrap()
         };
-        let trees = [
-            None,
-            Some(("a", TreeKind::Project)),
-            Some(("a", TreeKind::Tests)),
-            Some(("b", TreeKind::Project)),
+        let roots = [
+            Ok("a".to_string()),
+            Ok("b".to_string()),
+            Err("a"),
+            Err("tests"),
         ];
-        let keys: BTreeSet<_> = trees.iter().map(|tree| key(*tree)).collect();
-        assert_eq!(keys.len(), trees.len());
-        assert_eq!(key(trees[1]), key(trees[1]));
+        let keys: BTreeSet<_> = roots.iter().map(key).collect();
+        assert_eq!(keys.len(), roots.len());
+        assert_eq!(key(&roots[0]), key(&roots[0]));
     }
 }
