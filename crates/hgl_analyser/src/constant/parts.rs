@@ -517,6 +517,7 @@ fn followed(
             Source::Value(ConstantValue::Named {
                 module,
                 declaration,
+                ..
             }) if !steps.is_empty() => {
                 let key = (module, declaration);
                 let Some((body, file)) = body_of_declaration(program, key) else {

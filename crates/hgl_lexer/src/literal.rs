@@ -625,6 +625,7 @@ pub struct UtcOffset {
 /// | `@2026-09-03T09:30`                 | yes  | yes  |        |      |
 /// | `@2026-09-03T09:30Z`                | yes  | yes  | yes    |      |
 /// | `@2026-09-03T09:30+01:00[Europe/London]` | yes | yes | yes | yes  |
+/// | `@2026-09-03T09:30[Europe/London]`  | yes  | yes  |        | yes  |
 /// | `@09:30`                            |      | yes  |        |      |
 /// | `@09:30[Europe/London]`             |      | yes  |        | yes  |
 /// | `@[Europe/London]`                  |      |      |        | yes  |
@@ -647,7 +648,8 @@ pub struct TemporalLiteral<'a> {
 /// Field values are checked: the date must exist, the time must be a real
 /// time of day (no `24:00:00`, no leap second), an offset must be within a
 /// day, and a zone name must meet LEX-12's limits. The UTC instant of a
-/// literal with an offset must be in the years 1 to 9999.
+/// literal with an offset must be in the years 1 to 9999: that of one with
+/// a zone and no offset is known only to the run's provider (LEX-12).
 pub fn decode_temporal(text: &str) -> Result<TemporalLiteral<'_>, LiteralError> {
     let mut reader = FieldReader { text, pos: 0 };
     if !reader.eat(b'@') {
@@ -668,9 +670,10 @@ pub fn decode_temporal(text: &str) -> Result<TemporalLiteral<'_>, LiteralError> 
             literal.time = Some(reader.time()?);
             if matches!(reader.peek(), Some(b'Z' | b'+' | b'-')) {
                 literal.offset = Some(reader.offset()?);
-                if reader.peek() == Some(b'[') {
-                    literal.zone = Some(reader.zone()?);
-                }
+            }
+            // LEX-11: "A zoned datetime may leave out its offset".
+            if reader.peek() == Some(b'[') {
+                literal.zone = Some(reader.zone()?);
             }
         }
     } else {
@@ -1562,11 +1565,18 @@ mod tests {
             );
             assert_eq!(invalid_rule(decode_temporal(text)), "LEX-19", "{text}");
         }
-        // A zone without an offset is not a literal form.
+        // LEX-11: "A zoned datetime may leave out its offset". A date alone
+        // takes no zone.
+        let open = decode_temporal("@2026-09-03T09:30[Europe/London]").unwrap();
+        assert_eq!((open.offset, open.zone), (None, Some("Europe/London")));
+        assert_eq!((open.date, open.time), (zoned.date, zoned.time));
         assert_eq!(
-            decode_temporal("@2026-09-03T09:30[Europe/London]"),
+            decode_temporal("@2026-09-03[Europe/London]"),
             Err(LiteralError::Malformed)
         );
+        // LEX-12: the run finds its instant, so its years are not checked.
+        assert!(decode_temporal("@0001-01-01T00:00[Asia/Tokyo]").is_ok());
+        assert!(decode_temporal("@9999-12-31T23:59[America/New_York]").is_ok());
     }
 
     #[test]
@@ -1642,6 +1652,8 @@ mod tests {
             "@[Europe/]",
             "@[Europe//London]",
             "@09:30[Europe//London]",
+            "@2026-09-03T09:30[]",
+            "@2026-09-03T09:30[Europe//London]",
         ] {
             assert_eq!(
                 invalid_code(decode_temporal(text)),

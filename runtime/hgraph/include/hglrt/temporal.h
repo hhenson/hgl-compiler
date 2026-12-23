@@ -210,8 +210,9 @@ zoned_datetime sub__zoned_datetime_duration(const zoned_datetime& lhs, duration 
 // LEX-12: "The selected run provider checks exact catalog membership and
 // offset consistency." The provider is hgraph's time-zone provider for the
 // process, as `add__zoned_datetime_duration` reads one. A literal that fails
-// its check fails where it is evaluated, with no code: the catalogue has
-// none for it.
+// its check fails where it is evaluated, with `date_time.zone_resolution`.
+// The first use of the provider in a process states its zone data in the
+// log, `zone data 2026f`, so that a replay knows which a run had.
 
 /// `@[Europe/London]`, a `timezone` literal: the zone `name`, where the
 /// provider's catalogue has it.
@@ -232,6 +233,31 @@ hgraph::ZonedTime zoned_time_literal(time at, std::string_view name,
 /// none".
 zoned_datetime zoned_datetime_literal(datetime at, std::int32_t offset_seconds, std::string_view name,
                                       std::source_location where = std::source_location::current());
+
+/// Where a literal is written, as a diagnostic says it: its file, and its
+/// line and column from 1.
+struct LiteralPlace {
+    std::string_view file;
+    std::uint32_t line;
+    std::uint32_t column;
+};
+
+/// ERR-10: whether the function around a literal acknowledges
+/// `date_time.offset_chosen`.
+enum class OffsetChoice : bool { warned, acknowledged };
+
+/// `@2026-09-03T09:30[Europe/London]`, a `zoned_datetime` literal with no
+/// offset (LEX-12): the wall clock `local` in the zone `name`, checked as
+/// `zone_literal` checks it, at the offset the zone has there. "In both cases
+/// the offset in force before the change is used": of a time that occurs
+/// twice the first is taken, and one that does not occur is moved forward by
+/// the length of the gap. The process's log warns of either once for each
+/// `place` (`date_time.offset_chosen`), unless it is `acknowledged`. An
+/// instant outside the years 1 to 9999 fails, and so, until hgraph's zone
+/// data goes on (hgl-compiler#2559), does a year after 2037.
+zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view name, LiteralPlace place,
+                                         OffsetChoice choice,
+                                         std::source_location where = std::source_location::current());
 
 /// `eq_(lhs: zoned_datetime, rhs: zoned_datetime, utc: bool = false) -> bool`
 /// (OPS-2, TYPE-2): "equal when their instants and their zone names both

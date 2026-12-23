@@ -2237,6 +2237,7 @@ pub enum Value {
 /// | `@2026-09-03T09:30` | yes | yes | | | `civil_datetime` |
 /// | `@2026-09-03T09:30Z` | yes | yes | yes | | `datetime` |
 /// | `@2026-09-03T09:30+01:00[Europe/London]` | yes | yes | yes | yes | `zoned_datetime` |
+/// | `@2026-09-03T09:30[Europe/London]` | yes | yes | | yes | `zoned_datetime` |
 /// | `@09:30` | | yes | | | `time` |
 /// | `@09:30[Europe/London]` | | yes | | yes | `zoned_time` |
 /// | `@[Europe/London]` | | | | yes | `timezone` |
@@ -2251,6 +2252,16 @@ pub struct Temporal {
     pub offset: Option<i16>,
     /// The zone's name without its brackets, where one is written.
     pub zone: Option<String>,
+}
+
+impl Temporal {
+    /// True for a `zoned_datetime` written without its offset. LEX-12: it
+    /// "takes it from its zone, which the provider finds where the literal
+    /// is evaluated", so its value "is not known where the program is
+    /// compiled".
+    pub fn leaves_out_offset(&self) -> bool {
+        self.date.is_some() && self.time.is_some() && self.offset.is_none() && self.zone.is_some()
+    }
 }
 
 /// A date of the Gregorian calendar (TYPE-2: years 1 to 9999).

@@ -705,6 +705,8 @@ pub enum ConstantValue {
     Tenor(crate::hir::Tenor),
     /// A date, a time, an instant or a zone (TYPE-2): the parts its
     /// literal writes. Which type it is, the parts say (`hir::Temporal`).
+    /// Never a `zoned_datetime` with no offset, which is
+    /// [`ConstantValue::Unevaluated`] (LEX-12).
     Temporal(crate::hir::Temporal),
     /// A member of an enum, by its enum and its name. A member is one
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
@@ -737,6 +739,10 @@ pub enum ConstantValue {
         module: usize,
         /// Its position in that module's declarations.
         declaration: usize,
+        /// True where it is, holds or is computed from a `zoned_datetime`
+        /// written without its offset. LEX-12: it is then no compile-time
+        /// constant, though a part of it may be one.
+        offset_left_out: bool,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once

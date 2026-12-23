@@ -23,13 +23,22 @@ pub(crate) fn temporal_type(parts: &Temporal) -> Scalar {
     let zone = parts.zone.is_some();
     match (parts.date, parts.time, parts.offset) {
         (Some(_), None, _) => Scalar::Date,
+        // LEX-11: "with a zone, with an offset or without one".
+        (Some(_), Some(_), _) if zone => Scalar::ZonedDatetime,
         (Some(_), Some(_), None) => Scalar::CivilDatetime,
-        (Some(_), Some(_), Some(_)) if zone => Scalar::ZonedDatetime,
         (Some(_), Some(_), Some(_)) => Scalar::Datetime,
         (None, Some(_), _) if zone => Scalar::ZonedTime,
         (None, Some(_), _) => Scalar::Time,
         (None, None, _) => Scalar::Timezone,
     }
+}
+
+/// True where `text` is the literal of a `zoned_datetime` with no offset
+/// ([`Temporal::leaves_out_offset`]).
+pub(crate) fn leaves_out_offset(text: &str) -> bool {
+    hgl_lexer::literal::decode_temporal(text).is_ok_and(|literal| {
+        literal.date.is_some() && literal.offset.is_none() && literal.zone.is_some()
+    })
 }
 
 // ---- Plain types ----
@@ -182,10 +191,12 @@ impl ConstantValue {
                 V::Named {
                     module,
                     declaration,
+                    ..
                 },
                 V::Named {
                     module: other_module,
                     declaration: other_declaration,
+                    ..
                 },
             ) => ((module, declaration) == (other_module, other_declaration)).then_some(true),
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
@@ -252,7 +263,7 @@ impl ConstantValue {
             // form and their counts are equal, however each was
             // written": the lexer has read `1Y` as twelve months.
             (V::Tenor(left), V::Tenor(right)) => Some(left == right),
-            (V::Temporal(left), V::Temporal(right)) => Some(same_temporal(left, right)),
+            (V::Temporal(left), V::Temporal(right)) => same_temporal(left, right),
             // TYPE-7: "Enum members are distinct typed constants": two
             // are one where they are one enum's one member. One whose
             // enum its place has not given it yet is of its place's.
@@ -322,15 +333,21 @@ pub(crate) fn same_float(left: f64, right: f64) -> bool {
 /// `civil_datetime` are their parts; a `timezone` is its name; a
 /// `zoned_time`, which is of no date and so no instant, is its time of
 /// day, its offset where written, and its zone.
-pub(crate) fn same_temporal(left: &Temporal, right: &Temporal) -> bool {
+///
+/// `None` where one leaves out its offset: LEX-12, "it is not seen to be
+/// the same as another key or member".
+pub(crate) fn same_temporal(left: &Temporal, right: &Temporal) -> Option<bool> {
     let types = (temporal_type(left), temporal_type(right));
-    match types {
+    if types.0 == types.1 && (left.leaves_out_offset() || right.leaves_out_offset()) {
+        return None;
+    }
+    Some(match types {
         (Scalar::Datetime, Scalar::Datetime) => instant(left) == instant(right),
         (Scalar::ZonedDatetime, Scalar::ZonedDatetime) => {
             instant(left) == instant(right) && left.zone == right.zone
         }
         _ => types.0 == types.1 && left == right,
-    }
+    })
 }
 
 /// The microseconds from 0001-01-01T00:00Z to the instant a
@@ -405,6 +422,7 @@ impl ConstantValue {
                 (months, days) => format!("{months}M{days}D"),
             },
             V::Tenor(Tenor::BusinessDays(days)) => format!("{days}B"),
+            V::Temporal(parts) if parts.leaves_out_offset() => return None,
             V::Temporal(parts) => temporal_key(parts),
             // The enum is written, as a named type is (`m::Mode`): a
             // place of `any` may be given members of two.
