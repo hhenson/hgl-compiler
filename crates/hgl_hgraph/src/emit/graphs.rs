@@ -22,7 +22,7 @@
 
 mod children;
 
-use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
+use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
@@ -667,6 +667,14 @@ impl Emitter<'_> {
     }
 }
 
+/// What a call names in C++, as its arguments are about to be printed.
+enum Called<'a> {
+    /// A wiring function that is written elsewhere.
+    Named(String),
+    /// An anonymous function, written once the arguments are known (FN-17).
+    Unwritten(&'a AnonymousFunction),
+}
+
 /// The two routes of a single evaluated connection (EXPR-2, EXPR-7, FN-16).
 /// Each temporary has one consumer. Pass both routes to it together so that
 /// evaluating a sibling or projecting a child cannot change the pairing.
@@ -956,9 +964,9 @@ impl<'a> Printer<'a> {
                 } else {
                     ResultForm::Whole
                 };
-                let called = match call.callee {
-                    Callee::Anonymous(_) => None,
-                    _ => Some(emitter.called(at, call, form)?),
+                let called = match &call.callee {
+                    Callee::Anonymous(function) => Called::Unwritten(function),
+                    _ => Called::Named(emitter.called(at, call, form)?),
                 };
                 return self.arguments(
                     emitter,
@@ -1057,7 +1065,7 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         call: &Call,
         sequenced: bool,
-        called: Option<String>,
+        called: Called,
         demand: Demand,
         has_value_dest: bool,
     ) -> Option<Ports> {
@@ -1180,16 +1188,15 @@ impl<'a> Printer<'a> {
         if used_split {
             written.extend(extra_refs.into_values());
         }
-        let called = match (called, &call.callee) {
-            (Some(called), _) if used_split => names::split_refs_name(&called),
-            (Some(called), _) => called,
+        let called = match called {
+            Called::Named(called) if used_split => names::split_refs_name(&called),
+            Called::Named(called) => called,
             // FN-16, EXPR-7: the arguments decide which form of an anonymous
             // function its one call needs. Writing only that one keeps the
             // text of nested callbacks linear.
-            (None, Callee::Anonymous(function)) => {
+            Called::Unwritten(function) => {
                 emitter.anonymous_helper(function, &anonymous_signature(function), used_split)?
             }
-            (None, _) => unreachable!("only an anonymous callee is named late"),
         };
         let call_text = format!("{called}({})", written.join(", "));
         if used_split && !routes.forwarded.is_empty() {

@@ -1562,7 +1562,10 @@ fn a_callback_keeps_the_designation_of_a_whole_input() {
         "{body}"
     );
     // CTRL-2: a branch around the map keeps both routes of a whole argument.
-    let inputs = switch_inputs_of(cpp, "mapped_whole_in_branch");
+    // The map in the branch has an array of inputs of its own.
+    let body = of("mapped_whole_in_branch");
+    let (_, inputs) = body.split_once("> inputs_{").expect("a switch");
+    let (inputs, _) = inputs.split_once("};").expect("the inputs' end");
     assert!(
         inputs.contains("x_hgl.erased()")
             && inputs.contains(&format!(".as<::hgraph::REF<{ROUTED}>>().erased()")),

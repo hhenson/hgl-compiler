@@ -304,8 +304,8 @@ struct Pair {
     left: i64
     right: i64
 }
-fn read(probe: i64, ref whole: Pair, part: i64) -> i64 {
-    when modified(whole) && valid(probe) && valid(part) { return part }
+fn read(probe: i64, ref whole: Pair, side: i64) -> i64 {
+    when modified(whole) && valid(probe) && valid(side) { return side }
 }
 fn mapped(items: list<i64>, x: Pair, y: Pair, z: i64) -> list<i64> =>
     map(fn(m: i64, p: Pair) => read(m, p, p.left) + read(z, y, m), items, x)
@@ -340,7 +340,7 @@ fn folded(items: list<i64>, x: Pair, y: Pair, z: i64) -> i64 =>
 
     let at = At::new(&program, "folded", 0);
     let run = steps(&program, "folded");
-    let [Step::Reduction(fold)] = run.as_slice() else {
+    let [Step::Wire(_), Step::Reduction(fold)] = run.as_slice() else {
         panic!("{run:?}")
     };
     let routes = crate::references::reduction_references(&program, &at.instances, at.body, fold);
