@@ -177,7 +177,8 @@ hgraph: partial
   operand as `hglrt::any`. `may_fail` treats non-empty set/dictionary literals
   whose keys may hold `any` as fallible so `key.unstable` preserves EXPR-2
   order.
-- Unsupported `any` / `any?` conversions (`null`, `any?`, or `i64?` into `any`;
+- Unsupported `any` / `any?` conversions (`null`, a block or an `if` that is null
+  alone, `any?`, or `i64?` into `any`;
   `any` into a narrower type) are diagnosed before emitting C++ (`TYPE-14`).
 - `key_hash` rejects an `any` holding `f64` (statically, including through
   cyclic `recursive` payloads, or dynamically) as a set element or dictionary
@@ -440,6 +441,9 @@ analyser: partial
 - A conditional combines a null branch with an ordinary result to give `T?`,
   including when the binding leaves its type unwritten (CTRL-10). An `any` gives
   `any?` (#2073).
+- A `null` is no value of an `any`, written alone or as what a block or an `if`
+  comes to (CTRL-10, TYPE-8, #2121). Left: the null branch of an `if` whose other
+  branch has a value, `if c { 1 } else { null }`, which only the target refuses.
 
 lowering: partial
 

@@ -1,7 +1,41 @@
 //! The hgraph target against value-code `any`, `any?`, and `delta<any?>`
 //! emissions and refusals (TYPE-1, TYPE-8, TYPE-14, TYPE-16; #1296).
 
+use hgl_diagnostics::{Diagnostics, Severity};
+use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
+
 use super::{emit_with, read_program};
+
+/// What the target refuses of the module `text`, when the analyser has
+/// rejected nothing in it but a `null` given to an `any` (TYPE-14). A
+/// driver stops at that error; the target's own check is tested past it.
+fn refused_past_null_errors(text: &str) -> Vec<String> {
+    let (_, program, diagnostics) = read_program(
+        [("m.hgl", text)]
+            .into_iter()
+            .chain(hgl_analyser::CORE_FILES),
+    );
+    for diagnostic in diagnostics.as_slice() {
+        assert!(
+            diagnostic.severity != Severity::Error
+                || diagnostic.message == "`null` is no value of `any`: write `any?`",
+            "{diagnostic:?}"
+        );
+    }
+    let mut reported = Diagnostics::new();
+    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut reported);
+    transpile_for(
+        &lowered,
+        &hgl_hgraph::runtime::provides,
+        None,
+        &mut reported,
+    );
+    reported
+        .as_slice()
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect()
+}
 
 /// TYPE-8, TYPE-14 (#1296): value-code `any` and `any?` emit as
 /// `::hglrt::any` (passed by reference, not by value) and
@@ -139,58 +173,51 @@ fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
 /// failing operand.
 #[test]
 fn unsupported_any_conversions_refuse_and_keyed_literals_order_failures() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "struct Holder {\n",
-                "    v: any\n",
-                "}\n",
-                "const BAD_CONST: any = null\n",
-                "const fn take_any(p: any) -> bool => p == p\n",
-                "const fn take_i64(p: i64) -> i64 => p\n",
-                "const fn opt_to_any(p: any?) -> any => p\n",
-                "const fn any_to_i64(p: any) -> i64 => p\n",
-                "const fn opt_i64_to_any(p: i64?) -> any => p\n",
-                "const fn null_local() -> i64 {\n",
-                "    let x: any = null\n",
-                "    return 0\n",
-                "}\n",
-                "const fn bad_holder(p: any?) -> Holder => Holder(v: null)\n",
-                "const fn bad_holder_opt(p: any?) -> Holder => Holder(v: p)\n",
-                "const fn bad_list() -> list<any> => [null]\n",
-                "const fn bad_dict(p: str) -> dict<str, any> => [p: null]\n",
-                "const fn bad_call_any(p: any?) -> bool => take_any(p)\n",
-                "const fn bad_call_i64(p: any) -> i64 => take_i64(p)\n",
-                "const fn bad_if(c: bool) -> any => if c { 1 } else { null }\n",
-                "const fn bad_ok(p: any?) -> result<any, error> => ok(p)\n",
-                "const fn bad_dict_read(d: dict<any, i64>, p: any?) -> i64 => d[p]\n",
-                "const fn bad_dict_null(d: dict<any, i64>) -> i64 => d[null]\n",
-                "const fn bad_assign(p: any?) -> i64 {\n",
-                "    var x: any = 1\n",
-                "    x = p\n",
-                "    return 0\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let reported = refused_past_null_errors(concat!(
+        "module m\n",
+        "struct Holder {\n",
+        "    v: any\n",
+        "}\n",
+        "const BAD_CONST: any = null\n",
+        "const fn take_any(p: any) -> bool => p == p\n",
+        "const fn take_i64(p: i64) -> i64 => p\n",
+        "const fn opt_to_any(p: any?) -> any => p\n",
+        "const fn any_to_i64(p: any) -> i64 => p\n",
+        "const fn opt_i64_to_any(p: i64?) -> any => p\n",
+        "const fn null_local() -> i64 {\n",
+        "    let x: any = null\n",
+        "    return 0\n",
+        "}\n",
+        "const fn bad_holder(p: any?) -> Holder => Holder(v: null)\n",
+        "const fn bad_holder_opt(p: any?) -> Holder => Holder(v: p)\n",
+        "const fn bad_list() -> list<any> => [null]\n",
+        "const fn bad_dict(p: str) -> dict<str, any> => [p: null]\n",
+        "const fn bad_call_any(p: any?) -> bool => take_any(p)\n",
+        "const fn bad_call_i64(p: any) -> i64 => take_i64(p)\n",
+        "const fn bad_if(c: bool) -> any => if c { 1 } else { null }\n",
+        "const fn bad_ok(p: any?) -> result<any, error> => ok(p)\n",
+        "const fn bad_dict_read(d: dict<any, i64>, p: any?) -> i64 => d[p]\n",
+        "const fn bad_dict_null(d: dict<any, i64>) -> i64 => d[null]\n",
+        "const fn bad_assign(p: any?) -> i64 {\n",
+        "    var x: any = 1\n",
+        "    x = p\n",
+        "    return 0\n",
+        "}\n",
+    ));
     for (needle, count) in [
         ("a conversion from `any?` to `any`", 6),
         ("a conversion from `any` to `i64`", 2),
         ("a conversion from `i64?` to `any`", 1),
         ("a conversion from `null` to `any`", 6),
     ] {
-        let actual = emitted
-            .reported
+        let actual = reported
             .iter()
             .filter(|message| message.contains(needle))
             .count();
         assert!(
             actual >= count,
             "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            emitted.reported
+            reported
         );
     }
 
@@ -655,54 +682,79 @@ fn generic_native_calls_substitute_type_parameters_for_any_checks() {
         "expected substituted generic native calls to emit cleanly:\n{unit}"
     );
 
-    let refused = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "const fn bad_append_opt_i64(opt_i64: i64?) -> list<any> {\n",
-                "    var xs: list<any> = []\n",
-                "    append(xs, opt_i64)\n",
-                "    return xs\n",
-                "}\n",
-                "const fn bad_append_opt_any(opt_any: any?) -> list<any> {\n",
-                "    var xs: list<any> = []\n",
-                "    append(xs, opt_any)\n",
-                "    return xs\n",
-                "}\n",
-                "const fn bad_append_null() -> list<any> {\n",
-                "    var xs: list<any> = []\n",
-                "    append(xs, null)\n",
-                "    return xs\n",
-                "}\n",
-                "const fn bad_append_i64(p: any) -> list<i64> {\n",
-                "    var xs: list<i64> = []\n",
-                "    append(xs, p)\n",
-                "    return xs\n",
-                "}\n",
-                "const fn bad_get_opt_i64(d: dict<any, i64>, opt_i64: i64?) -> result<i64, error> => get(d, opt_i64)\n",
-                "const fn bad_get_opt_any(d: dict<any, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
-                "const fn bad_get_null(d: dict<any, i64>) -> result<i64, error> => get(d, null)\n",
-                "const fn bad_get_i64_opt_any(d: dict<i64, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let reported = refused_past_null_errors(concat!(
+        "module m\n",
+        "const fn bad_append_opt_i64(opt_i64: i64?) -> list<any> {\n",
+        "    var xs: list<any> = []\n",
+        "    append(xs, opt_i64)\n",
+        "    return xs\n",
+        "}\n",
+        "const fn bad_append_opt_any(opt_any: any?) -> list<any> {\n",
+        "    var xs: list<any> = []\n",
+        "    append(xs, opt_any)\n",
+        "    return xs\n",
+        "}\n",
+        "const fn bad_append_null() -> list<any> {\n",
+        "    var xs: list<any> = []\n",
+        "    append(xs, null)\n",
+        "    return xs\n",
+        "}\n",
+        "const fn bad_append_i64(p: any) -> list<i64> {\n",
+        "    var xs: list<i64> = []\n",
+        "    append(xs, p)\n",
+        "    return xs\n",
+        "}\n",
+        "const fn bad_get_opt_i64(d: dict<any, i64>, opt_i64: i64?) -> result<i64, error> => get(d, opt_i64)\n",
+        "const fn bad_get_opt_any(d: dict<any, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+        "const fn bad_get_i64_opt_any(d: dict<i64, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+    ));
     for (needle, count) in [
         ("a conversion from `i64?` to `any`", 2),
         ("a conversion from `any?` to `any`", 2),
-        ("a conversion from `null` to `any`", 2),
+        ("a conversion from `null` to `any`", 1),
         ("a conversion from `any` to `i64`", 2),
     ] {
-        let actual = refused
-            .reported
+        let actual = reported
             .iter()
             .filter(|message| message.contains(needle))
             .count();
         assert!(
             actual == count,
             "expected {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            refused.reported
+            reported
         );
     }
+}
+
+/// CTRL-10, TYPE-8, TYPE-14 (#2121): the target refuses a block or an `if`
+/// that is null alone where an `any` is expected, as it does a `null`, and
+/// writes one where an `any?` is.
+#[test]
+fn a_null_only_block_or_if_is_refused_as_an_any() {
+    let mut functions = String::from("module m\n");
+    let mut count = 0;
+    for value in [
+        "{ null }",
+        "{ { null } }",
+        "if c { null }",
+        "if c { null } else { null }",
+    ] {
+        for body in [
+            "-> any => VALUE",
+            "-> any {\n    return VALUE\n}",
+            "{\n    let x: any = VALUE\n}",
+            "{\n    var x: any = 1\n    x = VALUE\n}",
+        ] {
+            let body = body.replace("VALUE", value);
+            functions += &format!("const fn f{count}(c: bool) {body}\n");
+            count += 1;
+        }
+    }
+    assert_eq!(
+        refused_past_null_errors(&functions),
+        vec!["the hgraph target does not write a conversion from `null` to `any` yet"; count]
+    );
+    let accepted = functions.replace("any", "any?");
+    let emitted = emit_with(&[("m.hgl", &accepted)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new());
 }
