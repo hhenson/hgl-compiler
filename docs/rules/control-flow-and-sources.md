@@ -232,8 +232,7 @@ analyser: partial
 lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
-  ordinary range bounds, or ordinary collection values. Changing membership rejects
-  in the analyser; its HIR path goes with the emitter's (#1290).
+  ordinary range bounds, or ordinary collection values.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -241,9 +240,7 @@ hgraph: partial
 - A graph unrolls an ordinary collection or a fixed-list connection.
   Core mapping operators build live children on the shared run store at
   entry and re-entry, keeping the child across updates (FN-9, MAP-7).
-- No program the analyser accepts reaches the legacy loop over changing members;
-  its code goes in #1290's second change.
-- Left: Struct-field loops and rejection of changing membership await #373. The
+- Left: Struct-field loops await #373. The
   corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
 

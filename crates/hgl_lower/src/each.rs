@@ -69,33 +69,32 @@ pub enum Over {
     Values(Expr),
 }
 
-/// CTRL-7, CTRL-15: changing-membership loops stay on the HIR path (#1290).
+/// Lowers a graph's `for` to its passes. CTRL-7, CTRL-15: one over a
+/// connection whose members change has rejected in the analyser.
 pub(crate) fn lower(
     names: &[LocalId],
     sequence: &Expr,
     body: &[Stmt],
     at: Location,
-) -> Result<Option<Each>, Unwritten> {
-    Ok(classify(names, sequence, at)?.map(|over| Each {
+) -> Result<Each, Unwritten> {
+    Ok(Each {
         at,
-        over,
+        over: classify(names, sequence, at)?,
         names: names.to_vec(),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, None),
         pass: body.iter().cloned().map(Step::Hir).collect(),
-    }))
+    })
 }
 
 /// Classify the pass bindings before deciding how to lower the body.
-fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<Over>, Unwritten> {
-    let over = if sequence.is_connection() {
-        let (Type::List { size, .. }, [_]) = (&sequence.ty, names) else {
-            return Ok(None);
+fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Over, Unwritten> {
+    Ok(if sequence.is_connection() {
+        let size = match (&sequence.ty, names) {
+            (Type::List { size, .. }, [_]) => fixed_list_size(size.as_ref()),
+            _ => None,
         };
-        let Some(size) = fixed_list_size(size.as_ref()) else {
-            return Ok(None);
-        };
-        let ConstantValue::Int(count) = size.value else {
+        let Some(ConstantValue::Int(count)) = size.map(|size| &size.value) else {
             return Err(Unwritten {
                 at,
                 reason: &reasons::LOOP_SIZE,
@@ -103,12 +102,11 @@ fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<O
         };
         Over::Positions {
             list: sequence.clone(),
-            count: u64::try_from(count).unwrap_or(0),
+            count: u64::try_from(*count).unwrap_or(0),
         }
     } else {
         ordinary(names, sequence)
-    };
-    Ok(Some(over))
+    })
 }
 
 /// CTRL-12, EXPR-17: an ordinary iterable supplies the same bindings in

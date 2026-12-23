@@ -337,7 +337,7 @@ impl Expansion<'_> {
             } = &statement
                 && let [item] = names.as_slice()
                 && temporal_return(body)
-                && let Ok(Some(over)) = classify(names, sequence, *at)
+                && let Ok(over) = classify(names, sequence, *at)
                 && self.passes(*item, over, body, &mut expanded)
             {
                 continue;
