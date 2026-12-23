@@ -111,6 +111,19 @@ fn the_timing_of_each_form_runs_on_the_sdk() {
     );
 }
 
+/// CTRL-15, SVC-4 to SVC-9, SVC-39, SVC-50 (hgl-compiler#2729): of several
+/// calls of a service that an ordinary value chooses between, the one composed
+/// counts alone, in a child too, which is not ranked by the others.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_call_an_ordinary_value_chooses_runs_on_the_sdk() {
+    runs(
+        "service-choice",
+        include_str!("../fixtures/demo.service_choice.hgl"),
+        14,
+    );
+}
+
 /// The chapter's `examples.services.wire` and its test `stubbed` (SVC-12).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -131,7 +144,7 @@ fn channels_run_on_the_sdk() {
     runs(
         "channels",
         include_str!("../fixtures/demo.channels.hgl"),
-        45,
+        48,
     );
 }
 

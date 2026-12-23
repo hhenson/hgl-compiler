@@ -1,0 +1,319 @@
+module demo.service_choice
+
+# An ordinary value chooses, as the graph is built, which of several calls of a
+# service is composed (CTRL-15): the others do nothing (hgl-compiler#2729).
+
+feed level() -> i64
+subscribe scaled(key: i64) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+request silent{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+publish noted(value: i64)
+feed notes() -> i64
+feed joined() -> i64
+feed asked_of() -> i64
+
+
+const fn times(keys: set<i64>, by: i64) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    for key in keys { entries[key] = key * by }
+    return entries
+}
+const fn count_of(keys: set<i64>) -> i64 {
+    var count = 0
+    for key in keys { count += 1 }
+    return count
+}
+const fn waiting(requests: dict<tuple<requestor_id, request_id>, i64>) -> i64 {
+    var count = 0
+    for key, value in requests { count += 1 }
+    return count
+}
+const fn clients(values: dict<requestor_id, i64>) -> i64 {
+    var count = 0
+    for key, value in values { count += value }
+    return count
+}
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+const fn thrice(value: i64) -> result<i64, error> => ok(value * 3)
+const fn told(outcome: result<i64, error>) -> i64 => if is_ok(outcome) { outcome.value } else { -1 }
+fn nothing() -> dict<tuple<requestor_id, request_id>, result<i64, error>> { when { } }
+
+adaptor fixed{at: i64 = 5} serves level { level = at }
+adaptor tens{by: i64 = 10} serves scaled, joined {
+    scaled = times(scaled.keys, by)
+    joined = count_of(scaled.keys)
+}
+adaptor desk serves doubled, asked_of {
+    doubled = map(twice, doubled.requests)
+    asked_of = waiting(doubled.requests)
+}
+adaptor desk3 serves doubled, asked_of {
+    doubled = map(thrice, doubled.requests)
+    asked_of = waiting(doubled.requests)
+}
+adaptor mute serves silent { silent = nothing() }
+adaptor book serves noted, notes { notes = clients(noted.value) }
+
+# ---- Feed ---------------------------------------------------------------------
+
+fn fed{const two: bool}() -> i64 => if two { level() } else { level{path: "b"}() }
+fn fed_back_to_front{const two: bool}() -> i64 => if two { level{path: "b"}() } else { level() }
+fn fed_in{const two: bool}(open: bool) -> i64 {
+    if open { return if two { level() } else { level{path: "b"}() } }
+    return 0
+}
+test the_feed_chosen {
+    bind fixed
+    bind fixed{at: 7} at "b"
+    assert eval fed{two: true}() == [5]
+    assert eval fed{two: false}() == [7]
+    assert eval fed_back_to_front{two: true}() == [7]
+    assert eval fed_back_to_front{two: false}() == [5]
+    assert eval fed_in{two: true}(open: [false, true]) == [0, 5]
+    assert eval fed_in{two: false}(open: [false, true]) == [0, 7]
+}
+
+# ---- Subscribe ------------------------------------------------------------------
+
+fn streamed{const two: bool}(key: i64) -> i64 => if two { scaled(key) } else { scaled{path: "b"}(key + 1) }
+fn streamed_in{const two: bool}(open: bool, key: i64) -> i64 {
+    if open { return if two { scaled(key) } else { scaled{path: "b"}(key + 1) } }
+    return 0
+}
+fn one_instance{const two: bool}(key: i64) -> i64 => if two { scaled(key) } else { scaled(key + 1) }
+const fn pair(a: i64, b: i64) -> str => format("{}:{}", a, b)
+fn joins{const two: bool}(key: i64) -> str {
+    let stream = streamed{two: two}(key)
+    return pair(joined(), joined{path: "b"}())
+}
+fn joins_in{const two: bool}(open: bool, key: i64) -> str {
+    let stream = streamed_in{two: two}(open, key)
+    return pair(joined(), joined{path: "b"}())
+}
+test the_subscription_chosen {
+    bind tens
+    bind tens{by: 100} at "b"
+    assert eval streamed{two: true}(key: [3]) == [_, 30]
+    assert eval streamed{two: false}(key: [3]) == [_, 400]
+    assert eval streamed_in{two: true}(open: [true], key: [3]) == [_, 30]
+    assert eval streamed_in{two: false}(open: [true], key: [3]) == [_, 400]
+    assert eval one_instance{two: true}(key: [3]) == [_, 30]
+    assert eval one_instance{two: false}(key: [3]) == [_, 40]
+}
+test only_the_subscription_chosen_joins {
+    bind tens
+    bind tens{by: 100} at "b"
+    assert eval joins{two: true}(key: [3]) == ["0:0", "1:0"]
+    assert eval joins{two: false}(key: [3]) == ["0:0", "0:1"]
+    assert eval joins_in{two: true}(open: [true], key: [3]) == ["0:0", "1:0"]
+    assert eval joins_in{two: false}(open: [true], key: [3]) == ["0:0", "0:1"]
+}
+
+# ---- Request ---------------------------------------------------------------------
+
+fn sent{const two: bool}(value: i64) -> response<i64, i64> => if two { doubled(value) } else { doubled{path: "b"}(value + 1) }
+const fn both(request: i64, outcome: result<i64, error>) -> str => format("{}:{}", request, told(outcome))
+fn replied{const two: bool}(value: i64) -> str {
+    let reply = sent{two: two}(value)
+    return both(reply.request, reply.outcome)
+}
+fn replied_in{const two: bool}(open: bool, value: i64) -> str {
+    if open {
+        let reply = if two { doubled(value) } else { doubled{path: "b"}(value + 1) }
+        return both(reply.request, reply.outcome)
+    }
+    return "-"
+}
+fn asks{const two: bool}(value: i64) -> str {
+    let reply = sent{two: two}(value)
+    return pair(asked_of(), asked_of{path: "b"}())
+}
+test the_request_chosen {
+    bind desk
+    bind desk3 at "b"
+    assert eval replied{two: true}(value: [4]) == [_, _, "4:8"]
+    assert eval replied{two: false}(value: [4]) == [_, _, "5:15"]
+    assert eval replied_in{two: true}(open: [true], value: [4]) == [_, _, "4:8"]
+    assert eval replied_in{two: false}(open: [true], value: [4]) == [_, _, "5:15"]
+    assert eval asks{two: true}(value: [4]) == ["0:0", "1:0", "0:0"]
+    assert eval asks{two: false}(value: [4]) == ["0:0", "0:1", "0:0"]
+}
+# SVC-7: each call has a time-out of its own, and one not composed has none to
+# judge.
+fn waits{const long: bool}(value: i64) -> i64 {
+    let reply = if long { silent{timeout: 3us}(value) } else { silent{timeout: 1us}(value) }
+    return told(reply.outcome)
+}
+fn waits_in{const long: bool}(open: bool, value: i64) -> i64 {
+    if open {
+        let reply = if long { silent{timeout: 3us}(value) } else { silent{timeout: 1us}(value) }
+        return told(reply.outcome)
+    }
+    return 0
+}
+fn judged{const given: bool, const wait: duration}(value: i64) -> i64 {
+    let reply = if given { doubled{timeout: wait}(value) } else { doubled(value) }
+    return told(reply.outcome)
+}
+test the_time_out_chosen {
+    bind mute
+    bind desk
+    assert eval waits{long: true}(value: [1]) == [_, _, _, -1]
+    assert eval waits{long: false}(value: [1]) == [_, -1]
+    assert eval waits_in{long: true}(open: [true], value: [1]) == [_, _, _, -1]
+    assert eval waits_in{long: false}(open: [true], value: [1]) == [_, -1]
+    assert eval judged{given: false, wait: 0s}(value: [1]) == [_, _, 2]
+}
+
+# ---- Publish ----------------------------------------------------------------------
+
+fn tells{const two: bool}(value: i64) -> str {
+    if two { noted(value) } else { noted{path: "b"}(value + 1) }
+    return pair(notes(), notes{path: "b"}())
+}
+fn tells_in{const two: bool}(open: bool, value: i64) -> str {
+    if open { if two { noted(value) } else { noted{path: "b"}(value + 1) } }
+    return pair(notes(), notes{path: "b"}())
+}
+test the_publication_chosen {
+    bind book
+    bind book at "b"
+    assert eval tells{two: true}(value: [4]) == ["0:0", "4:0"]
+    assert eval tells{two: false}(value: [4]) == ["0:0", "0:5"]
+    assert eval tells_in{two: true}(open: [true], value: [4]) == ["0:0", "4:0"]
+    assert eval tells_in{two: false}(open: [true], value: [4]) == ["0:0", "0:5"]
+}
+
+# ---- A call that would close a cycle, not chosen -----------------------------------
+
+# The adaptor of `front` has a child that reads `level`. The call not chosen in
+# it is of a service whose adaptor reads `front`: composed, it would close a
+# cycle (SVC-39), and it is not composed.
+feed front() -> i64
+feed after() -> i64
+subscribe after_key(key: i64) -> i64
+request after_asked{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+
+const fn one_more(value: i64) -> i64 => value + 1
+const fn same_for(value: i64) -> dict<i64, i64> => [1: value]
+fn unanswered(value: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> { when { let read = value } }
+
+adaptor reads_feed serves after { after = one_more(front()) }
+adaptor reads_key serves after_key { after_key = same_for(front()) }
+adaptor reads_asked serves after_asked { after_asked = unanswered(front()) }
+
+fn opened() -> bool { yield 1us: true }
+fn feeds{const near: bool}(open: bool) -> i64 {
+    if open { return if near { level() } else { after() } }
+    return 0
+}
+fn feeds_turned{const far: bool}(open: bool) -> i64 {
+    if open { return if far { after() } else { level() } }
+    return 0
+}
+fn subscribes{const near: bool}(open: bool) -> i64 {
+    if open { return if near { level() } else { after_key(1) } }
+    return 0
+}
+fn asks_after{const near: bool}(open: bool) -> i64 {
+    if open { return if near { level() } else { told(after_asked(1).outcome) } }
+    return 0
+}
+fn nested{const near: bool}(open: bool) -> i64 {
+    if open {
+        if open { return if near { level() } else { after() } }
+    }
+    return 0
+}
+fn member{const near: bool}(value: i64) -> i64 {
+    let read = if near { level() } else { after() }
+    return value + read
+}
+fn members{const near: bool}(values: list<i64, 2>) -> list<i64, 2> => [for value in values: member{near: near}(value)]
+fn ones() -> list<i64, 2> { yield 1us: [1, 2] }
+const fn sum(values: list<i64, 2>) -> i64 => values[0] + values[1]
+
+adaptor by_feed{near: bool} serves front { front = feeds{near: near}(opened()) }
+adaptor by_feed_turned{far: bool} serves front { front = feeds_turned{far: far}(opened()) }
+adaptor by_key{near: bool} serves front { front = subscribes{near: near}(opened()) }
+adaptor by_request{near: bool} serves front { front = asks_after{near: near}(opened()) }
+adaptor by_nested{near: bool} serves front { front = nested{near: near}(opened()) }
+adaptor by_member{near: bool} serves front { front = sum(members{near: near}(ones())) }
+
+fn seen() -> i64 => front()
+fn seen_after() -> str => pair(front(), after())
+
+test a_feed_not_chosen_in_a_child {
+    bind fixed
+    bind by_feed{near: true}
+    bind reads_feed
+    assert eval seen() == [_, 5]
+    assert eval seen_after() == [_, "5:6"]
+}
+test a_feed_not_chosen_in_a_child_in_the_other_order {
+    bind fixed
+    bind by_feed_turned{far: false}
+    bind reads_feed
+    assert eval seen_after() == [_, "5:6"]
+}
+test a_subscription_not_chosen_in_a_child {
+    bind fixed
+    bind by_key{near: true}
+    bind reads_key
+    assert eval seen() == [_, 5]
+}
+test a_request_not_chosen_in_a_child {
+    bind fixed
+    bind by_request{near: true}
+    bind reads_asked
+    assert eval seen() == [_, 5]
+}
+test a_feed_not_chosen_in_a_child_of_a_child {
+    bind fixed
+    bind by_nested{near: true}
+    bind reads_feed
+    assert eval seen() == [_, 5]
+}
+test a_feed_not_chosen_in_a_member {
+    bind fixed
+    bind by_member{near: true}
+    bind reads_feed
+    assert eval seen() == [_, 13]
+}
+
+# The same for a `publish`: the adaptor of the one not chosen joins a key of the
+# adaptor whose child it is, so two keys are held.
+subscribe listened(key: i64) -> i64
+publish shouted(value: i64)
+fn sunk(value: i64) { when { } }
+fn tell{const near: bool}(open: bool, value: i64) {
+    if open { if near { noted(value) } else { shouted(value) } }
+}
+adaptor by_publication{near: bool} serves listened {
+    tell{near: near}(opened(), count_of(listened.keys))
+    listened = same_for(level())
+}
+adaptor shouts serves shouted { sunk(listened(clients(shouted.value))) }
+fn listens(key: i64) -> str => pair(listened(key), notes())
+test a_publication_not_chosen_in_a_child {
+    bind fixed
+    bind book
+    bind by_publication{near: true}
+    bind shouts
+    assert eval listens(key: [1]) == ["5:0", _, "5:2"]
+}
+
+# ---- A child composed while the run is under way -------------------------------------
+
+# A member of a `map` over keys is composed as its key joins.
+fn near_or_far{const near: bool}(wanted: i64) -> i64 => if near { scaled(wanted) } else { scaled{path: "b"}(wanted) }
+fn near_by(wanted: i64) -> i64 => near_or_far{near: true}(wanted)
+fn far_by(wanted: i64) -> i64 => near_or_far{near: false}(wanted)
+fn each_near(keys: dict<str, i64>) -> dict<str, i64> => map(near_by, keys)
+fn each_far(keys: dict<str, i64>) -> dict<str, i64> => map(far_by, keys)
+test the_subscription_chosen_in_a_member {
+    bind tens
+    bind tens{by: 100} at "b"
+    assert eval each_near(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 30}, _, _, {"b": 40}]
+    assert eval each_far(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 300}, _, _, {"b": 400}]
+}
