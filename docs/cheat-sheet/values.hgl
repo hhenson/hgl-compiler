@@ -1,0 +1,93 @@
+module sheet.values
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn started(quote: Quote) -> bool {
+    when valid([]) { return valid(quote) }
+}
+fn complete(quote: Quote) -> bool {
+    when valid([]) { return all_valid(quote) }
+}
+
+test valid_and_all_valid {
+    assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
+    assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+}
+
+fn by_field(quote: Quote) -> i64 => quote.bid
+fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
+
+test a_struct_and_an_atomic {
+    assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
+    assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
+}
+
+const fn count(prices: dict<str, i64>) -> i64 {
+    var number = 0
+    for name, price in prices { number += 1 }
+    return number
+}
+fn held(prices: dict<str, i64>) -> i64 {
+    when { return count(prices) }
+}
+fn changed(prices: dict<str, i64>) -> i64 {
+    when {
+        var number = 0
+        for name, price in delta_value(prices).updated { number += 1 }
+        return number
+    }
+}
+
+test value_and_delta {
+    assert eval held(prices: [["a": 1, "b": 2], delta<dict<str, i64>>(updated: ["a": 3])]) == [2, 2]
+    assert eval changed(prices: [["a": 1, "b": 2], delta<dict<str, i64>>(updated: ["a": 3])]) == [2, 1]
+}
+
+const fn lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 { return err(error(message: "part of a lot")) }
+    return ok(quantity // 100)
+}
+const fn text(problem: error) -> str => problem.message
+
+fn good(quantity: i64) -> i64 {
+    let r = lots(quantity)
+    return ok_value(r)
+}
+fn bad(quantity: i64) -> str {
+    let r = lots(quantity)
+    return text(err_value(r))
+}
+fn failed(quantity: i64) -> bool {
+    let r = lots(quantity)
+    return is_err(r)
+}
+fn or_null(quantity: i64) -> i64? {
+    let r = lots(quantity)
+    let p: i64? = r
+    return p
+}
+fn present(p: i64?) -> i64 => not_null(p)
+
+test connections {
+    assert eval good(quantity: [300, 250, 200]) == [3, _, 2]
+    assert eval bad(quantity: [300, 250]) == [_, "part of a lot"]
+    assert eval failed(quantity: [300, 250]) == [false, true]
+    assert eval or_null(quantity: [300, 250]) == [3, null]
+    assert eval present(p: [1, null, 2]) == [1, _, 2]
+}
+
+test value_code {
+    let r = lots(300)
+    if is_ok(r) { assert r.value == 3 }
+    let n: i64 = lots(300)
+    let p: i64? = lots(250)
+    assert n == 3 && p == null
+    let prices: dict<str, i64> = ["a": 1]
+    assert get(prices, "b", 0) == 0
+    let found: i64? = get(prices, "b")
+    assert found == null
+    assert raises("value.missing_key") { let price = prices["b"] }
+}

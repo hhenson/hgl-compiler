@@ -1,0 +1,119 @@
+module sheet.options
+
+# The options in braces of core's operators.
+
+# A node, so that a side with no entry is seen as not valid.
+fn sum(bid: i64, ask: i64) -> i64 {
+    when valid([]) {
+        var total = 0
+        if valid(bid) { total += bid }
+        if valid(ask) { total += ask }
+        return total
+    }
+}
+
+const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
+
+fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(sum, bids, asks)
+fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
+fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
+fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
+fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
+
+test maps {
+    assert eval inner(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["b": 7]]
+    assert eval outer(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7, "c": 9]]
+    assert eval left(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7]]
+    assert eval chosen(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]], names: [["c"]]) == [["c": 9]]
+    assert eval labels(bids: [["a": 1]]) == [["a": "a=1"]]
+}
+
+const fn plus(total: i64, item: i64) -> i64 => total + item
+const fn digits(total: i64, item: i64) -> i64 => total * 10 + item
+
+fn added(items: list<i64, 3>) -> i64 => reduce(add_, items)
+fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(plus, items)
+fn in_order(items: list<i64>) -> i64 => reduce(digits, items, 0)
+
+test reductions {
+    assert eval added(items: [[1, 2, 3]]) == [6]
+    assert eval stated(items: [[1, 2, 3]]) == [6]
+    assert eval in_order(items: [[1, 2, 3]]) == [123]
+}
+
+fn both(a: i64, b: i64) -> i64 => a + b
+fn either(a: i64, b: i64) -> i64 => a +{invalid: .identity} b
+fn net(a: i64, b: i64) -> i64 => a -{invalid: .identity} b
+
+test one_side_is_enough {
+    assert eval both(a: [1, _], b: [_, 2]) == [_, 3]
+    assert eval either(a: [1, _], b: [_, 2]) == [1, 3]
+    assert eval net(a: [_, 5], b: [2, _]) == [-2, 3]
+}
+
+test divisions {
+    let a = 1.0
+    let b = 0.0
+    let checked = a /{zero: .error} b
+    assert is_err(checked)
+    let nan = a /{zero: .nan} b
+    assert nan != nan
+    assert a / b == a /{zero: .ieee} b
+    assert raises("numeric.division_by_zero") { let bad = a /{zero: .fail} b }
+    let whole = 7 //{zero: .error} 2
+    assert is_ok(whole) && whole.value == 3
+    let rest = 7 %{zero: .error} 2
+    assert is_ok(rest) && rest.value == 1
+}
+
+test equalities {
+    let a = 100.0
+    let b = 100.5
+    assert a =={abs: 0.5} b
+    assert a =={rel: 0.01} b
+    assert a !={abs: 0.1} b
+    let london = @2026-07-01T09:00+01:00[Europe/London]
+    let utc = @2026-07-01T08:00+00:00[UTC]
+    assert london != utc && london =={utc: true} utc
+}
+
+test conversions {
+    let read = convert<i64>("12x")
+    assert is_err(read)
+    assert convert<i64>{invalid: .fail}("12") == 12
+    assert join{separator: ", "}("a", "b") == "a, b"
+}
+
+test dates {
+    let day = @2026-01-30
+    assert day + 1M == @2026-02-28
+    assert day +{rolling_rule: Rolling.modified_following} 1M == @2026-02-27
+    assert day +{calendar: Weekdays()} 1B == @2026-02-02
+}
+
+fn partial(a: i64, b: i64) -> str => format{require_valid: false}("{} {}", a, b)
+fn dashed(a: i64, b: i64) -> str => format{require_valid: false, not_valid: "-"}("{} {}", a, b)
+fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
+fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
+fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
+
+fn watched(a: i64, beat: bool) -> i64 {
+    debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)
+    return a
+}
+
+test formats {
+    assert eval partial(a: [1, _], b: [_, 2]) == ["1 <not valid>", "1 2"]
+    assert eval dashed(a: [1, _], b: [_, 2]) == ["1 -", "1 2"]
+    assert eval marked(a: [1, 3], b: [2, _]) == ["!1 !2", "!3 2"]
+    assert eval sampled(a: [1, 2, 3, 4]) == [_, "2", _, "4"]
+    assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
+    assert eval watched(a: [1], beat: [true]) == [1]
+}
+
+const fn quoted{places: i64 = 2}(price: f64) -> str => format("{} to {}", price, places)
+
+test your_own {
+    assert quoted(1.5) == "1.5 to 2"
+    assert quoted{places: 3}(1.5) == "1.5 to 3"
+}
