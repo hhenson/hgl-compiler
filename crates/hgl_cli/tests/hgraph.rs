@@ -4124,7 +4124,8 @@ fn control_flow_runs_on_the_sdk() {
 
 /// TYPE-14 and ERR-12: a temporal branch consumes its refined nullable
 /// connection as a payload, including in a temporal reduce callback. FN-11
-/// and ERR-15: a connection that loses its value reads as null.
+/// and ERR-15: a connection that loses its value reads as null, and a held
+/// or relayed result that does leaves its nullable form with none (#2155).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn nullable_graph_branches_run_on_the_sdk() {
@@ -4141,7 +4142,7 @@ fn nullable_graph_branches_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -187,6 +187,11 @@ impl Emitter<'_> {
     /// a read of it gives: `form` the read, of the input schema
     /// `input_schema` and the output schema `output_schema`, whose
     /// evaluation publishes `value`, already written as the read's.
+    ///
+    /// ERR-15: "a result that loses its value leaves the `T?` with none".
+    /// The node that reads a result as a `T?`, its success's own type or
+    /// not, also runs when its input is not valid, and then clears its own
+    /// output (END-4).
     fn read_node(
         &mut self,
         form: &Read,
@@ -209,11 +214,27 @@ impl Emitter<'_> {
         let graph = &self.program.modules[self.module].path;
         let line = self.line_of(form.at);
         let label = names::string(&format!("{graph}:read:{line}"));
+        let nullable_form = matches!(form.kind, ReadKind::OrNull | ReadKind::Raised(_))
+            && matches!(form.ty, Type::Nullable(_));
+        let (policy, withdraw) = if nullable_form {
+            let library = runtime::NAMESPACE;
+            let indent = INDENT.repeat(2);
+            (
+                ", ::hgraph::InputValidity::Unchecked",
+                format!(
+                    "{indent}if (!::{library}::fn_valid(input_))\n{indent}{{\n\
+                     {indent}{INDENT}if (::{library}::fn_valid({OUT})) ::{library}::fn_invalidate({OUT});\n\
+                     {indent}{INDENT}return;\n{indent}}}\n"
+                ),
+            )
+        } else {
+            ("", String::new())
+        };
         let text = format!(
             "struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {label};\n\
-             {INDENT}static void eval(::hgraph::In<\"value\", {input_schema}> input_, ::hgraph::Out<{output_schema}> {OUT})\n\
-             {INDENT}{{\n{INDENT}{INDENT}{publish}\n{INDENT}}}\n}};\n",
+             {INDENT}static void eval(::hgraph::In<\"value\", {input_schema}{policy}> input_, ::hgraph::Out<{output_schema}> {OUT})\n\
+             {INDENT}{{\n{withdraw}{INDENT}{INDENT}{publish}\n{INDENT}}}\n}};\n",
         );
         let Some(context) = self.temporal.as_mut() else {
             return self.missing_reason(form.at, &reasons::READ_OUTSIDE);
