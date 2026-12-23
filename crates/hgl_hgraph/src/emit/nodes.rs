@@ -130,6 +130,9 @@ pub(super) struct Context {
     /// True where a deferred temporal child's result must terminate at a
     /// child-owned output rather than pass a boundary port through (FN-9).
     pub(super) owns_result: bool,
+    /// Set once a deferred branch gives what a selection in it gives, whose
+    /// terminal may forward to another output (CTRL-13, FN-9).
+    pub(super) forwards_result: bool,
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
@@ -164,6 +167,7 @@ impl Context {
             selected_empty: false,
             run_recorder: false,
             owns_result: false,
+            forwards_result: false,
             selection_branch: false,
             routes_return: false,
             observed: Vec::new(),

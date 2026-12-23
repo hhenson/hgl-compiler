@@ -35,6 +35,9 @@
 //! or has forwarding topology. So does any branch whose result is a `T?`
 //! connection (TYPE-14): hgraph checks a branch's physical terminal, not a
 //! widened view, and a called graph may give such a view (hgraph#2189).
+//! A deferred child that gives what a selection in it gives may forward to
+//! another output, so its boundary is `hglrt::forwarding_boundary_of`, which
+//! says so before the child is composed (CTRL-13).
 //! What the result gives while a branch is
 //! selected is hgraph's, but for the sample as it is selected.
 //!
@@ -1089,7 +1092,7 @@ impl Emitter<'_> {
             } else {
                 &returns
             };
-            let body = self.branch_body(
+            let (body, forwards_result) = self.branch_body(
                 scope,
                 &mut branch,
                 &key_type,
@@ -1136,9 +1139,15 @@ impl Emitter<'_> {
                     program.modules[self.module].path
                 ));
                 let compose = composer(&graph, &signature, given, &holds);
-                format!(
-                    "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), {compose}, {signature}"
-                )
+                // CTRL-13, FN-9: hgraph composes this branch once it is
+                // selected, so its boundary says before that its terminal may
+                // forward. A result the `switch_` owns could not follow it.
+                let boundary = if forwards_result {
+                    format!("::{}::forwarding_boundary_of", runtime::NAMESPACE)
+                } else {
+                    "::hgraph::boundary_of".to_string()
+                };
+                format!("{{}}, {takes_key}, {boundary}<{graph}>(), {compose}, {signature}")
             } else {
                 let mut arguments = vec![WIRING.to_string()];
                 arguments.extend(given);
@@ -1314,6 +1323,9 @@ impl Emitter<'_> {
                     .as_ref()
                     .is_some_and(|context| context.selection_branch && context.owns_result) =>
             {
+                if let Some(context) = self.temporal.as_mut() {
+                    context.forwards_result = true;
+                }
                 format!("return ::hglrt::deferred_branch_result({WIRING}, {call})")
             }
             [Output::Returned(_)] => format!("return {}", self.branch_result(call)),
@@ -1354,8 +1366,9 @@ impl Emitter<'_> {
     /// The statements of the child graph `branch`'s `compose`, which takes
     /// the connections and the configurations of `selection`, and gives a
     /// connection of its result or nothing. `key` is the selector's C++
-    /// type and the result's schema. `None` where something is not written
-    /// yet, which is reported.
+    /// type and the result's schema. With them, whether the terminal of a
+    /// deferred branch may forward to another output. `None` where something is
+    /// not written yet, which is reported.
     #[allow(clippy::too_many_arguments)]
     fn branch_body(
         &mut self,
@@ -1368,11 +1381,11 @@ impl Emitter<'_> {
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
         demand: &RouteDemands,
         inputs: &[usize],
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
         if let Key::Unmatched = branch.key {
-            return Some(match output {
+            let text = match output {
                 Some(schema) => format!(
                     "{indent}return ::{}::unmatched<{key_type}, {schema}>({WIRING}, key_);\n",
                     runtime::NAMESPACE
@@ -1381,7 +1394,8 @@ impl Emitter<'_> {
                     "{indent}::{}::unmatched_sink<{key_type}>({WIRING}, key_);\n",
                     runtime::NAMESPACE
                 ),
-            });
+            };
+            return Some((text, false));
         }
         let mut text = String::new();
         for &(local, ref port, ref ref_port, ref schema) in ref_bindings {
@@ -1514,7 +1528,7 @@ impl Emitter<'_> {
         if let Some(outer) = self.temporal.as_mut() {
             outer.lifted.append(&mut context.lifted);
         }
-        Some(text)
+        Some((text, context.forwards_result))
     }
 
     /// CTRL-3, CTRL-4: emit a silent value or assemble a multi-output

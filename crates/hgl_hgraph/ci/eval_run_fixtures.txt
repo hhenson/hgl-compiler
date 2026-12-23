@@ -26,6 +26,7 @@ crates/hgl_cli/tests/fixtures/demo.channels/failing.hgl	0	compiler	Emitted runs 
 crates/hgl_cli/tests/fixtures/demo.channels/live.hgl	0	compiler	An emitted application that binds a native adaptor (SVC-11, #2001)
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.constant_parts.hgl	4	compiler	the instance, tuple element, `switch` case and candidate that a constant's part or a pack key selects in the C++ (#2396, #2405)
+crates/hgl_cli/tests/fixtures/demo.deferred_arms.hgl	9	compiler	Hgraph boundaries of deferred branches whose terminal forwards what an inner selection gives #2683
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
 crates/hgl_cli/tests/fixtures/demo.inner_values.hgl	7	compiler	Hgraph reads of an atomic or a window inside a value read whole #2402
 crates/hgl_cli/tests/fixtures/demo.lifted_functions.hgl	8	compiler	the lifted node of a value function given for an atomic or a window input, for each kind of function given (#2382)
