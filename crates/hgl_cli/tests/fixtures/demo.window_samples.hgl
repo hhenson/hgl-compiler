@@ -1,0 +1,67 @@
+module demo.window_samples
+
+# TYPE-11, ERR-14, END-9: a reader that samples a window sees no value leave
+# it, though one leaves in that cycle for a reader that follows it, in the
+# same handler or not (hgl-compiler#2040).
+
+const fn value_or_code(outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "no code" }
+    return code
+}
+fn lost(w: rolling_window<i64, 3>) -> str {
+    when modified(w) { return value_or_code(removed_value(w)) }
+}
+fn selected(open: bool, w: rolling_window<i64, 3>) -> rolling_window<i64, 3> {
+    if open { w }
+}
+fn lost_selected(open: bool, w: rolling_window<i64, 3>) -> str => lost(selected(open, w))
+test displacement {
+    assert eval lost(w: [1, 2, 3, 4, 5]) ==
+        ["value.unset_read", "value.unset_read", "value.unset_read", "1", "2"]
+    assert eval lost_selected(open: [false, _, _, true, _], w: [1, 2, 3, 4, 5]) ==
+        [_, _, _, "value.unset_read", "2"]
+}
+fn expired(w: rolling_window<i64, 3us, 0s>) -> str {
+    when modified(w) { return value_or_code(removed_value(w)) }
+}
+fn selected_age(open: bool, w: rolling_window<i64, 3us, 0s>) -> rolling_window<i64, 3us, 0s> {
+    if open { w }
+}
+fn expired_selected(open: bool, w: rolling_window<i64, 3us, 0s>) -> str => expired(selected_age(open, w))
+test expiry {
+    assert eval expired(w: [1, 2]) == ["value.unset_read", "value.unset_read", _, _, "1", "2"]
+    assert eval expired_selected(open: [false, _, _, _, true], w: [1, 2]) ==
+        [_, _, _, _, "value.unset_read", "2"]
+}
+
+fn both(first: rolling_window<i64, 3>, second: rolling_window<i64, 3>) -> list<str, 2> {
+    when modified(second) && valid(first) {
+        return [value_or_code(removed_value(first)), value_or_code(removed_value(second))]
+    }
+}
+fn compare(open: bool, w: rolling_window<i64, 3>) -> list<str, 2> =>
+    both(w, selected(open, w))
+test shared {
+    assert eval compare(open: [false, _, _, true, _], w: [1, 2, 3, 4, 5]) ==
+        [_, _, _, ["1", "value.unset_read"], ["2", "2"]]
+}
+
+fn book_price(x: i64) -> rolling_window<i64, 2us, 0us> {
+    when { return x }
+}
+fn choose_book(open: bool, d: dict<i64, rolling_window<i64, 2us, 0us>>) -> dict<i64, rolling_window<i64, 2us, 0us>> {
+    if open { d }
+}
+fn exit_from_book(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> str {
+    when modified(d) {
+        if valid(d[1]) { return value_or_code(removed_value(d[1])) }
+    }
+}
+fn book_exit(open: bool, xs: dict<i64, i64>) -> str =>
+    exit_from_book(choose_book(open, map(book_price, xs)))
+test join_book {
+    assert eval book_exit(open: [false, _, _, true], xs: [{1: 10}, {1: 20}, _, {1: 30}, {1: 40}, _, _, _]) ==
+        [_, _, _, "value.unset_read", "20", _, "30", "40"]
+}

@@ -91,6 +91,78 @@ impl ServedArguments {
     }
 }
 
+/// The signature of `interface` with the generic arguments of one of its
+/// instances in place (SVC-3b): what a call of that instance takes and
+/// gives. `None` where it is no interface that was read.
+pub fn interface_signature(
+    program: &Program,
+    interface: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    kind_of(program, interface)?;
+    let mut signature = signature_of(program, interface)?.clone();
+    if signature.generics.is_empty() {
+        return Some(signature);
+    }
+    let arguments = ServedArguments {
+        generics: generics.to_vec(),
+        type_packs: type_packs.to_vec(),
+    };
+    let written = signature.clone();
+    for parameter in &mut signature.parameters {
+        parameter.ty = arguments.project(&written, &parameter.ty);
+    }
+    signature.result = signature
+        .result
+        .map(|result| arguments.project(&written, &result));
+    Some(signature)
+}
+
+/// The value type of the parameter that an interface writes in
+/// parentheses (SVC-42 item 1): the key of a `subscribe`, or the request.
+/// `signature` is an interface's, as [`interface_signature`] gives it.
+/// `None` for a `feed`, which has no such parameter.
+pub fn interface_value(signature: &Signature) -> Option<&Type> {
+    sent(signature).map(|sent| value_type(&sent.ty))
+}
+
+/// The `Resp` of core's `response<Req, Resp>`, where `result`, a
+/// `request`'s, is one (SVC-7, core's CSVC-7).
+pub fn response_reply<'t>(program: &Program, result: &'t Type) -> Option<&'t Type> {
+    services::response(program, result).map(|(_, reply)| reply)
+}
+
+impl Program {
+    /// The type of the member `keys` or `requests` that an adaptor reads
+    /// of an instance of `interface` (SVC-9), its generic arguments and the
+    /// types of its pack given. `None` where the interface has no such
+    /// member.
+    pub fn interface_member(
+        &self,
+        interface: Id,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        member: ServiceMember,
+    ) -> Option<Type> {
+        let kind = kind_of(self, interface)?;
+        let signature = interface_signature(self, interface, generics, type_packs)?;
+        member_type(self, kind, &sent(&signature)?.ty, member)
+    }
+
+    /// The type of the output that an adaptor assigns for an instance of
+    /// `interface` (SVC-9), given as [`Program::interface_member`] is.
+    pub fn interface_output(
+        &self,
+        interface: Id,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    ) -> Option<Type> {
+        let kind = kind_of(self, interface)?;
+        let signature = interface_signature(self, interface, generics, type_packs)?;
+        let given = sent(&signature).map_or(Type::Unknown, |sent| sent.ty.clone());
+        Some(output_type(self, kind, &given, signature.result?))
+    }
+}
+
 /// The type of core's opaque `name`, `requestor_id` or `request_id`
 /// (SVC-9 item 5, core's CSVC-6), or of its enum `channel_status`
 /// (SVC-17, core's CSVC-4).
@@ -145,6 +217,12 @@ fn member_type(
         (InterfaceKind::Request, ServiceMember::Requests) => {
             Some(by_request(program, sent.clone()))
         }
+        // SVC-52: "The member is a read-only connection of
+        // `dict<requestor_id, T>`".
+        (InterfaceKind::Publish, ServiceMember::Sent) => Some(Type::Dict {
+            key: Box::new(core_type(program, "requestor_id")),
+            value: Box::new(sent.clone()),
+        }),
         _ => None,
     }
 }
@@ -255,18 +333,6 @@ impl<'a> Typer<'a> {
                 self.requires_met(at, interface, &given.generics);
             } else {
                 self.pack_requires_met(at, interface, &given.generics, &given.type_packs);
-            }
-            // A native adaptor's is rejected, whatever it writes (SVC-30).
-            if bound.is_none()
-                && self.results.diagnostics.len() == reported
-                && kind_of(program, interface) == Some(InterfaceKind::Publish)
-                && self.env.declaration.kind == DeclarationKind::Adaptor
-            {
-                self.results.diagnostics.emit(services::publish_unsupported(
-                    at,
-                    "a `serves` of a `publish`",
-                    "SVC-50",
-                ));
             }
         }
     }
@@ -405,10 +471,6 @@ impl<'a> Typer<'a> {
             );
             return unread;
         }
-        // Its `serves` is reported as not supported yet (#2010).
-        if kind == InterfaceKind::Publish {
-            return unread;
-        }
         let signature = signature_of(program, interface)?;
         // What does not match is reported where it is declared (SVC-35).
         let sent = served.map(|served| {
@@ -419,10 +481,25 @@ impl<'a> Typer<'a> {
             self.channel_member(interface, word, sent)
         } else {
             let sent = sent.unwrap_or(Type::Unknown);
-            let read = [ServiceMember::Keys, ServiceMember::Requests]
-                .into_iter()
-                .filter(|member| member.as_str() == word)
-                .find_map(|member| Some((member, member_type(program, kind, &sent, member)?)));
+            // Each member with its name, and SVC-52: "No member name is
+            // fixed: the declaration gives it".
+            let mut members = vec![
+                (ServiceMember::Keys, ServiceMember::Keys.as_str()),
+                (ServiceMember::Requests, ServiceMember::Requests.as_str()),
+            ];
+            if kind == InterfaceKind::Publish {
+                let Some(parameter) = services::sent(signature) else {
+                    // Reported where it is declared (SVC-51, ERR-9).
+                    return unread;
+                };
+                members = vec![(ServiceMember::Sent, parameter.name.as_str())];
+            }
+            let read = members
+                .iter()
+                .filter(|(_, name)| *name == word)
+                .find_map(|&(member, _)| {
+                    Some((member, member_type(program, kind, &sent, member)?))
+                });
             read.map(|(member, ty)| {
                 // Of a type that is not read, neither is the member.
                 let ty = if sent == Type::Unknown { sent } else { ty };
@@ -430,9 +507,13 @@ impl<'a> Typer<'a> {
             })
             .ok_or_else(|| {
                 let has = match kind {
-                    InterfaceKind::Subscribe => "gives an adaptor `keys`",
-                    InterfaceKind::Request => "gives an adaptor `requests`",
-                    _ => "gives an adaptor nothing to read",
+                    InterfaceKind::Subscribe => "gives an adaptor `keys`".to_string(),
+                    InterfaceKind::Request => "gives an adaptor `requests`".to_string(),
+                    InterfaceKind::Publish => format!(
+                        "gives an adaptor `{}`, as its parameter is named",
+                        members[0].1
+                    ),
+                    _ => "gives an adaptor nothing to read".to_string(),
                 };
                 format!(
                     "`{declared}` has no member `{word}`: a `{}` {has}",
@@ -755,14 +836,6 @@ impl<'a> Typer<'a> {
                     format!("`{}` is a channel, and is given to no parameter", name.text),
                     "SVC-3a",
                 ),
-                Some(InterfaceKind::Publish) => {
-                    self.results.diagnostics.emit(services::publish_unsupported(
-                        node.at(),
-                        "a `publish` given as a function",
-                        "SVC-51",
-                    ));
-                    return true;
-                }
                 None if node.configuration().next().is_some() => {
                     self.options_of_no_service(node, name);
                     return true;
@@ -774,21 +847,6 @@ impl<'a> Typer<'a> {
             .diagnostics
             .emit(local_error(Category::Type, code, node.at(), message, rule));
         true
-    }
-
-    /// Reports the call of `id`, by `name`, where it is a `publish` and
-    /// nothing in the call has been reported since there were `reported`
-    /// diagnostics (ERR-9): a client is not checked yet (#2010).
-    pub(super) fn publish_call(&mut self, id: Id, name: &TokenSite, reported: usize) {
-        if self.results.diagnostics.len() == reported
-            && kind_of(self.env.program, id) == Some(InterfaceKind::Publish)
-        {
-            self.results.diagnostics.emit(services::publish_unsupported(
-                Location::new(self.env.file, name.span),
-                "a call of a `publish`",
-                "SVC-51",
-            ));
-        }
     }
 
     /// Reports the options `node` writes for `name`, a function that is no

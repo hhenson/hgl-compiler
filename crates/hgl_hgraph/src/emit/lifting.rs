@@ -606,7 +606,8 @@ impl Emitter<'_> {
             context.lifted.push(text);
         }
         let captured = format!("::{}::capture<{name}>", runtime::NAMESPACE);
-        Some(format!("{captured}({})", outer.join(", ")))
+        let holds = self.holds(at, &[hgl_lower::services::ChildKind::Capture]);
+        Some(holds.named(format!("{captured}({})", outer.join(", "))))
     }
 
     /// A connection crossing a `capture` boundary (ERR-7): the argument,

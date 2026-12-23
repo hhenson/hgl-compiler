@@ -329,6 +329,142 @@ test folded_beside_values_branch {
 }
 
 
+# RED-5, FN-14, EXPR-15, EXPR-9 (#2614): a captured struct or fixed list made of
+# separate connections has no producer of its own. A connection given to a `ref`
+# reader is always present. Left: one made outside a branch that projects it
+# (#2049).
+fn list_presence(probe: i64, ref whole: list<i64, 2>) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        return 1
+    }
+}
+
+fn list_read(probe: i64, ref whole: list<i64, 2>, item: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        if !valid(item) { return 1 }
+        return item
+    }
+}
+
+fn rebuilt_reference(raw: Pair, a: i64, probes: list<i64>) -> i64 {
+    var y = raw
+    y.left = a
+    let x = y
+    return reduce(fn(acc: i64, m: i64) => pair_presence(m, x), probes, 0)
+}
+
+fn rebuilt_reference_in_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> i64 {
+    var y = raw
+    y.left = a
+    let x = y
+    return if open { reduce(fn(acc: i64, m: i64) => pair_presence(m, x), probes, 0) } else { 0 }
+}
+
+fn rebuilt_reference_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> i64 {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        return reduce(fn(acc: i64, m: i64) => pair_presence(m, x), probes, 0)
+    } else {
+        return 0
+    }
+}
+
+test rebuilt_reference_start {
+    assert eval rebuilt_reference([_,Pair(left: 7, right: 99)], [_,_,5,6], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+test rebuilt_reference_branch {
+    assert eval rebuilt_reference_in_branch([true], [Pair(left: 7, right: 99)], [_,_,5,6], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+test rebuilt_reference_inner {
+    assert eval rebuilt_reference_within_branch([true], [_,Pair(left: 7, right: 99)], [_,_,5,6], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+fn rebuilt(raw: Pair, a: i64, probes: list<i64>) -> i64 {
+    var y = raw
+    y.left = a
+    let x = y
+    return reduce(fn(acc: i64, m: i64) => read(m, x, x.left), probes, 0)
+}
+
+fn rebuilt_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> i64 {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        return reduce(fn(acc: i64, m: i64) => read(m, x, x.left), probes, 0)
+    } else {
+        return 0
+    }
+}
+
+test rebuilt_start {
+    assert eval rebuilt([_,Pair(left: 7, right: 99)], [_,_,5,6], [[1],[2],[3],[4]]) == [1,1,5,6]
+}
+
+test rebuilt_inner {
+    assert eval rebuilt_within_branch([true], [_,Pair(left: 7, right: 99)], [_,_,5,6], [[1],[2],[3],[4]]) == [1,1,5,6]
+}
+
+fn literal_reference(a: i64, b: i64, probes: list<i64>) -> i64 {
+    let x: list<i64, 2> = [a, b]
+    return reduce(fn(acc: i64, m: i64) => list_presence(m, x), probes, 0)
+}
+
+fn literal_reference_in_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> i64 {
+    let x: list<i64, 2> = [a, b]
+    return if open { reduce(fn(acc: i64, m: i64) => list_presence(m, x), probes, 0) } else { 0 }
+}
+
+fn literal_reference_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> i64 {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        return reduce(fn(acc: i64, m: i64) => list_presence(m, x), probes, 0)
+    } else {
+        return 0
+    }
+}
+
+test literal_reference_start {
+    assert eval literal_reference([_,_,5,6], [_,9], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+test literal_reference_branch {
+    assert eval literal_reference_in_branch([true], [_,_,5,6], [9], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+test literal_reference_inner {
+    assert eval literal_reference_within_branch([true], [_,_,5,6], [_,9], [[1],[2],[3],[4]]) == [1,1,1,1]
+}
+
+fn literal(a: i64, b: i64, probes: list<i64>) -> i64 {
+    let x: list<i64, 2> = [a, b]
+    return reduce(fn(acc: i64, m: i64) => list_read(m, x, x[0]), probes, 0)
+}
+
+fn literal_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> i64 {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        return reduce(fn(acc: i64, m: i64) => list_read(m, x, x[0]), probes, 0)
+    } else {
+        return 0
+    }
+}
+
+test literal_start {
+    assert eval literal([_,_,5,6], [_,9], [[1],[2],[3],[4]]) == [1,1,5,6]
+}
+
+test literal_inner {
+    assert eval literal_within_branch([true], [_,_,5,6], [_,9], [[1],[2],[3],[4]]) == [1,1,5,6]
+}
+
+
 # MAP-2: a capture of the callback, and an argument given whole.
 fn mapped(sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
     let x = pick_pair(sel, raw)

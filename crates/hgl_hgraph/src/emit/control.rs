@@ -59,12 +59,14 @@ use hgl_lower::graphs::{
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
+use hgl_lower::services::ChildKind;
 
 use super::Emitter;
 use super::forms::Family;
 use super::graphs::{Ports, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
+use super::services::Holds;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -80,10 +82,12 @@ fn store_binding(indent: &str, name: &str) -> String {
 /// Capture only the configurations by value, compile on the activation's live
 /// wiring, and preserve the child's identity, construction phase and selection
 /// time if composition fails.
+/// One that `holds` a client finds the run's instances as it is composed.
 pub(super) fn composer(
     graph: &str,
     identity: &str,
     scalars: impl Iterator<Item = String>,
+    holds: &Holds,
 ) -> String {
     let mut captures = Vec::new();
     let mut given = vec![identity.to_string(), "live_".to_string()];
@@ -93,10 +97,14 @@ pub(super) fn composer(
         given.push(name);
     }
     let ns = runtime::NAMESPACE;
+    let library = match holds.any() {
+        true => super::services::LIBRARY.to_string(),
+        false => format!("::{ns}"),
+    };
     let captures = captures.join(", ");
     let given = given.join(", ");
     format!(
-        "::{ns}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }})"
+        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }})"
     )
 }
 
@@ -592,13 +600,39 @@ impl Emitter<'_> {
         let given = scalars.iter().map(|(local, scalar, written)| {
             super::configuration::given(program, &locals[*local].ty, written, scalar)
         });
-        let compose = composer("child_", &label, given);
+        let holds = self.holds(at, &[ChildKind::Each]);
+        let child = holds.sink_graph("child_");
+        let compose = composer(&child, &label, given, &holds);
         let keyed = if key.is_some() {
             "::hgraph::MapKeyArg::First"
         } else {
             "::hgraph::MapKeyArg::None"
         };
         let deeper = INDENT.repeat(2);
+        let mapped = format!(
+            "({WIRING}, collection_, broadcast_, ::hgraph::DeferredSubGraph{{::hgraph::boundary_of<{child}>(), {compose}, {label}}}, {keyed})"
+        );
+        let map = if holds.any() {
+            // SVC-13: a map with no result has no node to name.
+            let nothing = format!("{}::Nothing", super::services::LIBRARY);
+            let schema = match &sequence.ty {
+                Type::Dict { key, .. } => {
+                    let Some(key) = self.written_type(key, at) else {
+                        return;
+                    };
+                    format!("::hgraph::TSD<{key}, {nothing}>")
+                }
+                _ => format!("::hgraph::TSL<{nothing}>"),
+            };
+            holds.sink(
+                &format!(
+                    "::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::map_{mapped}}}.as<{schema}>()"
+                ),
+                &schema,
+            )
+        } else {
+            format!("::hgraph::compiled::map_sink_{mapped}")
+        };
         let struct_text = format!(
             "// The `for` on line {line} over a connection (CTRL-7, CTRL-15): a child graph for\n\
              // each member, which hgraph's `map_` runs while the member is there.\n\
@@ -608,7 +642,7 @@ impl Emitter<'_> {
              {INDENT}{INDENT}static void compose({})\n{INDENT}{INDENT}{{\n{statements}{INDENT}{INDENT}}}\n{INDENT}}};\n\n\
              {INDENT}static void wire_({})\n{INDENT}{{\n\
              {deeper}const ::std::array<::hgraph::WiringPortRef, {}> broadcast_{{{}}};\n\
-             {deeper}::hgraph::compiled::map_sink_({WIRING}, collection_, broadcast_, ::hgraph::DeferredSubGraph{{::hgraph::boundary_of<child_>(), {compose}, {label}}}, {keyed});\n\
+             {deeper}{map};\n\
              {INDENT}}}\n}};\n",
             parameters.join(", "),
             wired.join(", "),
@@ -648,11 +682,14 @@ impl Emitter<'_> {
                     module,
                     declaration,
                     ..
-                } => super::endpoints::capability_type(program, *module, *declaration).map(|_| {
-                    program.modules[*module].declarations[*declaration]
-                        .name
-                        .clone()
-                }),
+                } => super::endpoints::capability_type(program, *module, *declaration)
+                    .map(|_| {
+                        program.modules[*module].declarations[*declaration]
+                            .name
+                            .clone()
+                    })
+                    // CSVC-23: an id is an ordinary value.
+                    .filter(|name| !super::endpoints::is_id(name)),
                 _ => None,
             })
     }
@@ -992,6 +1029,8 @@ impl Emitter<'_> {
             .filter(|(local, _)| switch_refs.needs_dual_route(**local))
             .map(|(local, (_, schema))| (*local, names::temporary("ref", *local), schema.clone()))
             .collect();
+        // SVC-13: the children that hold a client of a service.
+        let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -1086,12 +1125,16 @@ impl Emitter<'_> {
             let given = scalars.iter().map(|(local, scalar, written)| {
                 super::configuration::given(program, &locals[*local].ty, written, scalar)
             });
+            let graph = match &output {
+                Some(_) => graph,
+                None => holds.sink_graph(&graph),
+            };
             let graph_call = if deferred {
                 let signature = names::string(&format!(
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
-                let compose = composer(&graph, &signature, given);
+                let compose = composer(&graph, &signature, given, &holds);
                 format!(
                     "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), {compose}, {signature}"
                 )
@@ -1162,10 +1205,21 @@ impl Emitter<'_> {
         if let Some(fallback) = &fallback {
             arguments.push_str(&format!(", {fallback}"));
         }
+        let selected = |schema: &str| {
+            format!(
+                "::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>()"
+            )
+        };
         match &output {
             Some(schema) => wiring.push_str(&format!(
-                "{deeper}return ::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>();\n"
+                "{deeper}return {};\n",
+                holds.named(selected(schema))
             )),
+            None if holds.any() => {
+                let nothing = format!("{}::Nothing", super::services::LIBRARY);
+                let sink = holds.sink(&selected(&nothing), &nothing);
+                wiring.push_str(&format!("{deeper}{sink};\n"));
+            }
             None => wiring.push_str(&format!(
                 "{deeper}::hgraph::compiled::switch_sink_({arguments});\n"
             )),

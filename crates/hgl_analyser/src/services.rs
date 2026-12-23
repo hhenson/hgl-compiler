@@ -75,18 +75,6 @@ pub(crate) fn value_type(ty: &Type) -> &Type {
     }
 }
 
-/// The report of a use of a `publish` that is not checked yet, a call or
-/// a `serves` (hgl-compiler#2010).
-pub(crate) fn publish_unsupported(at: Location, what: &str, rule: &'static str) -> Diagnostic {
-    local_error(
-        Category::Module,
-        codes::local::SERVICES_UNSUPPORTED,
-        at,
-        format!("{what} is not supported yet (hgl-compiler#2010)"),
-        rule,
-    )
-}
-
 /// The `Req` and `Resp` of core's `response<Req, Resp>` (CSVC-7).
 pub(crate) fn response<'t>(program: &Program, ty: &'t Type) -> Option<(&'t Type, &'t Type)> {
     let Type::Named {

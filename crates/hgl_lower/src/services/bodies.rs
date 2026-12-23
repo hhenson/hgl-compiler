@@ -227,6 +227,24 @@ pub(super) fn named(
     table.find(program, named.interface, named.arguments, path)
 }
 
+/// The instance that a lowered call of the service `callee` names, which
+/// writes `path` or, given as a function, has it with its options. `None`
+/// where that path is not known here (UNIT-13).
+pub(super) fn called(
+    program: &Program,
+    table: &Table,
+    callee: &Callee,
+    path: Option<&Expr>,
+) -> Option<usize> {
+    let named = Named::of(program, callee, &[])?;
+    let written = match path {
+        Some(path) => Path::of(program, Some(path)),
+        None => named.path,
+    };
+    let path = written.known().ok()?;
+    table.find(program, named.interface, named.arguments, path)
+}
+
 /// One call of a service: a client of the instance it names, each time a
 /// target writes it. Clients of one `feed` share its stream, those of one
 /// `subscribe` a stream for each key, and each `request` is its own (SVC-4,

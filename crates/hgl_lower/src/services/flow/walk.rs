@@ -24,6 +24,18 @@ struct Members {
     values: Vec<Vec<Option<Known>>>,
 }
 
+/// One level of a place, by what an assignment there replaces of the
+/// connection it is a level of.
+enum Level {
+    /// The child at `index`, of `count` that structure tells apart.
+    Child { index: usize, count: usize },
+    /// One such child, where which one is not known.
+    SomeChild,
+    /// A part of what is one connection, or one at an index that is a
+    /// connection, which this is: a node gives the whole again.
+    Part(Flow),
+}
+
 /// What the passes of a loop gave.
 enum Passes {
     /// Each pass, in order.
@@ -75,19 +87,12 @@ impl<'a> Flows<'a> {
                     state.assign(*local, shape, known);
                 }
             }
-            // EXPR-3: a place is inside an ordinary value, which nothing
-            // reaches. What it holds is not known afterwards.
-            Stmt::AssignPlace { place, value, .. } => {
-                let given = self.expression(value, path).whole();
-                let mut root = place;
-                while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
-                    root = base;
-                }
-                if let (Some(local), Some(state)) = (root.local_read(), &mut path.state) {
-                    let held = state.bindings.get(&local).cloned().unwrap_or_default();
-                    state.assign(local, held.gated(&given.possible()), None);
-                }
-            }
+            Stmt::AssignPlace {
+                place,
+                operator,
+                value,
+                ..
+            } => self.assign_place(place, operator.is_some(), value, path),
             Stmt::Return { value, .. } => {
                 let result = value.as_ref().map(|value| self.expression(value, path));
                 path.leave(result);
@@ -120,6 +125,79 @@ impl<'a> Flows<'a> {
             | Stmt::Inject { .. }
             | Stmt::Yield { .. }
             | Stmt::Unread { .. } => {}
+        }
+    }
+
+    /// EXPR-15: `place = value` rebinds the root of the place to what it
+    /// was, with `value` at the place. An ordinary value is assigned so
+    /// too: nothing reaches it, and what it holds is not known afterwards.
+    ///
+    /// GEN-21e: the indices are read first, then the value, then the
+    /// connection that the place is in. A `compound` assignment has read
+    /// that one before the right operand, and writes back to what it read.
+    fn assign_place(&mut self, place: &Expr, compound: bool, value: &Expr, path: &mut Path) {
+        let mut levels = Vec::new();
+        self.levels(place, &mut levels, path);
+        let root = root(place);
+        let mut held = root.filter(|_| compound).map(|local| read(local, path));
+        let given = self.expression(value, path);
+        if let Some(local) = root {
+            let held = held.take().unwrap_or_else(|| read(local, path));
+            let shape = replaced(held, &levels, given, path);
+            if let Some(state) = &mut path.state {
+                state.assign(local, shape, None);
+            }
+        }
+    }
+
+    /// Adds the levels of `place` to `levels`, the root's first, and reads
+    /// each index on the way.
+    fn levels(&mut self, place: &Expr, levels: &mut Vec<Level>, path: &mut Path) {
+        match &place.kind {
+            ExprKind::Field { base, member } => {
+                self.levels(base, levels, path);
+                levels.push(match self.fields(&base.ty) {
+                    Some(count) => Level::Child {
+                        index: *member,
+                        count,
+                    },
+                    None => Level::Part(Flow::default()),
+                });
+            }
+            ExprKind::Index { base, index } => {
+                self.levels(base, levels, path);
+                let known = self.known(index, path.state.as_ref());
+                let by = self.expression(index, path).whole();
+                let count = positions(&base.ty).filter(|_| !index.is_connection());
+                levels.push(match count {
+                    Some(count) => match position(known, count) {
+                        Some(index) => Level::Child { index, count },
+                        None => Level::SomeChild,
+                    },
+                    None => Level::Part(by),
+                });
+            }
+            // GEN-21c.7: a place in a `T?` is one in the T.
+            ExprKind::NullRead { value, .. } => self.levels(value, levels, path),
+            _ => {}
+        }
+    }
+
+    /// The number of fields of `ty`, where each is a child selected by
+    /// structure (TYPE-9).
+    fn fields(&self, ty: &Type) -> Option<usize> {
+        let Type::Named {
+            kind: NamedKind::Struct,
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        match self.program.modules[*module].details.get(*declaration) {
+            Some(Detail::Struct(read)) => Some(read.members.len()),
+            _ => None,
         }
     }
 
@@ -303,7 +381,7 @@ impl<'a> Flows<'a> {
                 self.expression(call, path)
             }
             ExprKind::Field { base, member } => {
-                let from = self.expression(base, path);
+                let from = self.parent(base, path);
                 match &base.ty {
                     Type::Named {
                         kind: NamedKind::Struct,
@@ -322,12 +400,7 @@ impl<'a> Flows<'a> {
                 let entries = entries.map(|entry| self.expression(entry, path)).collect();
                 assembled(entries, &value.ty)
             }
-            ExprKind::Construct {
-                module,
-                declaration,
-                arguments,
-                ..
-            } => self.constructed((*module, *declaration), arguments, value, path),
+            ExprKind::Construct { arguments, .. } => self.constructed(arguments, value, path),
             ExprKind::ListComprehension {
                 names,
                 sequence,
@@ -448,56 +521,36 @@ impl<'a> Flows<'a> {
         node(taken, path)
     }
 
+    /// What a child is selected of. GEN-19e: a child of a connection of a
+    /// `T?` is selected through it, and no node reads the whole.
+    fn parent(&mut self, base: &Expr, path: &mut Path) -> Shape {
+        match &base.kind {
+            ExprKind::NullRead { value, .. } if base.is_connection() => {
+                self.expression(value, path)
+            }
+            _ => self.expression(base, path),
+        }
+    }
+
     /// EXPR-7: an element of a tuple or a fixed list at a position that
     /// composition settles is selected by structure. Any other is a node's.
     fn index(&mut self, base: &Expr, index: &Expr, path: &mut Path) -> Shape {
-        let from = self.expression(base, path);
+        let from = self.parent(base, path);
         let known = self.known(index, path.state.as_ref());
         let by = self.expression(index, path).whole();
-        let count = match &base.ty {
-            Type::Tuple(parts) => Some(parts.len() as i64),
-            Type::List { size, .. } => match fixed_list_size(size.as_ref()).map(|size| &size.value)
-            {
-                Some(ConstantValue::Int(size)) => Some(*size),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(count) = count.filter(|_| !index.is_connection()) else {
+        let Some(count) = positions(&base.ty).filter(|_| !index.is_connection()) else {
             return node(from.whole().with(&by), path);
         };
-        match known.map(|known| known.value.kind.clone()) {
-            Some(ExprKind::Literal(Value::Int(position))) => {
-                let position = if position < 0 {
-                    position + count
-                } else {
-                    position
-                };
-                from.part(usize::try_from(position).unwrap_or(usize::MAX))
-            }
-            _ => from.some_part(),
+        match position(known, count) {
+            Some(position) => from.part(position),
+            None => from.some_part(),
         }
     }
 
     /// TYPE-9: a struct of connections is assembled with no node.
-    fn constructed(
-        &mut self,
-        (module, declaration): super::Id,
-        arguments: &[Argument],
-        value: &Expr,
-        path: &mut Path,
-    ) -> Shape {
-        let program = self.program;
-        let structural = matches!(
-            &value.ty,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-        );
-        let count = match program.modules[module].details.get(declaration) {
-            Some(Detail::Struct(read)) if structural => read.members.len(),
-            _ => return self.node(arguments.iter().map(|argument| &argument.value), path),
+    fn constructed(&mut self, arguments: &[Argument], value: &Expr, path: &mut Path) -> Shape {
+        let Some(count) = self.fields(&value.ty) else {
+            return self.node(arguments.iter().map(|argument| &argument.value), path);
         };
         let mut parts = vec![Shape::default(); count];
         for argument in arguments {
@@ -686,6 +739,74 @@ pub(super) fn node(taken: Flow, path: &mut Path) -> Shape {
         state.record.taken.add(&taken);
     }
     Shape::Leaf(taken)
+}
+
+/// The local that `place` is one of or is in (EXPR-3), through a `T?` too
+/// (GEN-20g).
+pub(super) fn root(place: &Expr) -> Option<LocalId> {
+    let mut root = place;
+    while let ExprKind::Field { base, .. }
+    | ExprKind::Index { base, .. }
+    | ExprKind::NullRead { value: base, .. } = &root.kind
+    {
+        root = base;
+    }
+    root.local_read()
+}
+
+/// `held` with `given` at the place that `levels` lead to (EXPR-15).
+fn replaced(held: Shape, levels: &[Level], given: Shape, path: &mut Path) -> Shape {
+    let Some((level, inside)) = levels.split_first() else {
+        return given;
+    };
+    match level {
+        Level::Child { index, count } => {
+            let before = held.part(*index);
+            let after = replaced(before.clone(), inside, given, path);
+            if after == before {
+                held
+            } else {
+                held.with_part(*index, *count, after)
+            }
+        }
+        Level::SomeChild => {
+            held.with_some_part(&mut |child| replaced(child, inside, given.clone(), path))
+        }
+        Level::Part(by) => {
+            let whole = held.whole().with(by);
+            let part = replaced(Shape::Leaf(whole.clone()), inside, given, path);
+            node(whole.with(&part.whole()), path)
+        }
+    }
+}
+
+/// The number of positions of `ty`, where each is a child selected by
+/// structure (EXPR-7): a tuple's and a fixed list's.
+fn positions(ty: &Type) -> Option<usize> {
+    match ty {
+        Type::Tuple(parts) => Some(parts.len()),
+        Type::List { size, .. } => match fixed_list_size(size.as_ref())?.value {
+            ConstantValue::Int(size) => usize::try_from(size).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The position among `count` that `index` names. One below zero counts
+/// from the end (EXPR-7). One outside has no child, and rejects where it
+/// is a constant.
+fn position(index: Option<Known>, count: usize) -> Option<usize> {
+    let ExprKind::Literal(Value::Int(index)) = index?.value.kind else {
+        return None;
+    };
+    let from_start = match usize::try_from(index) {
+        Ok(index) => Some(index),
+        Err(_) => usize::try_from(index.unsigned_abs())
+            .ok()
+            .and_then(|back| count.checked_sub(back)),
+    };
+    Some(from_start.unwrap_or(usize::MAX))
 }
 
 /// EXPR-9: a fixed list of connections is assembled by element. Any other

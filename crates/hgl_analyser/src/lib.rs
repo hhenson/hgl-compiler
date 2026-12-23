@@ -146,7 +146,7 @@ pub use declared::substitute_within;
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
     INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
-    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, Role, Test,
+    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use service_instances::ServedInstance;
 pub use types::{
@@ -155,6 +155,7 @@ pub use types::{
     GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, Pack, Parameter,
     ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
 };
+pub use values::{interface_signature, interface_value, response_reply};
 
 /// The most instances of one generic declaration that one call is
 /// followed to: of those the call makes, through the instance it calls
@@ -791,12 +792,8 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
-        /// A call of a `publish`, one given as a function, or a `serves`
-        /// of one: read, and not checked yet. See issue #2010.
-        pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 25] = [
+        pub const ALL: [&str; 24] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
@@ -821,7 +818,6 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
-            SERVICES_UNSUPPORTED,
         ];
     }
 }

@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{InterfaceKind, Program};
+use hgl_analyser::{Detail, InterfaceKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::admission::{failure, tell};
@@ -34,7 +34,8 @@ use crate::codes;
 use crate::instances::Instances;
 
 /// Gives each plan of `services` its timing. One that fails is taken out,
-/// and `diagnostics` says why.
+/// and `diagnostics` says why. The report of one that is only not written
+/// yet is kept for the target too ([`Services::unwritten`]).
 pub(super) fn settle(
     services: &mut Services,
     program: &Program,
@@ -49,12 +50,17 @@ pub(super) fn settle(
         flows: Flows::new(program, instances, Children::Followed),
         whole: Flows::new(program, instances, Children::Whole),
     };
+    let unwritten = &mut services.unwritten;
     let runs = runs(program);
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
         let mut runs = runs.iter();
         let run = runs.find(|run| (run.module, run.test, run.at) == (module, test, plan.at));
         let reports = run.map_or_else(Vec::new, |run| timing.plan(module, run.call, plan));
         let passed = reports.is_empty();
+        let left = reports.iter().all(|one| one.category == Category::Build);
+        if let Some(report) = reports.first().filter(|_| left) {
+            unwritten.push((plan.at, report.clone()));
+        }
         tell(reports, diagnostics);
         passed
     };
@@ -313,8 +319,12 @@ impl<'a> Timing<'a, '_> {
                 .kind
                 .interface();
             // A `feed` takes nothing, and what is sent on a channel is
-            // never fed back (SVC-25).
-            let Some(kind @ (InterfaceKind::Subscribe | InterfaceKind::Request)) = kind else {
+            // never fed back (SVC-25). A `publish`'s dictionary is an
+            // input as `keys` and `requests` are (SVC-53).
+            let Some(
+                kind @ (InterfaceKind::Subscribe | InterfaceKind::Request | InterfaceKind::Publish),
+            ) = kind
+            else {
                 continue;
             };
             // SVC-23 item 2: "of the same service as the input and of
@@ -358,6 +368,17 @@ impl<'a> Timing<'a, '_> {
         let interface = &self.program.modules[module].declarations[declaration];
         let member = match interface.kind.interface() {
             Some(InterfaceKind::Request) => "requests",
+            // SVC-52: the member has the name of the parameter.
+            Some(InterfaceKind::Publish) => {
+                match &self.program.modules[module].details[declaration] {
+                    Detail::Callable(signature) => signature
+                        .parameters
+                        .iter()
+                        .find(|parameter| !parameter.configuration)
+                        .map_or("", |parameter| &parameter.name),
+                    _ => "",
+                }
+            }
             _ => "keys",
         };
         let binding = plan.bindings[plan.graphs[graph].binding];
