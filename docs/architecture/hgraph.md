@@ -443,7 +443,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
-| `CMAKE_BUILD_PARALLEL_LEVEL` | How many jobs a build, and the executables run, take at once |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | How many jobs a build, and the executables run, take at once, where [`--jobs`](cli.md#build-jobs) does not say |
 
 Every SDK resolved for `build`, `test` or `run` (named by
 `HGL_HGRAPH_SDK`, `HGL_HGRAPH_DEBUG`, or `../libexec/hgraph-sdk` beside

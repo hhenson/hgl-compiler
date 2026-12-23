@@ -54,6 +54,7 @@ mod progress;
 mod project;
 mod test_paths;
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -297,6 +298,9 @@ struct TestArgs {
     #[arg(long, value_name = "DIR", requires = "target", conflicts_with = "keep")]
     debug_build: Option<PathBuf>,
 
+    #[command(flatten)]
+    jobs: JobsArgs,
+
     /// Build the program in this directory, which keeps what the target
     /// wrote. With none, it is built in a directory under the cache
     /// for its source roots, which is kept for the next run.
@@ -353,6 +357,9 @@ struct BuildArgs {
     /// Build the test executables as well.
     #[arg(long)]
     tests: bool,
+
+    #[command(flatten)]
+    jobs: JobsArgs,
 
     /// Write compile_commands.json for the generated C++ in the workspace.
     /// Includes test entry units with --tests.
@@ -428,6 +435,9 @@ struct RunArgs {
     #[arg(long = "config", value_name = "FIELD=VALUE", value_parser = replace::replacement)]
     config: Vec<Replacement>,
 
+    #[command(flatten)]
+    jobs: JobsArgs,
+
     /// Build with native debug symbols and print a JSON launch description.
     /// A fresh session directory under DIR holds the executable and generated C++.
     /// Debug symbols refer to the original HGL application files.
@@ -443,6 +453,24 @@ struct RunArgs {
 
     #[command(flatten)]
     limits: LimitArgs,
+}
+
+/// The option of every command that can build C++: `build`, `run` and
+/// `test`. A command that writes C++ and compiles none has no use for it.
+#[derive(Args, Clone, Copy)]
+struct JobsArgs {
+    /// Run at most N C++ compiles at once, in all that this command builds;
+    /// `test` also runs at most N test executables at once. Without it the
+    /// environment or the build tool gives the number.
+    #[arg(short, long, value_name = "N", value_parser = jobs)]
+    jobs: Option<NonZeroUsize>,
+}
+
+/// Reads the value of `--jobs`, saying what is allowed where it is not one.
+fn jobs(text: &str) -> Result<NonZeroUsize, String> {
+    // `NonZeroUsize` parses a whole number and refuses zero.
+    text.parse()
+        .map_err(|_| "expected a whole number from 1".to_string())
 }
 
 /// The compiler's limits, for every command that parses. They are the
@@ -561,6 +589,7 @@ fn main() -> ExitCode {
                     arguments: arguments.arguments,
                     config: arguments.config,
                     limits: arguments.limits.into(),
+                    jobs: arguments.jobs.jobs,
                 };
                 if arguments.clean {
                     driver.clean(&request)
@@ -580,6 +609,7 @@ fn main() -> ExitCode {
                     debug_build: arguments.debug_build,
                     keep: arguments.keep,
                     limits: arguments.limits.into(),
+                    jobs: arguments.jobs.jobs,
                 };
                 arguments.target.driver().run(&request)
             })
@@ -1131,6 +1161,7 @@ fn test(arguments: TestArgs) -> ExitCode {
             debug_build: arguments.debug_build,
             keep: arguments.keep,
             limits: arguments.limits.into(),
+            jobs: arguments.jobs.jobs,
         };
         return target.driver().test(&request, &selection, paths.as_deref());
     }
@@ -1282,4 +1313,45 @@ fn temporal_value(value: &literal::TemporalLiteral<'_>) -> String {
         fields.push(format!("zone {zone}"));
     }
     fields.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the command line `arguments` is refused or answered with,
+    /// where it is not accepted.
+    fn refusal(arguments: &[&str]) -> Option<String> {
+        Cli::try_parse_from(arguments)
+            .err()
+            .map(|error| error.to_string())
+    }
+
+    #[test]
+    fn jobs_is_an_option_of_each_command_that_can_build_cpp() {
+        let spellings: [&[&str]; 4] = [&["-j", "3"], &["-j3"], &["--jobs", "3"], &["--jobs=3"]];
+        for command in ["build", "run", "test"] {
+            for spelling in spellings {
+                let line = [&["hgl", command], spelling].concat();
+                assert_eq!(refusal(&line), None, "{line:?}");
+            }
+            let help = refusal(&["hgl", command, "--help"]).unwrap();
+            assert!(help.contains("-j, --jobs <N>"), "{help}");
+        }
+        for command in ["check", "emit", "prepare", "doc", "fetch"] {
+            let said = refusal(&["hgl", command, "-j", "3"]).unwrap();
+            assert!(said.contains("unexpected argument '-j'"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_number_of_jobs_is_a_whole_number_from_one() {
+        for command in ["build", "run", "test"] {
+            for value in ["0", "four", "-1", "1.5", ""] {
+                let option = format!("--jobs={value}");
+                let said = refusal(&["hgl", command, &option]).unwrap();
+                assert!(said.contains("expected a whole number from 1"), "{said}");
+            }
+        }
+    }
 }
