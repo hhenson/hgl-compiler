@@ -26,7 +26,7 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `wire` | Orders graph calls, lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
-| `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. A run's feedbacks and its cycle check, which read it, are #1998 | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
+| `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
 | `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 46 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
 
@@ -68,6 +68,7 @@ Everything admission reads is known when a program is compiled, so
 | Two adaptor graphs call one channel instance | `admission.channel_callers` | SVC-13 |
 | A `max_burst` is above the `max_pending` written for its channel | `admission.max_burst` | SVC-16 |
 | A run written `eval` binds a native adaptor | `admission.native_simulated` | SVC-28 |
+| The adaptors call each other in a cycle, and not every call on it is of a `request` | `admission.call_cycle` | SVC-39 |
 | A `path` is a constant that the compiler does not work out | `admission.path_unread` | SVC-3, UNIT-13 |
 
 The last is a limit of the compiler, not of the language: `Program::constant_text`
@@ -76,6 +77,21 @@ follows a helper of `let`s and one `return`, and no other.
 Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have
 the code of what they do not meet.
+
+## Timing of a run's services
+
+The plan of an admitted run says where each feedback stands and how the
+adaptors are ordered. A target inserts no other feedback (SVC-24).
+
+| In the plan | Says | Rule |
+| --- | --- | --- |
+| `Served::arrives` | Whether a key or a request reaches the adaptor in its cycle or through a feedback: fed back where an output of a service that the adaptor assigns depends on it | SVC-23 |
+| `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
+| `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
+
+Where a value that only the building of the graph has decides one of
+these, the run is not written yet (`services.wired_timing`, #2592).
+`hgl check` admits it.
 
 ## Printed form, checker and goldens
 

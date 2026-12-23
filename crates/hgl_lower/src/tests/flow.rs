@@ -6,9 +6,12 @@
 //! one that is only possible, and `~` one that is a dependence through a
 //! call of a service and no step.
 
+use std::rc::Rc;
+
 use hgl_analyser::Program;
 
 use super::{declaration, program, typed};
+use crate::services::BodyId;
 use crate::services::flow::{Certainty, Children, Flow, Flows, Source, Summary};
 
 /// The interfaces the adaptors below serve and call, and the functions
@@ -82,7 +85,9 @@ fn judged(text: &str, children: Children) -> Vec<String> {
     let module = program.modules.iter().position(|one| one.path == "m");
     let module = module.expect("the fixture's module");
     let a = declaration(&program.modules[module], "a");
-    let summary = flows.declared((module, a), &[]).expect("a has a body");
+    let summary = flows
+        .graph(BodyId::Declared((module, a)), &[])
+        .expect("a has a body");
     lines(&program, &flows, &summary)
 }
 
@@ -523,8 +528,11 @@ const NO: bool = false
             let value = program.modules[module].constants[named(option)].as_ref();
             &value.expect("a typed constant").value
         });
-        let options: Vec<_> = value.map(|value| (0, value)).into_iter().collect();
-        let summary = flows.declared((module, named("a")), &options);
+        let options: Vec<_> = value
+            .map(|value| (0, Rc::new(value.clone())))
+            .into_iter()
+            .collect();
+        let summary = flows.graph(BodyId::Declared((module, named("a"))), &options);
         let summary = summary.expect("a has a body");
         summary.outputs[&(module, named("quotes"))].depends(quotes)
     };

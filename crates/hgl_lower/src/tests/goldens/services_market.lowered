@@ -30,10 +30,11 @@
   bind 1 native examples.market::fix_socket `bind{max_pending: 10_000} market::fix_socket{host: "fix.exam`
   bind 2 examples.market::fix `bind market::fix at "venue.b"`
   bind 3 native examples.market::fix_socket `bind market::fix_socket{host: "fix-b.example", port: 9876} a`
-  graph 0 of bind 0 examples.market::fix serves #2, #1, #3
+  graph 0 of bind 0 examples.market::fix serves #2, #1 arrives fed back, #3 arrives direct response direct
   graph 1 of bind 1 no body serves #4
-  graph 2 of bind 2 examples.market::fix at "venue.b" serves #5, #0, #6
+  graph 2 of bind 2 examples.market::fix at "venue.b" serves #5, #0 arrives fed back, #6 arrives direct response direct
   graph 3 of bind 3 no body at "venue.b" serves #7
+  order 0 1 2 3
   #0 by graph 2
   #1 by graph 0
   #2 by graph 0

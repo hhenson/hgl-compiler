@@ -79,7 +79,7 @@ pub mod types;
 pub mod wire;
 
 use hgl_analyser::{CallableLimits, Program};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::instances::Instances;
 use crate::runs::Runs;
@@ -133,8 +133,9 @@ pub fn lower<'a>(
     limits: CallableLimits,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
-    let (made, services) = Services::of(program, limits, diagnostics);
+    let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
+    services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
     let runs = Runs::of(program, &instances, &readers);
     Lowered {
@@ -152,7 +153,14 @@ pub fn lower<'a>(
 /// service, and binds no adaptor, has nothing to admit.
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
     if Services::declared(program) {
-        Services::of(program, limits, diagnostics);
+        let (made, mut services) = Services::of(program, limits, diagnostics);
+        let mut timed = Diagnostics::new();
+        services.time(program, &Instances::of(program, made), &mut timed);
+        // A run that is only not written yet is admitted.
+        let failures = timed.as_slice().iter();
+        for failure in failures.filter(|report| report.category != Category::Build) {
+            diagnostics.emit(failure.clone());
+        }
     }
 }
 

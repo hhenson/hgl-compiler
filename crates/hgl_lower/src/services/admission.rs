@@ -19,17 +19,17 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId, Value};
+use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId};
 use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, Detail, INSTANCES, InstanceState, LocalKind,
-    ServedInstance,
+    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceState, ServedInstance,
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table};
-use super::{AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, reads_local};
-use crate::calls::{LeftOut, left_out};
+use super::{
+    AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
+};
 use crate::codes;
 
 /// A use of a generic binding: its module and its place there, and the
@@ -53,8 +53,26 @@ pub(super) struct Shared<'a, 'r> {
 }
 
 /// An error of admission.
-fn failure(code: &'static str, at: Location, message: String, rule: &'static str) -> Diagnostic {
+pub(super) fn failure(
+    code: &'static str,
+    at: Location,
+    message: String,
+    rule: &'static str,
+) -> Diagnostic {
     Diagnostic::error(Category::Phase, Code::Local(code), at, message).with_rule(rule)
+}
+
+/// Puts `reports` in `diagnostics`, each once however many runs fail alike.
+pub(super) fn tell(reports: Vec<Diagnostic>, diagnostics: &mut Diagnostics) {
+    for report in reports {
+        let told = diagnostics.as_slice().iter().any(|told| {
+            (told.code, told.primary, &told.message)
+                == (report.code, report.primary, &report.message)
+        });
+        if !told {
+            diagnostics.emit(report);
+        }
+    }
 }
 
 /// One run being admitted. It waits where a graph's body is not made yet,
@@ -101,6 +119,7 @@ impl Admission {
                 serving: BTreeMap::new(),
                 sends: Vec::new(),
                 entry: Sites::default(),
+                order: Vec::new(),
             },
             failures: Vec::new(),
             failed: false,
@@ -143,15 +162,7 @@ impl Admission {
     pub(super) fn end(self, diagnostics: &mut Diagnostics) -> Option<ServicePlan> {
         // One that still waits had a request that the pass rejected.
         let failed = self.failed || !self.finished || !self.failures.is_empty();
-        for report in self.failures {
-            let told = diagnostics.as_slice().iter().any(|told| {
-                (told.code, told.primary, &told.message)
-                    == (report.code, report.primary, &report.message)
-            });
-            if !told {
-                diagnostics.emit(report);
-            }
-        }
+        tell(self.failures, diagnostics);
         (!failed && !self.idle).then_some(self.plan)
     }
 }
@@ -175,14 +186,10 @@ impl Step<'_, '_, '_> {
     /// How a report names an instance.
     fn describe(&self, instance: usize) -> String {
         let instance = &self.shared.table.all[instance];
-        let name = self.shared.bodies.program.instance_text(
-            instance.interface,
-            &instance.generics,
-            &instance.type_packs,
-        );
+        let name = short(self.shared.bodies.program, instance);
         match &instance.path {
-            Some(path) => format!("`{name}` at {path:?}"),
-            None => format!("the default instance of `{name}`"),
+            Some(_) => name,
+            None => format!("the default instance of {name}"),
         }
     }
 
@@ -373,6 +380,8 @@ impl Step<'_, '_, '_> {
                 interface: one.interface,
                 instance,
                 displaced,
+                arrives: None,
+                response: None,
             });
         }
         self.state.plan.graphs.push(AdaptorGraph {
@@ -742,7 +751,6 @@ impl Step<'_, '_, '_> {
     fn options(&self, graph: usize) -> Vec<(LocalId, Rc<Expr>)> {
         let program = self.shared.bodies.program;
         let graph = &self.state.plan.graphs[graph];
-        let (module, declaration) = self.state.plan.bindings[graph.binding].adaptor;
         let locals = match graph.body {
             Some(BodyId::Declared((module, declaration))) => {
                 match &program.modules[module].bodies[declaration] {
@@ -757,40 +765,6 @@ impl Step<'_, '_, '_> {
             .applied
             .as_deref()
             .or_else(|| self.written(graph.binding));
-        let Some(ExprKind::Call {
-            callee, arguments, ..
-        }) = written.map(|bind| &bind.call.kind)
-        else {
-            return Vec::new();
-        };
-        let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
-        else {
-            return Vec::new();
-        };
-        let mut known = Vec::new();
-        for (place, parameter) in signature.parameters.iter().enumerate() {
-            let local = locals
-                .iter()
-                .position(|local| local.kind == LocalKind::Parameter && local.at == parameter.at);
-            let given = arguments
-                .iter()
-                .find(|argument| argument.parameter == Some(place))
-                .map(|argument| argument.value.clone());
-            let value = given.or_else(|| match left_out(program, callee, place, parameter)? {
-                LeftOut::Default(default) => Some((*default).clone()),
-                LeftOut::Null => None,
-            });
-            let (Some(local), Some(mut value)) = (local, value) else {
-                continue;
-            };
-            if let Some(count) = program.range_bound(&value, &[]) {
-                value.kind = ExprKind::Literal(Value::Int(count));
-            }
-            // A local of the `bind`'s own is none of the adaptor's.
-            if !reads_local(&value) {
-                known.push((local, Rc::new(value)));
-            }
-        }
-        known
+        written.map_or_else(Vec::new, |bind| options(program, bind, locals))
     }
 }
