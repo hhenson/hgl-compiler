@@ -79,6 +79,10 @@ Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have
 the code of what they do not meet.
 
+A run that fails has no plan, and `Services::refused` gives a target the
+first report of it, as it does for a run that is only not written yet.
+The target leaves out the test or the application that holds the run.
+
 ## Timing of a run's services
 
 The plan of an admitted run says where each feedback stands and how the

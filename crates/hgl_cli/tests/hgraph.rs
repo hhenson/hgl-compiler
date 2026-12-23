@@ -382,6 +382,52 @@ const ENDLESS: &str = concat!(
     "run counted(every: 20ms)\n",
 );
 
+/// TST-17, SVC-11 items 7 and 8: a test whose run fails admission is not
+/// run, and is told the report `hgl check` gives, at its place (#2621). It
+/// needs no SDK. The program's other tests are run where there is one.
+#[test]
+fn a_test_whose_run_fails_admission_is_not_run() {
+    let root = scratch("not_admitted_test");
+    let file = write(
+        &root,
+        "u.hgl",
+        concat!(
+            "module u\n",
+            "feed f() -> i64\n",
+            "adaptor one serves f { f = 1 }\n",
+            "fn read() -> i64 => f()\n",
+            "test unbound { assert eval read() == [1] }\n",
+            "test twice {\n",
+            "    bind one\n",
+            "    bind one\n",
+            "    assert eval read() == [1]\n",
+            "}\n",
+            "integration_test live { assert run read() == [1] }\n",
+            "test bound {\n",
+            "    bind one\n",
+            "    assert eval read() == [1]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(
+        &["test", &file, "--target", "hgraph", "--integration"],
+        &[],
+        &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
+    );
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    let unbound = "the default instance of `f` is called, and no `bind` of the run serves it";
+    let twice = "`one` serves the default instance of `f`, and another `bind` serves it";
+    for told in [
+        format!("not run  executable  u::unbound\n    {file}:4:21: {unbound}\n"),
+        format!("not run  executable  u::twice\n    {file}:8:5: {twice}\n"),
+        format!("not run  executable  u::live\n    {file}:4:21: {unbound}\n"),
+        "not run  executable  u::bound\n    HGL_HGRAPH_SDK is not set".to_string(),
+    ] {
+        assert!(stdout.contains(&told), "{told}\n{stdout}");
+    }
+}
+
 /// With no SDK named, `hgl test --target hgraph` says so plainly for each
 /// test it could run, and still lists one it does not write with what
 /// it lacks: nothing is built, and nothing passes.
