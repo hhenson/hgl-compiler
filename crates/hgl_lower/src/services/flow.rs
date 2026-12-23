@@ -44,6 +44,7 @@ use hgl_analyser::hir::{Body, Expr};
 use hgl_analyser::{Argument as GenericArgument, Program};
 use hgl_diagnostics::Location;
 
+use super::Id;
 use crate::instances::Instances;
 
 mod calls;
@@ -55,9 +56,6 @@ pub use shape::{Certainty, Flow, Source};
 
 use shape::Shape;
 use state::{Exit, Known, Path, State};
-
-/// A declaration: its module and its place there.
-pub type Id = (usize, usize);
 
 /// A call of a service or a channel, by its place in [`Flows::calls`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
