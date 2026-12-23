@@ -53,6 +53,7 @@ use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{self, Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::services::Services;
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
     Operand, Parent, Parts, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
@@ -475,6 +476,10 @@ impl<'a> Printer<'a> {
             }
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
+            Wired::Send { channel, of } => {
+                let name = Services::interface_name(self.program, *channel);
+                format!("send {name} {}", self.result(line, of))
+            }
             Wired::Constant { value, ty } => {
                 let value = self.operand(line, value);
                 format!("constant {value}: {}", self.ty(ty))
@@ -512,6 +517,13 @@ impl<'a> Printer<'a> {
         if let Some(path) = &call.path {
             let path = line.payload("path", &**path);
             let _ = write!(text, " path {path}");
+        }
+        if let Some(received) = &call.received {
+            let _ = write!(text, " {}", received.form.as_str());
+            if let Some(most) = &received.max_burst {
+                let most = line.payload("max_burst", most);
+                let _ = write!(text, " max {most}");
+            }
         }
         text
     }

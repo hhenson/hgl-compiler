@@ -134,10 +134,11 @@ pub fn response_reply<'t>(program: &Program, result: &'t Type) -> Option<&'t Typ
 }
 
 impl Program {
-    /// The type of the member `keys` or `requests` that an adaptor reads
-    /// of an instance of `interface` (SVC-9), its generic arguments and the
-    /// types of its pack given. `None` where the interface has no such
-    /// member.
+    /// The type of a member that an adaptor reads of an instance of
+    /// `interface`, its generic arguments and the types of its pack given:
+    /// `keys` or `requests` (SVC-9), and of a channel what is sent on it,
+    /// its `status` and its `error` (SVC-17, SVC-48). `None` where the
+    /// interface has no such member.
     pub fn interface_member(
         &self,
         interface: Id,
@@ -146,6 +147,14 @@ impl Program {
     ) -> Option<Type> {
         let kind = kind_of(self, interface)?;
         let signature = interface_signature(self, interface, generics, type_packs)?;
+        if kind == InterfaceKind::Channel {
+            return match member {
+                ServiceMember::Sent => sent(&signature).map(|sent| sent.ty.clone()),
+                ServiceMember::Status => Some(core_type(self, "channel_status")),
+                ServiceMember::Error => Some(Type::Error),
+                ServiceMember::Keys | ServiceMember::Requests => None,
+            };
+        }
         member_type(self, kind, &sent(&signature)?.ty, member)
     }
 

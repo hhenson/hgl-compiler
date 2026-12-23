@@ -9,8 +9,8 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{
-    Builder, Call, Held, Input, Operand, Unwritten, Wired, anonymous_arguments,
-    anonymous_signature, reader_operand,
+    Builder, Call, Held, Input, Operand, Output, Receiving, Step, Unwritten, Wired,
+    anonymous_arguments, anonymous_signature, reader_operand,
 };
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
@@ -42,9 +42,11 @@ impl Order {
 /// that calls or serves it gets. `None` for a kind that is written.
 pub fn unwritten_interface(kind: InterfaceKind) -> Option<&'static Reason> {
     match kind {
-        InterfaceKind::Channel => Some(&reasons::CHANNELS),
         InterfaceKind::Publish => Some(&reasons::PUBLISHES),
-        InterfaceKind::Feed | InterfaceKind::Subscribe | InterfaceKind::Request => None,
+        InterfaceKind::Feed
+        | InterfaceKind::Subscribe
+        | InterfaceKind::Request
+        | InterfaceKind::Channel => None,
     }
 }
 
@@ -146,10 +148,12 @@ impl Builder<'_, '_> {
     ) -> Result<Operand, Unwritten> {
         let site = self.site;
         let program = site.program;
-        let service = callee.declaration().is_some_and(|(module, declaration)| {
+        let interface = callee.declaration().and_then(|(module, declaration)| {
             let kind = &program.modules[module].declarations[declaration].kind;
-            kind.interface().is_some()
+            kind.interface()
         });
+        let service = interface.is_some();
+        let channel = interface == Some(InterfaceKind::Channel);
         // SVC-3: a `path` says which instance the call names, and is known
         // where the program is lowered. It is no input of the call.
         let names_instance = |parameter: &Parameter| {
@@ -264,6 +268,10 @@ impl Builder<'_, '_> {
             if matches!(parameter.ty, Type::Function(_))
                 || inputs[index].is_some()
                 || names_instance(parameter)
+                // SVC-25, SVC-47: a channel call without its argument sends
+                // it from outside its child, and a `reset` left out never
+                // ticks. Neither is an input.
+                || channel
             {
                 continue;
             }
@@ -297,6 +305,7 @@ impl Builder<'_, '_> {
             variant: variant.map(|(number, _)| number),
             publishes: Vec::new(),
             path,
+            received: None,
         };
         Ok(self.push(
             expr.at,
@@ -306,6 +315,29 @@ impl Builder<'_, '_> {
             &expr.ty,
             order.sequenced(),
         ))
+    }
+
+    /// Lowers `value`, the call `call` of a channel in a receiving form
+    /// (SVC-16): the call, which says how it receives.
+    pub(super) fn receive(
+        &mut self,
+        value: &Expr,
+        received: Receiving,
+        call: &Expr,
+    ) -> Result<Operand, Unwritten> {
+        let called = self.call(call, Held::default())?;
+        if let Operand::Temp { name } = called
+            && let Step::Wire(wire) = &mut self.steps[name.0 as usize]
+            && let Wired::Call { call } = &mut wire.what
+        {
+            call.received = Some(Box::new(received));
+            // A burst gives a list of deltas, where the call alone gives the
+            // channel's result.
+            if let Some(Output::Value { ty, .. }) = &mut wire.gives {
+                ty.clone_from(&value.ty);
+            }
+        }
+        Ok(called)
     }
 
     fn omitted(

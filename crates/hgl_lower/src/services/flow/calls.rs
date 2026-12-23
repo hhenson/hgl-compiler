@@ -46,9 +46,20 @@ impl<'a> Flows<'a> {
                         && first.is_some_and(|first| !first.configuration)
                 })
         };
+        let sent: Vec<bool> = arguments.iter().map(sends).collect();
         let straight: Vec<bool> = arguments
             .iter()
-            .map(|argument| sends(argument) && made_outside(&argument.value, path))
+            .zip(sent)
+            .map(|(argument, sent)| {
+                let straight = sent && made_outside(&argument.value, path);
+                if sent {
+                    // What is sent beside the child in one graph that
+                    // composes this call and not in another is sent in it.
+                    let beside = self.beside.entry(value.at).or_insert(straight);
+                    *beside &= straight;
+                }
+                straight
+            })
             .collect();
         let given = arguments.iter().zip(straight).map(|(argument, straight)| {
             let known = self.known(&argument.value, path.state.as_ref());
@@ -488,12 +499,13 @@ fn all(given: &[Given]) -> Flow {
 }
 
 /// True where `value` is a connection made outside the child open at
-/// `path`, or a child of one, and nothing more.
+/// `path`, or a child of one, and nothing more. One that the child narrows
+/// is none: outside it the connection may hold a null (ERR-12).
 fn made_outside(value: &Expr, path: &Path) -> bool {
     let child = path.state.as_ref().and_then(|state| state.child.as_ref());
     let outside = |local: LocalId| child.is_some_and(|child| child.outside.contains(&local));
     match &value.kind {
-        ExprKind::Local(local) | ExprKind::Narrowed(local) => outside(*local),
+        ExprKind::Local(local) => outside(*local),
         ExprKind::Field { base, .. } => {
             matches!(base.ty, Type::Named { .. }) && made_outside(base, path)
         }

@@ -16,6 +16,11 @@ namespace {
 /// The set of the run being composed on this thread.
 thread_local std::shared_ptr<Set> current;
 
+/// The calls of the adaptor's graph being composed on it, and how often each
+/// instance was called.
+thread_local std::shared_ptr<const Calls> current_calls;
+thread_local Counts* current_counts = nullptr;
+
 /// The tag of the clock's one wake.
 const std::string next_tag = "next";
 
@@ -312,10 +317,25 @@ std::shared_ptr<Set> composing() noexcept {
     return current;
 }
 
-Within::Within(std::shared_ptr<Set> set) noexcept : before_(std::exchange(current, std::move(set))) {}
+std::shared_ptr<const Calls> calling() noexcept {
+    return current_calls;
+}
+
+Within::Within(std::shared_ptr<Set> set, std::shared_ptr<const Calls> calls) noexcept
+    : set_before_(std::exchange(current, std::move(set))),
+      calls_before_(std::exchange(current_calls, std::move(calls))),
+      counts_before_(std::exchange(current_counts, &counts_)) {}
 
 Within::~Within() {
-    current = std::move(before_);
+    current = std::move(set_before_);
+    current_calls = std::move(calls_before_);
+    current_counts = counts_before_;
+}
+
+void count_call(const hgraph::Wiring& wiring, std::string_view name) {
+    if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}}] > 1) {
+        fail_uncoded(std::format("the adaptor's graph calls the channel `{}` a second time", name));
+    }
 }
 
 Instance& opened(std::string_view name, Kind kind, std::type_index types) {
@@ -377,6 +397,25 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
+std::string_view called(std::string_view channel) {
+    if (const auto calls = detail::calling()) {
+        if (const auto at = calls->find(channel); at != calls->end()) {
+            return at->second;
+        }
+    }
+    detail::misused(channel, "is a channel that the graph being composed does not call");
+}
+
+void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names) {
+    const auto set = detail::composing();
+    for (const std::string_view name : names) {
+        const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
+        if (set && at != set->instances.end() && at->second.kind == detail::Kind::channel) {
+            detail::count_call(wiring, name);
+        }
+    }
+}
+
 void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names) {
     for (const std::string_view name : names) {
         const auto set = detail::composing();
@@ -396,7 +435,8 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
         detail::misused(name, "is closed where it is not open");
     }
     detail::Instance& instance = at->second;
-    if (!instance.served.has_value()) {
+    // A channel with no result type is assigned nothing (SVC-9, item 6).
+    if (!instance.served.has_value() && instance.kind != detail::Kind::channel) {
         detail::misused(name, "is closed and not served");
     }
     if (instance.client_in_child && !instance.child_named) {
@@ -409,6 +449,7 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
         }
     };
     const bool request = instance.kind == detail::Kind::request;
+    const bool channel = instance.kind == detail::Kind::channel;
     // A child is one node: it sends and receives.
     std::vector<const hgraph::WiringInstance*> senders = std::move(instance.senders);
     std::vector<const hgraph::WiringInstance*> receivers = std::move(instance.receivers);
@@ -424,14 +465,22 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
     for (const auto* receiver : receivers) {
         rank(instance.clock, receiver);
         rank(receiver, instance.close);
-        // Through a feedback, a response reaches its call a cycle later.
-        if (!request || !instance.feedbacks.response) {
+        // Through a feedback, a response reaches its call a cycle later, and
+        // an arrival always does (CSVC-12).
+        if (!channel && (!request || !instance.feedbacks.response)) {
             rank(instance.reads, receiver);
         }
     }
+    // It asks whether the call is live once the child has run (SVC-25).
+    for (const auto* beside : instance.beside) {
+        for (const auto* child : instance.children) {
+            rank(child, beside);
+        }
+        rank(beside, instance.entries);
+    }
     rank(instance.clock, instance.entries);
     rank(instance.entries, instance.close);
-    if (request) {
+    if (request || channel) {
         rank(instance.reads, instance.close);
     }
     // What is left finds the instance in a child composed later; the wiring's
@@ -441,6 +490,7 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
     instance.senders.clear();
     instance.receivers.clear();
     instance.children.clear();
+    instance.beside.clear();
 }
 
 } // namespace hglrt::services

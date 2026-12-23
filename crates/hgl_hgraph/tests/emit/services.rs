@@ -1,7 +1,7 @@
 //! A program that reaches a service (SVC-4 to SVC-11): what the hgraph
-//! target writes for the clients, the adaptors and a run, and the channels
-//! and native adaptors that it writes none of yet, which it says once
-//! (SVC-12, hgl-compiler#2000). A run that fails admission is reported by
+//! target writes for the clients, the adaptors, the channels and a run, and
+//! the native adaptors that it writes none of yet, which it says once
+//! (SVC-12, hgl-compiler#2001). A run that fails admission is reported by
 //! lowering. What the programs do when they run is tested with `hgl_cli`.
 
 use super::{CALLABLE_LIMITS, Emitted, emit_with, read_program, transpile_for};
@@ -221,39 +221,178 @@ test settled {
 
 /// The report at `place` of `m.hgl`.
 fn refused(place: &str) -> String {
-    let form = hgl_lower::reasons::CHANNELS.text;
+    let form = hgl_lower::reasons::NATIVE_ADAPTORS.text;
     format!("m.hgl:{place} the hgraph target does not write {form} yet")
 }
 
-/// SVC-12: a program is told once, however many of its runs reach a
-/// channel, and none of them is run. A test that reaches none is written.
-#[test]
-fn a_channel_is_refused_once() {
-    let emitted = emit(
-        "fn read() -> i64 => market::heard()
-fn plain() -> i64 => market::ticks()
+/// The channel test programs below are of these.
+const CHANNELS: &str = "feed opened() -> bool
 adaptor echo serves market::wire { market::wire = market::wire.send }
-test reaches {
-    bind market::linked
-    bind echo
-    assert eval read() == [2]
-}
-test serves {
-    bind market::steady{level: 1}
-    bind echo
-    assert eval plain() == [1]
-}
-test neither {
-    bind market::steady{level: 1}
-    assert eval plain() == [1]
-}
-",
+adaptor opens serves opened { opened = true }
+fn read() -> i64 => market::heard()
+fn link(sent: i64) -> result<channel_status, error> { when { } }
+";
+
+/// SVC-9, SVC-12, SVC-32, SVC-49: an adaptor of a channel is given the name
+/// of its instance and what is sent, and gives what it assigns; one that
+/// calls is given the status and the error, and is composed where the run
+/// says which instance `market::wire` is.
+#[test]
+fn a_channel_is_opened_served_and_called() {
+    let text = written(&format!(
+        "{CHANNELS}adaptor failing serves market::wire {{
+    market::wire = market::wire.send
+    market::wire.status = link(market::wire.send)
+}}
+test t {{
+    bind market::linked at \"x\"
+    bind failing at \"x\"
+    assert eval there() == []
+}}
+fn there() -> i64 => market::heard{{path: \"x\"}}()
+"
+    ));
+    let types = "<::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>";
+    let instance = "\"market::wire at \\\"x\\\"\"";
+    in_order(&text, &["#include <hglrt/service_channels.h>"]);
+    in_order(
+        &text,
+        &[
+            &format!("::hglrt::services::serve_channel{types}(wiring_, "),
+            &format!("::hglrt::services::set_status{types}(wiring_, "),
+        ],
     );
-    let told = refused("7:5");
-    assert_eq!(emitted.reported, [told.as_str()]);
-    assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("neither"), None);
+    in_order(
+        &text,
+        &[
+            &format!(" = ::hglrt::services::open_channel{types}(wiring_, {instance}, true);"),
+            &format!(
+                "::hglrt::services::Calling calls_01_{{{{{{\"market::wire\", {instance}}}}}}};"
+            ),
+            ".status, ",
+            ".failure);",
+            &format!("::hglrt::services::close(wiring_, {instance});"),
+        ],
+    );
+}
+
+/// SVC-16: each form of a call, by the channel's name, which the run gives an
+/// instance; `max_burst` may read an option of the adaptor.
+#[test]
+fn a_channel_call_is_written_in_its_form() {
+    for (call, made) in [
+        ("market::wire(1)", "Form::plain, S>{NAME}(wiring_, "),
+        (
+            "conflate(market::wire(1))",
+            "Form::conflate, S>{NAME}(wiring_, ",
+        ),
+        (
+            "total(burst(market::wire(1)))",
+            "Form::burst, S>{NAME}(wiring_, ",
+        ),
+        (
+            "total(burst{max_burst: most + 1}(market::wire(1)))",
+            "Form::burst, S>{NAME, ::hglrt::add__i64_i64(most_hgl, 1)}(wiring_, ",
+        ),
+    ] {
+        let text = written(&format!(
+            "{CHANNELS}fn total(taken: atomic<list<i64>>) -> i64 {{ when {{ }} }}
+adaptor calls{{most: i64}} serves market::heard {{ market::heard = {call} }}
+test t {{
+    bind calls{{most: 1}}
+    bind echo
+    assert eval read() == []
+}}
+"
+        ));
+        let made = made
+            .replace(
+                "S>",
+                "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>",
+            )
+            .replace("NAME", "::hglrt::services::called(\"market::wire\")");
+        in_order(
+            &text,
+            &[&format!(
+                "::hglrt::services::Channel<::hglrt::services::{made}"
+            )],
+        );
+    }
+}
+
+/// SVC-25, SVC-40, CSVC-39: what is made outside the child of a call is sent
+/// beside it, before it, and the child names the channel it holds. An
+/// instance that nothing calls is opened as such.
+#[test]
+fn a_channel_call_in_a_child_sends_beside_it() {
+    let text = written(&format!(
+        "{CHANNELS}adaptor calls serves market::heard {{
+    let open = opened()
+    let x = market::ticks()
+    market::heard = if open {{ market::wire(x) }}
+}}
+test t {{
+    bind market::steady{{level: 1}}
+    bind calls
+    bind echo
+    bind opens
+    assert eval read() == []
+}}
+test uncalled {{
+    bind market::steady{{level: 1}}
+    bind echo
+    assert eval plain() == [1]
+}}
+fn plain() -> i64 => market::ticks()
+"
+    ));
+    let types = "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>";
+    in_order(
+        &text,
+        &[&format!(
+            "Form::plain, {types}, false>{{::hglrt::services::called(\"market::wire\")}}(wiring_)"
+        )],
+    );
+    in_order(
+        &text,
+        &[&format!(
+            "::hglrt::services::send_beside<{types}>(wiring_, ::hglrt::services::called(\"market::wire\"), "
+        )],
+    );
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::holding(wiring_, ",
+            "{::hglrt::services::called(\"market::wire\")})",
+        ],
+    );
+    in_order(
+        &text,
+        &["\"market::wire\", true);", "\"market::wire\", false);"],
+    );
+}
+
+/// SVC-12: a graph is given the status of one instance of a channel, so one
+/// whose calls of it name two, in branches that the build chooses between,
+/// is not written yet.
+#[test]
+fn calls_of_two_instances_in_one_adaptor_are_not_written() {
+    let emitted = emit(&format!(
+        "{CHANNELS}adaptor either{{on: bool}} serves market::heard {{
+    market::heard = if on {{ market::wire{{path: \"a\"}}(1) }} else {{ market::wire{{path: \"b\"}}(1) }}
+}}
+test t {{
+    bind either{{on: true}}
+    bind echo at \"a\"
+    bind echo at \"b\"
+    assert eval read() == []
+}}
+"
+    ));
+    let [told] = &emitted.reported[..] else {
+        panic!("{:?}", emitted.reported);
+    };
+    assert!(told.contains("name two instances"), "{told}");
 }
 
 /// SVC-50, SVC-51, #2010: analysis says that a `publish` served or called is

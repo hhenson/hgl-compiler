@@ -731,6 +731,13 @@ fn unit_text(
     {
         unit.push_str("#include <hglrt/services.h>\n");
     }
+    if content
+        .pieces()
+        .chain(headers.iter().copied())
+        .any(|piece| piece.channels)
+    {
+        unit.push_str("#include <hglrt/service_channels.h>\n");
+    }
     for &used in included {
         unit.push_str(&format!(
             "#include \"{}\"\n",

@@ -528,7 +528,7 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
-        if [&lowering::CHANNELS, &lowering::PUBLISHES].contains(&error.reason) {
+        if error.reason == &lowering::PUBLISHES {
             self.refuse_interface(error.at, error.reason);
             return "0".to_string();
         }
@@ -953,6 +953,10 @@ impl<'a> Printer<'a> {
                 let written = self.operand(emitter, scope, value)?;
                 Some(emitter.temporal_constant(ty, &written, at))
             }
+            Wired::Send { channel, of, .. } => {
+                let sent = self.supply(emitter, scope, of);
+                emitter.send_beside(at, *channel, &sent)
+            }
             Wired::Silent { ty, .. } => {
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!(
@@ -1017,6 +1021,9 @@ impl<'a> Printer<'a> {
                 };
                 let called = match &call.callee {
                     Callee::Anonymous(function) => Called::Unwritten(function),
+                    callee if emitter.is_channel(callee) => {
+                        Called::Named(emitter.channel_call(scope, at, call)?)
+                    }
                     _ => Called::Named(emitter.called(at, call, form)?),
                 };
                 return self.arguments(

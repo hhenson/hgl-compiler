@@ -610,6 +610,24 @@ struct std::hash<hglrt::dict<K, V>> {
     std::size_t operator()(const hglrt::dict<K, V>& value) const { return ::hglrt::hash_of(value); }
 };
 
+/// A set and a dictionary that an atomic holds, `atomic<set<str>>`, are each
+/// registered with hgraph as an atomic (TYPE-9), as a list is (values.h).
+template <class K>
+struct hgraph::scalar_descriptor<hglrt::set<K>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::set<K>>();
+    }
+};
+
+template <class K, class V>
+struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::dict<K, V>>();
+    }
+};
+
 template <class K>
 struct std::hash<hglrt::set_delta<K>> {
     std::size_t operator()(const hglrt::set_delta<K>& value) const { return ::hglrt::hash_of(value); }

@@ -19,18 +19,32 @@
 //! instance is closed after every client is made, so that its adaptor ranks
 //! before them (SVC-22).
 //!
-//! A channel and a native adaptor are not written yet (#2000, #2001), and
-//! are reported once for a program. So is a `publish` (#2010), which
-//! analysis rejects before it gets here.
+//! A channel that an adaptor of HGL serves is written in the same way
+//! (`hglrt/service_channels.h`):
+//!
+//! | HGL | C++ |
+//! | --- | --- |
+//! | `adaptor echo serves wire { wire = f(wire.send) }` (SVC-9) | a graph given the name of the instance, and what is sent as a port; `serve_channel<S, R>(wiring_, wire_instance, wire)` ends its body |
+//! | `wire.status = link` (SVC-49) | `const ::hgraph::Port<...> wire_set_status = ...;` and, at the end of the body, `set_status<S, R>(wiring_, wire_instance, wire_set_status)` |
+//! | An adaptor that calls `wire` | a graph given the status and the error of the instance, as ports. Which instance that is, the run says as it composes the graph (SVC-12): `const ::hglrt::services::Calling calls_{{{"m::wire", "m::wire"}}};` |
+//! | `wire(x)`, `burst{max_burst: 2}(wire(x))` (SVC-16) | `::hglrt::services::Channel<::hglrt::services::Form::plain, S, R>{::hglrt::services::called("m::wire")}(wiring_, x)`, and `Form::burst` with `{..., 2}` |
+//! | `if open { wire(x) }` with `x` made outside the branch (SVC-25) | `::hglrt::services::send_beside<S, R>(wiring_, ::hglrt::services::called("m::wire"), x);` before the `if`, and in the branch `Channel<..., false>`, which sends nothing |
+//!
+//! A native adaptor is not written yet (#2001), and is reported once for a
+//! program. So is a `publish` (#2010), which analysis rejects before it
+//! gets here.
 
-use hgl_analyser::hir::{Bind, Body, ExprKind};
+use std::collections::BTreeMap;
+
+use hgl_analyser::hir::{Bind, Body, Callee, ExprKind, ReceivingForm};
 use hgl_analyser::{InterfaceKind, Program, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
-use hgl_lower::reasons::{CHANNELS, Reason};
+use hgl_lower::reasons::{NATIVE_ADAPTORS, PUBLISHES, Reason};
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChildKind, Delivery, ServedBody, ServicePlan, ServiceTypes, Sites,
+    AdaptorBody, BodyId, ChildKind, Delivery, ServedBody, ServicePlan, ServiceTypes, Services,
+    Sites, called_channels,
 };
 use hgl_lower::wire::Call;
 use hgl_lower::wire::unwritten_interface;
@@ -146,28 +160,19 @@ impl<'a> Emitter<'a> {
         let services = self.services;
         let at = program.modules[self.module].declarations[index].at;
         let id = body_id(self.module, index, instance);
-        let calls = services
-            .sites(id)
-            .is_some_and(|sites| !sites.channels.is_empty());
         let adaptor = AdaptorBody::of(
             program,
-            (self.module, index),
-            services.adaptor_generics(id),
-            signature,
-            body,
+            ((self.module, index), services.adaptor_generics(id)),
+            (signature, body),
+            services.sites(id).map_or(&[], |sites| &sites.channels),
+            services.beside(),
         );
-        let Some(adaptor) = adaptor.filter(|_| !calls) else {
+        let Some(adaptor) = adaptor else {
             // A program that binds it is told so where it does.
-            let mut served = program
-                .served_instances((self.module, index), services.adaptor_generics(id))
-                .into_iter();
-            let reason = served
-                .find_map(|served| unwritten_service(program, served.interface))
-                .unwrap_or(&CHANNELS);
             self.piece
                 .reach
                 .broken
-                .get_or_insert_with(|| interface_unwritten(at, reason));
+                .get_or_insert_with(|| interface_unwritten(at, &PUBLISHES));
             return;
         };
         let suffix = instance.map(|instance| instance.suffix.as_str());
@@ -200,12 +205,19 @@ impl<'a> Emitter<'a> {
         for served in serves {
             let written = self.service_types(&served.types, at)?;
             let kind = served.types.kind.as_str();
-            lines.push(format!(
-                "{LIBRARY}::serve_{kind}<{}>({WIRING}, {}, {});",
-                written.opened,
-                names.local(&body.locals, served.name),
-                names.local(&body.locals, served.output)
-            ));
+            let given = [
+                (format!("serve_{kind}"), served.output),
+                ("set_status".to_string(), served.status),
+            ];
+            for (gives, bound) in given {
+                let Some(bound) = bound else { continue };
+                lines.push(format!(
+                    "{LIBRARY}::{gives}<{}>({WIRING}, {}, {});",
+                    written.opened,
+                    names.local(&body.locals, served.name),
+                    names.local(&body.locals, bound)
+                ));
+            }
         }
         Some(lines)
     }
@@ -213,7 +225,22 @@ impl<'a> Emitter<'a> {
     /// The C++ of `types`, the types of an instance.
     fn service_types(&mut self, types: &ServiceTypes, at: Location) -> Option<Written> {
         self.piece.services = true;
-        let result = self.temporal_schema(&types.result, at)?;
+        let result = match &types.result {
+            Some(result) => self.temporal_schema(result, at)?,
+            None => "void".to_string(),
+        };
+        if types.kind == InterfaceKind::Channel {
+            self.piece.channels = true;
+            let sent = match &types.value {
+                Some(sent) => self.temporal_schema(sent, at)?,
+                None => "void".to_string(),
+            };
+            let both = format!("{sent}, {result}");
+            return Some(Written {
+                opened: both.clone(),
+                called: both,
+            });
+        }
         let value = match &types.value {
             Some(value) => Some(self.written_type(value, at)?),
             None => None,
@@ -279,26 +306,98 @@ impl<'a> Emitter<'a> {
         Some(format!("{LIBRARY}::{client}<{arguments}>{{{name}}}"))
     }
 
+    /// True where `callee` is a channel.
+    pub(super) fn is_channel(&self, callee: &Callee) -> bool {
+        callee.declaration().is_some_and(|(module, declaration)| {
+            let kind = &self.program.modules[module].declarations[declaration].kind;
+            kind.interface() == Some(InterfaceKind::Channel)
+        })
+    }
+
+    /// What `call`, of a channel, is called as, given the wiring and the
+    /// call's inputs: in the form it is written in (SVC-16).
+    pub(super) fn channel_call(
+        &mut self,
+        scope: &mut Scope,
+        at: Location,
+        call: &Call,
+    ) -> Option<String> {
+        let types = self.services.types_of(self.program, &call.callee)?;
+        let written = self.service_types(&types, at)?;
+        let form = match call.received.as_ref().map(|received| received.form) {
+            None => "plain",
+            Some(ReceivingForm::Burst) => "burst",
+            Some(ReceivingForm::Conflate) => "conflate",
+        };
+        // Its parameter is the first, before its options (SVC-14).
+        let sends = types.value.is_some();
+        let beside = sends && !call.inputs.iter().any(|input| input.parameter == 0);
+        let beside = if beside { ", false" } else { "" };
+        let most = call.received.as_ref();
+        let most = match most.and_then(|received| received.max_burst.as_ref()) {
+            Some(most) => format!(", {}", self.expression(scope, most)),
+            None => String::new(),
+        };
+        let name = called(self.program, call.callee.declaration()?);
+        Some(format!(
+            "{LIBRARY}::Channel<{LIBRARY}::Form::{form}, {}{beside}>{{{name}{most}}}",
+            written.called
+        ))
+    }
+
+    /// What sends `sent`, a port, for the call of `channel` in the adaptor
+    /// being written, from outside the child it stands in (SVC-25).
+    pub(super) fn send_beside(
+        &mut self,
+        at: Location,
+        channel: (usize, usize),
+        sent: &str,
+    ) -> Option<String> {
+        let mut calls = self.sites?.channels.iter();
+        let call = calls.find(|call| call.channel == channel)?;
+        let types = ServiceTypes::of(self.program, channel, &call.generics, &call.type_packs)?;
+        let written = self.service_types(&types, at)?;
+        let name = called(self.program, channel);
+        Some(format!(
+            "{LIBRARY}::send_beside<{}>({WIRING}, {name}, {sent})",
+            written.called
+        ))
+    }
+
     /// The instances whose clients stand in the child that the construct
-    /// at `at` makes in the body being written.
+    /// at `at` makes in the body being written, and the channels called in
+    /// it.
     pub(super) fn holds(&mut self, at: Location, kinds: &[ChildKind]) -> Holds {
         let Some(sites) = self.sites else {
             return Holds::default();
         };
-        let reached: std::collections::BTreeSet<usize> = sites
-            .children
-            .iter()
-            .filter(|child| child.at == at && kinds.contains(&child.kind))
-            .flat_map(|child| &child.reaches)
+        let made = |child: usize| {
+            let child = &sites.children[child];
+            child.at == at && kinds.contains(&child.kind)
+        };
+        let reached: std::collections::BTreeSet<usize> = (0..sites.children.len())
+            .filter(|&child| made(child))
+            .flat_map(|child| &sites.children[child].reaches)
             .copied()
             .collect();
-        self.piece.services |= !reached.is_empty();
-        Holds(
-            reached
-                .into_iter()
-                .map(|number| self.service_name(number))
-                .collect(),
-        )
+        // SVC-40: a channel is called in the child of an adaptor's body
+        // itself, or in one inside that.
+        let within = |mut child: usize| loop {
+            if made(child) {
+                return true;
+            }
+            match sites.children[child].parent {
+                Some(parent) => child = parent,
+                None => return false,
+            }
+        };
+        let held = called_channels(&sites.channels)
+            .filter(|call| call.child.is_some_and(within))
+            .map(|call| called(self.program, call.channel));
+        let names = reached.into_iter().map(|number| self.service_name(number));
+        let names: Vec<String> = names.chain(held).collect();
+        self.piece.services |= !names.is_empty();
+        Holds(names)
     }
 
     /// Writes with `write` what composes `sites`.
@@ -331,22 +430,20 @@ impl<'a> Emitter<'a> {
         };
         let program = self.program;
         let services = self.services;
-        // #2000, #2001: a channel, called or served, and a native adaptor.
-        // #2010: a `publish` served.
+        // #2001: a native adaptor. #2010: a `publish` served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let graphs = plan.graphs.iter().enumerate();
-            let unwritten = |graph: usize| {
-                let sends = plan.sends.iter().any(|send| send.graph == graph);
-                sends.then_some(&CHANNELS).or_else(|| {
-                    let mut serves = plan.graphs[graph].serves.iter();
+            let mut own = graphs.filter(|(_, graph)| graph.binding == number);
+            let native = binding.native.then_some(&NATIVE_ADAPTORS);
+            let publish = || {
+                own.find_map(|(_, graph)| {
+                    let mut serves = graph.serves.iter();
                     serves.find_map(|served| {
                         unwritten_interface(services.instances()[served.instance].kind)
                     })
                 })
             };
-            let mut own = graphs.filter(|(_, graph)| graph.binding == number);
-            let native = binding.native.then_some(&CHANNELS);
-            if let Some(reason) = native.or_else(|| own.find_map(|(graph, _)| unwritten(graph))) {
+            if let Some(reason) = native.or_else(publish) {
                 self.refuse_interface(binding.at, reason);
                 return None;
             }
@@ -371,6 +468,7 @@ impl<'a> Emitter<'a> {
         run.opening
             .push(format!("const {LIBRARY}::Composing services_;"));
         // Each instance is opened before any graph that calls one.
+        let mut channels: BTreeMap<usize, String> = BTreeMap::new();
         for (graph, composed) in plan.graphs.iter().enumerate() {
             for served in &composed.serves {
                 let types = services.types(program, served.instance)?;
@@ -403,7 +501,22 @@ impl<'a> Emitter<'a> {
                         ));
                         given[graph].push(port);
                     }
-                    InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => {
+                    InterfaceKind::Channel => {
+                        let port = names::temporary("channel", self.temporary());
+                        // CSVC-39: with no call, nothing takes what is offered.
+                        let serving = plan.serving.get(&served.instance);
+                        let called = !served.displaced && serving.is_some_and(|s| s.called);
+                        run.opening.push(format!(
+                            "const auto {port} = {open}({WIRING}, {name}, {called});"
+                        ));
+                        if types.value.is_some() {
+                            given[graph].push(format!("{port}.sent"));
+                        }
+                        if !served.displaced {
+                            channels.insert(served.instance, port);
+                        }
+                    }
+                    InterfaceKind::Feed | InterfaceKind::Publish => {
                         run.opening.push(format!("{open}({name});"));
                     }
                 }
@@ -430,13 +543,65 @@ impl<'a> Emitter<'a> {
             let placed = Placed::of(program, module, declaration, suffix.as_deref());
             let mut arguments = vec![WIRING.to_string()];
             arguments.append(&mut given[graph]);
-            run.opening.push(format!(
+            let mut calls = Vec::new();
+            for (channel, instance) in self.graph_calls(plan, graph, body)? {
+                // SVC-17, SVC-33: what the graph reads of the instance.
+                let port = channels.get(&instance)?;
+                arguments.push(format!("{port}.status"));
+                arguments.push(format!("{port}.failure"));
+                calls.push(format!(
+                    "{{{}, {}}}",
+                    names::string(&Services::interface_name(program, channel)),
+                    self.service_name(instance)
+                ));
+            }
+            let mut composes = format!(
                 "{}({});",
                 placed.wiring_qualified(program, module),
                 arguments.join(", ")
-            ));
+            );
+            if !calls.is_empty() {
+                let named = names::temporary("calls", self.temporary());
+                composes = format!(
+                    "{{\n    const {LIBRARY}::Calling {named}{{{{{}}}}};\n    {composes}\n}}",
+                    calls.join(", ")
+                );
+            }
+            run.opening.push(composes);
         }
         Some(run)
+    }
+
+    /// Each channel that the graph `graph` of `plan`, of `body`, calls, and
+    /// the instance it calls, in the order its graph is given their status
+    /// (SVC-12, SVC-17). `None`, reported, where one graph's calls of a
+    /// channel name two instances: its body is given the status of one.
+    fn graph_calls(
+        &mut self,
+        plan: &ServicePlan,
+        graph: usize,
+        body: BodyId,
+    ) -> Option<Vec<((usize, usize), usize)>> {
+        let services = self.services;
+        let Some(sites) = services.sites(body) else {
+            return Some(Vec::new());
+        };
+        let mut calls = Vec::new();
+        for call in called_channels(&sites.channels) {
+            let mut sends = plan.sends.iter().filter(|send| {
+                send.graph == graph && sites.channels[send.call].channel == call.channel
+            });
+            let instance = sends.next()?.instance;
+            if let Some(other) = sends.find(|send| send.instance != instance) {
+                self.unsupported(
+                    sites.channels[other.call].at,
+                    "an adaptor whose calls of one channel name two instances",
+                );
+                return None;
+            }
+            calls.push((call.channel, instance));
+        }
+        Some(calls)
     }
 
     /// Reports the adaptor instance that the target's limits declined.
@@ -564,8 +729,9 @@ fn interface_unwritten(at: Location, reason: &'static Reason) -> hgl_diagnostics
     super::unsupported(at, super::reasons::Refusal::from(reason))
 }
 
-/// Why `interface` is not written, where it is not.
-fn unwritten_service(program: &Program, interface: (usize, usize)) -> Option<&'static Reason> {
-    let declaration = &program.modules[interface.0].declarations[interface.1];
-    unwritten_interface(declaration.kind.interface()?)
+/// The C++ of the name of the instance of `channel` that the adaptor's graph
+/// being composed calls (SVC-12).
+fn called(program: &Program, channel: (usize, usize)) -> String {
+    let name = names::string(&Services::interface_name(program, channel));
+    format!("{LIBRARY}::called({name})")
 }

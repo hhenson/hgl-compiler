@@ -70,6 +70,7 @@ pub(super) fn settle(
     services
         .applications
         .retain(|&module, plan| timed(module, None, plan));
+    services.beside = timing.whole.beside();
 }
 
 /// What the plans of one program are timed with.

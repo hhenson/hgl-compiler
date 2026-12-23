@@ -28,7 +28,9 @@ use std::borrow::Cow;
 
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
-use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{
+    Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
+};
 use hgl_analyser::{LocalKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
@@ -177,6 +179,16 @@ pub enum Wired {
         /// The resolved call.
         call: Box<Call>,
     },
+    /// What the channel call of the graph's adaptor sends, given beside the
+    /// temporal child in which the call stands (SVC-25, SVC-40). It gives
+    /// nothing.
+    #[non_exhaustive]
+    Send {
+        /// The channel: its module and its declaration there.
+        channel: (usize, usize),
+        /// What is sent.
+        of: Result<Operand, Unwritten>,
+    },
     /// An ordinary value offered as a connection (FN-3).
     #[non_exhaustive]
     Constant {
@@ -219,6 +231,20 @@ pub struct Call {
     /// constant. It says which instance the call names
     /// ([`Services::called`](crate::services::Services::called)).
     pub path: Option<Box<Expr>>,
+    /// SVC-16: the form in which a channel call receives, where it is written
+    /// in one: `burst(wire(x))`, `conflate(wire(x))`.
+    pub received: Option<Box<Receiving>>,
+}
+
+/// How a channel call receives its arrivals (SVC-16).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Receiving {
+    /// The form.
+    pub form: ReceivingForm,
+    /// The `max_burst` of a `burst`: value code that may read the adaptor's
+    /// options. Without one a cycle takes all that is pending.
+    pub max_burst: Option<Expr>,
 }
 
 impl Call {
@@ -416,8 +442,39 @@ fn lower_statement(
                 Some(Output::Returned(result.clone())),
             )
         }
+        // SVC-25: what a channel call sends from outside its child
+        // (`crate::services::AdaptorBody`). Analysis leaves no other.
+        Stmt::Output {
+            interface,
+            value,
+            at,
+        } => {
+            let ty = match value.widened {
+                true => Type::Nullable(Box::new(value.ty.clone())),
+                false => value.ty.clone(),
+            };
+            let of = builder.connection(value, &ty);
+            builder.steps.push(Step::Wire(Wire {
+                at: *at,
+                what: Wired::Send {
+                    channel: *interface,
+                    of,
+                },
+                gives: None,
+                sequenced: false,
+                declares: None,
+                assignment: None,
+                discarded: false,
+            }));
+            return Ok(Some(Statement::Steps(builder.steps)));
+        }
         Stmt::Expr(value) => {
-            let ExprKind::Call { callee, .. } = &value.kind else {
+            let called = match &value.kind {
+                // SVC-16: a call of a channel in a receiving form.
+                ExprKind::Receive { call, .. } => call,
+                _ => value,
+            };
+            let ExprKind::Call { callee, .. } = &called.kind else {
                 return Ok(None);
             };
             if !value.is_lifted() && !temporal(site.program, callee) {
@@ -635,6 +692,17 @@ impl<'a, 'p> Builder<'a, 'p> {
             } if statements.is_empty() => self.connection(tail, &expr.ty),
             ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
+            }
+            ExprKind::Receive {
+                form,
+                max_burst,
+                call,
+            } => {
+                let received = Receiving {
+                    form: *form,
+                    max_burst: max_burst.as_deref().cloned(),
+                };
+                self.receive(expr, received, call)
             }
             _ => {
                 if let Some(read) = self.read(expr) {

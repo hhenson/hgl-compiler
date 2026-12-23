@@ -402,8 +402,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
                 kind: NamedKind::Struct,
                 ..
             }
-            | Type::Atomic(_)
-    );
+    ) || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { .. }));
     let whole = cpp_type(program, ty).map(|written| format!("::hgraph::TS<{written}>"));
     let nullable = match ty {
         Type::Nullable(inner) => cpp_type(program, inner)

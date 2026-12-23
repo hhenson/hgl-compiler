@@ -86,6 +86,7 @@ mod structs;
 mod tests;
 mod types;
 mod values;
+mod wholes;
 mod windows;
 
 pub(crate) use apps::APPLICATION;
@@ -129,6 +130,9 @@ pub(crate) struct Piece {
     /// Whether the piece uses the library's header of services (SVC-4 to
     /// SVC-11), which its unit then includes.
     pub(crate) services: bool,
+    /// Whether it uses the library's header of channels (SVC-12), which
+    /// includes that of services.
+    pub(crate) channels: bool,
     /// What it reaches (`hgl_lower::pieces`): the first form in it that
     /// the target does not write yet, which leaves it out of the files,
     /// and the declarations of the program it names, whose definitions

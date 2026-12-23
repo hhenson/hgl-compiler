@@ -37,7 +37,7 @@
 //! [`flow`] stands beside these: which connections reach which in a graph
 //! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
@@ -49,12 +49,13 @@ use crate::wire::Call;
 
 mod adaptor;
 mod admission;
+mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
 mod timing;
 
-pub use adaptor::{AdaptorBody, ServedBody, ServiceTypes};
+pub use adaptor::{AdaptorBody, ServedBody, ServiceTypes, called_channels};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
@@ -81,6 +82,9 @@ pub struct Services {
     /// The report of each run that passes admission and is not written yet
     /// (#2592, #2601), by where the run is.
     unwritten: Vec<(Location, Diagnostic)>,
+    /// The channel calls whose argument is sent beside the temporal child
+    /// they stand in ([`flow::Flows::beside`]).
+    beside: HashSet<Location>,
 }
 
 /// What serves the services of one run.
@@ -404,7 +408,21 @@ impl Services {
         bodies::called(program, &self.table, &call.callee, call.path.as_deref())
     }
 
-    /// The types of the instance `number`. `None` for a channel's.
+    /// The channel calls, each by where it is, whose argument an adaptor's
+    /// graph sends beside the temporal child the call stands in (SVC-25):
+    /// what [`AdaptorBody::of`] takes out of the child.
+    pub fn beside(&self) -> &HashSet<Location> {
+        &self.beside
+    }
+
+    /// The types of the instance that `callee`, a service or a channel,
+    /// is of. `None` for a `publish`, and for any other callee.
+    pub fn types_of(&self, program: &Program, callee: &Callee) -> Option<ServiceTypes> {
+        let interface = callee.declaration()?;
+        ServiceTypes::of(program, interface, callee.generics(), callee.type_packs())
+    }
+
+    /// The types of the instance `number`. `None` for a `publish`'s.
     pub fn types(&self, program: &Program, number: usize) -> Option<ServiceTypes> {
         let instance = &self.table.all[number];
         ServiceTypes::of(
@@ -413,6 +431,13 @@ impl Services {
             &instance.generics,
             &instance.type_packs,
         )
+    }
+
+    /// The name of `interface`, which tells it from any other: its module
+    /// and its own.
+    pub fn interface_name(program: &Program, interface: Id) -> String {
+        let unit = &program.modules[interface.0];
+        format!("{}::{}", unit.path, unit.declarations[interface.1].name)
     }
 
     /// The name of the instance `number`, which no other has: its module,

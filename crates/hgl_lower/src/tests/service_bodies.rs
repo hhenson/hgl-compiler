@@ -1,12 +1,14 @@
 //! Tests of an adaptor's body as a graph ([`AdaptorBody`],
-//! hgl-compiler#1999). A call of a service is in the golden
+//! hgl-compiler#1999, hgl-compiler#2000). A call of a service is in the golden
 //! `service_calls`.
 
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt, walk_statements};
 use hgl_analyser::{Detail, Program};
+use hgl_diagnostics::Diagnostics;
 
+use super::service_plans::LIMITS;
 use super::{body, declaration, program};
-use crate::services::AdaptorBody;
+use crate::services::{AdaptorBody, BodyId};
 
 /// The adaptor `name` of module `m` as a graph.
 fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
@@ -15,12 +17,16 @@ fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
     let Some(Detail::Callable(signature)) = program.modules[at].details.get(index) else {
         panic!("{name} has a signature");
     };
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(program, LIMITS, &mut diagnostics);
+    let services = &lowered.services;
+    let sites = services.sites(BodyId::Declared((at, index)));
     AdaptorBody::of(
         program,
-        (at, index),
-        &[],
-        signature,
-        body(program, "m", name),
+        ((at, index), &[]),
+        (signature, body(program, "m", name)),
+        sites.map_or(&[], |sites| &sites.channels),
+        services.beside(),
     )
 }
 
@@ -76,7 +82,7 @@ adaptor desk{level: i64} serves limit, scaled, doubled {
     for served in &desk.serves {
         assert!(desk.body.statements.iter().any(|statement| matches!(
             statement,
-            Stmt::Declare { local, value: Some(_) } if *local == served.output
+            Stmt::Declare { local, value: Some(_) } if Some(*local) == served.output
         )));
     }
     assert!(
@@ -118,12 +124,152 @@ adaptor desk serves scaled {
     assert_eq!(captures, [desk.serves[0].input.expect("keys")]);
 }
 
-/// An adaptor that serves a channel has no such graph yet (#2000).
+/// The names of the parameters of `adaptor`.
+fn given(adaptor: &AdaptorBody) -> Vec<&str> {
+    let parameters = adaptor.signature.parameters.iter();
+    parameters
+        .map(|parameter| parameter.name.as_str())
+        .collect()
+}
+
+/// SVC-9, SVC-12, SVC-17, SVC-32, SVC-49: the graph is given what is sent on
+/// a channel that it serves, and the status and the error of one that it
+/// calls; what it assigns to the channel and to its status is each bound. The
+/// call of `wire` in an adaptor that serves it too is no assignment of it.
 #[test]
-fn an_adaptor_of_a_channel_has_no_graph() {
+fn an_adaptor_of_a_channel_is_given_its_members() {
     let program = program(&[(
         "m.hgl",
-        "module m\nchannel wire(send: i64) -> i64\nadaptor echo serves wire { wire = wire.send }\n",
+        r#"module m
+feed heard() -> i64
+channel wire(send: i64) -> i64
+channel sink(batch: str)
+channel ticks() -> i64
+fn link(sent: str) -> result<channel_status, error> { when { } }
+fn plus(value: i64) -> i64 { when { } }
+adaptor served serves wire, sink, ticks {
+    wire = wire.send
+    ticks = 1
+    sink.status = link(sink.batch)
+}
+adaptor calls serves heard { heard = wire(1) }
+adaptor relay serves wire { wire = wire{path: "end"}(plus(wire.send)) }
+"#,
     )]);
-    assert!(graph(&program, "echo").is_none());
+    let served = graph(&program, "served").expect("a graph");
+    assert_eq!(
+        given(&served),
+        [
+            "wire_instance",
+            "wire_sent",
+            "sink_instance",
+            "sink_sent",
+            "ticks_instance"
+        ]
+    );
+    let bound: Vec<_> = served
+        .serves
+        .iter()
+        .map(|one| (one.input, one.output.is_some(), one.status.is_some()))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            (Some(1), true, false),
+            (Some(3), false, true),
+            (None, true, false)
+        ]
+    );
+    let calls = graph(&program, "calls").expect("a graph");
+    assert_eq!(
+        given(&calls),
+        ["heard_instance", "wire_status", "wire_error"]
+    );
+    let relay = graph(&program, "relay").expect("a graph");
+    assert_eq!(
+        given(&relay),
+        ["wire_instance", "wire_sent", "wire_status", "wire_error"]
+    );
+    assert!(relay.serves[0].output.is_some());
+}
+
+/// How many arguments the channel call in `adaptor` has left, and whether a
+/// statement of the body itself, before the child, sends for it.
+fn sends(program: &Program, adaptor: &str) -> (usize, bool) {
+    let made = graph(program, adaptor).expect("a graph");
+    let mut left = None;
+    walk_statements(&made.body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+            && callee.declaration().is_some_and(|(module, index)| {
+                program.modules[module].declarations[index].name == "wire"
+            })
+        {
+            left = Some(arguments.len());
+        }
+    });
+    let sent = made.body.statements.iter();
+    let sent = sent.filter(|statement| matches!(statement, Stmt::Output { .. }));
+    (left.expect("a call"), sent.count() == 1)
+}
+
+/// SVC-25, SVC-40: an argument made outside the temporal child of its call is
+/// sent by a statement of the graph around the child, and one made in it, or
+/// whose call stands in no child, stays the call's. The runs of the program
+/// say which: an adaptor that none binds is never composed.
+#[test]
+fn an_argument_from_outside_the_child_is_sent_beside_it() {
+    let mut text = r#"module m
+feed heard() -> i64
+channel wire(send: i64) -> i64
+feed level() -> i64
+feed open() -> bool
+fn plus(value: i64) -> i64 { when { } }
+fn read() -> i64 => heard()
+adaptor base serves level, open, wire {
+    level = 1
+    open = true
+    wire = wire.send
+}
+adaptor plain serves heard { heard = wire(level()) }
+adaptor inside serves heard { heard = if open() { wire(plus(level())) } }
+adaptor outside serves heard {
+    let x = level()
+    heard = if open() { wire(x) }
+}
+adaptor within serves heard {
+    heard = if open() {
+        let x = level()
+        wire(x)
+    }
+}
+adaptor deeper serves heard {
+    let x = level()
+    heard = if open() { if open() { plus(wire(x)) } }
+}
+adaptor built{on: bool} serves heard {
+    let x = level()
+    heard = if on { wire(x) } else { 1 }
+}
+"#
+    .to_string();
+    let expected = [
+        ("plain", (1, false)),
+        ("inside", (1, false)),
+        ("outside", (0, true)),
+        ("within", (1, false)),
+        ("deeper", (0, true)),
+        ("built", (1, false)),
+    ];
+    for (adaptor, _) in expected {
+        let options = if adaptor == "built" { "{on: true}" } else { "" };
+        text.push_str(&format!(
+            "test {adaptor}_runs {{\n    bind base\n    bind {adaptor}{options}\n    assert eval read() == [1]\n}}\n"
+        ));
+    }
+    let program = program(&[("m.hgl", &text)]);
+    for (adaptor, expected) in expected {
+        assert_eq!(sends(&program, adaptor), expected, "{adaptor}");
+    }
 }
