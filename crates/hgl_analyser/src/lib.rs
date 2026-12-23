@@ -791,12 +791,8 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
-        /// A call of a `publish`, one given as a function, or a `serves`
-        /// of one: read, and not checked yet. See issue #2010.
-        pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 25] = [
+        pub const ALL: [&str; 24] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
@@ -821,7 +817,6 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
-            SERVICES_UNSUPPORTED,
         ];
     }
 }

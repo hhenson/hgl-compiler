@@ -86,7 +86,7 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 
 | In the plan | Says | Rule |
 | --- | --- | --- |
-| `Served::arrives` | Whether a key or a request reaches the adaptor in its cycle or through a feedback: fed back where an output of a service that the adaptor assigns depends on it | SVC-23 |
+| `Served::arrives` | Whether a key, a request or what is published reaches the adaptor in its cycle or through a feedback: fed back where an output of a service that the adaptor assigns depends on it | SVC-23, SVC-53 |
 | `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
 | `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
 

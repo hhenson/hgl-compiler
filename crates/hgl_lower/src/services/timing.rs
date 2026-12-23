@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{InterfaceKind, Program};
+use hgl_analyser::{Detail, InterfaceKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::admission::{failure, tell};
@@ -313,8 +313,12 @@ impl<'a> Timing<'a, '_> {
                 .kind
                 .interface();
             // A `feed` takes nothing, and what is sent on a channel is
-            // never fed back (SVC-25).
-            let Some(kind @ (InterfaceKind::Subscribe | InterfaceKind::Request)) = kind else {
+            // never fed back (SVC-25). A `publish`'s dictionary is an
+            // input as `keys` and `requests` are (SVC-53).
+            let Some(
+                kind @ (InterfaceKind::Subscribe | InterfaceKind::Request | InterfaceKind::Publish),
+            ) = kind
+            else {
                 continue;
             };
             // SVC-23 item 2: "of the same service as the input and of
@@ -358,6 +362,17 @@ impl<'a> Timing<'a, '_> {
         let interface = &self.program.modules[module].declarations[declaration];
         let member = match interface.kind.interface() {
             Some(InterfaceKind::Request) => "requests",
+            // SVC-52: the member has the name of the parameter.
+            Some(InterfaceKind::Publish) => {
+                match &self.program.modules[module].details[declaration] {
+                    Detail::Callable(signature) => signature
+                        .parameters
+                        .iter()
+                        .find(|parameter| !parameter.configuration)
+                        .map_or("", |parameter| &parameter.name),
+                    _ => "",
+                }
+            }
             _ => "keys",
         };
         let binding = plan.bindings[plan.graphs[graph].binding];
