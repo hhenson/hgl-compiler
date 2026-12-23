@@ -14,6 +14,11 @@
 //! | `bind desk{level: 1}` (SVC-11) | in each run of the test or the application, before its bounds: `const T option_00_ = 1;` |
 //! | A run whose plan has services | in its entry: `const ::hglrt::services::Composing services_;`, each instance opened, each adaptor's graph composed, the entry's call, and each instance closed |
 //!
+//! The code is the same in simulation and in real time (SVC-27, CSVC-8), and
+//! a response is delivered by the client's own node (SVC-8, CSVC-17). An
+//! instance is closed after every client is made, so that its adaptor ranks
+//! before them (SVC-22).
+//!
 //! A channel and a native adaptor are not written yet (#2000, #2001), and
 //! are reported once for a program.
 
@@ -232,7 +237,8 @@ impl<'a> Emitter<'a> {
         names::string(&self.services.name(self.program, number))
     }
 
-    /// What `call`, of a service, is called as: given the wiring and the
+    /// What `call`, of a `feed`, a `subscribe` or a `request` (SVC-2), is
+    /// called as: given the wiring and the
     /// call's inputs, it makes the client and gives what it is given.
     pub(super) fn service_call(&mut self, at: Location, call: &Call) -> Option<String> {
         let program = self.program;

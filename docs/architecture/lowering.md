@@ -89,13 +89,11 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 | `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
 | `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
 
-A run that passes admission and that lowering does not time yet (#2592) has no
-plan. `Services::unwritten` keeps its report, with which a target leaves that
-run out and writes the others.
-
 Where a value that only the building of the graph has decides one of
 these, the run is not written yet (`services.wired_timing`, #2592).
-`hgl check` admits it.
+`hgl check` admits it. It has no plan, and `Services::unwritten`
+keeps its report, with which a target leaves that run out and writes the
+others.
 
 ## Printed form, checker and goldens
 
