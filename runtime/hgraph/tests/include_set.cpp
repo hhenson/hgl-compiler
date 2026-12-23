@@ -5,3 +5,4 @@
 #include <hglrt/application_host.h>
 #include <hglrt/hglrt.h>
 #include <hglrt/host.h>
+#include <hglrt/services.h>
