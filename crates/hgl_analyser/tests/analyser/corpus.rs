@@ -124,6 +124,46 @@ const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
+        "hgl_core/spec/numeric-operators.md",
+        "examples.money",
+        "NUM-13: core declares no `abs` yet (hgl_core#742)",
+    ),
+    (
+        "hgl_core/spec/tenor-operations.md",
+        "examples.fiscal",
+        "TEN-10, TEN-11: core declares no `end_of_month` or `day_of_week` yet (hgl_core#743, hgl_core#744)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_sample",
+        "CTRL-9, CTRL-13: the `tick_on_change` option of an `if` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_window",
+        "CTRL-9, CTRL-13: the `tick_on_change` option of an `if` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_connections",
+        "ERR-15: a connection of T given for a `result<T, error>` (#2157)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_whole_payload",
+        "ERR-15: a connection of T given for a `result<T, error>` (#2157)",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.function_parameters",
+        "FN-7, FN-17: reject a local that holds an anonymous function (#2445), and a connection at a `const` parameter (#2448)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.date_parts",
+        "TYPE-2, GEN-19: the date and clock properties (#2499)",
+    ),
+    (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
         "DBG-1 to DBG-6 (#434, #435)",
