@@ -234,7 +234,8 @@ impl BuildSession {
         let key = Files::of(&sources.trees).and_then(|files| {
             self.files = files;
             stamp::key(
-                sources,
+                &sources.files,
+                providers::roots(&sources.trees),
                 &self.files,
                 limits,
                 &self.toolchain_key,
