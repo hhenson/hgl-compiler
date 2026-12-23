@@ -52,6 +52,9 @@ check that the code shown is the code in its sources
 - [Payments desk](payments-desk/): a desk whose fee, rates and cash come
   from services. A `feed`, a `subscribe` and a `request`, an adaptor that
   serves all three, a refusal and a time-out, and a stand-in for tests.
+- [Weather station](weather-station/): a display and the line to a station.
+  A `channel`, `conflate`, a call in a child that is not always selected, the
+  status of the line, and a recorded station that serves the channel.
 - [Venue link](venue-link/): prices from a venue outside the program. A
   `channel`, a native adaptor written in C++ with a thread of its own, the
   state of its link, and a run in real time.

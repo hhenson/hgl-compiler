@@ -525,12 +525,13 @@ fn all(given: &[Given]) -> Flow {
 }
 
 /// True where `value` is a connection made outside the child open at
-/// `path`, or a child of one, and nothing more.
+/// `path`, or a child of one, and nothing more. One that the child narrows
+/// is none: outside it the connection may hold a null (ERR-12).
 fn made_outside(value: &Expr, path: &Path) -> bool {
     let child = path.state.as_ref().and_then(|state| state.child.as_ref());
     let outside = |local: LocalId| child.is_some_and(|child| child.outside.contains(&local));
     match &value.kind {
-        ExprKind::Local(local) | ExprKind::Narrowed(local) => outside(*local),
+        ExprKind::Local(local) => outside(*local),
         ExprKind::Field { base, .. } => {
             matches!(base.ty, Type::Named { .. }) && made_outside(base, path)
         }

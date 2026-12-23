@@ -87,6 +87,7 @@ mod structs;
 mod tests;
 mod types;
 mod values;
+mod wholes;
 mod windows;
 
 pub(crate) use apps::APPLICATION;

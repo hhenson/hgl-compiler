@@ -1,5 +1,6 @@
 // A call of a channel as the compiler writes it (the language's SVC-12 to
-// SVC-17, SVC-25, SVC-40, SVC-47), over the instances and nodes of channels.h.
+// SVC-17, SVC-25, SVC-40, SVC-47), over the instances and nodes of channels.h
+// and, where an adaptor of HGL serves the channel, of service_channels.h.
 //
 // An adaptor's graph is written once and may be bound at several paths, to
 // providers of several types. So it knows a channel instance by its name and
@@ -19,6 +20,7 @@
 #pragma once
 
 #include <hglrt/channels.h>
+#include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
 #include <cstddef>
@@ -213,6 +215,23 @@ Opened serve(hgraph::Wiring& wiring, Adaptors& adaptors, std::string_view name, 
     return opened;
 }
 
+namespace detail {
+/// Whether an adaptor of HGL serves the instance `name` of the run being
+/// composed, and no native one (SVC-32).
+[[nodiscard]] bool served_in_hgl(std::string_view name);
+
+/// Whether `delta<R>` of the result's form is a value of R, or there is none: a
+/// provider offers no other yet (hgl-compiler#2483).
+template <class R>
+inline constexpr bool delta_is_value = std::is_same_v<typename services::detail::Carried<R>::delta,
+                                                      typename services::detail::Carried<R>::value>;
+template <>
+inline constexpr bool delta_is_value<void> = true;
+
+/// Fails for a call of `name` that no provider can serve yet.
+[[noreturn]] void no_delta(std::string_view name);
+} // namespace detail
+
 /// Says how the call of the channel `name` in the graph being composed
 /// receives (SVC-16), whether or not that call is then composed: `max_burst`
 /// is judged before the run wherever the call stands.
@@ -226,10 +245,31 @@ struct Call {
     template <class... Inputs>
     auto operator()(hgraph::Wiring& wiring, const Inputs&... inputs) const {
         static_assert(sizeof...(Inputs) == 2 + Sends + Resets);
-        using End = channels::End<R, S>;
         const auto given = std::tie(inputs...);
         const std::string_view name = std::get<sizeof...(Inputs) - 2>(given);
         const hgraph::Port<hgraph::TS<i64>>& wake = std::get<sizeof...(Inputs) - 1>(given);
+        if (detail::served_in_hgl(name)) {
+            // Its `reset` starts nothing again (SVC-47).
+            const auto& instances = services::detail::composing()->instances;
+            const services::Channel<F, S, R, Sends> call{name, instances.find(name)->second.max_burst};
+            if constexpr (Sends) {
+                return call(wiring, std::get<0>(given));
+            } else {
+                return call(wiring);
+            }
+        }
+        if constexpr (!detail::delta_is_value<R>) {
+            detail::no_delta(name);
+        } else {
+            return native(wiring, given, name, wake);
+        }
+    }
+
+  private:
+    /// The call where a native adaptor serves the instance.
+    static auto native(hgraph::Wiring& wiring, const auto& given, std::string_view name,
+                       const hgraph::Port<hgraph::TS<i64>>& wake) {
+        using End = channels::End<R, S>;
         End& end = detail::end_of<R, S>(detail::composed(wiring, name, typeid(End)));
         const Handle<End> handle{&end};
         if constexpr (Resets) {
@@ -252,6 +292,10 @@ struct Call {
 template <class R, class S>
 struct Beside {
     void operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& value, std::string_view name) const {
+        if (detail::served_in_hgl(name)) {
+            services::send_beside<S, R>(wiring, name, value);
+            return;
+        }
         services::detail::ChannelSite& site = detail::found(name, typeid(End<R, S>));
         site.beside = give_beside(wiring, value, detail::end_of<R, S>(site));
     }

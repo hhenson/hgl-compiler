@@ -1,7 +1,8 @@
 module demo.service_runs
 
 # A service in an application, simulated and in real time (SVC-11, SVC-27,
-# hgl-compiler#1999).
+# hgl-compiler#1999), and a channel that an adaptor of HGL serves (SVC-25,
+# hgl-compiler#2000).
 
 export request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
 export feed limit() -> i64
@@ -32,6 +33,37 @@ integration_test live {
     bind desk{at: 1}
     let seen = run{length: 200ms} asked(values: [1, 2])
     assert texts(seen) == ["2", "4"]
+}
+export channel wire(send: i64) -> i64
+export feed answered() -> str
+export adaptor echo serves wire {
+    wire = wire.send
+    wire.status = link(wire.send)
+}
+fn link(sent: i64) -> result<channel_status, error> {
+    when modified(sent) { return err(error(message: format("down {}", sent))) }
+}
+fn answer(value: i64) -> str { when modified(value) { return format("{}", value) } }
+fn reason(why: error) -> str { when modified(why) { return why.message } }
+export adaptor asks serves answered, warned {
+    let taken = wire(ticks([1, 2], 1ms))
+    answered = answer(taken)
+    warned = reason(wire.error)
+}
+export feed warned() -> str
+export fn answers() -> str => answered()
+export fn warnings() -> str => warned()
+integration_test a_channel {
+    bind asks
+    bind echo
+    let seen = run{length: 200ms} answers()
+    assert texts(seen) == ["1", "2"]
+}
+integration_test the_status_of_a_channel {
+    bind asks
+    bind echo
+    let seen = run{length: 200ms} warnings()
+    assert texts(seen) == ["down 1", "down 2"]
 }
 integration_test timed_out {
     bind silent

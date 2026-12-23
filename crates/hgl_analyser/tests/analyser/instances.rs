@@ -1534,11 +1534,42 @@ fn first_called(checked: &Checked, body: &Body) -> Body {
 
 /// GEN-16, core's OPS-9: a graph that states `add_(T, T) -> T` answers
 /// the requirement of the temporal candidate it calls. The instance of
-/// the graph for `f64` calls that candidate for `f64`, with core's
-/// `add_(f64, f64)` for its requirement; and what the candidate's own
+/// the graph for a list calls that candidate for the list, with the
+/// program's `add_` for its requirement; and what the candidate's own
 /// instance calls, through core's private functions, calls it.
 #[test]
 fn a_graphs_instance_reaches_the_value_candidate() {
+    let checked = module(concat!(
+        "impl const fn add_(lhs: list<f64>, rhs: list<f64>) -> list<f64> => lhs\n",
+        "fn identity_sum<T>(lhs: T, rhs: T) -> T\n",
+        "    requires add_(T, T) -> T => lhs +{invalid: .identity} rhs\n",
+        "fn wired(a: list<f64>, b: list<f64>) -> list<f64> => identity_sum(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+    let (_, graph) = first_instance(&checked, "wired");
+    assert_eq!(
+        called(&checked, &graph),
+        ["add_(T, T) <list<f64>, .identity>"]
+    );
+    // Core's graph for a pair gives it to a node, which gives two values that
+    // are there to the operation of a type that holds no null.
+    let mut body = graph;
+    for expected in [
+        ["sum_of_present(list<T>, list<T>) <f64>"],
+        ["sum_of_valid(T, T) <list<f64>>"],
+        ["sum_unless_null(T, T) <list<f64>>"],
+        ["add_(list<f64>, list<f64>)"],
+    ] {
+        body = first_called(&checked, &body);
+        assert_eq!(called(&checked, &body), expected);
+    }
+}
+
+/// TYPE-9 and core's OPS-9: `atomic<f64>` normalizes to `f64`, so a pair
+/// of an `f64` takes core's candidate for an `atomic<L>`. That is a node,
+/// and it reaches `add_(f64, f64)` through core's `sum_unless_null`.
+#[test]
+fn a_scalar_pair_takes_the_atomic_candidate() {
     let checked = module(concat!(
         "fn identity_sum<T>(lhs: T, rhs: T) -> T\n",
         "    requires add_(T, T) -> T => lhs +{invalid: .identity} rhs\n",
@@ -1547,23 +1578,21 @@ fn a_graphs_instance_reaches_the_value_candidate() {
     assert_eq!(checked.summary(), NONE);
     let (taken, graph) = first_instance(&checked, "wired");
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
-    assert_eq!(called(&checked, &graph), ["add_(T, T) <f64, .identity>"]);
-    // Core's candidate for a pair gives it to a graph that puts each side
-    // in a list of one, and that graph to the node which reads the lists.
-    let mut body = graph;
-    for expected in [
-        ["sum_of_present(L, R) <f64, f64>"],
-        ["sum_of_readable(list<L, 1>, list<R, 1>, i64) <f64, f64>"],
-    ] {
-        body = first_called(&checked, &body);
-        assert_eq!(called(&checked, &body), expected);
-    }
-    let node = first_called(&checked, &body);
-    let sums: Vec<String> = called(&checked, &node)
-        .into_iter()
-        .filter(|call| call.starts_with("add_"))
-        .collect();
-    assert_eq!(sums, ["add_(f64, f64)"]);
+    assert_eq!(
+        called(&checked, &graph),
+        ["add_(atomic<L>, atomic<R>) <f64, f64, .identity>"]
+    );
+    let node = first_called(&checked, &graph);
+    assert_eq!(
+        called(&checked, &node),
+        [
+            "sum_unless_null(T, T) <f64>",
+            "same_operand(T) <f64>",
+            "same_operand(T) <f64>",
+        ]
+    );
+    let sum = first_called(&checked, &node);
+    assert_eq!(called(&checked, &sum), ["add_(f64, f64)"]);
 }
 
 /// GEN-5: an unwritten callback result can select the candidate that keeps it.

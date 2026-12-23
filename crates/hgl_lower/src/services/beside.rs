@@ -41,57 +41,84 @@ pub(super) fn hoist(statements: &mut Vec<Stmt>, call: &ChannelCall, sites: &Site
     // The innermost list of statements that holds the child's construct:
     // the last one met, as each is met before those in it.
     let mut lists = 0;
-    blocks(statements, &mut |list| {
-        lists += usize::from(construct(list, child.at).is_some());
+    blocks(statements, &mut |list, tail| {
+        lists += usize::from(construct(list, tail.as_deref(), child.at).is_some());
     });
     let mut met = 0;
-    blocks(statements, &mut |list| {
-        let Some(place) = construct(list, child.at) else {
+    blocks(statements, &mut |list, tail| {
+        let Some(place) = construct(list, tail.as_deref(), child.at) else {
             return;
         };
         met += 1;
-        if met == lists
-            && let Some(send) = beside(&list[place], call.at, inputs)
-        {
-            take_send(&mut list[place], call.at, inputs);
+        if met < lists {
+            return;
+        }
+        // The value of the block is a statement past its last one here.
+        let mut last = tail.map(|tail| {
+            let kind = std::mem::replace(&mut tail.kind, ExprKind::Unread);
+            let held = Expr {
+                kind,
+                ..tail.clone()
+            };
+            (tail, Stmt::Expr(held))
+        });
+        let holds = match (list.get_mut(place), &mut last) {
+            (Some(statement), _) => statement,
+            (None, Some((_, held))) => held,
+            (None, None) => return,
+        };
+        let send = beside(holds, call.at, inputs);
+        if let Some(send) = send {
+            take_send(holds, call.at, inputs);
             list.insert(place, Stmt::Expr(send));
+        }
+        if let Some((tail, Stmt::Expr(held))) = last {
+            *tail = held;
         }
     });
 }
 
 /// Calls `visit` with `statements` and each list of statements in them, one
-/// before those in it.
-fn blocks(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>)) {
-    visit(statements);
+/// before those in it, and with the value of a block that has one.
+fn blocks(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Option<&mut Expr>)) {
+    visit(statements, None);
     walk_statement_nodes_mut(statements, &mut |node| match node {
-        NodeMut::Statement(Stmt::For { body, .. } | Stmt::While { body, .. }) => visit(body),
+        NodeMut::Statement(Stmt::For { body, .. } | Stmt::While { body, .. }) => visit(body, None),
         NodeMut::Statement(Stmt::Switch { cases, default, .. }) => {
-            cases.iter_mut().for_each(|case| visit(&mut case.body));
-            default.iter_mut().for_each(&mut *visit);
+            for case in cases {
+                visit(&mut case.body, None);
+            }
+            if let Some(default) = default {
+                visit(default, None);
+            }
         }
         NodeMut::Expression(Expr {
-            kind: ExprKind::Block { statements, .. },
+            kind: ExprKind::Block { statements, value },
             ..
-        }) => visit(statements),
+        }) => visit(statements, value.as_deref_mut()),
         _ => {}
     });
 }
 
 /// The statement of `list` that holds, at any depth, the `if` or the
-/// `switch` at `at`.
-fn construct(list: &[Stmt], at: Location) -> Option<usize> {
-    list.iter().position(|statement| {
+/// `switch` at `at`: past the last one where `tail`, the value of the block
+/// that `list` is of, does.
+fn construct(list: &[Stmt], tail: Option<&Expr>, at: Location) -> Option<usize> {
+    let is = |node: Node<'_>| match node {
+        Node::Statement(Stmt::Switch { at: written, .. }) => *written == at,
+        Node::Expression(value) => value.at == at && matches!(value.kind, ExprKind::If { .. }),
+        Node::Statement(_) => false,
+    };
+    let holds = |statement: &Stmt| {
         let mut found = false;
-        walk_statement_nodes(std::slice::from_ref(statement), &mut |node| {
-            found |= match node {
-                Node::Statement(Stmt::Switch { at: written, .. }) => *written == at,
-                Node::Expression(value) => {
-                    value.at == at && matches!(value.kind, ExprKind::If { .. })
-                }
-                Node::Statement(_) => false,
-            };
-        });
+        let statement = std::slice::from_ref(statement);
+        walk_statement_nodes(statement, &mut |node| found |= is(node));
         found
+    };
+    list.iter().position(holds).or_else(|| {
+        let mut found = false;
+        tail?.walk_nodes(&mut |node| found |= is(node));
+        found.then_some(list.len())
     })
 }
 
@@ -124,7 +151,8 @@ fn beside(statement: &Stmt, at: Location, inputs: usize) -> Option<Expr> {
     };
     // The name of the instance and what is sent alone.
     let sent = given(arguments, SENT)?.clone();
-    if own.contains(&root(&sent.value)?) {
+    // ERR-12: outside the child, what the child narrows may hold a null.
+    if narrowed(&sent.value) || own.contains(&root(&sent.value)?) {
         return None;
     }
     *arguments = vec![sent, given(arguments, inputs)?.clone()];
@@ -148,6 +176,11 @@ fn take_send(statement: &mut Stmt, at: Location, inputs: usize) {
 fn given(arguments: &[Argument], parameter: usize) -> Option<&Argument> {
     let mut arguments = arguments.iter();
     arguments.find(|argument| argument.parameter == Some(parameter))
+}
+
+/// True where `value` is, or is a field of, what a condition narrowed.
+fn narrowed(value: &Expr) -> bool {
+    matches!(value.place_root().kind, ExprKind::Narrowed(_))
 }
 
 /// The local that `value` is, or is a field of a struct of. `None` for any

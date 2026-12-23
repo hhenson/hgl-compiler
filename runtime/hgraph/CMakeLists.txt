@@ -248,6 +248,7 @@ add_library(hglrt SHARED
     src/map_entries.cpp
     src/output.cpp
     src/scalar.cpp
+    src/service_channels.cpp
     src/services.cpp
     src/temporal.cpp
     src/tenors.cpp
@@ -368,6 +369,7 @@ if(BUILD_TESTING)
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp
+        tests/service_channels_tests.cpp
         tests/services_tests.cpp
         tests/structs_tests.cpp
         tests/sources_tests.cpp

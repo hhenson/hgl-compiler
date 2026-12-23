@@ -353,9 +353,8 @@ hgraph: partial
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
 - A branch may give a part of what an inner selection gives, at any depth of
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
-- A result made in the branch passes its own first tick. Later first arrivals of
-  such a window (#2176), and the departure a sampled window still reports when a
-  value arrives in that cycle (#2181), are left to their issues.
+- A result made in the branch passes its own first tick. The first arrival of
+  such a window after a change of branch is left to #2176.
 - Core's `debug_print_dates_both_entries` still expects no tick from a change of
   branch (hgl_core#708). `unsupported_cases.toml` lists it under `[differences]`.
 - Left: the forms the `lowering` entry reports, and the option of an `if` (#2279).

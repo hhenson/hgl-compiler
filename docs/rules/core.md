@@ -173,9 +173,9 @@ hgraph: done
 
 ## NUM-13
 
-hgraph: planned
+hgraph: done
 
-- `abs` of an `i64`, an `f64` and a `duration`. Core declares none yet (hgl_core#742).
+- Writes core's `abs` of an `i64`, an `f64` and a `duration`, in value code and lifted. Core writes it in HGL; the target has no code of its own for it.
 
 ## NUM-14
 
@@ -548,15 +548,16 @@ hgraph: planned
 
 ## TEN-11
 
-hgraph: planned
+hgraph: partial
 
-- `day_of_week`. Core declares none yet (hgl_core#743, hgl_core#744).
+- Writes core's `day_of_week` of a `date`, a `datetime` and a `civil_datetime`, in value code and lifted. Core writes it in HGL.
+- Left: a `zoned_datetime`. Core declares no candidate for it yet (hgl_core#744).
 
 ## TEN-12
 
-hgraph: planned
+hgraph: done
 
-- `DayOfWeek`. Core does not declare it yet (hgl_core#743).
+- Writes core's enum `DayOfWeek`, numbered from 1, with its conversion to `i64`.
 
 ## END-1
 
@@ -1800,8 +1801,8 @@ hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending.
-- `emit/channels.rs` writes what uses it.
-- Left: a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
 ## CSVC-2
 
@@ -1817,8 +1818,9 @@ hgraph: partial
 
 - Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms.
-- `emit/channels.rs` writes what uses it.
-- Left: a delta that is not its value (#2483), and a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
+- Left: a native adaptor's delta that is not its value (#2483).
 
 ## CSVC-4
 
@@ -1830,15 +1832,15 @@ hgraph: partial
 
 - Publishes and maintains `channel_status` per channel instance.
 - The runtime library's part: the nodes `status` and `status_error`.
-- `emit/channels.rs` writes what uses it.
-- Left: a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: its status, and the error beside a `failed`.
 
 ## CSVC-5
 
 hgraph: partial
 
 - `services.h` carries `keys`, `requests` and responses across a feedback in the next cycle, which it schedules only where something crosses.
-- Left: the feedbacks of a `publish` (#2012) and of channels that an HGL adaptor serves (#2000). hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
+- Left: the feedbacks of a `publish` (#2012). The arrivals of a channel are CSVC-12's. hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
 
 ## CSVC-6
 
@@ -1863,10 +1865,9 @@ hgraph: partial
 
 ## CSVC-8
 
-hgraph: partial
+hgraph: done
 
-- Runs an adaptor that calls no channel alike in simulation and in real time.
-- Left: a channel that an HGL adaptor serves (#2000).
+- Runs an adaptor that calls no channel, and a channel that an HGL adaptor serves, alike in simulation and in real time.
 
 ## CSVC-9
 
@@ -1891,14 +1892,15 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part, for a type whose delta is its value.
-- `emit/channels.rs` writes what uses it.
-- Left: the merging of other deltas (#2483).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Left: the merging of a native adaptor's other deltas (#2483).
 
 ## CSVC-12
 
-hgraph: planned
+hgraph: done
 
-- An HGL adaptor's arrival is pending from the end of the cycle it is made in without a `max_pending` bound.
+- `service_channels.h`: an arrival is pending from the end of the cycle it is made in, unbounded, and a cycle one smallest step later is scheduled while the call is live and one is pending.
 
 ## CSVC-13
 
@@ -1906,7 +1908,8 @@ hgraph: done
 
 - Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
 - The runtime library's part: one setting in a cycle, its wake, and a reset.
-- `emit/channels.rs` writes what uses it.
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: each setting in the next cycle, and no reset.
 
 ## CSVC-14
 
@@ -1946,8 +1949,8 @@ hgraph: partial
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
 - The runtime library's part: a call is live while its child is.
-- `emit/channels.rs` writes what uses it.
-- Left: a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: what a call that is not live leaves pending, sends and takes.
 
 ## CSVC-20
 
@@ -1955,8 +1958,9 @@ hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 - The whole-value test of a send, and a queue of values.
-- `emit/channels.rs` writes what uses it.
-- Left: the collapsing of deltas (#2483), and a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
+- Left: the collapsing of a native adaptor's deltas (#2483).
 
 ## CSVC-21
 
@@ -2040,8 +2044,8 @@ hgraph: partial
 
 - Retains a separate last-sent connection per instance of a channel with a parameter.
 - The runtime library's part: a send equal to the last one given is not given again.
-- `emit/channels.rs` writes what uses it.
-- Left: a channel that an HGL adaptor serves (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- Of a channel that an HGL adaptor serves: one connection of what is sent, which a value that changes nothing does not tick.
 
 ## CSVC-34
 
@@ -2065,9 +2069,9 @@ hgraph: done
 
 ## CSVC-38
 
-hgraph: planned
+hgraph: done
 
-- Delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+- `service_channels.h`: delivers a setting one smallest step after it is made.
 
 ## CSVC-39
 
@@ -2075,8 +2079,8 @@ hgraph: partial
 
 - Drops offers and HGL assignments to an instance named by no channel call.
 - The runtime library drops the offers of a native adaptor.
-- `emit/channels.rs` writes what uses it.
-- Left: an HGL adaptor's assignments (#2000).
+- `emit/channels.rs` writes what uses it for a native adaptor.
+- What an HGL adaptor assigns to such an instance makes no arrival.
 
 ## CSVC-40
 
@@ -2123,3 +2127,46 @@ hgraph: planned
 hgraph: planned
 
 - Emits only the removal, never a tick, when an entry of a `publish`'s dictionary leaves in a cycle.
+
+## FILT-1
+
+hgraph: done
+
+- Writes `ok_value`, `err_value` and `not_null`. Core writes them in HGL; the target has no code of its own for them. Core's `tests/core_conformance/value_filters.hgl` checks what they publish.
+
+## FILT-2
+
+hgraph: done
+
+- A drop leaves the node's output as it is, with no tick.
+
+## FILT-3
+
+hgraph: done
+
+- The output is invalidated in the cycle its input loses its value.
+
+## FILT-4
+
+hgraph: done
+
+- `ok_value` and `err_value` publish each value whole: an equal scalar ticks and an equal set does not.
+
+## FILT-5
+
+hgraph: partial
+
+- `not_null` of a scalar `T?` passes on each value.
+- Left: a `Quote?` (#1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+
+## FILT-6
+
+analyser: partial
+
+- `ok_value` of a plain T rejects (`type.mismatch`).
+- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599), and of a `signal` (#1276).
+
+hgraph: partial
+
+- Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
+- Left: `not_null` of an `atomic<T?>` for a composite T (#2562), and of a result with no T expected (#2600); of a `result<i64?, error>` where an `i64` is expected (#2157).

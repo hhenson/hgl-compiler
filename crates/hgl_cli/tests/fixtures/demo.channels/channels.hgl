@@ -59,6 +59,19 @@ integration_test one_in_a_cycle {
     bind rest
     assert texts(run{length: 30s} listened()) == ["1", "2", "3", "7"]
 }
+# SVC-32: the same adaptors, where one of HGL stands in for the socket. The
+# call is in simulation then, and takes what is sent a step later (CSVC-12).
+adaptor stand_in serves wire { wire = wire.send }
+test a_stand_in_for_the_socket {
+    bind listener
+    bind stand_in
+    assert eval listened() == [1us: "7"]
+}
+test a_stand_in_and_a_burst {
+    bind bursts{most: 1}
+    bind stand_in
+    assert eval listened() == [1us: "[7]"]
+}
 integration_test some_in_a_cycle {
     bind bursts{most: 1}
     bind{max_status_pending: 5, max_pending: 5} socket{count: 5}
