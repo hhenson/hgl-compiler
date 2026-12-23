@@ -47,6 +47,7 @@
 #include <hglrt/parent_order.h>
 #include <hglrt/references.h>
 #include <hglrt/scalar.h>
+#include <hglrt/service_ids.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
 #include <hglrt/temporal.h>

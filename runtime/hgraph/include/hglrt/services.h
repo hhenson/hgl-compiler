@@ -38,8 +38,8 @@
 //   const services::Composing composing;            // the set of the run
 //   auto requests = services::open_request<Req, Resp>(w, name, feedbacks);
 //   services::serve_request<Req, Resp>(w, name, adaptor(w, requests));
-//   auto got = services::request<R, Req, Resp>(w, name, argument, timeout);
-//   services::holds(child, {name});                 // a child with a client
+//   auto got = services::Request<R, Req, Resp>{name}(w, argument, timeout);
+//   services::holding(w, child, {name});            // a child with a client
 //   services::close(w, name);
 //
 // A `name` tells the instances of a run apart: the interface, its generic
@@ -53,6 +53,7 @@
 #include <hglrt/control.h>
 #include <hglrt/failure.h>
 #include <hglrt/keyed.h>
+#include <hglrt/service_ids.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
@@ -78,67 +79,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-namespace hglrt {
-
-/// `requestor_id` (CSVC-6, CSVC-14): the id of one client of a run. It is
-/// compared with `==` and `!=`, held in a key and written as text, and has no
-/// order and no arithmetic (CSVC-23).
-struct requestor_id {
-    std::uint64_t number = 0;
-
-    friend bool operator==(const requestor_id&, const requestor_id&) = default;
-};
-
-/// `request_id` (CSVC-6, CSVC-14): the id of one request of a run.
-struct request_id {
-    std::uint64_t number = 0;
-
-    friend bool operator==(const request_id&, const request_id&) = default;
-};
-
-/// The key of a request (CSVC-6): its client's id and its own.
-using request_key = std::tuple<requestor_id, request_id>;
-
-/// The name, hash and text of each id (CSVC-23): "equal ids of one type give
-/// equal text and unequal ids unequal text, and nothing more of it is stated".
-template <>
-struct value_form<requestor_id> {
-    static std::string name() { return "requestor_id"; }
-    static std::size_t hash(const requestor_id& id) { return std::hash<std::uint64_t>{}(id.number); }
-    static std::string text(const requestor_id& id) { return std::to_string(id.number); }
-};
-template <>
-struct value_form<request_id> {
-    static std::string name() { return "request_id"; }
-    static std::size_t hash(const request_id& id) { return std::hash<std::uint64_t>{}(id.number); }
-    static std::string text(const request_id& id) { return std::to_string(id.number); }
-};
-
-} // namespace hglrt
-
-template <>
-struct std::hash<hglrt::requestor_id> {
-    std::size_t operator()(const hglrt::requestor_id& id) const { return hglrt::hash_of(id); }
-};
-template <>
-struct std::hash<hglrt::request_id> {
-    std::size_t operator()(const hglrt::request_id& id) const { return hglrt::hash_of(id); }
-};
-template <>
-struct hgraph::scalar_descriptor<hglrt::requestor_id> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::requestor_id>();
-    }
-};
-template <>
-struct hgraph::scalar_descriptor<hglrt::request_id> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::request_id>();
-    }
-};
 
 namespace hglrt::services {
 
@@ -928,9 +868,77 @@ hgraph::Port<R> request(hgraph::Wiring& wiring, std::string_view name,
     return received;
 }
 
+/// The call of the `feed` `name` as what the compiler calls a graph with.
+template <class S>
+struct Feed {
+    std::string_view name;
+
+    hgraph::Port<S> operator()(hgraph::Wiring& wiring) const { return feed<S>(wiring, name); }
+};
+
+/// The call of the `subscribe` `name`: `Entry` is the node that the compiler
+/// writes for `dictionary[key]` (SVC-37), which gives a reference to the stream.
+template <class K, class S, class Entry>
+struct Subscribe {
+    std::string_view name;
+
+    hgraph::Port<S> operator()(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& key) const {
+        const auto streams = subscribe<K, S>(wiring, name, key);
+        return hgraph::wire<Entry>(wiring, streams, key).template as<S>();
+    }
+};
+
+/// The call of the `request` `name`. Its time-out is an option, which the
+/// compiler writes before the inputs.
+template <class R, class Req, class Resp>
+struct Request {
+    std::string_view name;
+
+    hgraph::Port<R> operator()(hgraph::Wiring& wiring, duration timeout,
+                               const hgraph::Port<hgraph::TS<Req>>& argument) const {
+        return request<R, Req, Resp>(wiring, name, argument, timeout);
+    }
+};
+
 /// Names `child`, a node of the root graph, as the outermost child that holds
 /// a client of each of `names`, at any depth.
 void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names);
+
+/// [`holds`] of the child that gives `result`, where `wiring` composes the root
+/// graph: a child of a child is within one that is named. Gives `result`.
+template <class P>
+P holding(const hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+    if (wiring.kind() == hgraph::WiringKind::TopLevel) {
+        holds(result.node(), names);
+    }
+    return result;
+}
+
+/// What a child that gives nothing has as its result where it holds a client:
+/// `holding` needs a node to name, which hgraph's children with no result do
+/// not give. It never ticks.
+using Nothing = hgraph::TS<bool>;
+
+/// The graph `G` of a child with no result, as one that gives `Nothing`.
+template <class G, class Compose = decltype(&G::compose)>
+struct Sink;
+template <class G, class... Inputs>
+struct Sink<G, void (*)(hgraph::Wiring&, Inputs...)> {
+    static constexpr auto name = G::name;
+
+    static hgraph::Port<Nothing> compose(hgraph::Wiring& wiring, Inputs... inputs) {
+        G::compose(wiring, std::move(inputs)...);
+        return never<Nothing>(wiring);
+    }
+};
+
+/// [`holding`] of a child whose result is `S`, of `Nothing`, which nothing reads.
+template <class S>
+void holding_sink(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
+                  std::initializer_list<std::string_view> names) {
+    holding(wiring, result, names);
+    detail::add<detail::Kept<S>>(wiring, result);
+}
 
 // ---- Closing it ----------------------------------------------------------------
 

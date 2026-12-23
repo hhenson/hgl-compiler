@@ -43,16 +43,22 @@ namespace hglrt {
 
 namespace detail {
 /// TYPE-11, CTRL-2, END-3: an input can sample through a rebind, or a
-/// publisher can copy the whole window into owned storage. In both cases
-/// even a coincident arrival belongs only to the held value.
-inline bool window_has_arrival(const auto& view) {
+/// publisher can copy the whole window into owned storage. In both cases the
+/// reader sees the values held alone: neither a coincident arrival nor what
+/// left in the cycle.
+inline bool window_sampled(const auto& view) {
     if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
         if (view.base().delta_is_sampled_rebind()) {
-            return false;
+            return true;
         }
     }
+    return view.data_view().replaced(view.evaluation_time());
+}
+
+/// Whether a value arrived in the window in the cycle, for this reader.
+inline bool window_has_arrival(const auto& view) {
     // END-9: on an expiry alone hgraph supplies no arrival.
-    return !view.data_view().replaced(view.evaluation_time()) && view.delta_value().has_value();
+    return !window_sampled(view) && view.delta_value().has_value();
 }
 
 /// What a window of `V` is read as, for its tick count's form and its
@@ -352,7 +358,8 @@ result<list<window_value_t<E>>> window_value_checked(const E& window) {
 /// not. It is read only where its place expects a `result<V, error>`, and
 /// gives `ok` of that value, or an `err` coded `value.unset_read` where none
 /// left"): hgraph's `removed_value` of the window, which it keeps for the
-/// cycle.
+/// cycle. For a reader that samples the window in the cycle none left, though
+/// one did for a reader that follows it (TYPE-11, ERR-14).
 template <window_view E>
 result<window_value_t<E>> fn_removed_value_checked(const E& window) {
     if (!detail::present(window)) {
@@ -361,7 +368,7 @@ result<window_value_t<E>> fn_removed_value_checked(const E& window) {
     const auto& view = detail::viewed(window);
     const hgraph::TSWDataView data = view.data_view();
     const hgraph::DateTime now = view.evaluation_time();
-    if (!data.has_removed_value(now)) {
+    if (detail::window_sampled(view) || !data.has_removed_value(now)) {
         return detail::unset_result("no value left the window in the cycle");
     }
     return data.removed_value(now).template checked_as<window_value_t<E>>();

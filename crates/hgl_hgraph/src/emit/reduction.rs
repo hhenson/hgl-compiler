@@ -109,8 +109,9 @@ impl Emitter<'_> {
         context.lifted.push(definition);
 
         let runtime = crate::runtime::NAMESPACE;
-        format!(
+        let holds = self.holds(reduction.at, &[hgl_lower::services::ChildKind::Reduce]);
+        holds.named(format!(
             "::{runtime}::ordered_list_reduce<{name}>({WIRING}, {name}items_, {name}zero_{capture_argument})"
-        )
+        ))
     }
 }

@@ -849,7 +849,7 @@ pub const INTERFACE_PATH: &str = "path";
 pub const CHANNEL_RESET: &str = "reset";
 
 /// The one configuration parameter a `request` declares (SVC-7 item 4).
-pub(crate) const REQUEST_TIMEOUT: &str = "timeout";
+pub const REQUEST_TIMEOUT: &str = "timeout";
 
 /// The kind of an interface: the word its declaration begins with
 /// (SVC-2).

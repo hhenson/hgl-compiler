@@ -214,6 +214,10 @@ pub struct Call {
     pub variant: Option<usize>,
     /// ERR-15: reads the producer performs before publication.
     pub publishes: Vec<Read>,
+    /// SVC-3: the `path` a call of a service writes, a compile-time
+    /// constant. It says which instance the call names
+    /// ([`Services::called`](crate::services::Services::called)).
+    pub path: Option<Box<Expr>>,
 }
 
 impl Call {

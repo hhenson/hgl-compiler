@@ -72,16 +72,9 @@ impl Names<'_> {
         format!("{}::{}", unit.path, unit.declarations[declaration].name)
     }
 
-    /// An instance: its interface with its generic arguments, and its path.
+    /// An instance, by its own name.
     fn instance(&self, number: usize) -> String {
-        let instance = &self.services.instances()[number];
-        let name = self.program.instance_text(
-            instance.interface,
-            &instance.generics,
-            &instance.type_packs,
-        );
-        let path = &self.program.modules[instance.interface.0].path;
-        format!("{path}::{name}{}", place(instance.path.as_deref()))
+        self.services.name(self.program, number)
     }
 
     fn body(&self, body: BodyId) -> String {

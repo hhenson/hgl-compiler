@@ -91,6 +91,78 @@ impl ServedArguments {
     }
 }
 
+/// The signature of `interface` with the generic arguments of one of its
+/// instances in place (SVC-3b): what a call of that instance takes and
+/// gives. `None` where it is no interface that was read.
+pub fn interface_signature(
+    program: &Program,
+    interface: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    kind_of(program, interface)?;
+    let mut signature = signature_of(program, interface)?.clone();
+    if signature.generics.is_empty() {
+        return Some(signature);
+    }
+    let arguments = ServedArguments {
+        generics: generics.to_vec(),
+        type_packs: type_packs.to_vec(),
+    };
+    let written = signature.clone();
+    for parameter in &mut signature.parameters {
+        parameter.ty = arguments.project(&written, &parameter.ty);
+    }
+    signature.result = signature
+        .result
+        .map(|result| arguments.project(&written, &result));
+    Some(signature)
+}
+
+/// The value type of the parameter that an interface writes in
+/// parentheses (SVC-42 item 1): the key of a `subscribe`, or the request.
+/// `signature` is an interface's, as [`interface_signature`] gives it.
+/// `None` for a `feed`, which has no such parameter.
+pub fn interface_value(signature: &Signature) -> Option<&Type> {
+    sent(signature).map(|sent| value_type(&sent.ty))
+}
+
+/// The `Resp` of core's `response<Req, Resp>`, where `result`, a
+/// `request`'s, is one (SVC-7, core's CSVC-7).
+pub fn response_reply<'t>(program: &Program, result: &'t Type) -> Option<&'t Type> {
+    services::response(program, result).map(|(_, reply)| reply)
+}
+
+impl Program {
+    /// The type of the member `keys` or `requests` that an adaptor reads
+    /// of an instance of `interface` (SVC-9), its generic arguments and the
+    /// types of its pack given. `None` where the interface has no such
+    /// member.
+    pub fn interface_member(
+        &self,
+        interface: Id,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        member: ServiceMember,
+    ) -> Option<Type> {
+        let kind = kind_of(self, interface)?;
+        let signature = interface_signature(self, interface, generics, type_packs)?;
+        member_type(self, kind, &sent(&signature)?.ty, member)
+    }
+
+    /// The type of the output that an adaptor assigns for an instance of
+    /// `interface` (SVC-9), given as [`Program::interface_member`] is.
+    pub fn interface_output(
+        &self,
+        interface: Id,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    ) -> Option<Type> {
+        let kind = kind_of(self, interface)?;
+        let signature = interface_signature(self, interface, generics, type_packs)?;
+        let given = sent(&signature).map_or(Type::Unknown, |sent| sent.ty.clone());
+        Some(output_type(self, kind, &given, signature.result?))
+    }
+}
+
 /// The type of core's opaque `name`, `requestor_id` or `request_id`
 /// (SVC-9 item 5, core's CSVC-6), or of its enum `channel_status`
 /// (SVC-17, core's CSVC-4).

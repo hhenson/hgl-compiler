@@ -32,9 +32,13 @@ use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
 use hgl_analyser::{Argument as GenericArgument, CallableLimits, Program};
 use hgl_diagnostics::{Diagnostics, Location};
 
+use crate::wire::Call;
+
+mod adaptor;
 mod admission;
 mod bodies;
 
+pub use adaptor::{AdaptorBody, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
@@ -162,7 +166,34 @@ pub struct Send {
     pub compared_at_start: bool,
 }
 
+/// Which connections of a service cross a feedback (SVC-23, SVC-24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Feedbacks {
+    /// What the adaptor reads of its clients: `keys` or `requests`.
+    pub arrives: bool,
+    /// The response of a `request`.
+    pub response: bool,
+}
+
 impl ServicePlan {
+    /// The feedbacks of `served`, of the graph at `graph`.
+    pub fn feedbacks(&self, graph: usize, served: &Served) -> Feedbacks {
+        let _ = (graph, served);
+        // TODO(#1998): what the plan records of the dependence.
+        Feedbacks {
+            arrives: true,
+            response: true,
+        }
+    }
+
+    /// The graphs, each by its place in [`ServicePlan::graphs`], in the
+    /// order a target composes them.
+    pub fn composed(&self) -> Vec<usize> {
+        // TODO(#1998): the plan's `order`.
+        (0..self.graphs.len()).collect()
+    }
+
     /// The number of the instance that `interface` is in the graph at
     /// `graph`: one it serves, or a channel it calls (SVC-17).
     pub fn instance_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
@@ -322,6 +353,62 @@ impl Services {
         arguments: &[Argument],
     ) -> Option<usize> {
         bodies::named(program, &self.table, callee, arguments)
+    }
+
+    /// The number of the instance that `call`, a call of a service in a
+    /// lowered graph, names, as [`Services::named`] gives it.
+    pub fn called(&self, program: &Program, call: &Call) -> Option<usize> {
+        bodies::called(program, &self.table, &call.callee, call.path.as_deref())
+    }
+
+    /// The types of the instance `number`. `None` for a channel's.
+    pub fn types(&self, program: &Program, number: usize) -> Option<ServiceTypes> {
+        let instance = &self.table.all[number];
+        ServiceTypes::of(
+            program,
+            instance.interface,
+            &instance.generics,
+            &instance.type_packs,
+        )
+    }
+
+    /// The name of the instance `number`, which no other has: its module,
+    /// its interface with its generic arguments, and its path (SVC-3).
+    pub fn name(&self, program: &Program, number: usize) -> String {
+        let text = |number: usize| {
+            let instance = &self.table.all[number];
+            let name =
+                program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
+            let module = &program.modules[instance.interface.0].path;
+            let path = instance.path.as_ref();
+            let path = path.map_or(String::new(), |path| format!(" at {path:?}"));
+            format!("{module}::{name}{path}")
+        };
+        let name = text(number);
+        // Two types that are written alike are told apart by the number.
+        match (0..number).any(|other| text(other) == name) {
+            true => format!("{name} #{number}"),
+            false => name,
+        }
+    }
+
+    /// The generic arguments of the adaptor whose graph composes `body`:
+    /// none where it has no generic parameter, or no run binds it.
+    pub fn adaptor_generics(&self, body: BodyId) -> &[GenericArgument] {
+        self.plans()
+            .flat_map(|(_, _, plan)| &plan.graphs)
+            .find(|graph| graph.body == Some(body))
+            .map_or(&[], |graph| &graph.generics)
+    }
+
+    /// The `bind` of `binding`, one of a run of `module`, as written.
+    pub fn bind<'p>(
+        &self,
+        program: &'p Program,
+        module: usize,
+        binding: &Binding,
+    ) -> Option<&'p Bind> {
+        bind_of(program, module, binding.bind)
     }
 
     /// What `body` calls of services. `None` where it composes no graph.
