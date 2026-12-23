@@ -472,9 +472,9 @@ void choose(CallSite& site) {
 void expect(CallSites& sites, CallSite& site) {
     for (const CallSite& other : sites.all) {
         if (&other != &site && other.chosen->call && (sites.members || other.name == site.name)) {
-            fail_uncoded(std::format("a part of the graph that is composed while the run is under way has two "
-                                     "calls of the channel {}, and which of them it composes is not known before, "
-                                     "which is not written yet (hgl-compiler#2733)",
+            fail_uncoded(std::format("a part of the graph that is composed while the run is under way has "
+                                     "two calls of the channel {}, and which of them it composes is not "
+                                     "known before, which is not written yet (hgl-compiler#2733)",
                                      site.name));
         }
     }

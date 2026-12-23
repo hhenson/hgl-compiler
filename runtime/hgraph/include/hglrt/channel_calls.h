@@ -283,8 +283,8 @@ class CallSites {
     /// The member of the call's instance, given that of each site's in order:
     /// that of the first where the graph composes none.
     template <class T>
-    [[nodiscard]] hgraph::Port<hgraph::TS<T>> member(hgraph::Wiring& wiring,
-                                                     std::initializer_list<hgraph::Port<hgraph::TS<T>>> of) const {
+    [[nodiscard]] hgraph::Port<hgraph::TS<T>>
+    member(hgraph::Wiring& wiring, std::initializer_list<hgraph::Port<hgraph::TS<T>>> of) const {
         hgraph::Port<hgraph::TS<T>> chosen = *of.begin();
         if (of_one_instance()) {
             return chosen;

@@ -556,9 +556,9 @@ template <class S, class R>
 void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument,
                  std::size_t site = 0) {
     detail::Instance& instance = detail::found_channel<S, R>(name);
-    instance.beside.push_back(detail::add<detail::GiveBeside<S, R>>(wiring, detail::channel_of<S, R>(instance),
-                                                                    detail::chosen_at(name, site), argument)
-                                  .peered_node());
+    const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
+        wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
+    instance.beside.push_back(node.peered_node());
 }
 
 /// The call of the channel `name` in the form `F`, as what the compiler calls a

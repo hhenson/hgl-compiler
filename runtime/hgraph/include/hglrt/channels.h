@@ -792,10 +792,11 @@ void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P>&
 /// Gives the node, which the caller ranks after the child. It sends where `site`
 /// is the call.
 template <class Schema, class C>
-const hgraph::WiringInstance* give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, C& channel,
-                                          services::detail::Shared<services::detail::Chosen> site =
-                                              services::detail::the_one_site()) {
-    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}, site).peered_node();
+const hgraph::WiringInstance*
+give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, C& channel,
+            services::detail::Shared<services::detail::Chosen> site = services::detail::the_one_site()) {
+    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}, site)
+        .peered_node();
 }
 
 /// Wires the status of `instance`, on the run's root graph: every instance has

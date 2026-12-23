@@ -1177,8 +1177,8 @@ void composed_later(std::initializer_list<Held> held);
 /// composed while the run is under way, finds the run's set. `held` are the
 /// channel calls in it that are each one of several sites.
 template <class Compose>
-std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose,
-                                                                           std::initializer_list<Held> held = {}) {
+std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
+deferred_composer(Compose&& compose, std::initializer_list<Held> held = {}) {
     detail::composed_later(held);
     return hglrt::deferred_composer(
         [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {

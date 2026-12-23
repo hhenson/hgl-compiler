@@ -473,7 +473,8 @@ struct SiteOf {
 /// `Child`, composed before the run or as it is selected, which may hold each of
 /// `held`.
 template <class Child>
-auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later, std::initializer_list<services::Held> held) {
+auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later,
+                   std::initializer_list<services::Held> held) {
     using Schema = typename services::detail::Received<Form::burst, Integer>::schema;
     const auto key = replayed(wiring, on);
     std::vector<hgraph::SwitchBranchGraph> branches;
@@ -490,9 +491,9 @@ auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later, std::initia
     branches.push_back(std::move(branch));
     branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere<Schema>>(wiring)});
     const std::array<hgraph::WiringPortRef, 1> inputs{key.erased()};
-    return services::holding(
-        wiring, Port<Schema>{wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches))},
-        held);
+    const Port<Schema> child{wiring,
+                             hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches))};
+    return services::holding(wiring, child, held);
 }
 
 template <std::size_t place>
