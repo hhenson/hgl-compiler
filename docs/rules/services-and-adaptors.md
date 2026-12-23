@@ -16,18 +16,17 @@ parser: partial
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
 - Left: `export adaptor` in a named test is `syntax.expected_token`, as `export fn` is there, and not `test.export` (item 7).
 
-analyser: partial
+analyser: done
 
 - Items 1 to 3, 5 and 8: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
 - Item 6: private unless exported, one name with every other declaration of the module.
 - Item 4: a `channel` as SVC-13 to SVC-15 say.
 - Item 7: a test declares an adaptor and no native one.
-- Left: a client and an adaptor of a `publish` (#2010).
 
 hgraph: partial
 
 - Writes the interfaces a program reaches, and nothing for one that is only declared.
-- Left: a program that binds a native adaptor is refused once, at the first (`NATIVE_ADAPTORS`, #2001); and a `publish` (#2012).
+- Left: a program that binds a native adaptor is refused once, at the first (`NATIVE_ADAPTORS`, #2001); and so is one that calls or serves a `publish` (#2012, `PUBLISHES`).
 
 ## SVC-3
 
@@ -118,11 +117,11 @@ hgraph: done
 
 ## SVC-9
 
-analyser: partial
+analyser: done
 
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
-- Left: a `publish`'s member (#2010).
+- Item 8: a `publish`'s member is SVC-52's, and nothing is assigned for one.
 
 hgraph: partial
 
@@ -137,11 +136,11 @@ parser: done
 - Parses `adaptor name<...>{options} serves a, m::b, c<T> requires ... { ... }` (`AdaptorDecl`, `ServesClause`, `Served`).
 - `name = expr` and `m::name = expr` in the body are `AssignStmt`s. A qualified place takes `=` only, and no index (`m::x[0] = v`, `m::x += v` are rejected, EXPR-3).
 
-analyser: partial
+analyser: done
 
 - Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
-- Left: a `publish`, whose `serves` is the local `services.unsupported` (#2010).
+- A `publish` gives SVC-52's member alone, and is owed no output (item 6).
 
 hgraph: partial
 
@@ -538,10 +537,10 @@ hgraph: done
 
 ## SVC-50
 
-analyser: partial
+analyser: done
 
 - Declares a `publish` as a service taking one ticking input with no output, no key and no queue. An adaptor that assigns to one is the local `adaptor.output` (item 3).
-- Left: an adaptor that serves one (#2010), reported once as the local `services.unsupported`.
+- An adaptor serves one as it does any service (item 3), and reads its clients by SVC-52's member.
 
 lowering: planned
 
@@ -557,22 +556,26 @@ parser: done
 
 - Parses `publish name<...>(parameter: T) requires ...` without a body, in the permissive form of every interface (`InterfaceDecl`). The word begins a declaration where `feed` does (item 1).
 
-analyser: partial
+analyser: done
 
 - Items 1 to 3: one plain parameter, no result type and no configuration parameter (local `interface.form`).
-- Left: items 4 and 5, a client's call and a `publish` given as a function (#2010). Each is reported once as the local `services.unsupported`, unless the call rejects for another reason.
+- Item 4: a call is a statement of composition, with the option `path` alone and its argument checked as a call's is. One where a value is needed is `type.mismatch` (FN-7), and one in value code or a hook `call.role`.
+- Item 5: a `publish` fits a function type that writes no result, by its name or with its `path`; any other is `type.mismatch`.
 
 ## SVC-52
 
-analyser: planned
+analyser: done
 
-- Exposes a served `publish`'s member under its parameter's name as a read-only `dict<requestor_id, T>` connection inside the adaptor's body.
+- A served `publish`'s member has its parameter's name, any name, and is a read-only connection of `dict<requestor_id, T>` in the adaptor's body.
+- Item 3: any other member rejects (local `adaptor.member`), and so does an assignment to the name or to its member (local `adaptor.output`, SVC-50).
 
 ## SVC-53
 
-lowering: planned
+lowering: partial
 
-- Treats a `publish`'s dictionary as an input of `SVC-23`'s dependence test and places a feedback where a judged service output depends on it.
+- Items 1 to 3: a `publish`'s dictionary is an input of SVC-23's test, fed back where an output of a service that the adaptor assigns depends on it (`Served::arrives`).
+- Item 5: what a client publishes is a step of a cycle (SVC-39).
+- Left: windows and the order of a `publish`'s adaptor after its clients (#2011).
 
 hgraph: planned
 

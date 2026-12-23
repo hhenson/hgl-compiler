@@ -325,6 +325,16 @@ fn what_only_wiring_decides_is_not_written_yet() {
              such a run yet (#2592)",
         ),
         (
+            "publish audit(event: i64)
+fn events_of(events: dict<requestor_id, i64>) -> i64 { when valid(events) { return 1 } }
+adaptor x{deep: bool} serves audit, a {
+    a = if deep { events_of(audit.event) } else { one() }
+}",
+            "services.wired_timing SVC-23 `bind x{deep: deep()}`: whether an output of `x` depends \
+             on `audit.event` is known only as the graph is built, and the compiler does not write \
+             such a run yet (#2592)",
+        ),
+        (
             "adaptor x{deep: bool} serves a { a = if deep { a() } else { one() } }",
             "services.wired_timing SVC-39 `a()`: whether the adaptors of this run call each other \
              in a cycle (`x` calls `a`, which it serves itself) is known only as the graph is \
@@ -383,6 +393,82 @@ adaptor stub serves wire { wire = s1(wire.send) }",
     // The same two adaptors with a client that closes nothing.
     let open = spied("    return ask(y).request + echo_sent()");
     assert!(reports(&[("m.hgl", &open)]).is_empty());
+}
+
+/// A `publish`, the functions its adaptors name, and `adaptor`, one that
+/// serves it as `x` in a run of `entry`.
+fn published(adaptor: &str, binds: &str, entry: &str) -> String {
+    let adaptors = format!(
+        "publish audit(event: i64)
+feed seen() -> i64
+fn events_of(events: dict<requestor_id, i64>) -> i64 {{ when valid(events) {{ return 1 }} }}
+fn noted(y: i64) -> i64 {{
+    audit(seen())
+    return y
+}}
+adaptor stub serves wire {{ wire = 0 }}
+{adaptor}"
+    );
+    text(&adaptors, binds, entry)
+}
+
+/// SVC-53: "the `publish`'s dictionary is an input of that rule's test,
+/// as `keys` and `requests` are", so the chapter's `journal` closes no
+/// cycle with a client that publishes what it reads of `seen`. The rest
+/// of a `publish`'s plan is hgl-compiler#2011's.
+#[test]
+fn a_run_with_a_publish_is_admitted() {
+    let journal = "adaptor x serves audit, seen { seen = events_of(audit.event) }";
+    let sends = "adaptor x serves audit { wire(events_of(audit.event)) }";
+    for (adaptor, binds, expected) in [
+        (journal, "x", Some(Delivery::FedBack)),
+        (sends, "x, stub", Some(Delivery::Direct)),
+    ] {
+        let entry = if adaptor == journal {
+            "noted([1])"
+        } else {
+            "one()"
+        };
+        let text = published(adaptor, binds, entry);
+        let program = super::program(&[("m.hgl", &text)]);
+        let mut diagnostics = Diagnostics::new();
+        let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let (_, _, plan) = lowered.services.plans().next().expect("a plan");
+        assert_eq!(plan.graphs[0].serves[0].arrives, expected, "{adaptor}");
+    }
+}
+
+/// SVC-53 item 5, SVC-39 item 2: "What a client publishes, to the
+/// dictionary it joins, is a step of a cycle", where no feedback stands.
+/// SVC-11 item 7: a `publish` that is called is bound.
+#[test]
+fn a_run_with_a_publish_fails_as_any_service_does() {
+    let through_wire = "feed echo_sent() -> i64
+fn echoing(y: i64) -> i64 {
+    audit(echo_sent())
+    return y
+}
+adaptor spy serves wire, echo_sent {
+    wire = 0
+    echo_sent = wire.send + 1
+}
+adaptor x serves audit { wire(events_of(audit.event)) }";
+    let text = published(through_wire, "x, spy", "echoing([1])");
+    assert_eq!(
+        failures(&[("m.hgl", &text)]),
+        [format!(
+            "{CYCLE} `audit(echo_sent())`: {FORM}: what `echo_sent` gives, what is published to \
+             `audit`, what is sent on `wire`, and back to what `echo_sent` gives"
+        )]
+    );
+    let unbound = published("adaptor x serves seen { seen = one() }", "x", "noted([1])");
+    let found = failures(&[("m.hgl", &unbound)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("admission.not_bound SVC-11 `audit(seen())`"),
+        "{found:?}"
+    );
 }
 
 /// SVC-39 item 5: "A cycle through a `request` that no feedback breaks is

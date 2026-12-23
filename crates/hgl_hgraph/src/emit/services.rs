@@ -31,8 +31,7 @@
 //! | `if open { wire(x) }` with `x` made outside the branch (SVC-25) | `::hglrt::services::send_beside<S, R>(wiring_, ::hglrt::services::called("m::wire"), x);` before the `if`, and in the branch `Channel<..., false>`, which sends nothing |
 //!
 //! A native adaptor is not written yet (#2001), and is reported once for a
-//! program. So is a `publish` (#2010), which analysis rejects before it
-//! gets here.
+//! program. So is a `publish` (#2012).
 
 use std::collections::BTreeMap;
 
@@ -431,7 +430,7 @@ impl<'a> Emitter<'a> {
         };
         let program = self.program;
         let services = self.services;
-        // #2001: a native adaptor. #2010: a `publish` served.
+        // #2001: a native adaptor. #2012: a `publish` served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let graphs = plan.graphs.iter().enumerate();
             let mut own = graphs.filter(|(_, graph)| graph.binding == number);

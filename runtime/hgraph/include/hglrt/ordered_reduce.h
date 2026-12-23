@@ -41,6 +41,20 @@ hgraph::Port<S> entered(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
     return {wiring, wiring.capture_outer_source(port.erased())};
 }
 
+/// EXPR-9, EXPR-15: a fixed list or struct made of separate connections has
+/// no output of its own for a `REF<S>` input to be bound to. It is registered
+/// as the `S` it is, with a source for each part, and the graph that gives it
+/// to a reference input makes the reference there, where its first designation
+/// is published as the step starts.
+template <class S>
+hgraph::Port<hgraph::REF<S>> entered(hgraph::Wiring& wiring, const hgraph::Port<hgraph::REF<S>>& port) {
+    auto source = port.erased();
+    if (source.is_structural_source()) {
+        source.schema = hgraph::schema_descriptor<S>::ts_meta();
+    }
+    return {wiring, wiring.capture_outer_source(std::move(source))};
+}
+
 template <class... T>
 captures<T...> entered(hgraph::Wiring& wiring, const captures<T...>& outer) {
     return std::apply(
