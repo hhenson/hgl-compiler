@@ -267,6 +267,18 @@ hgraph::Port<S> deferred_branch_result(hgraph::Wiring& wiring, hgraph::Port<S> r
     return selected_child_result(wiring, result);
 }
 
+/// The boundary of the deferred branch `G` whose result is that of a selection
+/// in it. [`deferred_branch_result`] may give a terminal that forwards to
+/// another output, which hgraph has to know before it composes the branch: the
+/// `switch_` around then forwards too, also where its other branches compute
+/// their results (CTRL-13, FN-9).
+template <class G>
+[[nodiscard]] hgraph::SubGraphBoundary forwarding_boundary_of() {
+    auto boundary = hgraph::boundary_of<G>();
+    boundary.preserve_terminal = true;
+    return boundary;
+}
+
 // ---- A selector no case has (CTRL-6) --------------------------------------
 
 namespace detail {
