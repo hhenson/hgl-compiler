@@ -28,9 +28,11 @@ use crate::body::{
 use hgl_diagnostics::{Category, Location};
 
 use super::anonymous::LiftedChild;
-use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
+use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
+use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
 use super::{BOOL, Fact, Read, Typer};
+use crate::declared::agree;
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
     PackKey, ValueCategory,
@@ -335,69 +337,81 @@ impl Typer<'_> {
         self.pack_endpoint_selection(root)
     }
 
-    /// True where `value` reads a child that is an atomic, of an input
-    /// or of `out`: a field, a position or an entry whose declared type
-    /// is `atomic<...>` (bare or optional), whatever its read is typed as
-    /// (TYPE-9, TIME-9).
-    fn reads_atomic(&self, value: &Expr) -> bool {
+    /// The declared type of the child `value` reads, of an input or of
+    /// `out`: a field, a position or an entry, whatever its read is
+    /// typed as (TYPE-9, TYPE-11).
+    fn child_type(&self, value: &Expr) -> Option<Type> {
         match &value.kind {
-            ExprKind::BoundChild(local) => matches!(
-                &self.flow.locals[*local].ty,
-                Type::Endpoint(payload) if is_atomic_field(payload)
-            ),
+            ExprKind::BoundChild(local) => match &self.flow.locals[*local].ty {
+                Type::Endpoint(payload) => Some(payload.as_ref().clone()),
+                _ => None,
+            },
             ExprKind::Field { base, member } => self
                 .env
                 .program
                 .field_types(&base.ty)
-                .and_then(|fields| fields.get(*member).cloned())
-                .is_some_and(|field| is_atomic_field(&field)),
+                .and_then(|fields| fields.get(*member).cloned()),
             ExprKind::Index { base, index } => match &base.ty {
                 Type::List { element: child, .. } | Type::Dict { value: child, .. } => {
-                    is_atomic_field(child)
+                    Some(child.as_ref().clone())
                 }
                 Type::Tuple(elements) => match self.step(&base.ty, index) {
                     Some(Step::Position(position)) => usize::try_from(position)
                         .ok()
-                        .and_then(|position| elements.get(position))
-                        .is_some_and(is_atomic_field),
-                    _ => false,
+                        .and_then(|position| elements.get(position).cloned()),
+                    _ => None,
                 },
-                _ => false,
+                _ => None,
             },
-            _ => false,
+            _ => None,
         }
     }
 
-    /// True where `value` reads a child that is a window, of an input
-    /// or of `out`: a field, a position or an entry whose declared type
-    /// is a window, whatever its read is typed as (TYPE-11: a list).
+    /// True where `value` reads a child that is an atomic, bare or
+    /// optional (TYPE-9, TIME-9).
+    fn reads_atomic(&self, value: &Expr) -> bool {
+        self.child_type(value)
+            .is_some_and(|ty| is_atomic_field(&ty))
+    }
+
+    /// True where `value` reads a child that is a window, whose read is
+    /// typed as a list (TYPE-11).
     fn reads_window(&self, value: &Expr) -> bool {
+        self.child_type(value)
+            .is_some_and(|ty| matches!(ty, Type::RollingWindow { .. }))
+    }
+
+    /// `value`, where it is the read of a whole endpoint that holds a
+    /// window and is given to a place of that same type, which is told
+    /// what the endpoint publishes: `return books`. A place that holds a
+    /// window takes no list for it (TIME-7, TYPE-11), so any other value
+    /// is held to the place as it is read.
+    pub(super) fn relayed(&self, value: Expr, expected: &Type) -> Expr {
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
-        match &value.kind {
-            ExprKind::BoundChild(local) => matches!(
-                &self.flow.locals[*local].ty,
-                Type::Endpoint(payload) if window(payload)
-            ),
-            ExprKind::Field { base, member } => self
-                .env
-                .program
-                .field_types(&base.ty)
-                .and_then(|fields| fields.get(*member).cloned())
-                .is_some_and(|field| window(&field)),
-            ExprKind::Index { base, index } => match &base.ty {
-                Type::List { element: child, .. } | Type::Dict { value: child, .. } => {
-                    window(child)
-                }
-                Type::Tuple(elements) => match self.step(&base.ty, index) {
-                    Some(Step::Position(position)) => usize::try_from(position)
-                        .ok()
-                        .and_then(|position| elements.get(position))
-                        .is_some_and(window),
-                    _ => false,
-                },
-                _ => false,
-            },
-            _ => false,
+        if !self.reads_children() || window(expected) || !expected.any_part(&window, &|_| false) {
+            return value;
+        }
+        let endpoint = match &value.kind {
+            ExprKind::CheckedChild { read, .. } => read,
+            _ => &value,
+        };
+        if !self.rooted_at_out(endpoint) && self.input_of(endpoint).is_none() {
+            return value;
+        }
+        let declared = match &endpoint.kind {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                Some(self.flow.locals[*local].ty.omission_removed().clone())
+            }
+            _ => self.child_type(endpoint),
+        };
+        if !declared
+            .is_some_and(|declared| agree(expected, &ordinary_place(self.env.program, &declared)))
+        {
+            return value;
+        }
+        Expr {
+            ty: expected.clone(),
+            ..value
         }
     }
 
@@ -570,19 +584,19 @@ impl Typer<'_> {
         // atomic child of `out` is read as its payload too.
         // The place an assignment names is not read, and a window there is
         // the window, which takes an arrival.
-        let window = matches!(value.ty, Type::RollingWindow { .. });
-        if (window && self.modes.naming != Some(value.at) || is_atomic_field(&value.ty))
-            && self.rooted_at_out(&value)
-        {
-            return Expr {
-                ty: child_payload_type(&value.ty),
-                ..value
+        let read = self.modes.naming != Some(value.at);
+        if (read || is_atomic_field(&value.ty)) && self.rooted_at_out(&value) {
+            let ty = if read {
+                held_type(self.env.program, &value.ty)
+            } else {
+                field_value_type(&value.ty)
             };
+            return Expr { ty, ..value };
         }
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let (ty, at) = (child_payload_type(&value.ty), value.at);
+                let (ty, at) = (held_type(self.env.program, &value.ty), value.at);
                 Expr {
                     kind: ExprKind::CheckedChild {
                         read: Box::new(value),
@@ -597,7 +611,7 @@ impl Typer<'_> {
             Some(Child::Named(path)) => {
                 let whole = read_whole_all_valid(&value.ty);
                 let read = Expr {
-                    ty: child_payload_type(&value.ty),
+                    ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
                 if let Some(input) = self.lift_child(&path, whole, &read) {
@@ -1063,15 +1077,4 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
         entry: None,
         steps: Vec::new(),
     })
-}
-
-/// The payload type of a temporal child read as a value in a hook: a
-/// window reads as the list it holds (TYPE-11), and an `atomic<V>` child
-/// reads as its complete ordinary payload (TYPE-9).
-pub(super) fn child_payload_type(ty: &Type) -> Type {
-    match ty {
-        Type::RollingWindow { .. } => window_value(ty),
-        _ if is_atomic_field(ty) => field_value_type(ty),
-        other => other.clone(),
-    }
 }

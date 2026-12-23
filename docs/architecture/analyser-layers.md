@@ -42,11 +42,11 @@ clean-up itself.
 | 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
 | 5 | Constants | The value of a compile-time constant; an operator's laws; written constant operands, type inputs and generic defaults (`constant_terms`) |
-| 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`) |
+| 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
-| 8 | Typing: type relations | Whether a value fits a place, result forms, deltas, sizes, connections |
+| 8 | Typing: type relations | Whether a value fits a place, a place inside a value (`values/places`), result forms, deltas, sizes, connections |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs |
-| 10 | Typing: calls | A call: by name, by operator, by symbol; functions given |
+| 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
 | 13 | Typing: driver | Runs typing over every declaration |

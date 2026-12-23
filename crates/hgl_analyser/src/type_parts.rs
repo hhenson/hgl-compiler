@@ -39,10 +39,10 @@ pub(crate) fn too_large(ty: &Type) -> bool {
 fn value_parts(value: &ConstantValue) -> usize {
     1 + match value {
         ConstantValue::Str(text) => text.len(),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            value_parts(operand)
-        }
-        ConstantValue::Binary(_, left, right) => {
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => value_parts(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             value_parts(left).saturating_add(value_parts(right))
         }
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values
@@ -50,19 +50,6 @@ fn value_parts(value: &ConstantValue) -> usize {
             .map(value_parts)
             .fold(0, usize::saturating_add),
         _ => 0,
-    }
-}
-
-/// True when `value` names a generic value parameter, at any depth.
-pub(crate) fn symbolic(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            symbolic(operand)
-        }
-        ConstantValue::Binary(_, left, right) => symbolic(left) || symbolic(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
-        _ => false,
     }
 }
 

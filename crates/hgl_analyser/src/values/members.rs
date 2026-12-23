@@ -17,12 +17,14 @@ use hgl_source::Span;
 use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
+use super::fit::{hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
+use super::held::held_type;
 use super::inference::{placed, type_pack};
 
-use super::results::{captured_output, proof_binding};
+use super::modes::CapturePlace;
+use super::results::proof_binding;
 use super::{Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
@@ -360,16 +362,18 @@ impl<'a> Typer<'a> {
         {
             return self.enum_member(name, *module, declaration);
         }
-        let base = self.projection_base(base);
+        // `quotes.keys`: the base names a service (SVC-10). GEN-19c: no
+        // candidate of `getattr_` is asked.
+        if let Some(read) = self.service_member(base, name) {
+            return read;
+        }
         // ERR-7: a capture is "read through two connections".
-        let captured = match &base.kind {
-            ExprKind::Local(local)
-            | ExprKind::Narrowed(local)
-            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
-            ExprKind::Capture(call) => Some(captured_output(program, call)),
-            _ => None,
-        };
-        if let Some(output) = captured {
+        let base = self.with_position(
+            |modes| &mut modes.holding_capture,
+            Some(CapturePlace::Projected(base.ungrouped().at())),
+            |typer| typer.projection_base(base),
+        );
+        if let Some(output) = self.capture_of(&base) {
             return self.captured(base, name, output);
         }
         let at = Location::new(self.env.file, name.span);
@@ -578,8 +582,9 @@ impl<'a> Typer<'a> {
             }
         } else if self.ordinary_field_read(&base) {
             // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
-            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`).
-            field_value_type(&ty)
+            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`),
+            // and a window field the list of the values held (TYPE-11).
+            held_type(self.env.program, &ty)
         } else {
             ty
         };
@@ -796,8 +801,7 @@ impl<'a> Typer<'a> {
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
-        let operand = index_operand(&base.ty);
-        let expected = operand.map_or(&Type::Unknown, |(ty, _)| ty);
+        let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = self.expression_with_fit(
             &index.retain(),
             Some(expected),
@@ -806,9 +810,7 @@ impl<'a> Typer<'a> {
         );
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
-        if let Some((expected, place)) = operand {
-            value = self.fit(value, expected, place);
-        }
+        value = self.fit_index_operand(value, &base.ty);
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
@@ -823,6 +825,30 @@ impl<'a> Typer<'a> {
             index: Box::new(value),
         };
         (kind, ty)
+    }
+
+    /// EXPR-7: the index `value` as `collection` takes it.
+    ///
+    /// GEN-21a: "A key or an index may itself be a connection". A
+    /// dictionary's key is one whole value, which is what a connection of
+    /// `atomic<K>` carries: in composition it is a key of a
+    /// `dict<K, V>`, and stays the connection it is. The `?` of an input
+    /// that may be left out is no part of it (TYPE-14), and a result is
+    /// read as its value first (ERR-15).
+    pub(super) fn fit_index_operand(&mut self, value: Expr, collection: &Type) -> Expr {
+        let Some((expected, place)) = index_operand(collection) else {
+            return value;
+        };
+        let received = received_type(&value.ty, |_| false);
+        if matches!(collection, Type::Dict { .. })
+            && self.modes.graph
+            && self.modes.hook.is_none()
+            && matches!(received.omission_removed(), Type::Atomic(payload)
+                if self.admits(expected, payload))
+        {
+            return self.received(value, |_| false);
+        }
+        self.fit(value, expected, place)
     }
 
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
@@ -1103,26 +1129,14 @@ impl<'a> Typer<'a> {
             Err(Fault::NotConstant) => {}
             // GEN-7l: an index a generic argument decides selects its
             // element in the instance, where the place that takes it is
-            // checked.
+            // checked. ERR-9: one whose evaluation fails, `t[XS[9]]`, has
+            // no value to be within the length or not.
             Ok(value) => {
                 if let Some(node) = self.index_source(index, written)
                     && !self.defer_value_check(&value, node)
                     && report
-                    && self
-                        .typed_value(node, Some(INTEGER))
-                        .is_ok_and(|read| read.evaluation_failed())
                 {
-                    // ERR-9: the index is a required constant, and this
-                    // one has no value to be within the length or not.
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::CONSTANT_FAILURE,
-                        index.at,
-                        "evaluating the index of a tuple fails: an operation in it is out of \
-                         its type's range, or divides by zero"
-                            .to_string(),
-                        "ERR-9",
-                    ));
+                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
                 }
                 return Type::Unknown;
             }
@@ -1183,8 +1197,10 @@ impl<'a> Typer<'a> {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) => named_key(operand),
-        ConstantValue::Binary(_, left, right) => named_key(left) || named_key(right),
+        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _) => named_key(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+            named_key(left) || named_key(right)
+        }
         _ => false,
     }
 }

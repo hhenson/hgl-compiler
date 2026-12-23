@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
 use super::plan::{Action, Program, TestCase};
+use super::providers::{Files, roots};
 use crate::replace::Replacements;
 use crate::{LimitArgs, ProgramSources};
 
@@ -441,6 +442,7 @@ fn remove(path: &Path) -> Result<(), String> {
 /// Named selectors and other run-only controls are independent of it.
 pub(super) fn key(
     sources: &ProgramSources,
+    providers: &Files,
     limits: LimitArgs,
     toolchain: &str,
     cache: &Path,
@@ -467,6 +469,23 @@ pub(super) fn key(
             add(debug_source_path(name).as_bytes());
         }
         add(bytes);
+    }
+    // LIB-12: the manifest decides whether a file's natives have a provider,
+    // and where, and is itself no source.
+    for root in roots(&sources.trees) {
+        let (kept, root) = match &root {
+            Ok(root) => (1, root.as_str()),
+            Err(reason) => (0, *reason),
+        };
+        add(&[kept]);
+        add(root.as_bytes());
+    }
+    // NATIVE-7: what a provider is compiled from. Which modules have one is
+    // not known before the program is read, so every tree's files count.
+    for (path, digest) in providers.digests() {
+        add(b"provider");
+        add(path.as_os_str().as_encoded_bytes());
+        add(digest.as_bytes());
     }
     for (name, text) in hgl_analyser::CORE_FILES {
         add(name.as_bytes());
@@ -509,5 +528,71 @@ pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
             return Ok(hash.finalize());
         }
         hash.update(&buffer[..length]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hgl_driver::tree::{SourcePath, Tree, TreeKind};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    /// LIB-12, NATIVE-7: a root the manifest moves from `source` to `tests`
+    /// has no provider, and one in another tree has another, though every
+    /// source and every provider's file is as it was.
+    #[test]
+    fn a_source_is_keyed_with_its_tree() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("m.hgl");
+        fs::write(&path, "module m\n").unwrap();
+        let key = |tree: Option<(&str, TreeKind)>| {
+            let tree = tree.map(|(name, kind)| {
+                Arc::new(Tree {
+                    directory: dir.path().join(name),
+                    library: None,
+                    release: None,
+                    kind,
+                })
+            });
+            let source = SourcePath {
+                path: path.clone(),
+                tree,
+            };
+            let Ok(sources) = ProgramSources::read_paths(&[source]) else {
+                panic!("the source is read");
+            };
+            let limits = LimitArgs {
+                nesting_limit: 1,
+                tree_depth_limit: 1,
+            };
+            let replacements = Replacements {
+                application: None,
+                arguments: &[],
+                configuration: &[],
+            };
+            let files = Files::of(&sources.trees).unwrap();
+            super::key(
+                &sources,
+                &files,
+                limits,
+                "",
+                dir.path(),
+                false,
+                &replacements,
+            )
+            .unwrap()
+        };
+        let trees = [
+            None,
+            Some(("a", TreeKind::Project)),
+            Some(("a", TreeKind::Tests)),
+            Some(("b", TreeKind::Project)),
+        ];
+        let keys: BTreeSet<_> = trees.iter().map(|tree| key(*tree)).collect();
+        assert_eq!(keys.len(), trees.len());
+        assert_eq!(key(trees[1]), key(trees[1]));
     }
 }

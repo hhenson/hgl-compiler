@@ -179,7 +179,8 @@ after a minute where it writes none.
 `hgl emit --out DIR` writes an
 accepted program as C++, and reports what the target does not write
 yet. `hgl prepare` writes the headers a project's own native value
-functions are implemented against ([Providers](docs/hgraph-target.md#providers)).
+functions are implemented against, and a build compiles and links them
+([Providers](docs/hgraph-target.md#providers)).
 `hgl run` builds an application of the program and runs it on
 hgraph, the one `--application PATH` names or the only one, and prints
 its output when the run has stopped: a line for each publication of its

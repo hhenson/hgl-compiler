@@ -875,10 +875,12 @@ fn constant_weight(value: &ConstantValue) -> usize {
         ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
             sum(&mut parts.iter().map(constant_weight))
         }
-        ConstantValue::Constructed { from: part, .. } | ConstantValue::Unary(_, part) => {
-            sum(&mut std::iter::once(constant_weight(part)))
-        }
-        ConstantValue::Binary(_, first, second) | ConstantValue::RangeLength(first, second) => {
+        ConstantValue::Constructed { from: part, .. }
+        | ConstantValue::Field(part, _)
+        | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
+        ConstantValue::Binary(_, first, second)
+        | ConstantValue::Entry(first, second)
+        | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
         _ => 1,
@@ -991,34 +993,34 @@ impl<'a> MemberBinding<'a> {
             .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         else {
             return Some(Self {
-                map: generics
-                    .iter()
-                    .map(|generic| generic.at)
-                    .zip(arguments)
-                    .collect(),
+                map: read.single_arguments(arguments),
                 pack: None,
             });
         };
-        let after = generics.len() - pack - 1;
-        let taken = arguments.len().checked_sub(pack + after)?;
-        let types: Vec<Type> = arguments[pack..pack + taken]
+        if arguments.len() + 1 < generics.len() {
+            return None;
+        }
+        let types: Vec<Type> = arguments[read.taken(pack, arguments.len())]
             .iter()
             .map(|argument| match argument {
                 Argument::Type(ty) => Some(ty.clone()),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
             .collect::<Option<_>>()?;
-        let map = generics[..pack]
-            .iter()
-            .map(|generic| generic.at)
-            .zip(&arguments[..pack])
-            .chain(
-                generics[pack + 1..]
-                    .iter()
-                    .map(|generic| generic.at)
-                    .zip(&arguments[pack + taken..]),
-            )
-            .collect();
+        let mut map = read.single_arguments(arguments);
+        // The arguments alone do not split between several packs: each after
+        // the first stands for the one argument `taken` gives it.
+        map.extend(
+            generics
+                .iter()
+                .enumerate()
+                .skip(pack + 1)
+                .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+                .filter_map(|(slot, generic)| {
+                    let argument = arguments[read.taken(slot, arguments.len())].first()?;
+                    Some((generic.at, argument))
+                }),
+        );
         // An argument the struct's construction has not settled stands
         // for a pack whose arity is not known: it is no one type, and a
         // member that names the pack is not known either
@@ -1853,8 +1855,7 @@ impl Structs<'_> {
     /// A field's type `ty`, of the generic struct `id`, with `arguments`
     /// in place of that struct's parameters.
     ///
-    /// Each parameter before a type pack takes the argument in its
-    /// place. A pack takes a sequence of them (GEN-2), which this pass
+    /// A pack takes a sequence of the arguments (GEN-2), which this pass
     /// does not put in place: a type that names the pack is not known.
     /// A wrong count of arguments has been reported, and leaves the
     /// parameters past it as they are.
@@ -1862,12 +1863,7 @@ impl Structs<'_> {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let fixed = read
-            .generics
-            .iter()
-            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }));
-        let map: Vec<(Location, &Argument)> =
-            fixed.map(|generic| generic.at).zip(arguments).collect();
+        let map = read.single_arguments(arguments);
         let packs: Vec<Location> = read
             .generics
             .iter()
@@ -2980,6 +2976,14 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
 }
 
+/// True when two types are one but for what of either is not read: a
+/// type not known, or a constant not valued, which is the same as
+/// nothing, itself included ([`ConstantValue::same`]). A generic
+/// parameter is read, and is the same as itself alone.
+pub(crate) fn agree_as_read(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::AsRead)
+}
+
 /// TYPE-10: an unsized list in an input pattern can match a fixed list
 /// at the same position. This comparison keeps every supplied extent
 /// and otherwise checks the known parts as type agreement does.
@@ -3072,6 +3076,13 @@ enum Agreement {
     BraceInput,
     Possible,
     CandidateResult,
+    AsRead,
+}
+
+/// True for a constant that is not valued: it is not even known to be
+/// the same as itself.
+fn unread(constant: &Constant) -> bool {
+    constant.value.same(&constant.value) != Some(true)
 }
 
 /// Compare the known parts, deciding whether an unresolved constant
@@ -3084,10 +3095,20 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
     let constants_agree = |left: &Constant, right: &Constant| {
         matches!(left.value, ConstantValue::Unknown)
             || matches!(right.value, ConstantValue::Unknown)
-            || left.value.same(&right.value).unwrap_or(matches!(
-                agreement,
-                Agreement::Possible | Agreement::CandidateResult
-            ))
+            || left
+                .value
+                .same(&right.value)
+                .unwrap_or_else(|| match agreement {
+                    Agreement::Possible | Agreement::CandidateResult => true,
+                    Agreement::AsRead => unread(left) || unread(right),
+                    _ => false,
+                })
+    };
+    // An atomic or a delta normalizes once its payload is known (TYPE-9,
+    // TYPE-16): with a part not known it may be another form.
+    let unread_form = |ty: &Type| {
+        matches!(ty, Type::Atomic(_) | Type::Delta(_))
+            && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
     };
     // Two lists of types agree when they are as long as each other and
     // agree place by place.
@@ -3206,6 +3227,8 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
             left == right
                 || (matches!(agreement, Agreement::CandidateResult)
                     && (open_result_form(left) || open_result_form(right)))
+                || (matches!(agreement, Agreement::AsRead)
+                    && (unread_form(left) || unread_form(right)))
         }
     }
 }

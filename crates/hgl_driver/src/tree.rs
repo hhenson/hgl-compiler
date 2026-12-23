@@ -17,6 +17,9 @@ use hgl_source::FileId;
 pub enum TreeKind {
     /// The project the command runs in.
     Project,
+    /// The same project, for a root its manifest names under `tests`, which
+    /// only `hgl test` reads (LIB-12).
+    Tests,
     /// A library the project takes from a local directory (LIB-10).
     Path,
     /// A library's tree in the cache, which is never changed (LIB-11).
@@ -30,6 +33,8 @@ pub struct Tree {
     pub directory: PathBuf,
     /// The library's name, where the manifest says it is one.
     pub library: Option<String>,
+    /// The release a fetched library was asked for by, or its `rev` (LIB-9).
+    pub release: Option<String>,
     /// Whose tree it is.
     pub kind: TreeKind,
 }
@@ -73,6 +78,16 @@ impl SourceTrees {
     pub fn tree(&self, file: FileId) -> Option<&Tree> {
         self.trees.get(file.index())?.as_deref()
     }
+
+    /// The tree of each input in order, where it has one.
+    pub fn by_file(&self) -> impl Iterator<Item = Option<&Tree>> {
+        self.trees.iter().map(Option::as_deref)
+    }
+
+    /// The tree of each file that has one, a tree once for each of its files.
+    pub fn all(&self) -> impl Iterator<Item = &Tree> {
+        self.trees.iter().filter_map(Option::as_deref)
+    }
 }
 
 /// How closely `tree` holds the file at `canonical`: the depth of its
@@ -99,6 +114,7 @@ mod tests {
         Arc::new(Tree {
             directory: directory.to_path_buf(),
             library: library.map(str::to_string),
+            release: None,
             kind,
         })
     }

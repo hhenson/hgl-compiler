@@ -55,6 +55,7 @@ sdk_tests! {
     the_order_validation_example_runs_as_shown: "examples/order-validation/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
+    the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
     the_backtest_and_live_example_runs_as_shown: "examples/backtest-and-live/README.md";
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
@@ -75,6 +76,7 @@ const UNIX_GATE_TESTS: &[&str] = &[
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
     "hglrt_package::a_leading_tilde_is_part_of_a_relative_name",
     "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
+    "providers::a_projects_own_provider_is_built_reused_and_built_again",
 ];
 
 /// Every checked document has a test here that this program lists as

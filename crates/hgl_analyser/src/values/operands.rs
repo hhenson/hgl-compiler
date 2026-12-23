@@ -212,6 +212,20 @@ impl SourceUse {
             )
     }
 
+    /// FN-17, SVC-3a: a function given with no generic arguments, by its
+    /// name alone or a service with its options in braces,
+    /// `quotes{path: "venue.b"}`. What it is given to says what its
+    /// generic parameters are.
+    pub(super) fn bare_function(&self) -> bool {
+        self.is_name()
+            || (self.reference()
+                && !self
+                    .view()
+                    .inputs()
+                    .iter()
+                    .any(|input| input.role == Role::Generic))
+    }
+
     /// FN-14: a static anonymous function.
     pub(super) fn lambda(&self) -> bool {
         matches!(self.term(), Term::Lambda { .. })
@@ -422,6 +436,45 @@ impl SourceUse {
     /// The enclosing operation through parentheses and recovery.
     pub(super) fn parent(&self) -> Option<Self> {
         self.parent_edge().map(|(parent, _)| parent)
+    }
+
+    /// FN-10: whether this is the operand of an operator, a range or a
+    /// projection with no parentheses around it, which the parser rejects
+    /// where it is an anonymous function.
+    pub(super) fn bare_operand(&self) -> bool {
+        self.parent().is_some_and(|parent| {
+            // `g += e` holds a whole value in the slot of an operand: the
+            // operator stands where the assignment does.
+            let compound = parent.parent().is_some_and(|outer| {
+                outer.site() == parent.site()
+                    && matches!(
+                        outer.term(),
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Store),
+                            ..
+                        }
+                    )
+            });
+            !compound
+                && matches!(
+                    parent.term(),
+                    Term::Apply {
+                        head: Head::Identity(_) | Head::Primitive(Primitive::Range),
+                        ..
+                    }
+                )
+                && [
+                    Operand::Base,
+                    Operand::Left,
+                    Operand::Right,
+                    Operand::Sole,
+                    Operand::Lower,
+                    Operand::Upper,
+                ]
+                .into_iter()
+                .filter_map(|slot| parent.operand(slot))
+                .any(|operand| operand.at() == self.at())
+        })
     }
 
     /// CTRL-10: the tail value of a block without its statement wrapper.

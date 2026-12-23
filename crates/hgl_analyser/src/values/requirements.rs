@@ -4,6 +4,8 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod categories;
+mod constants;
+mod equated;
 mod fields;
 mod finite;
 mod line_reports;
@@ -11,6 +13,8 @@ mod omitted;
 mod rejections;
 mod solving;
 mod type_pass;
+pub(super) use constants::resolved_default_argument;
+use constants::{compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -22,6 +26,7 @@ pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -274,7 +279,7 @@ impl<'a> Typer<'a> {
     /// the rest by `&&`, binds the parameter to the constant's value as
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
-    pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
+    fn bindings(&self) -> Vec<(Location, Argument)> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
@@ -339,20 +344,10 @@ impl<'a> Typer<'a> {
             let Some((ref left, ref right)) = relation.predicate_pair() else {
                 continue;
             };
-            // The generic value parameter a lone name is.
-            let parameter = |operand: &SourceUse| {
-                let Binding::Local { at, .. } = operand
-                    .named_type()
-                    .then(|| self.binding(operand))
-                    .flatten()?
-                else {
-                    return None;
-                };
-                self.env.signature.generics.iter().find(|generic| {
-                    generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-                })
-            };
-            let (generic, constant) = match (parameter(left), parameter(right)) {
+            let (generic, constant) = match (
+                self.own_value_parameter(left),
+                self.own_value_parameter(right),
+            ) {
                 (Some(generic), None) => (generic, right),
                 (None, Some(generic)) => (generic, left),
                 _ => continue,
@@ -1931,7 +1926,8 @@ impl<'a> Typer<'a> {
                 names_parameter(left) || names_parameter(right) || self.types_may_meet(left, right)
             }
             (Type::Function(left), Type::Function(right)) => {
-                if left.value != right.value || left.reference != right.reference {
+                // FN-16: a function fits either result mark.
+                if left.value != right.value {
                     return false;
                 }
                 if left.named_pack.is_some() || right.named_pack.is_some() {
@@ -3192,10 +3188,9 @@ pub(super) fn instances_hold(
             // parameter's (GEN-3: "an application of a struct whose
             // `requires` does not hold with its arguments").
             // TST-1: a test's own declaration sees the test's candidates.
-            let scope = module.declarations[position]
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten();
+            // UNIT-14: an application's sees the application's.
+            let test_only = module.declarations[position].test_only;
+            let scope = crate::TestCandidateScope::of(program, module, test_only);
             for written in program.owner_annotations(module.declarations[position].typing_owner()) {
                 applied_in(&written.ty, written.at, scope, &mut made);
             }
@@ -3296,7 +3291,7 @@ pub(super) fn instances_hold(
         // declaration is, with the test's candidates in view (TST-1). A
         // declaration written in the test is the declaration walk's: its
         // `Outer<T>?` is told for each instance.
-        let scope = crate::TestCandidateScope::of(program, module);
+        let scope = crate::TestCandidateScope::of(program, module, true);
         for test in 0..module.tests.len() {
             for written in program.test_annotations(module, test) {
                 applied_in(&written.ty, written.at, scope, &mut given);
@@ -4830,7 +4825,8 @@ fn argument_fails(
             );
             let why = if crate::constant::fails_when_given(&constant.value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero or names no member of its enum"
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -5770,62 +5766,6 @@ pub(super) struct Condition<'c> {
     pub(super) unvalued: &'c std::cell::Cell<bool>,
 }
 
-fn resolved_default_constant(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Member(member) => member.of.is_some(),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(resolved_default_constant)
-        }
-        ConstantValue::Parameter { .. }
-        | ConstantValue::Named { .. }
-        | ConstantValue::Constructed { .. }
-        | ConstantValue::Unary(..)
-        | ConstantValue::Binary(..)
-        | ConstantValue::Unevaluated
-        | ConstantValue::Unknown => false,
-        _ => true,
-    }
-}
-
-/// A concrete application names no type or value parameter and uses
-/// only known constant values, including those nested inside its types.
-pub(super) fn resolved_default_argument(argument: &Argument) -> bool {
-    match argument {
-        Argument::Type(ty) => !ty.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown),
-            &|constant| !resolved_default_constant(&constant.value),
-        ),
-        Argument::Constant(constant) => resolved_default_constant(&constant.value),
-        Argument::NoResult => true,
-    }
-}
-
-/// True where `value` is, or holds, a constant this compiler does not
-/// work out: one held by its name (`ConstantValue::Named`), or one not
-/// worked out. A generic value parameter is none: it is given its value
-/// where the call that gives it is read.
-fn unworked(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            unworked(operand)
-        }
-        ConstantValue::Binary(_, left, right) => unworked(left) || unworked(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),
-        _ => false,
-    }
-}
-
-/// [`ConstantValue::equals`] of two values a condition compares, noting
-/// in `of` where it is not told for a value not worked out.
-fn compared(left: &ConstantValue, right: &ConstantValue, of: &Condition) -> Option<bool> {
-    let told = left.equals(right);
-    if told.is_none() && (unworked(left) || unworked(right)) {
-        of.unvalued.set(true);
-    }
-    told
-}
-
 /// GEN-3: [`strip_null`], or with `keep` [`strip_null_where_resolved`]. A
 /// `?` within a part of T is untouched: `strip_null(list<i64?>)` is
 /// `list<i64?>`.
@@ -6062,6 +6002,13 @@ fn requires_holds(
     let (parameters, _) = required(program, (module, declaration))?;
     let declared_in = &program.modules[module];
     let declared = &declared_in.declarations[declaration];
+    // GEN-10d: a struct's application writes its pack's types among the
+    // other arguments.
+    let slotted = match declared_in.details.get(declaration) {
+        Some(Detail::Struct(read)) => read.slotted(generics),
+        _ => Cow::Borrowed(generics),
+    };
+    let generics = slotted.as_ref();
     // The generic value parameter of the declaration named `name`, by
     // its position.
     let option = |name: &str| {
@@ -6646,6 +6593,20 @@ fn holds_with_packs(
                     return known.equals(&other).map(|same| same == equal);
                 }
             }
+            // GEN-3, GEN-17a: a key a quantifier binds is a constant, and a
+            // set that holds one is a set of constants: `w in {k}`, `"a" in
+            // {k, "b"}`. What is sought is then no type, though a value
+            // parameter is read as the type it stands for below.
+            if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
+                let constant = |operand: &SourceUse| {
+                    key(operand)
+                        .cloned()
+                        .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
+                        .or_else(|| (scope?.constant)(operand, None))
+                };
+                let members = right.parts().map(|part| constant(&part));
+                return one_of(&constant(left)?, members, of);
+            }
             let written = |operand: &SourceUse| {
                 (of.annotation)(operand)
                     .or_else(|| (scope?.value_type)(operand))
@@ -6762,15 +6723,7 @@ fn holds_with_packs(
                 // GEN-3: "the membership of a constant in a set of
                 // constants": it holds where it is one of them, and does
                 // not where it is known to be none.
-                let mut found = Some(false);
-                for member in right.parts() {
-                    match operand(&member, name).and_then(|member| compared(&value, &member, of)) {
-                        Some(true) => return Some(true),
-                        Some(false) => {}
-                        None => found = None,
-                    }
-                }
-                found
+                one_of(&value, right.parts().map(|part| operand(&part, name)), of)
             } else {
                 None
             }

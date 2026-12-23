@@ -514,8 +514,16 @@ impl<'a, 'p> Builder<'a, 'p> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
         // it as it is.
-        if expr.widened && matches!(ty, Type::Nullable(_)) {
-            let of = self.connection_value(expr, &expr.ty);
+        if expr.widened
+            && let Type::Nullable(payload) = ty
+        {
+            // FN-3, TYPE-9: an ordinary value given to an `atomic<V>?` is the
+            // constant of an `atomic<V>`, not of a structural V.
+            let taken = match &**payload {
+                Type::Atomic(_) => payload,
+                _ => &expr.ty,
+            };
+            let of = self.connection_value(expr, taken);
             // CTRL-5, TYPE-14: a refused selection has no result to widen.
             // Keep capture refusals deferred until the target checks the view.
             if let Err(error) = &of

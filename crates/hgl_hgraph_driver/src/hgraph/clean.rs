@@ -47,7 +47,10 @@ fn is_canonical_index(text: &str) -> bool {
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
         "obj/modules" => {
-            (name.starts_with("mod-") || name.starts_with("test-mod-")) && name.ends_with(".o")
+            ["mod-", "test-mod-", "prov-", "check-"]
+                .iter()
+                .any(|kind| name.starts_with(kind))
+                && name.ends_with(".o")
         }
         "obj/tests" => name.starts_with("test-") && name.ends_with(".o"),
         "obj/applications" => name.starts_with("app-") && name.ends_with(".o"),
@@ -202,6 +205,8 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
                     (name.starts_with("mod-") && (name.ends_with(".h") || name.ends_with(".cpp")))
                         || (name.starts_with("test-mod-") && name.ends_with(".cpp"))
                         || (name.starts_with("type-") && name.ends_with(".h"))
+                        || (name.starts_with("prov-") && name.ends_with(".inputs"))
+                        || (name.starts_with("check-") && name.ends_with(".cpp"))
                 }
             };
             if generated_name
@@ -301,6 +306,28 @@ mod tests {
             refused.to_string(),
             "build.ninja is not an HGL build manifest"
         );
+    }
+
+    /// What a build writes for a provider goes with the rest (#2354). A
+    /// file of such a name that `hgl` did not write is kept.
+    #[test]
+    fn cleans_the_files_of_a_provider() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        write_manifest(root);
+        let written = ["prov-demo.inputs", "check-demo.cpp"];
+        for name in written {
+            write_generated_cpp(root, &format!("modules/{name}"));
+        }
+        fs::write(root.join("modules/check-mine.cpp"), "int mine;\n").unwrap();
+        clean(root, None).unwrap();
+        for name in written {
+            assert!(!root.join("modules").join(name).exists(), "{name}");
+        }
+        assert!(root.join("modules/check-mine.cpp").exists());
+        for name in ["prov-demo.o", "check-demo.o"] {
+            assert!(is_recorded_product_name("obj/modules", name), "{name}");
+        }
     }
 
     #[test]

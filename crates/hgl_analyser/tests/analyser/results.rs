@@ -681,6 +681,106 @@ fn a_capture_covers_a_temporal_call_in_a_graph() {
     );
 }
 
+/// ERR-7, FN-17: `capture` "names a callable and gives it the arguments
+/// its own call takes ... read, checked, and selected as that call's are",
+/// and a function parameter is a callable the graph may call (#2391).
+#[test]
+fn a_capture_covers_the_call_of_a_function_parameter() {
+    let checked = module(concat!(
+        "fn half(x: i64) -> i64 { when { return 10 // x } }\n",
+        "fn composed(x: i64) -> i64 => half(x) + 1\n",
+        "operator pick<T>(value: T) -> T\n",
+        "impl fn pick(value: i64) -> i64 { when { return 10 // value } }\n",
+        "const fn ordinary(x: i64) -> i64 => 10 // x\n",
+        "fn sink(x: i64) { when { } }\n",
+        "fn failures(failure: error) -> bool { when { return true } }\n",
+        "fn guarded(step: fn(i64) -> i64, value: i64) -> i64? {\n",
+        "    let seen = capture(step, value)\n",
+        "    return seen.value\n",
+        "}\n",
+        "fn named(step: fn(price: i64) -> i64, value: i64) -> i64? =>\n",
+        "    capture(step, price: value).value\n",
+        "fn through<R>(step: fn(i64) -> R, value: i64) -> R => capture(step, value).value\n",
+        "fn lifted(step: const fn(i64) -> i64, value: i64) -> i64? => capture(step, value).value\n",
+        "fn dropped(step: fn(i64), value: i64) -> bool => failures(capture(step, value).error)\n",
+        "fn priced(price: i64) -> i64 { when { return price } }\n",
+        "fn used(value: i64) -> i64? => guarded(half, value)\n",
+        "fn used_graph(value: i64) -> i64? => guarded(composed, value)\n",
+        "fn used_operator(value: i64) -> i64? => guarded(pick, value)\n",
+        "fn used_value(value: i64) -> i64? => guarded(ordinary, value)\n",
+        "fn used_anonymous(value: i64) -> i64? => guarded(fn(x) => half(x), value)\n",
+        "fn used_name(value: i64) -> i64? => named(priced, value)\n",
+        "fn used_generic(value: i64) -> i64 => through(half, value)\n",
+        "fn used_lifted(value: i64) -> i64? => lifted(ordinary, value)\n",
+        "fn used_sink(value: i64) -> bool => dropped(sink, value)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // ERR-7: "`.value` retains the normal output type".
+    assert_eq!(
+        body(&checked, "guarded").locals[2].name,
+        "seen",
+        "the capture's own local"
+    );
+    let Some(Stmt::Return {
+        value: Some(read), ..
+    }) = body(&checked, "named").statements.first()
+    else {
+        panic!("`named` returns the capture's value");
+    };
+    assert_eq!(read.ty.to_string(), "i64");
+}
+
+/// ERR-7, FN-17: what the call of the function parameter rejects, its
+/// capture rejects, and so are the fields it has. A value function's call
+/// on ordinary values is wiring-time work (`capture.phase`), and an
+/// anonymous function or a local of another type is no callable's name.
+#[test]
+fn a_capture_of_a_function_parameter_is_checked_as_its_call() {
+    let checked = module(concat!(
+        "fn half(x: i64) -> i64 { when { return 10 // x } }\n",
+        "fn typed(step: fn(i64) -> i64, value: i64) -> i64? => capture(step, \"a\").value\n",
+        "fn missing(step: fn(i64) -> i64, value: i64) -> i64? => capture(step).value\n",
+        "fn unknown(step: fn(i64) -> i64, value: i64) -> i64? => capture(step, price: value).value\n",
+        "fn other(step: fn(i64) -> i64, value: i64) -> str? => capture(step, value).value\n",
+        "fn outputless(step: fn(i64), value: i64) -> i64? => capture(step, value).value\n",
+        "fn anonymous(value: i64) -> i64? => capture(fn(a: i64) -> i64 => half(a), value).value\n",
+        "fn local(value: i64) -> i64? => capture(value, value).value\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:69 type/type.mismatch EXPR-5",
+            "m.hgl:4:65 type/argument.missing EXPR-2",
+            "m.hgl:5:65 type/argument.missing EXPR-2",
+            "m.hgl:5:71 name/argument.unknown EXPR-2",
+            "m.hgl:6:55 type/type.mismatch EXPR-5",
+            "m.hgl:7:74 type/capture.output_field ERR-7",
+            "m.hgl:8:45 phase/capture.phase ERR-7",
+            "m.hgl:9:41 phase/capture.phase ERR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-7, FN-6: a `const fn` parameter called on ordinary values is
+/// wiring-time work, once its instance says what it is given.
+#[test]
+fn a_capture_of_a_value_function_parameter_needs_a_connection() {
+    let checked = module(concat!(
+        "const fn ordinary(x: i64) -> i64 => 10 // x\n",
+        "fn wired(step: const fn(i64) -> i64, value: i64) -> i64? => capture(step, 3).value\n",
+        "fn used(value: i64) -> i64? => wired(ordinary, value)\n",
+        "fn over(value: i64) -> i64? => wired(fn(x) => x + value, value)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:32 phase/capture.phase ERR-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-13: "`ok`, `err`, `is_ok`, `is_err`, and `capture` are contextual
 /// names (LEX-10): as the callee of a call each is the form this
 /// chapter defines, whatever else is in scope. No declaration, import
@@ -1375,9 +1475,9 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
 fn deferred_capture_at_a_wrapper_keeps_its_report() {
     for (call, subject) in [
         ("let seen = capture(helper, input)", "`helper`"),
-        ("consume((capture(helper, input)))", "`helper`"),
+        ("consume((capture(helper, input)).value)", "`helper`"),
         ("capture(helper, input)", "the captured call"),
-        ("consume(capture(helper, input))", "the captured call"),
+        ("consume(capture(helper, input).value)", "`helper`"),
     ] {
         let checked = module(&format!(
             "operator helper<T>(input: T) -> i64\n\
@@ -1428,4 +1528,114 @@ fn a_nullable_struct_is_given_to_its_ancestors_nullable_unread() {
         unrelated.summary(),
         ["m.hgl:4:44 type/type.mismatch EXPR-5"]
     );
+}
+
+/// ERR-7: "What it gives is bound with `let` and read through two
+/// connections": any other use of a whole capture is a mismatch, at the
+/// capture (#2268, #2293).
+#[test]
+fn a_whole_capture_is_a_value_of_no_place() {
+    let graph = |result: &str, lines: &str| {
+        module(&format!(
+            "struct Quote {{ price: i64 }}\n\
+             fn twice(price: i64) -> i64 {{ when {{ return price * 2 }} }}\n\
+             fn sink(price: i64) {{ when {{ }} }}\n\
+             fn same<T>(value: T) -> T {{ when {{ return value }} }}\n\
+             fn quote(price: i64) -> {result} {{\n{lines}\n}}\n"
+        ))
+    };
+    for (result, lines) in [
+        ("i64", "return capture(twice, price)"),
+        ("i64", "capture(twice, price)"),
+        ("str", "return capture(twice, price)"),
+        ("str", "return capture(sink, price)"),
+        ("i64", "let seen = capture(twice, price)\nreturn seen"),
+        ("i64", "return twice(capture(twice, price))"),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nreturn twice(seen)",
+        ),
+        ("i64", "return same(capture(twice, price))"),
+        ("i64", "return capture(twice, price) + 1"),
+        (
+            "bool",
+            "let seen = capture(twice, price)\nreturn seen == null",
+        ),
+        (
+            "bool",
+            "let seen = capture(twice, price)\nreturn is_ok(seen)",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nreturn if seen { 1 } else { 2 }",
+        ),
+        ("Quote", "return Quote(price: capture(twice, price))"),
+        ("list<i64, 1>", "return [capture(twice, price)]"),
+        ("i64", "let s: i64 = capture(twice, price)\nreturn s"),
+        ("i64", "let seen = { capture(twice, price) }\nreturn price"),
+        ("i64", "return capture(twice, price)[0]"),
+        ("i64", "var seen = capture(twice, price)\nreturn price"),
+        (
+            "i64",
+            "var seen = capture(twice, price)\nseen.value = price\nreturn seen.value",
+        ),
+        (
+            "str",
+            "var seen = capture(twice, price)\nreturn seen.banana",
+        ),
+        // Its name is no value either, for a second `let` among others.
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again = seen\nreturn price",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again = (seen)\nreturn again.value",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again: i64 = seen\nreturn again",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nvar again = seen\nreturn price",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nseen\nreturn price",
+        ),
+    ] {
+        let checked = graph(result, lines);
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("type/type.mismatch ERR-7"),
+            "{lines}: {}",
+            checked.report
+        );
+    }
+    for lines in [
+        "let seen = capture(twice, price)\nreturn seen.value",
+        "let seen = (capture(twice, price))\nreturn (seen).value",
+        "return capture(twice, price).value",
+        "let seen = capture(twice, price)\nlet known = seen.value\nlet failed = seen.error\nreturn known",
+        "let seen = capture(twice, price)\nreturn if price > 1 { seen.value } else { 1 }",
+        "capture(sink, price)\nreturn price",
+    ] {
+        let checked = graph("i64", lines);
+        assert_eq!(checked.summary(), NONE, "{lines}: {}", checked.report);
+    }
+    // Its output can settle only in an instance (GEN-7).
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn echo<U>(value: U) -> U { when { return value } }\n",
+        "fn wrapper<T>(const input: T) -> str {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let seen = capture(echo, chosen)\n",
+        "    return seen.value\n",
+        "}\n",
+        "fn admitted() -> str => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
 }

@@ -104,6 +104,10 @@ pub(super) struct Flow {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     pub(super) bound: Vec<(Location, Argument)>,
+    /// The generic value parameters its `requires` says are the same
+    /// constant as another or as one written, each with that one, which
+    /// is what it stands for in a type (GEN-7, D1). No chain comes back.
+    pub(super) equated: Vec<(Location, Argument)>,
 }
 
 impl Flow {

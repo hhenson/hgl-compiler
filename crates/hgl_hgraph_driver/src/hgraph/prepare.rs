@@ -25,7 +25,7 @@ use walkdir::WalkDir;
 use crate::{EXIT_FAILED, report};
 
 /// The directory of this target's providers in a tree, by its parts.
-const DIRECTORY: [&str; 2] = ["native", hgl_hgraph::TARGET];
+pub(super) const DIRECTORY: [&str; 2] = ["native", hgl_hgraph::TARGET];
 
 /// What became of one file.
 enum Outcome {

@@ -23,9 +23,9 @@ use super::expressions::ExpressionFit;
 use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, bare_parameter, generic_value_place, has_tuple_equation,
-    infer_complete, infer_from_place, mentions, pack_bounds, placed, revisit_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+    ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
+    infer_from_place, may_widen, mentions, pack_bounds, placed, revisit_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::node::RefRead;
@@ -35,13 +35,14 @@ use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
-use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role};
+use crate::program::{
+    Binding, DeclarationKind, InterfaceKind, LocalKind, OperatorRef, Program, Role,
+};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -570,11 +571,10 @@ impl<'a> Typer<'a> {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
-            if self.modes.hook.is_some()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
-                && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                && let Some(operation) = self.hook_operation(name.text.as_ref())
             {
                 return self.endpoint(operation, &name, &list);
             }
@@ -582,8 +582,7 @@ impl<'a> Typer<'a> {
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
-            if self.modes.hook.is_none()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
                 && EndpointOperation::language_form(name.text.as_ref())
@@ -730,6 +729,17 @@ impl<'a> Typer<'a> {
             (_, value, _) => value,
         };
         if let Some(declaration) = function {
+            if kind_of(declaration).interface() == Some(InterfaceKind::Channel) {
+                let at = Location::new(self.env.file, name.span);
+                self.results
+                    .diagnostics
+                    .emit(crate::services::not_supported(
+                        at,
+                        "a call of a channel",
+                        "SVC-13",
+                    ));
+                return self.unread_call(list);
+            }
             return self.call_function(name, list, (module, declaration), expected, generics);
         }
         let structure = declarations
@@ -791,6 +801,14 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a value of a native type comes from a native function"),
             );
+        }
+        if let Some(&adaptor) = declarations
+            .iter()
+            .find(|&&declaration| kind_of(declaration) == DeclarationKind::Adaptor)
+        {
+            let declared = program.modules[module].declarations[adaptor].at;
+            let at = Location::new(self.env.file, name.span);
+            self.adaptor_use(name.text.as_ref(), at, declared, "is not called");
         }
         if temporal.is_some() {
             // FN-3: "A runtime body calls only value functions, and so
@@ -1248,6 +1266,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: Type::Unknown,
                     required: false,
                     pack: parameter.pack,
@@ -1742,6 +1761,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: taken(parameter, known(&parameter.ty)),
                     required: required(parameter),
                     pack: parameter.pack,
@@ -1849,6 +1869,7 @@ impl<'a> Typer<'a> {
             .map(|parameter| Slot {
                 name: &parameter.name,
                 configuration: parameter.configuration,
+                constant: parameter.constant,
                 ty: match &parameter.ty {
                     Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -1897,6 +1918,7 @@ impl<'a> Typer<'a> {
             type_packs: reflected,
             value_prefixes,
             rejected_dependent,
+            reopened: _,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
@@ -2198,23 +2220,15 @@ impl<'a> Typer<'a> {
             .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
-        // TYPE-10, TYPE-11: the sizes the callee's parameters and result
-        // have with what was resolved.
-        sizes::call_sizes(
-            program,
-            (at, name.text.as_ref()),
-            signature,
-            (&own, &resolved),
-            self.results.diagnostics,
-        );
+        // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
+        // parameters and result have with what was resolved.
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
-        crate::key_types::call_keys(
-            program,
+        self.instance_parts(
             (at, name.text.as_ref()),
-            signature,
+            (module, declaration),
             (&own, &resolved, &type_packs),
-            self.results.diagnostics,
         );
+        self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2730,6 +2744,7 @@ impl<'a> Typer<'a> {
                 let slot = Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty,
                     required: false,
                     pack: parameter.pack,
@@ -2766,21 +2781,9 @@ impl<'a> Typer<'a> {
             }
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
-        sizes::call_sizes(
-            self.env.program,
-            (call.at, &declared.name),
-            signature,
-            (&own, &resolved),
-            self.results.diagnostics,
-        );
-        crate::key_types::call_keys(
-            self.env.program,
-            (call.at, &declared.name),
-            signature,
-            (&own, &resolved, &packs),
-            self.results.diagnostics,
-        );
         let callee = (*module, *declaration);
+        self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
+        self.call_timeout((call.at, callee), arguments, &resolved);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
         if self.results.diagnostics.len() == before {
@@ -2898,7 +2901,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         if std::mem::take(&mut pending.width) {
-            self.check_settled_pack(*at, &structure.generics, applied);
+            self.check_settled_pack(*at, structure, applied);
         }
         self.index_instance_locals();
         for (source, node) in sources {
@@ -2909,6 +2912,7 @@ impl<'a> Typer<'a> {
             let slot = Slot {
                 name: &structure.members[index].name,
                 configuration: false,
+                constant: false,
                 ty: types[index].clone(),
                 required: false,
                 pack: None,
@@ -3471,10 +3475,8 @@ impl<'a> Typer<'a> {
         }
         for (pattern, actual, partial) in &inputs {
             let actual = actual.clone();
-            let widenable = bare_parameter(pattern, &signature.generics).filter(|&index| {
-                inferred_here[index]
-                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
-            });
+            let widenable = widenable_parameter(pattern, &signature.generics)
+                .filter(|&index| inferred_here[index] && may_widen(&found[index]));
             let tuple = has_tuple_equation(pattern, &signature.generics);
             if !tuple
                 && widenable.is_none()
@@ -3488,10 +3490,11 @@ impl<'a> Typer<'a> {
             }
             let actual = without_packs(pattern, actual, &signature.generics, partial);
             let actual = self.inference_input(pattern, &actual, &signature.generics, found, None);
-            // GEN-2: a later abstract parent can widen a bare
-            // parameter inferred from an earlier argument.
-            if let Some(index) = widenable {
-                if let Some(Argument::Type(decided)) = &found[index]
+            // GEN-2: a later abstract parent can widen a parameter
+            // inferred from an earlier argument.
+            if widenable.is_some() {
+                if let Some((index, actual)) = widening_input(pattern, actual, &signature.generics)
+                    && let Some(Argument::Type(decided)) = &found[index]
                     && self.widens(decided, actual)
                 {
                     found[index] = Some(Argument::Type(actual.clone()));
@@ -4015,7 +4018,8 @@ fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::NativeFunction(Role::Temporal) => {
+            | DeclarationKind::NativeFunction(Role::Temporal)
+            | DeclarationKind::Interface(_) => {
                 temporal.get_or_insert(index);
             }
             _ => {}

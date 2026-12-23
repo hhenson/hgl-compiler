@@ -1518,11 +1518,25 @@ fn a_generic_value_is_the_constant_the_call_gives() {
     assert_eq!(called(&checked, &again), ["width() <4>"]);
 }
 
+/// The body of the instance that the first call of `body` asks for.
+fn first_called(checked: &Checked, body: &Body) -> Body {
+    let (module, declaration, generics, requirements) = calls(body).remove(0);
+    crate::common::instance(
+        &checked.program,
+        (module, declaration),
+        &generics,
+        &requirements,
+        hgl_analyser::InstanceInputs::default(),
+    )
+    .expect("the called function has a body")
+    .1
+}
+
 /// GEN-16, core's OPS-9: a graph that states `add_(T, T) -> T` answers
 /// the requirement of the temporal candidate it calls. The instance of
 /// the graph for `f64` calls that candidate for `f64`, with core's
-/// `add_(f64, f64)` for its requirement; and the candidate's own
-/// instance calls it.
+/// `add_(f64, f64)` for its requirement; and what the candidate's own
+/// instance calls, through core's private functions, calls it.
 #[test]
 fn a_graphs_instance_reaches_the_value_candidate() {
     let checked = module(concat!(
@@ -1534,18 +1548,22 @@ fn a_graphs_instance_reaches_the_value_candidate() {
     let (taken, graph) = first_instance(&checked, "wired");
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
     assert_eq!(called(&checked, &graph), ["add_(T, T) <f64, .identity>"]);
-    let (module, declaration, generics, requirements) = calls(&graph).remove(0);
-    let (taken, node) = crate::common::instance(
-        &checked.program,
-        (module, declaration),
-        &generics,
-        &requirements,
-        hgl_analyser::InstanceInputs::default(),
-    )
-    .expect("core's candidate has a body");
-    assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
-    // Its one required call, in the hook for both inputs valid.
-    assert_eq!(called(&checked, &node), ["add_(f64, f64)"]);
+    // Core's candidate for a pair gives it to a graph that puts each side
+    // in a list of one, and that graph to the node which reads the lists.
+    let mut body = graph;
+    for expected in [
+        ["sum_of_present(L, R) <f64, f64>"],
+        ["sum_of_readable(list<L, 1>, list<R, 1>, i64) <f64, f64>"],
+    ] {
+        body = first_called(&checked, &body);
+        assert_eq!(called(&checked, &body), expected);
+    }
+    let node = first_called(&checked, &body);
+    let sums: Vec<String> = called(&checked, &node)
+        .into_iter()
+        .filter(|call| call.starts_with("add_"))
+        .collect();
+    assert_eq!(sums, ["add_(f64, f64)"]);
 }
 
 /// GEN-5: an unwritten callback result can select the candidate that keeps it.

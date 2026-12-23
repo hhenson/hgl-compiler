@@ -15,8 +15,9 @@ use super::control::{
     while_connection,
 };
 use super::expressions::sequence_element;
-use super::fit::{field_value_type, is_atomic_field, open, whole};
+use super::fit::{open, whole};
 use super::forms::received_type;
+use super::held::held_type;
 use super::members::{index_result, indexed_payload};
 use super::results::{captured_binding, captured_output};
 use super::{CapturedOutput, Typer};
@@ -342,10 +343,13 @@ impl<'a> Typer<'a> {
     /// True when `value` is a connection of a graph's body: what a
     /// temporal input or a graph's result is given in composition.
     pub(super) fn composes(&self, value: &Expr) -> bool {
-        self.modes.graph
-            && !self.env.testing()
-            && self.modes.hook.is_none()
-            && self.category(value) == ValueCategory::Connection
+        self.in_composition() && self.category(value) == ValueCategory::Connection
+    }
+
+    /// True while a graph's composition is read, where a place expects a
+    /// connection (FN-3).
+    pub(super) fn in_composition(&self) -> bool {
+        self.modes.graph && !self.env.testing() && self.modes.hook.is_none()
     }
 }
 
@@ -672,6 +676,7 @@ fn category_with_functions(
                     program.modules[*module].declarations[*declaration].kind,
                     DeclarationKind::Function(Role::Temporal)
                         | DeclarationKind::NativeFunction(Role::Temporal)
+                        | DeclarationKind::Interface(_)
                 ) =>
                 {
                     Connection
@@ -757,7 +762,10 @@ fn category_with_functions(
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
-        ExprKind::Capture(_) | ExprKind::Captured { .. } => Connection,
+        ExprKind::Capture(_)
+        | ExprKind::Captured { .. }
+        // SVC-10: an adaptor reads the collected keys and requests.
+        | ExprKind::ServiceMember { .. } => Connection,
         ExprKind::Error { message, code } => code
             .iter()
             .fold(category(message), |given, code| join(given, category(code))),
@@ -1081,7 +1089,7 @@ pub(super) fn record_with(
             if composition
                 && declares
                 && let Some(call) = captured_binding(locals[local].kind, value)
-                && let CapturedOutput::Of(ty) = captured_output(program, call)
+                && let CapturedOutput::Of(ty) = captured_output(program, locals, call)
                 && whole(&ty)
                 && capture_types.get(&local) != Some(&ty)
             {
@@ -1520,7 +1528,7 @@ fn settled_type(
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => capture_types.get(local)?.clone(),
-            ExprKind::Capture(call) => match captured_output(program, call) {
+            ExprKind::Capture(call) => match captured_output(program, locals, call) {
                 CapturedOutput::Of(ty) => ty,
                 CapturedOutput::None => return None,
             },
@@ -1557,10 +1565,11 @@ fn settled_type(
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
-                if is_atomic_field(&field) {
+                let held = held_type(program, &field);
+                if held != field {
                     match category(program, locals, base) {
                         ValueCategory::Unsettled => return None,
-                        ValueCategory::Value => field_value_type(&field),
+                        ValueCategory::Value => held,
                         ValueCategory::Connection => field,
                     }
                 } else {

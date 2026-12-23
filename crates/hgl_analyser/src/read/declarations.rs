@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use crate::body::terms::{
     Aggregate, Binder, Head, Operand, Passing, Phase, Policy, Predicate, Primitive, Role, Term,
@@ -16,15 +16,17 @@ use crate::body::{
 pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
 use crate::declared::{names_one_of, same_type};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, LocalKind, Program, Role as BindingRole,
+    Binding, Declaration, DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role as BindingRole,
+    Served,
 };
 use crate::type_facts::plain_value_type;
 use crate::types::{
     Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
-    Signature, StructType, Type,
+    Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
 
+use super::lengths::Tries;
 use super::{
     Id, Position, Reader, default_of, is_empty_collection, is_null, missing, type_input,
     written_type,
@@ -75,6 +77,7 @@ pub(super) fn declaration_kinds(program: &Program, store: &BodyStore) -> Kinds {
             if declaration.kind == DeclarationKind::Struct
                 || declaration.kind == DeclarationKind::Operator
                 || declaration.kind.role().is_some()
+                || declaration.kind == DeclarationKind::Adaptor
             {
                 let Some(owner) = declaration.owner else {
                     continue;
@@ -238,6 +241,11 @@ impl Reader<'_> {
         let mut detail = match body.declaration.role {
             OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
                 Detail::Callable(self.signature())
+            }
+            OwnerRole::Interface => Detail::Callable(self.interface(declaration)),
+            OwnerRole::Adaptor => {
+                self.serves();
+                Detail::Callable(self.fixed_signature())
             }
             OwnerRole::Struct => Detail::Struct(self.structure()),
             OwnerRole::NativeType => Detail::Native(self.native_type(&declaration.name)),
@@ -420,6 +428,112 @@ impl Reader<'_> {
             // FN-16: "and its result, `-> ref f64`".
             reference: body.declaration.reference_result,
         }
+    }
+
+    /// The signature of an interface or an adaptor. Its configuration
+    /// parameters are fixed when the graph is built, "with the mark
+    /// written or not" (SVC-7 item 4, SVC-10 item 1), so each is read as
+    /// a `const` parameter.
+    fn fixed_signature(&mut self) -> Signature {
+        let mut signature = self.signature();
+        for parameter in &mut signature.parameters {
+            parameter.constant |= parameter.configuration;
+        }
+        signature
+    }
+
+    /// An interface's signature, with the option `path` that every
+    /// interface has and none declares (SVC-3 item 1). It is the last
+    /// parameter, so that the others keep the places they are written in,
+    /// and stands at the end of the interface's name: no source writes it.
+    fn interface(&mut self, declaration: &Declaration) -> Signature {
+        let mut signature = self.fixed_signature();
+        if !signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.configuration && parameter.name == INTERFACE_PATH)
+        {
+            signature.parameters.push(Parameter {
+                name: INTERFACE_PATH.to_string(),
+                at: Location::new(declaration.at.file, Span::empty(declaration.at.span.end)),
+                configuration: true,
+                constant: true,
+                var: false,
+                reference: false,
+                ty: Type::Scalar(Scalar::Str),
+                pack: None,
+                pack_bounds: (0, None),
+                has_default: true,
+            });
+        }
+        signature
+    }
+
+    /// Reads what an adaptor's `serves` names (SVC-10 item 7). It is read
+    /// with the signature: a parameter written with no kind takes it from
+    /// the interface's parameter it is written for (SVC-35 item 1).
+    fn serves(&mut self) {
+        let body = self.body();
+        self.served.clear();
+        for &(slot, root) in &body.roots {
+            if !matches!(slot, Slot::Served(_)) {
+                continue;
+            }
+            let Some(name) = self.name_of(root) else {
+                continue;
+            };
+            let at = self.at(name.span);
+            let interface = self.interface_named(root);
+            let arguments = super::scan::generic_list(body, root)
+                .map(|list| {
+                    // ERR-9: a recovered token takes no place.
+                    let places: Vec<Location> =
+                        super::scan::call_entries(body, list.entries.iter().copied())
+                            .map(|argument| self.location(argument))
+                            .collect();
+                    let read = self.arguments(
+                        &list,
+                        Position::OPEN,
+                        interface,
+                        None,
+                        false,
+                        &mut Tries::default(),
+                    );
+                    places.into_iter().zip(read).collect()
+                })
+                .unwrap_or_default();
+            self.served.push(Served {
+                name: walk::written_path(body, root).map_or_else(
+                    || name.text.to_string(),
+                    |path| path.iter().map(|token| &*token.text).collect(),
+                ),
+                at,
+                interface,
+                bound: self.binding(root).is_some(),
+                arguments,
+            });
+        }
+    }
+
+    /// The interface the name `node` uses is bound to, if it is one.
+    fn interface_named(&self, node: Use) -> Option<Id> {
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.binding(node)
+        else {
+            return None;
+        };
+        declarations
+            .iter()
+            .copied()
+            .find(|&index| {
+                self.program.modules[*module].declarations[index]
+                    .kind
+                    .interface()
+                    .is_some()
+            })
+            .map(|index| (*module, index))
     }
 
     /// GEN-1: identify each generic that appears only as a complete,

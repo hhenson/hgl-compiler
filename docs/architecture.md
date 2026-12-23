@@ -89,11 +89,17 @@ and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
 the compiler bounds nesting. The analyser lists its local codes in
 `hgl_analyser::codes::local`. They are `loop.carried` (CTRL-15),
-`schemas.form` (GEN-10), `generic.choice_limit` (GEN-14) and
-`services.unsupported` (SVC-2, SVC-10, SVC-11, SVC-30). The third
-bounds overlapping parser alternatives during lowering. The last marks
-each interface, adaptor, `bind` or interface reference the parser reads
-and the analyser does not check yet (#1995, #1996). The separate
+`schemas.form` (GEN-10), `generic.choice_limit` (GEN-14),
+`generic.length_limit` (GEN-10), those of
+[services and adaptors](architecture/analyser.md#services-and-adaptors)
+(hhenson/hgl_spec#479), `services.unsupported` (SVC-11, SVC-13,
+SVC-28, SVC-30) and `application.value` (UNIT-14).
+`generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
+the type packs spread in a list of generic arguments: 10,000 failed tries
+for each application. `services.unsupported` marks each channel, native adaptor
+and `bind`, which the parser reads and the analyser does not check yet
+(#1996). `application.value` marks a module's constant or default that two
+applications of one program would give different values. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and
@@ -190,7 +196,7 @@ the job the way the design needs is dropped.
 | `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
 | `dirs` | `hgl_hgraph_driver`, `hgl_fetch` | the user's cache directory, where the hgraph target's builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
-| `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them |
+| `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser` and `hgl_hgraph` tests | lexes Rust source to count `WrittenForm::` at the body-tree boundary (#1552) and `ExprKind::` and `Callee::` at the graph lowering boundary (#1656) |
 | `syn` | `hgl_analyser`'s tests | parses the analyser's own Rust files for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
 

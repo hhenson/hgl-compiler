@@ -1,0 +1,60 @@
+module demo.inner_values
+
+# TYPE-9, TYPE-11, ERR-14: a value read whole holds each atomic inside it as
+# its payload, and each window as the list of its values.
+
+struct Order { q: i64 }
+struct Held { tag: i64
+    w: rolling_window<i64, 3, 1> }
+const fn size(o: Order) -> i64 => o.q
+const fn sum(xs: list<i64>) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+
+fn orders(v: i64) -> dict<str, atomic<Order>> { when { return {"a": Order(q: v)} } }
+fn windows(v: i64) -> dict<str, rolling_window<i64, 3, 1>> {
+    when { return delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": v]) } }
+fn pair(v: i64) -> tuple<i64, rolling_window<i64, 3, 1>> { inject out
+    when { out[0] = v
+        out[1] = v } }
+fn held(v: i64) -> Held { inject out
+    when { out.tag = v
+        out.w = v } }
+
+fn entry(d: dict<str, atomic<Order>>) -> Order { when { var v = d
+    return v["a"] } }
+fn used(d: dict<str, atomic<Order>>) -> i64 { when { var v = d
+    let o: Order = v["a"]
+    if v["a"] == Order(q: 2) { return size(v["a"]) + 100 }
+    return o.q } }
+fn added(d: dict<str, atomic<Order>>) -> dict<str, atomic<Order>> { when { var v = d
+    v["b"] = Order(q: 9)
+    return v } }
+fn both(d: dict<str, atomic<Order>>) -> i64 { when all_valid(d) { return d["a"].q + d["b"].q } }
+fn listed(d: dict<str, rolling_window<i64, 3, 1>>) -> list<i64> { when { var v = d
+    return v["a"] } }
+fn looped(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when { var v = d
+    var total = 0
+    for x in v["a"] { total += x }
+    return total * 100 + v["a"][0] * 10 + sum(v["a"]) } }
+fn second(d: tuple<i64, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d) { var v = d
+    return sum(v[1]) } }
+fn field(d: Held) -> i64 { when all_valid(d) { var v = d
+    return sum(v.w) } }
+
+fn f_entry(v: i64) -> Order => entry(orders(v))
+fn f_used(v: i64) -> i64 => used(orders(v))
+fn f_added(v: i64) -> i64 => both(added(orders(v)))
+fn f_listed(v: i64) -> list<i64> => listed(windows(v))
+fn f_looped(v: i64) -> i64 => looped(windows(v))
+fn f_second(v: i64) -> i64 => second(pair(v))
+fn f_field(v: i64) -> i64 => field(held(v))
+test t_entry { assert eval f_entry(v: [1, 2]) == [Order(q: 1), Order(q: 2)] }
+test t_used { assert eval f_used(v: [1, 2]) == [1, 102] }
+test t_added { assert eval f_added(v: [1, 2]) == [10, 11] }
+test t_listed { assert eval f_listed(v: [1, 2, 3, 4]) == [[1], [1, 2], [1, 2, 3], [2, 3, 4]] }
+test t_looped { assert eval f_looped(v: [1, 2]) == [111, 313] }
+test t_second { assert eval f_second(v: [1, 2]) == [1, 3] }
+test t_field { assert eval f_field(v: [1, 2]) == [1, 3] }

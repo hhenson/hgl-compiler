@@ -15,7 +15,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use super::fit::{not_null, whole};
+use super::fit::{fixed_list_for_parameter, not_null, whole};
 use super::inference::placed;
 use super::{PackInputs, PackTypes, Tables, Typer, tables};
 use crate::constant::{Fault, Scope, Typed};
@@ -216,7 +216,14 @@ impl<'a> Typer<'a> {
                     ));
                     return Some(self.take_default(value));
                 }
-                let value = self.fit_default(value, &parameter.ty, expected, &place);
+                // TYPE-10, GEN-5d: a parameter takes a list of any size from
+                // its default as from a call. What the call gives it is then
+                // its entries (`left_out`).
+                let value = if fixed_list_for_parameter(expected, &value.ty) {
+                    value
+                } else {
+                    self.fit_default(value, &parameter.ty, expected, &place)
+                };
                 // ERR-9: reject a failure this reader can establish.
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.
@@ -231,6 +238,34 @@ impl<'a> Typer<'a> {
                 Some(self.take_default(value))
             })
             .collect()
+    }
+
+    /// ERR-9: "Required constant failures reject where specified": reports
+    /// `node`, a constant its place requires, where evaluating it fails.
+    /// `what` names it. A module's constant that fails is reported where
+    /// it is declared.
+    pub(super) fn report_failed_constant(
+        &mut self,
+        node: Written<'_>,
+        expected: &Type,
+        at: Location,
+        what: &str,
+    ) {
+        if self
+            .typed_value(node, Some(expected))
+            .is_ok_and(|constant| constant.evaluation_failed())
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::CONSTANT_FAILURE,
+                at,
+                format!(
+                    "evaluating {what} fails: an operation in it is out of its type's range, \
+                     divides by zero, or reads what a list or a dictionary does not hold"
+                ),
+                "ERR-9",
+            ));
+        }
     }
 
     // UNIT-8, ERR-9: the catalogue's proposed constant.failure row
@@ -696,12 +731,12 @@ impl<'a> Typer<'a> {
                 arguments,
                 kind,
             } => {
-                let generics = match self.env.program.modules[*module].details.get(*declaration) {
-                    Some(Detail::Struct(read)) => read.generics.as_slice(),
-                    _ => &[],
+                let read = match self.env.program.modules[*module].details.get(*declaration) {
+                    Some(Detail::Struct(read)) => Some(read),
+                    _ => None,
                 };
                 let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-                for (slot, argument) in arguments.iter().enumerate() {
+                for (index, argument) in arguments.iter().enumerate() {
                     let next = match argument {
                         Argument::Type(inner) => {
                             Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -710,31 +745,31 @@ impl<'a> Typer<'a> {
                         Argument::Constant(constant)
                             if crate::constant::has_deferred_type_query(&constant.value) =>
                         {
-                            let (expected, place) = match generics.get(slot) {
-                                Some(generic) => {
-                                    let expected = match &generic.kind {
-                                        GenericKind::Value(pattern) => {
-                                            let map: Vec<_> = generics
-                                                .iter()
-                                                .map(|g| g.at)
-                                                .zip(&resolved_args)
-                                                .collect();
-                                            let substituted = substitute_within(pattern, &map);
-                                            whole(&substituted).then_some(substituted)
-                                        }
-                                        _ => None,
-                                    };
-                                    (expected, Some(format!("`{}` of `{name}`", generic.name)))
-                                }
-                                None => (None, None),
-                            };
+                            let count = arguments.len();
+                            let map = read.map_or(Vec::new(), |read| {
+                                read.first_arguments(&resolved_args, count)
+                            });
+                            let (expected, place) =
+                                match read.and_then(|read| read.taker(index, count)) {
+                                    Some(generic) => {
+                                        let expected = match &generic.kind {
+                                            GenericKind::Value(pattern) => {
+                                                let substituted = substitute_within(pattern, &map);
+                                                whole(&substituted).then_some(substituted)
+                                            }
+                                            _ => None,
+                                        };
+                                        (expected, Some(format!("`{}` of `{name}`", generic.name)))
+                                    }
+                                    None => (None, None),
+                                };
                             let value = if let ConstantValue::DeferredDefaultQuery(default) =
                                 constant.value
                             {
                                 super::type_queries::applied_default(
                                     self.env.program,
                                     default,
-                                    (generics, &resolved_args),
+                                    &map,
                                     expected.as_ref(),
                                     place.as_deref(),
                                     self.results.diagnostics,
@@ -1048,12 +1083,7 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map: Vec<_> = read
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
+        let map = read.single_arguments(arguments);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         tables::field_default(owner, initialized, &map, |defaults| {
             let mut diagnostics = Diagnostics::new();
@@ -1191,13 +1221,7 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings: Vec<_> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(&arguments)
-                .collect();
+            let bindings = read.single_arguments(&arguments);
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
             let supplier = read.parents.iter().rev().find(|parent| {

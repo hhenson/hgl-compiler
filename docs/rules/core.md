@@ -171,6 +171,18 @@ hgraph: done
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
 
+## NUM-13
+
+hgraph: planned
+
+- `abs` of an `i64`, an `f64` and a `duration`. Core declares none yet (hgl_core#742).
+
+## NUM-14
+
+hgraph: planned
+
+- The runtime function for core's native `sqrt` (#2500). Core declares none yet (hgl_core#745).
+
 ## OPS-1
 
 analyser: partial
@@ -178,7 +190,8 @@ analyser: partial
 - In a value function a symbol is the call of the core operator it stands for, and admits the operand types that operator's candidates declare, core's and a module's own; any other pairing rejected (`operator.no_candidate`)
 - Its operands are read as the call's arguments are, and the type its place expects is requested of the candidates
 - Numeric arithmetic and text concatenation use the same candidate selection in node hooks and graph composition.
-- Left: a calendar given as a connection to a date symbol (#493).
+- A constant expression is worked out for numbers, text and tenors, and for durations: `+`, `-`, `*` and `/` with an `i64`, and `//` and `%` of two.
+- Left: a calendar given as a connection to a date symbol (#493); a constant duration times or divided by an `f64`, or divided by a duration, and an instant's arithmetic, have a type and no value.
 
 hgraph: done
 
@@ -290,7 +303,8 @@ hgraph: done
 analyser: done
 
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
-- Core's two candidates are nodes, and are read as any node is
+- Core's candidates are graphs over nodes: one for two operands of one type, and one with a single type parameter where a literal takes its type from the other operand. They are read as any graph and node are
+- Left to core: a struct and a tuple part by part (hgl_core#747)
 - The hgraph target writes the selected candidate as it writes any node, alternate admission
   when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
   `hgraph` entry yet (#1988).
@@ -326,6 +340,10 @@ hgraph: partial
 
 ## OPS-13
 
+analyser: done
+
+- A constant `a % b` of two durations is worked out as the floor remainder, with the divisor's sign.
+
 hgraph: done
 
 - `a % b` and `mod_(a, b)` of two durations call the runtime's `mod__duration_duration`. It
@@ -340,6 +358,12 @@ hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+
+## OPS-15
+
+hgraph: planned
+
+- The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
 
 ## LIST-1
 
@@ -431,6 +455,16 @@ hgraph: unscheduled
 
 - Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
 
+## IDX-8
+
+analyser: planned
+
+- The date and clock properties, each an `i64` (#2499).
+
+hgraph: planned
+
+- Reads each property in UTC, in the value's zone or as written (#2499).
+
 ## TEN-1
 
 analyser: done
@@ -505,6 +539,24 @@ hgraph: done
 
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
+
+## TEN-10
+
+hgraph: planned
+
+- `end_of_month`. Core declares none yet (hgl_core#744).
+
+## TEN-11
+
+hgraph: planned
+
+- `day_of_week`. Core declares none yet (hgl_core#743, hgl_core#744).
+
+## TEN-12
+
+hgraph: planned
+
+- `DayOfWeek`. Core does not declare it yet (hgl_core#743).
 
 ## END-1
 
@@ -722,12 +774,14 @@ hgraph: done
 
 analyser: done
 
-- `log` and `log_debug`, `log_info`, `log_warning`, `log_error` are core's declarations, typed as any call; `logger.level` is a `LogLevel`
+- `log_message` and `log_debug`, `log_info`, `log_warning`, `log_error` are core's declarations, typed as any call; `logger.level` is a `LogLevel`
 
 hgraph: done
 
-- Supplies the run logger and emits its property read, the native log call and the
+- Supplies the run logger and emits its property read, `log_message` and the
   standard HGL message helpers.
+- `log_message` is HGL over core's private native `log`. The runtime library has the
+  function under both names, so that core can make `log_message` the native (#2359).
 
 ## CAP-3
 
@@ -1167,6 +1221,7 @@ hgraph: partial
 hgraph: partial
 
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
+- A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
@@ -1200,9 +1255,12 @@ hgraph: partial
 hgraph: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
-- The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
+- The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
+- The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
+- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
+- A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
-- Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
+- A child that clears its value keeps its key and its entry, which is invalid until the child publishes again. The dictionary's delta names the key in `removed` while another entry has a value (TIME-7). With none left the result is invalid (TIME-9). A second map, a join and a `ref` reader over the key keep their children, and a held window reader sees the next arrival (TIME-10, hgl_core#678, #2192). Under explicit keys, a pass-through child whose split entry leaves clears in the same way (MAP-8).
 - On first publication or republication, the dictionary holds the child's
   window history and carries any arrival of the child's own. A change of
   binding samples the new collection's windows. A forwarded window loses
@@ -1214,7 +1272,13 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370).
+- Left: other native result shapes (#370). A later change of keys in a dictionary without a value inside a child's struct or list result is not passed on. Where a map splits a dictionary of dictionaries that a switch or a `ref` result gives, a key without a value that comes or goes in a row reaches it only as it next runs (#2497).
+
+## MAP-11
+
+hgraph: planned
+
+- `map` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
 
 ## RED-1
 
@@ -1273,11 +1337,18 @@ hgraph: planned
 
 - #367.
 
+## RED-8
+
+hgraph: planned
+
+- `reduce` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+
 ## SET-1
 
 hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
+- The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear or invalidation restores the same membership (#1812).
@@ -1534,6 +1605,24 @@ analyser: planned
 hgraph: planned
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
+
+## COLL-8
+
+hgraph: planned
+
+- `+` of two lists, sets or dictionaries, and of a list or set and an entry. Core declares none yet (hgl_core#751).
+
+## COLL-9
+
+hgraph: planned
+
+- `-` of two sets or dictionaries, and of a set and a member. Core declares none yet (hgl_core#751).
+
+## COLL-10
+
+hgraph: planned
+
+- Lifts the candidates of COLL-8 and COLL-9 (hgl_core#751).
 
 ## LIFT-1
 
@@ -1874,12 +1963,6 @@ hgraph: planned
 hgraph: planned
 
 - Specifies the cycles in which responses taken for a call are delivered.
-
-## CSVC-28
-
-hgraph: planned
-
-- Pinned Core gives a due timeout priority over client removal. SVC-7 gives cancellation priority. [hgl_core#631](https://github.com/hhenson/hgl_core/issues/631) tracks retiring CSVC-28.
 
 ## CSVC-29
 

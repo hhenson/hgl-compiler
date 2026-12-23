@@ -2,10 +2,10 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
-use crate::values::fit::fixed_list_for_unsized;
+use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
-    AdmissionFrame, Answered, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
+    AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
 
 /// How near the end of its stack a thread may be before a requirement's
@@ -258,6 +258,7 @@ impl<'a> Typer<'a> {
         // values the call gives are `generics`, each read as a value of
         // its parameter's type where the call writes it or leaves it to
         // its default.
+        let before = self.before_condition();
         // Each projection reads constants and then tests the resulting
         // types with the same typer. Those borrows do not overlap.
         let typer = RefCell::new(self);
@@ -351,7 +352,37 @@ impl<'a> Typer<'a> {
                 member_fault,
             },
         );
+        typer.borrow_mut().condition_read(before, held);
         Some((condition, held, unvalued.get()))
+    }
+
+    /// Where a `requires` is about to be read: see
+    /// [`Typer::condition_read`].
+    pub(in crate::values) fn before_condition(&self) -> (CycleMark, usize) {
+        (self.solver.cycle_mark(), self.results.diagnostics.len())
+    }
+
+    /// GEN-15, GEN-16e: a requirement whose test comes back to itself
+    /// under a `!` is not told, and the `requires` that names it is read
+    /// on. One that `held` tells holds or does not hold whatever that
+    /// requirement gives, in whichever order its terms are written:
+    /// nothing turns on the repeat, and its `requires.cycle`, found since
+    /// `before`, is taken back.
+    pub(in crate::values) fn condition_read(
+        &mut self,
+        (cycles, reported): (CycleMark, usize),
+        held: Option<bool>,
+    ) {
+        if held.is_none() || !self.solver.take_back_cycles(cycles) {
+            return;
+        }
+        for index in (reported..self.results.diagnostics.len()).rev() {
+            if self.results.diagnostics.as_slice()[index].code
+                == Code::Catalogued(codes::REQUIRES_CYCLE)
+            {
+                self.results.diagnostics.remove(index);
+            }
+        }
     }
 
     /// Each of the constraint calls `calls`, written in the `requires`
@@ -1258,7 +1289,7 @@ impl<'a> Typer<'a> {
         // fixed-list argument fit as an ordinary value candidate.
         let fits = packs
             .project(&supplied.ty, &given)
-            .is_ok_and(|taken| self.admits(&taken, ty) || fixed_list_for_unsized(&taken, ty));
+            .is_ok_and(|taken| self.admits(&taken, ty) || fixed_list_for_parameter(&taken, ty));
         let gives = signature
             .result
             .as_ref()
@@ -1440,6 +1471,7 @@ impl<'a> Typer<'a> {
             self.nullable_ties.kept(key.as_ref());
             return answer;
         }
+        let cycles_before = self.solver.cycles();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // Each operand as an argument in its place, of the type
@@ -1461,6 +1493,7 @@ impl<'a> Typer<'a> {
             .collect::<Option<_>>()?;
         // A requirement writes no generic argument (GEN-16).
         let wanted = Wanted {
+            said: None,
             place: asked.as_ref(),
             among,
             explicit_result: false,
@@ -1533,8 +1566,11 @@ impl<'a> Typer<'a> {
             _ => Answered::Unmet,
         };
         // The answer stands for this call's other candidates that ask
-        // the same requirement; it is not read elsewhere.
-        self.solver.cache_answer(key, &answered);
+        // the same requirement; it is not read elsewhere. One that met a
+        // cycle is told for none of them (GEN-16e).
+        if self.solver.cycles() == cycles_before {
+            self.solver.cache_answer(key, &answered);
+        }
         Some(answered)
     }
 

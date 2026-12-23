@@ -27,10 +27,16 @@ use hgl_source::SourceMap;
 
 #[path = "emit/any_values.rs"]
 mod any_values;
+#[path = "emit/application_candidates.rs"]
+mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
+#[path = "emit/atomic_constants.rs"]
+mod atomic_constants;
 #[path = "emit/expectations.rs"]
 mod expectations;
+#[path = "emit/fixed_lists.rs"]
+mod fixed_lists;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
@@ -41,6 +47,10 @@ mod providers;
 mod ref_start;
 #[path = "emit/same_state.rs"]
 mod same_state;
+
+// Whole atomics as a struct's fields (#2433).
+#[path = "emit/atomic_fields.rs"]
+mod atomic_fields;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -2180,6 +2190,51 @@ fn references_are_written() {
         "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
+/// TIME-3, TIME-10: `valid(out)` names no input, so its handler has the
+/// default admission: every input but a `ref` parameter that holds no
+/// reference (hgl-compiler#2392). With `valid([])` beside it none is asked.
+#[test]
+fn a_handler_that_asks_for_out_alone_has_the_default_admission() {
+    let unit = |header: &str| {
+        let source = format!(
+            r#"module m
+export fn total(a: i64) -> i64 {{
+    inject out
+    when {header} {{ return 1 }}
+}}
+export fn keep(flag: bool, ref low: i64) -> ref i64 {{
+    inject out
+    when {header} {{ return low }}
+}}
+"#
+        );
+        keyed_unit(&source, header)
+    };
+    let a = |asked: &str| format!("::hgraph::In<\"a\", ::hgraph::TS<::hgraph::Int>{asked}> a_hgl");
+    let flag = |asked: &str| {
+        format!("::hgraph::In<\"flag\", ::hgraph::TS<::hgraph::Bool>{asked}> flag_hgl")
+    };
+    let low = "::hgraph::InputValidity::Unchecked> low_hgl";
+    let unchecked = ", ::hgraph::InputValidity::Unchecked";
+    for (header, asked) in [
+        ("valid(out)", ""),
+        ("modified() && valid(out)", ""),
+        ("valid(out) && valid([])", unchecked),
+    ] {
+        let unit = unit(header);
+        for written in [a(asked), flag(asked), low.to_string()] {
+            assert!(unit.contains(&written), "{header}: {written} in\n{unit}");
+        }
+        // The prologue of a `ref` parameter's start cycle asks for `low` on
+        // its own account; the handler asks for `out` and not for it.
+        for handler in unit.split("// when, ").skip(1) {
+            let handler = handler.split("return;").next().unwrap_or_default();
+            assert!(handler.contains("::fn_valid(out_)"), "{header}\n{unit}");
+            assert!(!handler.contains("::fn_valid(low_hgl)"), "{header}\n{unit}");
+        }
     }
 }
 

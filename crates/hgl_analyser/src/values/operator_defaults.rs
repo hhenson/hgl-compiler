@@ -11,7 +11,7 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::constants::{default_at, parameter_default_type};
-use super::fit::{open, whole};
+use super::fit::{fixed_list_for_parameter, open, whole};
 use super::requirements::{
     IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
     contains_location, default_arguments_settled, dependent_default_call_sites,
@@ -897,6 +897,10 @@ pub(crate) fn fit_operator_default(
                 "TYPE-14",
             ));
         }
+        return value;
+    }
+    // TYPE-10, GEN-5d: a parameter takes a list of any size (`left_out`).
+    if fixed_list_for_parameter(expected, &value.ty) {
         return value;
     }
     let place = format!("the default of `{}`", parameter.name);

@@ -65,6 +65,8 @@ inline constexpr std::string_view key_unstable = "key.unstable";
 inline constexpr std::string_view store_key_type = "store.key_type";
 /// A program tries to use the run's own recording key (CAP-6, CRUN-8).
 inline constexpr std::string_view store_reserved_key = "store.reserved_key";
+/// Graph calls wired one inside another past the bound (FN-3, `composing.h`).
+inline constexpr std::string_view graph_depth_limit = "graph.depth_limit";
 /// A result outside its type's range (NUM-2, OPS-10), and text repeated a
 /// count below zero (OPS-1).
 inline constexpr std::string_view out_of_range = "numeric.out_of_range";
@@ -73,6 +75,9 @@ inline constexpr std::string_view out_of_range = "numeric.out_of_range";
 inline constexpr std::string_view division_by_zero = "numeric.division_by_zero";
 /// A tolerance for `==` or `!=` is negative or non-finite (NUM-4).
 inline constexpr std::string_view invalid_tolerance = "numeric.invalid_tolerance";
+/// A literal's zone that the provider does not have, or an offset that is
+/// not the zone's at the written instant (LEX-12).
+inline constexpr std::string_view zone_resolution = "date_time.zone_resolution";
 /// A conversion that cannot be made (OPS-7, OPS-8).
 inline constexpr std::string_view invalid_conversion = "convert.invalid";
 /// A sum or a difference of a tenor of business days and one of months and

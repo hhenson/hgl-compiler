@@ -42,16 +42,19 @@ pub(crate) const CONVERTED: &[&str] = &[
     "read/applications.rs",
     "read/declarations.rs",
     "read/forms.rs",
+    "read/lengths.rs",
     "read/packs.rs",
     "read/scan.rs",
     "types.rs",
     "constant.rs",
+    "constant/parts.rs",
     "constant_terms.rs",
     // Slice 5 (#1441), family 1: shared typing infrastructure.
     "values.rs",
     "values/typer.rs",
     "values/modes.rs",
     "values/fit.rs",
+    "values/held.rs",
     // Slice 5 (#1441), C1: literals, results and aggregates.
     "values/written.rs",
     "values/braces.rs",
@@ -93,6 +96,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/requirements/categories.rs",
+    "values/requirements/constants.rs",
+    "values/requirements/equated.rs",
     "values/requirements/fields.rs",
     "values/requirements/finite.rs",
     "values/requirements/line_reports.rs",
@@ -104,6 +109,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
     "values/anonymous.rs",
+    "values/application_views.rs",
     "values/callback_evidence.rs",
     "values/callback_phases.rs",
     // Slice 5 (#1441), C4: statements, places and control.
@@ -147,6 +153,11 @@ pub(crate) const CONVERTED: &[&str] = &[
     "cycles/callbacks.rs",
     "error_codes.rs",
     "layout_queries.rs",
+    // Services (#1995): declarations, and what a body does with one.
+    "services.rs",
+    "values/services.rs",
+    // A place inside a value, moved out of values/statements.rs (#1995).
+    "values/places.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -185,16 +196,19 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
+    ("read/lengths.rs", 0),
     ("read/packs.rs", 1),
     ("read/scan.rs", 6),
     ("types.rs", 0),
-    ("constant.rs", 48),
+    ("constant.rs", 49),
+    ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
     ("values.rs", 2),
     ("values/typer.rs", 0),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
+    ("values/held.rs", 0),
     // Slice 5 (#1441), C1: literals, results and aggregates.
     ("values/written.rs", 2),
     ("values/braces.rs", 0),
@@ -225,6 +239,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
     ("values/type_queries.rs", 0),
+    ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 3),
@@ -236,6 +251,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 1),
     ("values/requirements/categories.rs", 0),
+    ("values/requirements/constants.rs", 0),
+    ("values/requirements/equated.rs", 0),
     ("values/requirements/fields.rs", 0),
     ("values/requirements/finite.rs", 0),
     ("values/requirements/line_reports.rs", 0),
@@ -290,6 +307,10 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("cycles/callbacks.rs", 0),
     ("error_codes.rs", 0),
     ("layout_queries.rs", 0),
+    // Services (#1995).
+    ("services.rs", 0),
+    ("values/services.rs", 0),
+    ("values/places.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -311,6 +332,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/read/packs.rs", 2),
     ("src/read/scan.rs", 2),
     ("src/resolve.rs", 6),
+    ("src/services.rs", 1),
     ("src/signatures.rs", 4),
     ("src/values/calls.rs", 1),
     ("src/values/endpoints.rs", 1),

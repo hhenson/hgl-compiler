@@ -26,6 +26,7 @@ It is built in passes:
 | Phases | Composition and runtime bodies, temporal shapes, lifting | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. It reads the typed program, so it runs last | UNIT-13 | done: see "Constants" below |
+| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
 Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).
@@ -249,6 +250,40 @@ Each has a row of the catalogue: `struct.parent`,
 `field.null_default`, `enum.value`, `enum.duplicate_value`,
 `enum.overflow` and `enum.duplicate_member`.
 
+## Services and adaptors
+
+To every pass that reads calls an interface is a temporal function with
+no body, with an option `path` its declaration does not write
+(`Parameter::unwritten`), and an adaptor a graph with no parameter. What
+a function has no rule for is in two modules. `services` judges the
+declarations: `settle` gives an adaptor's generic parameters the types of
+the interface's (SVC-35), and `check` judges shapes, keys, `serves` and
+where each output is assigned. `values::services` types what a body reads
+(`ExprKind::ServiceMember`) and assigns (`Stmt::Output`), and holds a
+call's options, and those of a service given as a function, to their
+rules.
+
+These rejections have no row of the catalogue, so each has a local code
+(hhenson/hgl_spec#479):
+
+| Rejected | Code | Rule |
+| --- | --- | --- |
+| A form the interface's kind does not have: its parameters and their marks, its result, an option other than a `request`'s `timeout` | `interface.form` | SVC-2, SVC-3, SVC-7 |
+| A key or a request that is not one atomic argument with no `?`, where a `set` of the type has no code | `interface.parameter` | SVC-42 |
+| A `path` that is no compile-time constant | `service.path` | SVC-3 |
+| A `timeout` that is not more than zero | `service.timeout` | SVC-7 |
+| A channel given as a function, or options written for one that is no service | `service.reference` | SVC-3a |
+| An adaptor called, given or read as a value | `adaptor.use` | SVC-10 |
+| A `serves` that names no interface, or one twice | `adaptor.serves` | SVC-10 |
+| Generic arguments of a `serves` that do not pair off | `adaptor.generics` | SVC-35 |
+| A binding that hides a served interface or its alias | `adaptor.hides_served` | SVC-43 |
+| A node's construct or a `return` in an adaptor's body | `adaptor.body` | SVC-10 |
+| An output never assigned, assigned twice, in a block, in part, outside its adaptor, or by a name `serves` does not write | `adaptor.output` | SVC-10, SVC-38 |
+| A member the interface does not give, or read outside the adaptor's body | `adaptor.member` | SVC-10 |
+
+Channels, native adaptors and `bind` are `services.unsupported` (#1996).
+Nothing of a service is lowered yet.
+
 ## Generic kinds
 
 A generic parameter is a type, a type pack or a value (GEN-13). `...Ts`
@@ -367,6 +402,16 @@ candidates and any candidate of the same operator declared in the test.
 When a generic call needs such a candidate as evidence (GEN-16), the
 call records it as an answer. Instances with different answers are
 different instances (`InstanceKey::answers`).
+
+Each application is a program of its own: the modules and that
+application (UNIT-14). A body is read in one view of the candidates
+(`TestCandidateScope`). The ordinary view has the modules' candidates and
+the first application's; every other application, and each module's
+testing run, has a view of its own where its candidates differ. A call
+carries its view to what it calls, whose instance in that view is a
+separate one (`InstanceKey::scope`). A module's body that no other
+application's run reaches is read again in that view for its reports
+alone (`values/application_views.rs`).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -527,7 +572,7 @@ What is rejected there:
 | `out` read or written in `start`; written, or `invalidate(out)`, in `stop`; `return value` in either | `out.lifecycle` | TIME-7 |
 | A temporal function called in a hook | `call.role` | FN-3 |
 | `scheduled()` in a node that injects neither `scheduler` nor `alarm`: in a hook, a `state`'s or a `cache`'s initialiser, or a source's body | `inject.no_scheduler` | TIME-9, SOURCE-1 |
-| `scheduled()` in a value function, a graph or a test, which is no node | `scheduled.outside_node` | FN-9, TIME-9 |
+| `scheduled()` in a value function, a graph, a test or any anonymous function, which is no node | `scheduled.outside_node` | FN-9, TIME-9 |
 | A capability retained: the value of a `state` or a `cache`, an entry of a tuple, list, set, dictionary or struct, returned, or published: `(clock, value)`, `return clock` | `capability.as_value` | TIME-8 |
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |

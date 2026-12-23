@@ -162,23 +162,23 @@ fn resolve_arguments(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Vec<Argument> {
+    let slots = signature.written_generics();
     arguments
         .iter()
         .enumerate()
-        .map(|(slot, argument)| match argument {
+        .map(|(index, argument)| match argument {
             Argument::Type(ty) => Argument::Type(typer.resolve_deferred_in_type(at, ty)),
             Argument::Constant(Constant {
                 text,
                 value: ConstantValue::DeferredTypeQuery(expr_at),
             }) => {
-                let expected = match signature.generics.get(slot).map(|generic| &generic.kind) {
+                let expected = match slots.get(index).map(|&slot| &signature.generics[slot].kind) {
                     Some(GenericKind::Value(pattern)) => {
                         // The argument is read in the owner's scope, with the
                         // type its callee's slot expects (GEN-8, EXPR-5).
-                        let map: Vec<_> = signature
-                            .generics
+                        let map: Vec<_> = slots
                             .iter()
-                            .map(|generic| generic.at)
+                            .map(|&slot| signature.generics[slot].at)
                             .zip(arguments)
                             .collect();
                         Some(substitute_within(pattern, &map))
@@ -316,6 +316,7 @@ fn materialize_function(
         generics,
         type_packs,
         requirements,
+        test_candidates: typer.env.test_candidates,
     })
 }
 
@@ -386,7 +387,15 @@ fn materialize_operator(
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
             // TST-1: module-level `instantiate` never pulls in test candidates.
-            if candidate.test_owner.is_some() || candidate.test_only {
+            // UNIT-14: nor those of an application but the one it is in.
+            if candidate.test_only
+                || !crate::TestCandidateScope::sees(
+                    program,
+                    typer.env.test_candidates,
+                    cand_module_index,
+                    candidate,
+                )
+            {
                 continue;
             }
             if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
@@ -441,6 +450,7 @@ fn materialize_operator(
                 generics: cand_generics,
                 type_packs: Vec::new(),
                 requirements,
+                test_candidates: typer.env.test_candidates,
             });
         }
     }
@@ -986,12 +996,17 @@ fn matches_requested_parameter(
     {
         return types_match_exact(c_elem, r_elem, open_public);
     }
-    // TYPE-3, GEN-5: a concrete struct operand fits an inherited abstract
-    // parent parameter, matching `Typer::admits` / `Typer::inherits`.
-    if matches!(cand_ty, Type::Named { .. })
-        && matches!(req_ty, Type::Named { .. })
-        && !mentions_open_type(req_ty, open_public)
-        && typer.inherits(req_ty, cand_ty)
+    // TYPE-3, GEN-5: a concrete struct operand, or an atomic of one, fits an
+    // inherited abstract parent parameter, matching `Typer::admits` /
+    // `Typer::inherits`.
+    let (child, parent) = match (req_ty, cand_ty) {
+        (Type::Atomic(child), Type::Atomic(parent)) => (&**child, &**parent),
+        _ => (req_ty, cand_ty),
+    };
+    if matches!(parent, Type::Named { .. })
+        && matches!(child, Type::Named { .. })
+        && !mentions_open_type(child, open_public)
+        && typer.inherits(child, parent)
     {
         return true;
     }

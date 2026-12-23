@@ -36,6 +36,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> factor_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::scaled_by"};
+        return body_(wiring_, value_hgl, factor_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> factor_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<lifted_01_>(wiring_, value_hgl, factor_hgl, static_cast<::hgraph::Int>(0));
     }
 };
@@ -72,6 +79,13 @@ struct impl_
 
     static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::checked"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         ::hgraph::wire<lifted_00_>(wiring_, value_hgl);
     }
 };
@@ -156,6 +170,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::checked_errors"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, value_hgl);
         const auto port_03_ = ::hglrt::captured_error(boundary_hgl);
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::describe_hgl(wiring_, port_03_, value_hgl);
@@ -174,7 +195,7 @@ namespace w_
 // attempt(value: i64) -> result<i64, error> (`const fn`), module demo.lifting, line 50
 ::hglrt::result<::hgraph::Int> attempt_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d57_::of_i64_hgl(value_hgl, 0))
+    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(value_hgl, 0))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"negative input"}, ::hgraph::Str{"numeric.out_of_range"})};
     }
@@ -305,6 +326,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::outcomes"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::returned_hgl(wiring_, value_hgl);
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::outcome_hgl(wiring_, port_00_);
     }
@@ -363,6 +391,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::shifted_values"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, value_hgl, static_cast<::hgraph::Int>(5));
         return ::hglrt::captured_value(boundary_hgl);
     }
@@ -384,6 +419,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::guarded"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::raised_hgl(wiring_, value_hgl);
     }
 };
@@ -415,6 +457,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::guarded_values"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_02_ = ::hglrt::capture<captured_01_>(wiring_, value_hgl);
         return ::hglrt::captured_value(port_02_);
     }
@@ -474,6 +523,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::written_values"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_01_>(wiring_, value_hgl);
         return ::hglrt::captured_value(boundary_hgl);
     }
@@ -540,6 +596,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hglrt::error>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> repeat_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::handled"};
+        return body_(wiring_, value_hgl, repeat_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hglrt::error>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> repeat_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto inner_hgl = ::hglrt::capture<captured_01_>(wiring_, value_hgl);
         const auto port_02_ = ::hglrt::captured_error(inner_hgl);
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::raise_again_hgl(wiring_, port_02_, repeat_hgl);
@@ -574,7 +637,7 @@ struct impl_
                 out_.set(::hgl::core_hgl::m_::never_hgl());
                 return;
             }
-            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d65_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d65_::of_str_hgl(argument_02_, argument_03_); }()))
+            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_str_hgl(argument_02_, argument_03_); }()))
             {
                 out_.set(::hgl::core_hgl::m_::never_hgl());
                 return;
@@ -612,6 +675,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> repeat_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::provenance"};
+        return body_(wiring_, value_hgl, repeat_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> repeat_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto outer_hgl = ::hglrt::capture<captured_02_>(wiring_, value_hgl, repeat_hgl);
         const auto port_03_ = ::hglrt::captured_value(outer_hgl);
         const auto port_04_ = ::hglrt::captured_error(outer_hgl);
@@ -646,6 +716,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hglrt::error>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::errors_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hglrt::error>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_01_>(wiring_, value_hgl);
         return ::hglrt::captured_error(boundary_hgl);
     }
@@ -676,6 +753,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::message_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -706,6 +790,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::code_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -736,6 +827,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::phase_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -766,6 +864,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::node_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -796,6 +901,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::timed_of"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -852,6 +964,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::phase_of_constructed"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::constructed_hgl(wiring_, value_hgl);
         return ::hgraph::wire<read_01_>(wiring_, port_00_);
     }
@@ -896,6 +1015,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::or_zero_of"};
+        return body_(wiring_, a_hgl, b_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<lifted_01_>(wiring_, a_hgl, b_hgl);
     }
 };
@@ -974,6 +1100,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::shown_of"};
+        return body_(wiring_, x_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::relayed_hgl(wiring_, x_hgl);
         const auto port_01_ = (port_00_).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::shown_hgl(wiring_, port_01_);
@@ -996,6 +1129,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::shown_five"};
+        return body_(wiring_, flag_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hglrt::constant<::hgraph::Int>(wiring_, 5);
         const auto port_01_ = (port_00_).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::shown_hgl(wiring_, port_01_);
@@ -1018,6 +1158,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::widened_result"};
+        return body_(wiring_, x_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    {
+        ::hglrt::check_graph_body();
         return (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
     }
 };
@@ -1038,6 +1185,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::widened_node_result"};
+        return body_(wiring_, x_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl = ::hgl::demo_hgl::lifting_hgl::m_::w_::relayed_hgl(wiring_, x_hgl);
         return (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
     }
@@ -1063,7 +1217,7 @@ struct impl_
     {
         // when, line 266 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d67_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d68_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
             {
                 out_.set(::hglrt::checked_value(command_hgl));
                 return;
@@ -1115,6 +1269,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::widened_validity"};
+        return body_(wiring_, command_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::produced_hgl(wiring_, command_hgl);
         const auto port_01_ = (port_00_).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::validity_hgl(wiring_, port_01_);
@@ -1171,6 +1332,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::branch_widened"};
+        return body_(wiring_, flag_hgl, x_hgl, y_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
+    {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, flag_hgl, x_hgl, y_hgl);
     }
 };
@@ -1202,6 +1370,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::captured_shown"};
+        return body_(wiring_, x_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_01_ = (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, port_01_);
         return ::hglrt::captured_value(boundary_hgl);
@@ -1251,6 +1426,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::picked"};
+        return body_(wiring_, flag_hgl, low_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, port_00_);
     }
@@ -1272,6 +1454,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::picked_validity"};
+        return body_(wiring_, flag_hgl, command_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::produced_hgl(wiring_, command_hgl);
         const auto port_01_ = (port_00_).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         const auto port_02_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, port_01_);
@@ -1306,6 +1495,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::captured_pick"};
+        return body_(wiring_, flag_hgl, low_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
+    {
+        ::hglrt::check_graph_body();
         const auto port_02_ = (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
         const auto port_04_ = ::hglrt::capture<captured_03_>(wiring_, flag_hgl, port_02_);
         const auto port_05_ = ::hglrt::captured_value(port_04_);
@@ -1338,6 +1534,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::failed"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<read_00_>(wiring_, value_hgl);
     }
 };
@@ -1367,6 +1570,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::passed"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<read_00_>(wiring_, value_hgl);
     }
 };
@@ -1396,6 +1606,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::passed_text"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<read_00_>(wiring_, value_hgl);
     }
 };
@@ -1416,6 +1633,13 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::failed_text"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::i_::tagged_hgl::of_str_hgl(wiring_, value_hgl);
     }
 };
@@ -1445,6 +1669,13 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.lifting::tagged"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl)
+    {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<read_00_>(wiring_, value_hgl);
     }
 };

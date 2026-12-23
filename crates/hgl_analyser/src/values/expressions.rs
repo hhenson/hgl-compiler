@@ -4,6 +4,8 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use std::borrow::Cow;
+
 use super::{SourceUse, Written};
 use crate::body::{
     Term, Use,
@@ -15,9 +17,10 @@ use hgl_diagnostics::{Category, Location};
 
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
-    accepts_float, fitted_input_pattern, hook_payload_type, is_integer_literal, not_null, nullable,
-    open, whole,
+    accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
+    is_integer_literal, not_null, nullable, open, whole,
 };
+use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::results::proof_binding;
@@ -85,6 +88,16 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // TYPE-9: outside a graph a place takes an ordinary value, and a
+        // literal written there is one.
+        let ordinary = expected.map(|expected| {
+            if self.modes.graph {
+                Cow::Borrowed(expected)
+            } else {
+                ordinary_place(self.env.program, expected)
+            }
+        });
+        let expected = ordinary.as_deref();
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039). Reject other shapes at
         // dispatch before looking up or retaining a trial operand.
@@ -122,7 +135,14 @@ impl<'a> Typer<'a> {
         let expected = shape.as_ref().or(expected);
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
+        // ERR-7: the position is this node's alone. What is read inside it
+        // is the same reading wherever the node stands.
+        let holding = self.modes.holding_capture;
+        let (mut value, source) = self.with_position(
+            |modes| &mut modes.holding_capture,
+            holding.filter(|place| place.at() != node.at()),
+            |typer| typer.expression_read(node, expected, value_use, fit),
+        );
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -143,6 +163,9 @@ impl<'a> Typer<'a> {
                 "this call gives no result and cannot be used as a value".to_string(),
                 rule,
             ));
+        }
+        if self.results.diagnostics.len() == reported {
+            self.check_whole_capture(&value, holding);
         }
         self.expressing -= 1;
         let read = node.view().to(source);
@@ -167,6 +190,34 @@ impl<'a> Typer<'a> {
             && (contextual_leaf(read) || matches!(value.kind, ExprKind::Literal(Value::Null)))
         {
             self.retain_read(Read::Leaf, value.at, read);
+        }
+    }
+
+    /// True where `node` writes its value out, a literal, a collection, a
+    /// tuple, a keyed literal or a constructor, so that its place can give
+    /// it a type (EXPR-5, EXPR-8, EXPR-9, TYPE-5).
+    fn written_out(&self, node: &SourceUse) -> bool {
+        if !node.direct() {
+            return false;
+        }
+        match node.term() {
+            Term::Iterate {
+                collect: CollectionMode::List,
+                ..
+            } => true,
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => node.callee().is_none_or(|callee| {
+                self.named_declarations(&callee)
+                    .is_some_and(|(module, declarations)| {
+                        declarations.iter().all(|&declaration| {
+                            self.env.program.modules[module].declarations[declaration].kind
+                                == DeclarationKind::Struct
+                        })
+                    })
+            }),
+            _ => node.literal() || node.view().aggregate().is_some() && !node.view().pair(),
         }
     }
 
@@ -211,6 +262,18 @@ impl<'a> Typer<'a> {
             && !written_null(node)
         {
             return self.expression_with_fit(node, Some(&lifted), ValueUse::Required, fit);
+        }
+        // FN-3, TYPE-9: in composition a value written out where an
+        // `atomic<V>` is expected is V's constant, and takes its type from
+        // V. A block and an `if` keep the place's type, so that a branch
+        // may give the connection itself; each value in them is read here
+        // in its turn.
+        if let Some(atomic) = expected.filter(|ty| is_atomic_field(ty))
+            && self.in_composition()
+            && self.written_out(node)
+        {
+            let payload = field_value_type(atomic);
+            return self.expression_with_fit(node, Some(&payload), value_use, fit);
         }
         let at = node.at();
         let own = node.view().own().used;
@@ -328,11 +391,25 @@ impl<'a> Typer<'a> {
                 ..
             } => self.member(node.view()),
             // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
+            // The function itself "is no value" (FN-17): what accepts one,
+            // a parameter that takes a function or a direct call, reads it
+            // before this.
             Term::Lambda { .. } => {
                 let parameters = self.anonymous_parameters(node);
                 let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
                 self.anonymous_body(node, parameters, &result);
+                // FN-10: the parser has reported a bare operand.
+                if self.modes.holding_function != Some(at) && !node.bare_operand() {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::FUNCTION_VALUE,
+                        at,
+                        "an anonymous function cannot be read as a value: call it, or give it \
+                         to a parameter that takes a function"
+                            .to_string(),
+                        "FN-17",
+                    ));
+                }
                 (ExprKind::Unread, Type::Unknown)
             }
             Term::Apply {
@@ -581,15 +658,9 @@ impl<'a> Typer<'a> {
                     // "`null` has the nullable type its place expects,
                     // and rejects where nothing gives it one."
                     None => {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::NULL_CONTEXT,
-                            node.at(),
-                            "`null` has the type its place expects, and nothing here gives \
-                             one: write the type"
-                                .to_string(),
-                            "TYPE-14",
-                        ));
+                        self.results
+                            .diagnostics
+                            .emit(super::fit::null_context(node.at()));
                         (ExprKind::Literal(Value::Null), Type::Unknown)
                     }
                 };
@@ -663,6 +734,10 @@ impl<'a> Typer<'a> {
                 };
             }
             let declared = &owner.declarations[declaration];
+            if declared.kind == DeclarationKind::Adaptor {
+                self.adaptor_use(name.text.as_ref(), at, declared.at, "is no value");
+                return unread;
+            }
             if matches!(
                 declared.kind,
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
@@ -842,7 +917,8 @@ impl<'a> Typer<'a> {
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
     /// unread rather than reported as a value. A function reference is
-    /// left so too.
+    /// left so too, and an anonymous function reports only what its body
+    /// does.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
         if self.deferred_function(node) {
             return Expr {
@@ -853,7 +929,11 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         }
-        self.expression(node, Some(&Type::Unknown))
+        self.with_position(
+            |modes| &mut modes.holding_function,
+            Some(node.ungrouped().at()),
+            |typer| typer.expression(node, Some(&Type::Unknown)),
+        )
     }
 
     /// The module and first declaration of a name that names only
@@ -872,6 +952,8 @@ impl<'a> Typer<'a> {
                     DeclarationKind::Function(_)
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
+                        // SVC-3a: a service is what a function is.
+                        | DeclarationKind::Interface(_)
                 )
             })
             .then_some((module, first))
@@ -1136,7 +1218,13 @@ impl<'a> Typer<'a> {
         // argument, its payload, as a hook does (FN-12, TYPE-11).
         let payload = self.modes.hook.is_some() || self.node_condition();
         let ty = if payload && endpoint {
-            hook_payload_type(&ty)
+            // The base of a child, and an endpoint that is named, keep the
+            // types of their parts, which are endpoints themselves.
+            if self.modes.naming == Some(at) || self.continues_chain(node.view(), &ty) {
+                hook_payload_type(&ty)
+            } else {
+                held_type(self.env.program, ty.omission_removed())
+            }
         } else {
             ty
         };

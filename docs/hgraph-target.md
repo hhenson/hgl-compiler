@@ -194,7 +194,8 @@ under `native/hgraph/` beside its `hgl.toml` (NATIVE-4). Module `std.socket`
 has `native/hgraph/std/socket.hpp`, which
 [`hgl prepare`](architecture/cli.md#preparing-providers) writes, and
 `native/hgraph/std/socket.cpp`, which it creates once and the author fills
-in. Both are committed. No command builds or calls a provider yet (#2354).
+in. Both are committed, and `hgl build`, `hgl test` and `hgl run` compile and
+link them with the program.
 
 ```cpp
 // Written by hgl prepare, format 1: the provider of module std.text for hgraph. Do not edit.
@@ -235,6 +236,47 @@ nullable of one, or a `list` of one with no fixed size. Reported and left
 out: a native candidate, a native type, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, one declared for tests, and any other type (#2106).
+
+**In a build** (LIB-15). A call of a native function is a call of its provider's, as a
+value or lifted onto a connection (FN-6). The provider of every module the
+program holds is built, called or not, from the tree its module is in: the
+project's, a path library's or a fetched one's. Nothing is written there.
+
+1. Before any C++ is compiled, each header is compared byte for byte with
+   what the declarations give, and each source is looked for.
+2. The source is compiled as a generated unit is, with `HGL_CPP_FLAGS`, but
+   with no precompiled header and with its own header read first. Its
+   tree's `native/hgraph/` is an include root, so it may include headers of
+   its own from there. It is one file for each module.
+3. Before anything is linked, its object is asked for each function the
+   header declares.
+4. It is linked into each executable that links the module or calls it.
+
+| What is wrong | What is said |
+| --- | --- |
+| No header, or no source | The file, and the first native function it is for |
+| The header is not what the declarations give | The file, and the first declaration it lacks, or else its first line that differs and the first native function it is for |
+| The header has a later format | Both numbers, and a fetched library's name and release |
+| The source does not compile | The compiler's words, and each declaration they name |
+| A function has no definition, or one with other parameters | The HGL declaration, the source and the prototype |
+
+The advice is to run `hgl prepare` and commit the result, in the library's
+directory for a path library. The user of a fetched library cannot repair
+it, and is told its release instead. A native with no provider is reported
+where it is called, as any form not written is: one the generator does not
+write, one under a root given on the command line, which has no manifest
+(LIB-12), and one declared only under the manifest's `tests`, which `hgl
+prepare` does not read.
+
+An edit to any file under a tree's `native/hgraph/` is built by the next
+command, whatever time the file has. A file kept elsewhere is seen only when
+something else changes. A directory there that cannot be listed stops the
+build, as the compiler could read a file in it by name. What is not a regular
+file, such as a pipe, is not read.
+
+A provider raises an HGL failure with `::hglrt::fail(code, message)` of
+`<hglrt/failure.h>`, with a code of the catalogue (ERR-1). Any other C++
+exception is an internal fault: it ends the run, and no `capture` holds it.
 
 ## Debugging tests
 

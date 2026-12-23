@@ -359,7 +359,8 @@ fn a_return_is_of_the_result_type() {
 
 /// FN-7 checks a body's result and the use of its parameters against
 /// their annotations or the context of a direct call. CTRL-5 targets
-/// the anonymous function for a return inside it.
+/// the anonymous function for a return inside it. A function given as a
+/// result is no value (FN-17), and its body is checked all the same.
 #[test]
 fn an_anonymous_body_is_checked_with_its_own_types() {
     let checked = module(concat!(
@@ -385,9 +386,220 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
             "m.hgl:4:50 type/type.mismatch CTRL-10",
             "m.hgl:5:60 type/type.mismatch EXPR-5",
             "m.hgl:8:34 type/type.mismatch EXPR-5",
+            "m.hgl:12:21 type/function.value FN-17",
             "m.hgl:12:36 type/type.mismatch EXPR-5",
         ]
     );
+}
+
+/// FN-7, FN-17c: a direct call whose function writes no result, where its
+/// place expects none, gives what the body gives: every later check has
+/// the type of its value.
+#[test]
+fn a_direct_anonymous_call_gives_what_its_body_gives() {
+    let checked = module(concat!(
+        "const fn compared(t: i64) -> bool => (fn(x) => x + 1)(t) == \"a\"\n",
+        "const fn reassigned(t: i64) -> i64 {\n",
+        "    var z = (fn(x) => { x + 1 })(t)\n",
+        "    z = \"a\"\n",
+        "    return z\n",
+        "}\n",
+        "const fn returned(t: i64) -> str {\n",
+        "    let r = (fn(a: i64) => a * 2)(t)\n",
+        "    return r\n",
+        "}\n",
+        "fn composed(t: i64) -> str {\n",
+        "    let r = (fn(a: i64) => a * 2)(t)\n",
+        "    return r\n",
+        "}\n",
+        "fn handled(t: i64) -> str {\n",
+        "    when {\n",
+        "        let r = (fn(a: i64) => a * 2)(t)\n",
+        "        return r\n",
+        "    }\n",
+        "}\n",
+        "const fn resultless(t: i64) -> i64 {\n",
+        "    let r = (fn(a: i64) { let b = a })(t)\n",
+        "    return t\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:58 operator/operator.no_candidate OPS-2",
+            "m.hgl:5:9 type/type.mismatch EXPR-5",
+            "m.hgl:10:12 type/type.mismatch EXPR-5",
+            "m.hgl:14:12 type/type.mismatch EXPR-5",
+            "m.hgl:19:16 type/type.mismatch EXPR-5",
+            "m.hgl:23:13 type/type.mismatch FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+    let checked = module(concat!(
+        "const fn two(t: i64) -> i64 {\n",
+        "    let r = (fn(a: i64) {\n",
+        "        if a > 0 { return 1 }\n",
+        "        return a\n",
+        "    })(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn nested(t: i64) -> i64 {\n",
+        "    let r = (fn(a) => (fn(b) => b + 1)(a))(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn generic<T>(t: T) -> T {\n",
+        "    let r = (fn(a) => a)(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn dropped(t: i64) -> i64 {\n",
+        "    (fn(a: i64) { let b = a })(t)\n",
+        "    return t\n",
+        "}\n",
+        "test direct { assert (fn(x) => x + 1)(7) == 8\n assert generic(3) == 3 }\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-17c, CTRL-10, TYPE-14: a `null` one `return` gives makes the
+/// inferred result a `T?` wherever it stands. Alone it has no type.
+#[test]
+fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
+    let source = "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n";
+    for (body, result, expected) in [
+        ("if v > 0 { return v }\nreturn null", "i64?", None),
+        ("if v > 0 { return null }\nreturn v", "i64?", None),
+        (
+            "if v > 2 { return v }\nif v > 0 { return null }\nreturn 7",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 2 { return 1 }\nif v > 0 { return null }\nreturn 2.5",
+            "f64?",
+            None,
+        ),
+        (
+            "if v > 2 { return v }\nif v > 0 { null } else { null }",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 0 { return v }\nreturn null",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        ("return null", "str", Some("null.context_type TYPE-14")),
+        ("null", "str", Some("null.context_type TYPE-14")),
+        ("if v > 0 { return v } else { null }", "i64?", None),
+        (
+            "if v > 0 { return v } else { null }",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        (
+            "if v > 0 { null } else { return v }",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        (
+            "if v > 0 { null }",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
+        // An `if` with no `else` ends in a null, as under a written `i64?`.
+        (
+            "if v > 1 { return null }\nif v > 0 { return v }",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 1 { return null }\nif v > 0 { return v }\nlet z = 1",
+            "i64?",
+            Some("return.missing FN-7"),
+        ),
+    ] {
+        for call in ["apply(fn(v) { BODY }, x)", "(fn(v) { BODY })(x)"] {
+            let call = call.replace("BODY", body);
+            // A `let` gives the call no type to take its result from.
+            let checked = module(&format!(
+                "{source}const fn c(x: i64) -> {result} {{\nlet y = {call}\nreturn y }}\n"
+            ));
+            let found: Vec<_> = checked
+                .summary()
+                .iter()
+                .map(|line| line.split_once('/').expect("a code").1.to_string())
+                .collect();
+            assert_eq!(
+                found,
+                Vec::from_iter(expected),
+                "{call}: {}",
+                checked.report
+            );
+        }
+    }
+    // Two types stay two types with a `null` between them.
+    let checked = module(&format!(
+        "{source}{}",
+        concat!(
+            "const fn c(x: i64) -> i64? {\n",
+            "    let y = apply(fn(v) {\n",
+            "        if v > 2 { return v }\n",
+            "        if v > 0 { return null }\n",
+            "        return \"text\"\n",
+            "    }, x)\n",
+            "    return y\n",
+            "}\n",
+        ),
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].contains("type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-7, FN-17c: a body that gives a value on one path gives one on every
+/// path, also where only the body says what its result is. One that gives
+/// none on any path has no result.
+#[test]
+fn an_inferred_anonymous_result_ends_every_path_in_a_value() {
+    let source = concat!(
+        "const fn visited<R>(f: const fn(i64) -> R, x: i64) -> i64 {\n",
+        "    f(x)\n",
+        "    return x\n",
+        "}\n",
+    );
+    for (body, expected) in [
+        ("if v > 0 { return 1 }", Some("return.missing FN-7")),
+        ("for i in 0..<v { return i }", Some("return.missing FN-7")),
+        ("if v > 0 { return }\nreturn 1", Some("type.mismatch FN-7")),
+        ("if v > 0 { return }", None),
+        ("if v > 0 { return 1 } else { return 2 }", None),
+        ("if v > 0 { return 1 }\nv", None),
+    ] {
+        for call in ["visited(fn(v) { BODY }, x)", "(fn(v) { BODY })(x)"] {
+            let call = call.replace("BODY", body);
+            for holder in [
+                format!("const fn c(x: i64) -> i64 {{\n{call}\nreturn x }}\n"),
+                format!("fn c(x: i64) -> i64 {{\nwhen {{\n{call}\nreturn x }} }}\n"),
+            ] {
+                let checked = module(&format!("{source}{holder}"));
+                let found: Vec<_> = checked
+                    .summary()
+                    .iter()
+                    .map(|line| line.split_once('/').expect("a code").1.to_string())
+                    .collect();
+                assert_eq!(
+                    found,
+                    Vec::from_iter(expected),
+                    "{call}: {}",
+                    checked.report
+                );
+            }
+        }
+    }
 }
 
 /// FN-14 permits a `let` capture in the anonymous body's checked scope
@@ -993,8 +1205,9 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         "const fn pairs(a: i64) {\n",
         "    let same = Pair(first: 1, second: a)\n",
         "    let mixed = Pair(first: 1, second: \"x\")\n",
-        // The fields are read in the order written, not declared.
-        "    let widened = Pair(second: 1.5, first: 1)\n",
+        // The first field declared decides `T`, whatever order they are
+        // written in (GEN-2e, #2384).
+        "    let narrow = Pair(second: 1.5, first: 1)\n",
         "    let second = mixed.second\n",
         "    let empty: Box<i64?> = Box()\n",
         "    let typed = Box<i64?>()\n",
@@ -1039,6 +1252,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         checked.summary(),
         [
             "m.hgl:9:40 type/type.mismatch EXPR-5",
+            "m.hgl:10:31 type/type.mismatch EXPR-5",
             "m.hgl:14:28 type/argument.missing EXPR-2",
             "m.hgl:15:31 type/type.mismatch TYPE-14",
             "m.hgl:19:24 type/type.mismatch EXPR-5",
@@ -1052,6 +1266,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         messages(&checked),
         [
             "this is `str`, and the field `second` is `i64`",
+            "this is `f64`, and the field `second` is `i64`",
             "`Box` is given no `value`, a field with no default",
             "`null` is no value of `i64`: write `i64?`",
             "this is `i64`, and the type written for it is `str`",
@@ -1076,7 +1291,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
             "a: i64",
             "same: Pair<i64>",
             "mixed: Pair<i64>",
-            "widened: Pair<f64>",
+            "narrow: Pair<i64>",
             "second: i64",
             "empty: Box<i64?>",
             "typed: Box<i64?>",
@@ -3323,7 +3538,8 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
         // What `fallback` is given says `T` is an `i64`, before the
         // argument is held to it: a `null` is no `i64`.
         "    let absent = hold(null, fallback: 1)\n",
-        // The default says what `N` is before the entries are counted.
+        // GEN-8d: a default is "the last thing tried", after the
+        // arguments, and the entries say what `N` is.
         "    let pair = sized([1, 2])\n",
         "    let triple = sized([1, 2, 3])\n",
         "}\n",
@@ -3338,7 +3554,6 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
             "m.hgl:10:28 name/argument.unknown EXPR-2",
             "m.hgl:12:16 type/type.mismatch GEN-13",
             "m.hgl:13:23 type/type.mismatch TYPE-14",
-            "m.hgl:15:24 type/type.mismatch TYPE-10",
         ]
     );
     assert_eq!(

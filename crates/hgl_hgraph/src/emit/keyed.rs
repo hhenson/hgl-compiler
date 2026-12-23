@@ -183,6 +183,7 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::GenericValue { .. }
         | ExprKind::EnumMember { .. }
         | ExprKind::StaticCallable(_)
+        | ExprKind::ServiceMember { .. }
         | ExprKind::Unread => Writes::NONE,
         ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
             value
@@ -343,7 +344,8 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
                     maximum: evaluated.followed_by(publish).maximum,
                 }
             }
-            Stmt::Expr(value)
+            Stmt::Output { value, .. }
+            | Stmt::Expr(value)
             | Stmt::Assign { value, .. }
             | Stmt::Assert {
                 condition: value, ..

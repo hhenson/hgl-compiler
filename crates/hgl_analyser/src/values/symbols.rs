@@ -404,6 +404,7 @@ impl<'a> Typer<'a> {
         }
         let mut common = None;
         let wanted = Wanted {
+            said: None,
             place: result,
             among: None,
             explicit_result: false,
@@ -1075,6 +1076,7 @@ impl<'a> Typer<'a> {
                         value: value.clone(),
                         explicit: None,
                         retried: false,
+                        spelled: None,
                     },
                     None => self.give(key, node),
                 })
@@ -1490,6 +1492,7 @@ impl<'a> Typer<'a> {
             dependent_callback: None,
             value,
             explicit: None,
+            spelled: None,
             retried,
             node: Some(node.clone()),
         }
@@ -1702,6 +1705,7 @@ impl<'a> Typer<'a> {
             )
         };
         let wanted = Wanted {
+            said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,
             explicit_result: false,

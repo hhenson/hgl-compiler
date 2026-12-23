@@ -8,5 +8,8 @@ crates/*/src/**/goldens/** -text
 # HGL source is compared by byte offset in tests and examples.
 *.hgl -text
 
+# A build compares a provider's header with its declarations byte for byte.
+**/native/hgraph/** -text
+
 # Keep pinned browser assets byte-for-byte across checkouts.
 crates/hgl_doc/vendor/** -text linguist-vendored

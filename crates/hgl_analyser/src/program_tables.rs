@@ -561,6 +561,10 @@ pub(crate) struct Given {
     /// An explicitly typed packed input or a known public collection
     /// pattern that constrains the reading of a contextual operand.
     pub(crate) explicit: Option<Type>,
+    /// GEN-2b, GEN-8b: the type the call writes for this entry of the
+    /// operator's type pack. The operator's `requires` reads it,
+    /// whatever a candidate takes the argument as.
+    pub(crate) spelled: Option<Type>,
     /// True when that reading has been taken back, the argument being
     /// read again as the selected candidate's parameter: `value` is
     /// then not what stands.
@@ -595,6 +599,9 @@ pub(crate) enum Key {
     ForwardedPosition(Option<usize>),
     /// `name: value` in the parentheses.
     Name(String),
+    /// A name written after the function a dependent pack is for: that
+    /// function's own, whatever the declaration names (FN-18).
+    Callback(String),
     /// A brace entry naming an ordinary parameter.
     Brace(String),
     /// A named compile-time option, from braces or parentheses.

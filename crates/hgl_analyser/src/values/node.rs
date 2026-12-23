@@ -13,6 +13,7 @@ use hgl_diagnostics::{Category, Location};
 use super::control::ValueUse;
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::held::ordinary_place;
 use super::modes::Initializer;
 use super::operands::ungrouped;
 use super::symbols::symbol_span;
@@ -22,7 +23,7 @@ use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
     ValueCategory,
 };
-use crate::program::{Injectable, LocalKind};
+use crate::program::{Injectable, LocalKind, Program};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
@@ -673,8 +674,7 @@ impl<'a> Typer<'a> {
         // `valid(a) && valid(b)` requires both. One with no argument
         // names every input, and `valid([])` none. With no selector of
         // a kind, its default stands.
-        let add = |set: &mut Option<Vec<LocalId>>, named: &Option<Vec<LocalId>>| {
-            let set = set.get_or_insert_with(Vec::new);
+        let add = |set: &mut Vec<LocalId>, named: &Option<Vec<LocalId>>| {
             for &local in named.as_deref().unwrap_or(&inputs) {
                 if !set.contains(&local) {
                     set.push(local);
@@ -682,7 +682,13 @@ impl<'a> Typer<'a> {
             }
         };
         let mut subscribed: Option<Vec<LocalId>> = None;
-        let mut required: Option<Vec<LocalId>> = None;
+        let mut required: Vec<LocalId> = Vec::new();
+        // TIME-3: "`valid(a, b)` requires both named inputs", and
+        // "Omitting the validity selector requires all temporal inputs
+        // to be valid". `out` is no input, so `valid(out)` names none:
+        // it is required, and the default stands beside it.
+        let mut asks_valid = false;
+        let own = |local: LocalId| Some(local) == self.flow.out;
         let mut subscribed_entries = Vec::new();
         let mut required_entries = Vec::new();
         let mut conditions = Vec::new();
@@ -711,7 +717,7 @@ impl<'a> Typer<'a> {
                     operation: EndpointOperation::Modified,
                     inputs: named,
                 } => {
-                    add(&mut subscribed, named);
+                    add(subscribed.get_or_insert_with(Vec::new), named);
                     // TIME-3: scheduling and modification are distinct.
                     // An explicit guard still checks its publications;
                     // the empty selector listens for a scheduled wake
@@ -726,7 +732,12 @@ impl<'a> Typer<'a> {
                 ExprKind::Endpoint {
                     operation: EndpointOperation::Valid,
                     inputs: named,
-                } => add(&mut required, named),
+                } => {
+                    add(&mut required, named);
+                    asks_valid |= !named.as_deref().is_some_and(|named| {
+                        !named.is_empty() && named.iter().all(|&local| own(local))
+                    });
+                }
                 ExprKind::PackedEndpoint { operation, inputs }
                     if matches!(
                         operation,
@@ -734,13 +745,18 @@ impl<'a> Typer<'a> {
                     ) =>
                 {
                     let (direct, packed) = if *operation == EndpointOperation::Valid {
+                        asks_valid |= !inputs.iter().all(
+                            |input| matches!(input.kind, ExprKind::EndpointOf(local) if own(local)),
+                        );
                         (&mut required, &mut required_entries)
                     } else {
                         names = true;
                         conditions.push(position);
-                        (&mut subscribed, &mut subscribed_entries)
+                        (
+                            subscribed.get_or_insert_with(Vec::new),
+                            &mut subscribed_entries,
+                        )
                     };
-                    let direct = direct.get_or_insert_with(Vec::new);
                     for input in inputs {
                         if let ExprKind::EndpointOf(local) = input.kind {
                             if !direct.contains(&local) {
@@ -762,12 +778,16 @@ impl<'a> Typer<'a> {
                 _ => conditions.push(position),
             }
         }
+        if !asks_valid && !alone {
+            add(&mut required, &None);
+        }
         hir::Header {
             selects: subscribed.is_some(),
             subscribed: subscribed.unwrap_or_else(|| inputs.clone()),
             subscribed_entries,
-            required: required.unwrap_or_else(|| if alone { Vec::new() } else { inputs.clone() }),
+            required,
             required_entries,
+            asks_valid,
             scheduled,
             beside: empty.filter(|_| names),
             conditions,
@@ -1029,10 +1049,7 @@ impl<'a> Typer<'a> {
             let value = self.fit(value, arriving, &format!("what arrives at {what}"));
             return (value, Publication::Whole);
         }
-        let whole = match result {
-            Type::Atomic(value) => (**value).clone(),
-            other => other.clone(),
-        };
+        let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
         let value = self.expression(node, Some(&whole));
@@ -1061,6 +1078,7 @@ impl<'a> Typer<'a> {
                 return (value, form);
             }
         }
+        let value = self.relayed(value, &whole);
         // Not a complete value as it reads: as the delta, where the
         // result has one that is another type.
         let fitted = clean && self.fits_whole(&value, &whole);
@@ -1403,7 +1421,7 @@ impl SourceUse {
 /// said while their types came from `T` (GEN-5, TIME-7, TYPE-16). A
 /// `delta<T>` the generic body wrote is the whole of `T` at an instance
 /// where the two are one type, as `delta<atomic<Quote>>` is a `Quote`.
-pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
+pub(crate) fn republished(program: &Program, result: &Type, value: &Type) -> Publication {
     let delta = Type::delta(result.clone());
     if let Type::RollingWindow {
         value: arriving, ..
@@ -1415,10 +1433,7 @@ pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
             Publication::Whole
         };
     }
-    let whole = match result {
-        Type::Atomic(inner) => (**inner).clone(),
-        other => other.clone(),
-    };
+    let whole = ordinary_place(program, result).into_owned();
     if delta != whole && !fits(&whole, value) && fits(&delta, value) {
         change(result, value)
     } else {

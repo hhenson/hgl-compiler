@@ -7,14 +7,14 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value)`, and a wiring function `w_::add_one` that calls it |
+//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value)`, which counts the graph (`ComposedGraph`) and calls its body, `body_`, and a wiring function `w_::add_one` that calls it |
 //! | A temporal parameter; a `const` one | an `hgraph::Port` of its temporal form; the value, as a value function takes it |
 //! | `let x = f(a)`, a connection | `const ::hgraph::Port<S> x = ...;` |
 //! | `return x` (FN-7) | `return x;`: the connection the graph gives |
 //! | A call of a temporal function | its wiring function, `w_::f(wiring_, a)`; a generic one's instance's |
 //! | A native temporal candidate (NATIVE-7) | the provider's `wire_<candidate>` function, with the wiring and its inputs |
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
-//! | An `expect` line (FN-20) | a guard at the top of `compose`, before the wiring (`expectations`) |
+//! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
@@ -40,6 +40,10 @@ use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
+
+/// The function of a graph's struct that holds the graph's body, which
+/// `compose` calls once it has counted the graph.
+const GRAPH_BODY: &str = "body_";
 
 /// The name of the wiring a graph's `compose`, a wiring function and an
 /// eval's entry are given: hgraph's `Wiring`. No HGL name gives it
@@ -95,8 +99,13 @@ impl Emitter<'_> {
         let end = declaration.span().end;
         // FN-20: an instance's lines have its arguments in place.
         let expectations = self.expectations_of(index, instance);
+        // The graph as a failure to wire it names it.
+        let called = format!(
+            "{}::{}",
+            program.modules[self.module].path, declaration.name
+        );
         let Some(text) = self.guarded_definition(
-            IMPLEMENTATION,
+            (IMPLEMENTATION, &called),
             signature,
             body,
             (at, end),
@@ -118,7 +127,7 @@ impl Emitter<'_> {
         let designated = routes.designated();
         if !designated.is_empty() {
             let Some(split) = self.guarded_definition(
-                SPLIT_IMPLEMENTATION,
+                (SPLIT_IMPLEMENTATION, &called),
                 signature,
                 body,
                 (at, end),
@@ -244,17 +253,30 @@ impl Emitter<'_> {
         at: hgl_diagnostics::Location,
         end: u32,
     ) -> Option<String> {
-        self.guarded_definition(name, signature, body, (at, end), None, None)
+        // The module it is written in: core's `map` instantiated with a
+        // program's function is written in core's unit.
+        let program = self.program;
+        let module = program
+            .modules
+            .iter()
+            .find(|module| module.files.iter().any(|file| file.file == at.file))
+            .map_or(&program.modules[self.module], |module| module);
+        let called = match program.line_of(at) {
+            Some(line) => format!("{}::fn on line {line}", module.path),
+            None => format!("{}::fn", module.path),
+        };
+        self.guarded_definition((name, &called), signature, body, (at, end), None, None)
     }
 
-    /// [`Emitter::graph_definition`], with the guard of each of the
-    /// graph's `expect` lines, `expectations`, at the top of `compose`
+    /// [`Emitter::graph_definition`] as the struct `name`, of the graph a
+    /// failure to wire it names `called`, with the guard of each of the
+    /// graph's `expect` lines, `expectations`, at the top of its body
     /// (FN-20): "A graph's are checked where the graph is built", a
     /// failure of its building. A condition reads only what is fixed
     /// then (FN-1), so it is written as value code, before the wiring.
     fn guarded_definition(
         &mut self,
-        name: &str,
+        (name, called): (&str, &str),
         signature: &Signature,
         body: &Body,
         (at, end): (hgl_diagnostics::Location, u32),
@@ -286,6 +308,8 @@ impl Emitter<'_> {
         }
         context.result = signature.result.clone();
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
+        // The parameters' names, which `compose` gives its body.
+        let mut given = vec![WIRING.to_string()];
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
             if parameter.constant {
@@ -296,6 +320,7 @@ impl Emitter<'_> {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
             }
+            given.push(name);
         }
         // FN-16: the `*_refs_` form's designations follow its parameters.
         let mut ref_ports = std::collections::BTreeMap::new();
@@ -306,6 +331,7 @@ impl Emitter<'_> {
             parameters.push(format!(
                 "[[maybe_unused]] ::hgraph::Port<{schema}> {reference}"
             ));
+            given.push(reference.clone());
             ref_ports.insert(local, reference);
         }
         // CTRL-1, FN-16: a form forwarding a designation returns both routes.
@@ -358,9 +384,25 @@ impl Emitter<'_> {
             }
             text.push('\n');
         }
+        // FN-3, RUN-4: the graph counts itself before anything it wires, at
+        // the line of its declaration. A function takes its whole frame as it
+        // is entered, so the body is a function of its own, never inlined:
+        // the count is made while the body's frame is not yet taken. The body
+        // checks the stack again with its frame taken, before its `expect`
+        // lines and its wiring: what they call makes no check of its own.
+        let parameters = parameters.join(", ");
+        let entry = format!(
+            "{INDENT}static {result} compose({parameters})\n{INDENT}{{\n\
+             {INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\"}};\n\
+             {INDENT}{INDENT}return {GRAPH_BODY}({});\n{INDENT}}}\n\n",
+            runtime::NAMESPACE,
+            given.join(", ")
+        );
+        text.push_str(&self.debug_stamp(at, entry));
         let opening = format!(
-            "{INDENT}static {result} compose({})\n{INDENT}{{\n",
-            parameters.join(", ")
+            "{INDENT}[[gnu::noinline]] static {result} {GRAPH_BODY}({parameters})\n{INDENT}{{\n\
+             {INDENT}{INDENT}::{}::check_graph_body();\n",
+            runtime::NAMESPACE
         );
         text.push_str(&self.debug_stamp(at, opening));
         text.push_str(&statements);
@@ -582,6 +624,11 @@ impl Emitter<'_> {
                             }))
                 }) {
                     format!("::hglrt::selected_child_result({WIRING}, {port})")
+                } else if self.temporal.as_ref().is_some_and(|context| {
+                    context.selection_branch && matches!(context.result, Some(Type::Dict { .. }))
+                }) {
+                    // SET-1, CTRL-2: the branch before it may have left keys.
+                    format!("::hglrt::selected_dictionary({WIRING}, {port})")
                 } else {
                     port
                 };

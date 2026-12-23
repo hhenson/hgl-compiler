@@ -35,6 +35,7 @@ analyser: partial
 - A temporal constant is the value it denotes: two `datetime`s are one where they are one UTC instant (UNIT-13: "`@2026-09-03T09:30Z` and `@2026-09-03T10:30+01:00`, one instant"), and two `zoned_datetime`s where they are one instant in one zone ("zone aliases are distinct names"); a `zoned_time` is its parts
 - Left: The cold reader can leave a date computed through a call unevaluated.
   Calendar arithmetic checks its result's domain when it executes (#240).
+- Left: the date and clock properties (IDX-8, #2499).
 
 hgraph: partial
 
@@ -50,6 +51,7 @@ analyser: partial
 
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
+- An `atomic<...>` of a struct is taken where an `atomic<...>` of an abstract struct it inherits from is expected; a candidate for the exact atomic, or a lifted one for the struct itself, outranks one for its parent, and nothing else inside a payload widens (GEN-5, #2375). A `?` that marks omission, on the argument or a parameter, is no part of that comparison (TYPE-14, #2532).
 
 lowering: partial
 
@@ -207,6 +209,11 @@ analyser: partial
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
+- A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
+- The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
+- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field, atomic tuple position or `Box<atomic<S>>`
+- A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.
@@ -279,14 +286,16 @@ analyser: partial
 
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
-- A size is read by the one reader (`constant`) as an `i64`: a constant of a module, and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type
+- A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
+- A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
 - A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - Ordinary and generic value functions, an operator's value candidates, and a
   temporal candidate's `const` parameter given a construction-time value accept
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
-  `map` result.
+  `map` result. A `list<T>?` parameter takes it too, and so does either as
+  a parameter's default (GEN-5d, #2376).
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an
@@ -301,7 +310,7 @@ analyser: partial
 
 lowering: partial
 
-- A fixed list given to an unsized ordinary parameter gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
+- A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

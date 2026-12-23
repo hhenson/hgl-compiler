@@ -236,6 +236,7 @@ add_library(hglrt SHARED
     src/capabilities.cpp
     src/checked.cpp
     src/collections.cpp
+    src/composing.cpp
     src/conversions.cpp
     src/failure.cpp
     src/formatting.cpp
@@ -348,6 +349,7 @@ if(BUILD_TESTING)
         tests/capture_tests.cpp
         tests/checked_tests.cpp
         tests/collections_tests.cpp
+        tests/composing_tests.cpp
         tests/control_tests.cpp
         tests/conversion_tests.cpp
         tests/endpoint_tests.cpp
@@ -356,6 +358,7 @@ if(BUILD_TESTING)
         tests/host_tests.cpp
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
+        tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
         tests/references_tests.cpp

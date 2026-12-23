@@ -7,20 +7,30 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use crate::declared::{agree, agree_with_input_pattern, names_one_of};
+use super::held::ordinary_place;
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
+
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
@@ -65,6 +75,15 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
             },
         ) if !matches!(size.value, ConstantValue::Unbounded) && agree(element, actual)
     )
+}
+
+/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
+/// the `list<T>?` a parameter is declared with.
+pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
+    match expected.omission_removed() {
+        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
+        _ => fixed_list_for_unsized(expected, actual),
+    }
 }
 
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
@@ -195,10 +214,19 @@ impl<'a> Typer<'a> {
             self.conforms(&outside, expected, value.at, what);
             return value;
         }
+        // TYPE-9: an ordinary value is held to the V of each atomic in the
+        // place. A graph's connection is held to the atomic itself, and so
+        // is a value whose own type is not yet settled past it.
+        let ordinary = (!self.modes.graph && !self.admits(expected, &value.ty))
+            .then(|| ordinary_place(self.env.program, expected));
+        let expected = ordinary.as_deref().unwrap_or(expected);
+        let value = self.relayed(value, expected);
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
+        let payload = self.wired_atomic(expected, &value);
+        let expected = payload.as_ref().unwrap_or(expected);
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }
@@ -245,6 +273,42 @@ impl<'a> Typer<'a> {
             || self.window_read(value)
             || self.checked_whole_read(value)
             || reads_delta(value)
+    }
+
+    /// FN-3, TYPE-9: in composition an ordinary V given where an
+    /// `atomic<V>` is expected is wired as that connection's constant: V,
+    /// which the value is then held to, as a field and a default hold
+    /// theirs. `None` for every other value and place.
+    pub(super) fn wired_atomic(&self, expected: &Type, value: &Expr) -> Option<Type> {
+        (self.wires_constant(expected, value) && !self.admits(expected, &value.ty))
+            .then(|| field_value_type(expected))
+    }
+
+    /// True where composition wires the ordinary `value` into a place of
+    /// an `atomic<...>` type (FN-3), so that the atomic's payload is what
+    /// the value is held to and says the generics of. An atomic is no
+    /// ordinary value, whatever it is categorized as: the input a
+    /// callback's function type supplies (FN-17b) is matched to the
+    /// place atomic to atomic (GEN-2b).
+    pub(super) fn wires_constant(&self, expected: &Type, value: &Expr) -> bool {
+        self.in_composition()
+            && is_atomic_field(expected)
+            && self.category(value) == ValueCategory::Value
+            && !matches!(value.ty.omission_removed(), Type::Atomic(_))
+    }
+
+    /// What `value` says the generics of where it is not the whole of
+    /// `pattern`: the payload, for an ordinary value given to an
+    /// `atomic<V>` field or wired into an `atomic<V>` parameter (FN-3,
+    /// TYPE-5, TYPE-9).
+    pub(super) fn payload_pattern(
+        &self,
+        of_field: bool,
+        value: &Expr,
+        pattern: &Type,
+    ) -> Option<Type> {
+        let field = of_field && !self.composes(value) && is_atomic_field(pattern);
+        (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
     }
 
     /// ERR-14: a checked temporal read takes its form at this use.
@@ -356,7 +420,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
@@ -408,6 +472,10 @@ impl<'a> Typer<'a> {
     /// widens the parameter to that struct, so the order of two such
     /// arguments does not matter."
     pub(super) fn widens(&self, decided: &Type, later: &Type) -> bool {
+        // An atomic connection widens as the struct it holds does.
+        if let (Type::Atomic(decided), Type::Atomic(later)) = (decided, later) {
+            return self.widens(decided, later);
+        }
         let Type::Named {
             module,
             declaration,
@@ -424,6 +492,42 @@ impl<'a> Typer<'a> {
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
+    }
+
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
+    }
+
+    /// `expected` and `ty` with each generic value parameter the
+    /// declaration's `requires` equates put in place as what it is equal
+    /// to. `None` where neither names one. GEN-7, D1: the body is judged
+    /// with "each generic parameter standing for what the `requires` says
+    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
+    /// are one type there, and under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`.
+    fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
+        let equated = &self.flow.equated;
+        if equated.is_empty() {
+            return None;
+        }
+        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
+        let names =
+            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        if !names(expected) && !names(ty) {
+            return None;
+        }
+        let map: Vec<(Location, &Argument)> = equated
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some((
+            substitute_within(expected, &map),
+            substitute_within(ty, &map),
+        ))
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same
@@ -456,6 +560,12 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return true;
         }
+        // GEN-7: a constant the `requires` equates with another is that
+        // one. A type so rewritten names none of them, or one further
+        // along, so the second reading ends.
+        if let Some((expected, ty)) = self.as_required(expected, ty) {
+            return self.admits(&expected, &ty);
+        }
         match expected {
             // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
             // is one where its U is a T. Nothing is read (ERR-12).
@@ -464,6 +574,13 @@ impl<'a> Typer<'a> {
                 _ => self.admits(inner, ty),
             },
             Type::Named { .. } => self.inherits(ty, expected),
+            // TYPE-3, TYPE-9: an atomic connection carries one whole struct,
+            // which is a value of each abstract struct it inherits from.
+            // Nothing inside a payload widens: "a `list<Child>` is no
+            // `list<Base>`".
+            Type::Atomic(parent) => {
+                matches!(ty, Type::Atomic(child) if self.inherits(child, parent))
+            }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
             // a `delta<atomic<W>>`, which is W, where a `delta<atomic<W?>>`
@@ -520,15 +637,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             applications.push(arguments.clone());
-            // Each generic parameter before a type pack, with the
-            // argument it is given.
-            let map: Vec<(Location, &Argument)> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
+            // Each generic parameter that is no pack, with the argument
+            // it is given.
+            let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -565,7 +676,7 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
     }
 }
 
-/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to or read from a
+/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to a
 /// struct field of type `ty` is held to. An `atomic<V>` field holds an
 /// ordinary value of `V` (so `atomic<W?>` holds `W?`, including `null`),
 /// and an optional `atomic<V>?` field holds `V?`.
@@ -597,6 +708,17 @@ pub(super) fn window_value(window: &Type) -> Type {
             size: None,
         },
         other => other.clone(),
+    }
+}
+
+/// The value lifting passes for a temporal parameter of type `ty`, which
+/// a value function is lifted over (FN-12): an atomic's complete payload
+/// (TYPE-9) and a window's list (TYPE-11), through a `?`.
+pub(super) fn lifted_value(ty: &Type) -> Type {
+    match ty {
+        Type::Atomic(payload) => (**payload).clone(),
+        Type::Nullable(inner) => Type::Nullable(Box::new(lifted_value(inner))),
+        other => window_value(other),
     }
 }
 
@@ -634,6 +756,18 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         }
+    )
+}
+
+/// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
+pub(super) fn null_context(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::NULL_CONTEXT,
+        at,
+        "`null` has the type its place expects, and nothing here gives one: write the type"
+            .to_string(),
+        "TYPE-14",
     )
 }
 

@@ -8,7 +8,8 @@ use crate::body::{
 };
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
-use crate::types::{Signature, Type};
+use crate::types::{Scalar, Signature, Type};
+use crate::values::fit::whole;
 use crate::values::requirements::each_member_sets;
 use crate::values::results::tagged_side;
 use crate::values::selection::Specific;
@@ -42,24 +43,35 @@ pub(super) fn may_compete(
     given: &[Given],
     wanted: &Wanted,
 ) -> bool {
-    let contains_set = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Set(_)), &|_| false);
+    let set = |ty: &Type| matches!(ty, Type::Set(_));
     candidates.len() > 1
         && given
             .iter()
             .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
-        && (candidates.iter().any(|(_, _, signature)| {
-            signature
-                .parameters
-                .iter()
-                .any(|parameter| contains_set(&parameter.ty))
-        }) || given.iter().any(|arg| contains_set(arg.ty()))
-            || wanted.place.is_some_and(contains_set)
+        && (names_type(candidates, given, wanted, set)
             || candidates.iter().any(|&(module, declaration, _)| {
                 let candidate = &program.modules[module].declarations[declaration];
                 each_member_sets(program, module, candidate)
                     .iter()
-                    .any(|set| set.types.iter().any(contains_set))
+                    .any(|sets| sets.types.iter().any(|ty| ty.any_part(&set, &|_| false)))
             }))
+}
+
+/// Whether a candidate's parameter, an argument or the requested result has
+/// a part that `sought` accepts.
+fn names_type(
+    candidates: &[Candidate],
+    given: &[Given],
+    wanted: &Wanted,
+    sought: fn(&Type) -> bool,
+) -> bool {
+    let contains = |ty: &Type| ty.any_part(&sought, &|_| false);
+    candidates
+        .iter()
+        .flat_map(|(_, _, signature)| &signature.parameters)
+        .any(|parameter| contains(&parameter.ty))
+        || given.iter().any(|arg| contains(arg.ty()))
+        || wanted.place.is_some_and(contains)
 }
 
 /// The type a candidate supplies to an actual sequence at its source
@@ -81,6 +93,8 @@ impl Reading {
 pub(super) struct CandidateGroup<'g, 's> {
     pub(super) candidates: &'g [Candidate<'s>],
     required: &'g [Reading],
+    /// The lists that brackets make at an `any`.
+    lists: &'g [Reading],
 }
 
 impl<'g, 's> CandidateGroup<'g, 's> {
@@ -89,6 +103,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         Self {
             candidates,
             required: &[],
+            lists: &[],
         }
     }
 
@@ -100,6 +115,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         CandidateGroup {
             candidates: std::slice::from_ref(candidate),
             required: self.required,
+            lists: self.lists,
         }
     }
 
@@ -116,7 +132,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         self.required.is_empty()
             || compare(
                 self.required,
-                &readings(program, given, bound, signature, packs),
+                &readings(program, given, bound, signature, packs, self.lists),
             ) == Specific::Same
     }
 }
@@ -127,6 +143,7 @@ fn readings(
     bound: &[Place],
     signature: &Signature,
     packs: &[TypePackArgument],
+    lists: &[Reading],
 ) -> Vec<Reading> {
     let mut result = Vec::new();
     for (arg, &place) in given.iter().zip(bound) {
@@ -134,15 +151,50 @@ fn readings(
             && let Some(ty) = parameter_type(signature, packs, place)
             && let Some(node) = arg.operand(program)
         {
-            collect(node, ty, &mut result);
+            collect(node, ty, lists, &mut result);
         }
     }
     result
 }
 
-fn collect(node: Written<'_>, ty: &Type, out: &mut Vec<Reading>) {
+/// EXPR-9: an `any` expects no collection. Brackets given to it are a list,
+/// and so are those among the entries. Gives each sequence so read, whether
+/// or not its entries make a list.
+fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
+    let node = node.ungrouped();
+    if node.aggregate().is_none() {
+        for part in node.contextual_values() {
+            unexpected(part, out);
+        }
+        return;
+    }
+    if node.aggregate() == Some(Aggregate::Sequence) && !node.entries().any(Written::pair) {
+        out.push(node.retain());
+    }
+    for entry in node.entries() {
+        unexpected(entry, out);
+    }
+}
+
+/// The readings that `ty` supplies to `node`, with those of `lists` where
+/// brackets are given to an `any`.
+fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Reading>) {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
+    if matches!(ty, Type::Scalar(Scalar::Any)) {
+        let mut sources = Vec::new();
+        unexpected(node, &mut sources);
+        out.extend(sources.into_iter().filter_map(|source| {
+            let list = lists
+                .iter()
+                .find(|list| list.source.site() == source.site())?;
+            Some(Reading {
+                source,
+                ty: list.ty.clone(),
+            })
+        }));
+        return;
+    }
     match (node.aggregate(), ty) {
         (Some(Aggregate::Sequence), Type::List { element, .. } | Type::Set(element)) => {
             if node
@@ -159,31 +211,31 @@ fn collect(node: Written<'_>, ty: &Type, out: &mut Vec<Reading>) {
                 });
             }
             for entry in node.entries() {
-                collect(entry, element, out);
+                collect(entry, element, lists, out);
             }
         }
         (Some(Aggregate::Braces), Type::Set(element)) if !node.keyed() => {
             for entry in node.entries() {
-                collect(entry, element, out);
+                collect(entry, element, lists, out);
             }
         }
         (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
             for pair in node.entries().filter(|e| e.pair()) {
                 for (part, ty) in pair.entries().zip([key.as_ref(), value.as_ref()]) {
-                    collect(part, ty, out);
+                    collect(part, ty, lists, out);
                 }
             }
         }
         (Some(Aggregate::Product), Type::Tuple(elements)) => {
             for (entry, ty) in node.entries().zip(elements) {
-                collect(entry, ty, out);
+                collect(entry, ty, lists, out);
             }
         }
         (None, _) => {
             if let Type::Result { value, error } = ty
                 && let Some((success, payload)) = node.tagged_payload()
             {
-                collect(payload, tagged_side(success, value, error).0, out);
+                collect(payload, tagged_side(success, value, error).0, lists, out);
             }
             let expected = if let Term::Iterate {
                 collect: CollectionMode::List,
@@ -198,7 +250,7 @@ fn collect(node: Written<'_>, ty: &Type, out: &mut Vec<Reading>) {
                 ty
             };
             for part in node.contextual_values() {
-                collect(part, expected, out);
+                collect(part, expected, lists, out);
             }
         }
         _ => {}
@@ -218,8 +270,8 @@ pub(super) fn compatible(
     };
     let mut required = Vec::new();
     let mut supplied = Vec::new();
-    collect(node, public, &mut required);
-    collect(node, candidate, &mut supplied);
+    collect(node, public, &[], &mut required);
+    collect(node, candidate, &[], &mut supplied);
     compare(&required, &supplied) == Specific::Same
 }
 
@@ -242,6 +294,56 @@ fn compare(left: &[Reading], right: &[Reading]) -> Specific {
 }
 
 impl<'a> Typer<'a> {
+    /// EXPR-9: the lists that written sequences make of their entries where
+    /// a candidate takes them as an `any`. Brackets whose entries give no
+    /// list, `[]` and `[1, "a"]`, are none.
+    fn default_lists(
+        &mut self,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        wanted: &Wanted,
+    ) -> Vec<Reading> {
+        let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
+        if !names_type(candidates, given, wanted, any) {
+            return Vec::new();
+        }
+        let mut sources = Vec::new();
+        for arg in given.iter().filter(|arg| arg.by_place) {
+            let Some(node) = arg.operand(self.env.program) else {
+                continue;
+            };
+            let first = sources.len();
+            unexpected(node, &mut sources);
+            // GEN-5g, condition 6: a set that the public parameter's type
+            // supplies is no choice.
+            if let Some(public) = &arg.explicit {
+                let mut fixed = Vec::new();
+                collect(node, public, &[], &mut fixed);
+                let own = sources.split_off(first);
+                sources.extend(own.into_iter().filter(|source| {
+                    !fixed
+                        .iter()
+                        .any(|read| read.set() && read.source.site() == source.site())
+                }));
+            }
+        }
+        let any = Type::Scalar(Scalar::Any);
+        let mut lists = Vec::new();
+        for source in sources {
+            let mut list = None;
+            self.fits_literal(&source, &any, true, |value| {
+                list = Some(value.ty.clone());
+                true
+            });
+            if let Some(ty @ Type::List { .. }) = list
+                && whole(&ty)
+            {
+                lists.push(Reading { source, ty });
+            }
+        }
+        lists
+    }
+
     /// Obtain the independently admitted interpretations before the ordinary
     /// precision and specificity rules choose among candidates of one reading.
     pub(super) fn sequence_candidates(
@@ -252,6 +354,7 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Option<super::Selection<'a>> {
+        let lists = self.default_lists(candidates, given, wanted);
         let mut viable = Vec::new();
         let mut unknown = false;
         for candidate in candidates {
@@ -270,6 +373,7 @@ impl<'a> Typer<'a> {
                     &chosen.bound,
                     &chosen.taken,
                     &chosen.type_packs,
+                    &lists,
                 );
                 viable.push((chosen, interpretation));
             }
@@ -337,6 +441,7 @@ impl<'a> Typer<'a> {
         let group = CandidateGroup {
             candidates: &candidates,
             required: &required,
+            lists: &lists,
         };
         let ((mut selected, pending), diagnostics) =
             self.admit_reading(operator, group, given, wanted, options);
@@ -354,6 +459,7 @@ impl<'a> Typer<'a> {
                 &chosen.bound,
                 &chosen.taken,
                 &chosen.type_packs,
+                &lists,
             )
             .into_iter()
             .filter(|r| !r.set())

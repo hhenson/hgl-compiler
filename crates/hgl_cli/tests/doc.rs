@@ -1104,3 +1104,44 @@ export const own_line_controls: i64 = 4
     );
     assert!(!listing.contains("opening_examples_fence"), "{listing}");
 }
+
+/// SVC-2, SVC-3, SVC-10. Each interface and adaptor is documented under
+/// its own kind, with the options it writes: `path` is written by none.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn services_are_documented_under_their_kinds() {
+    let root = scratch("documentation-services");
+    let source = write(
+        &root,
+        "services.hgl",
+        concat!(
+            "module services\n",
+            "/** The count. */\n",
+            "export feed ticks() -> i64\n",
+            "export subscribe quotes(symbol: str) -> f64\n",
+            "export request twice{timeout: duration = 1s}(value: i64) -> response<i64, i64>\n",
+            "export adaptor steady{level: i64 = 3} serves ticks { ticks = level }\n",
+        ),
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let services = module(&model, "services");
+    for (name, kind, options, parameters) in [
+        ("ticks", "feed", json!([]), json!([])),
+        ("quotes", "subscribe", json!([]), json!(["symbol"])),
+        ("twice", "request", json!(["timeout"]), json!(["value"])),
+        ("steady", "adaptor", json!(["level"]), json!([])),
+    ] {
+        let found = declaration(services, name);
+        let names = |list: &str| -> Value {
+            let list = found[list].as_array().unwrap();
+            list.iter().map(|each| each["name"].clone()).collect()
+        };
+        assert_eq!(found["kind"], kind);
+        assert_eq!(names("configurationParameters"), options, "{name}");
+        assert_eq!(names("parameters"), parameters, "{name}");
+    }
+    assert_eq!(
+        declaration(services, "ticks")["documentation"]["summary"],
+        "The count."
+    );
+}

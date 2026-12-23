@@ -98,8 +98,8 @@ zoned_datetime in_zone(i64 instant, const zoned_datetime& like, std::source_loca
 hgraph::ZoneId catalogued(std::string_view name, std::source_location where) {
     const hgraph::ZoneId zone{name};
     if (!zones().contains(zone)) {
-        fail_uncoded("the zone `" + std::string{name} + "` is not in the run provider's zone catalogue",
-                     where);
+        fail(codes::zone_resolution,
+             "the zone `" + std::string{name} + "` is not in the run provider's zone catalogue", where);
     }
     return zone;
 }
@@ -128,9 +128,10 @@ zoned_datetime zoned_datetime_literal(datetime at, std::int32_t offset_seconds, 
     }
     if (offset != offset_seconds) {
         const datetime local = at + std::chrono::seconds{offset_seconds};
-        fail_uncoded("the offset of `" + detail::instant_text(local, detail::InstantFormat::local) +
-                         "` is not the offset of the zone `" + std::string{name} + "` at that time",
-                     where);
+        fail(codes::zone_resolution,
+             "the offset of `" + detail::instant_text(local, detail::InstantFormat::local) +
+                 "` is not the offset of the zone `" + std::string{name} + "` at that time",
+             where);
     }
     return zoned_datetime::from_resolved(at, zone, offset_seconds);
 }

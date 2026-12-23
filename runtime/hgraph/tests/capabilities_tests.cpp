@@ -50,9 +50,10 @@ struct Logs {
     static void eval(hgraph::LoggerView view) {
         const hglrt::Logger logger{view};
         levels_read.push_back(logger.level());
-        hglrt::fn_log(logger, LogLevel::debug, "below the level");
-        hglrt::fn_log(logger, LogLevel::info, "a {} is text");
-        hglrt::fn_log(logger, LogLevel::warning, "warned");
+        hglrt::fn_log_message(logger, LogLevel::debug, "below the level");
+        hglrt::fn_log_message(logger, LogLevel::info, "a {} is text");
+        hglrt::fn_log_message(logger, LogLevel::warning, "warned");
+        // Core's native of the older name.
         hglrt::fn_log(logger, LogLevel::error, "failed");
     }
 };
@@ -107,7 +108,7 @@ TEST_CASE("a logger's level is the least a record is written at (CAP-2)") {
     CHECK(level_at(spdlog::level::off) == LogLevel::error);
     // A logger that writes nothing.
     CHECK(hglrt::Logger{hgraph::LoggerView{}}.level() == LogLevel::error);
-    hglrt::fn_log(hglrt::Logger{hgraph::LoggerView{}}, LogLevel::error, "written nowhere");
+    hglrt::fn_log_message(hglrt::Logger{hgraph::LoggerView{}}, LogLevel::error, "written nowhere");
 }
 
 // ---- The clock (CAP-3) -------------------------------------------------------

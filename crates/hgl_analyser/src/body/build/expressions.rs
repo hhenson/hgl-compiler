@@ -90,7 +90,7 @@ impl Lower<'_> {
             K::RangeExpr => self.range(node),
             K::TypedConstructor | K::DeltaConstructor | K::TypeCall => self.construction(node),
             K::UndecidedConstructor => self.construction(node),
-            K::FunctionReference => self.function_reference(node),
+            K::FunctionReference | K::InterfaceReference => self.function_reference(node),
             K::TypeOfExpr => self.type_query(node),
             K::FnExpr => self.lambda(node),
             K::IfExpr => self.conditional(node),
@@ -134,7 +134,8 @@ impl Lower<'_> {
             | K::PackType
             | K::PackFor
             | K::UnboundedSize
-            | K::Instantiation => self.type_term(node),
+            | K::Instantiation
+            | K::Served => self.type_term(node),
             _ => self.gap(node),
         }
     }
@@ -521,6 +522,12 @@ impl Lower<'_> {
         let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
         if let Some(generics) = kids.kind(SyntaxKind::GenericArgs) {
             inputs.extend(self.generic_arguments(&generics));
+        }
+        // SVC-3a item 3: the options a service is given with, `path` in
+        // `quotes{path: "b"}`.
+        if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
+            inputs.extend(self.configuration(&config));
         }
         self.set(
             id,

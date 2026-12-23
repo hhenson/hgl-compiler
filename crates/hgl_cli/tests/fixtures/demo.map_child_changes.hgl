@@ -1,0 +1,274 @@
+module demo.map_child_changes
+
+# What a map's result reports and keeps as its entries lose their values, as
+# its keys change under another key, and as another result takes its place
+# (MAP-7, MAP-8, MAP-10, SET-1, TIME-7, TIME-9, TIME-10, CTRL-2).
+
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+
+fn mapped(d: dict<i64, i64>) -> dict<i64, i64> => map(later, d)
+
+fn inner(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+
+fn nested(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(inner, d)
+
+fn echo(x: i64) -> i64 => x
+
+fn visit(x: i64, pulse: i64) -> i64 {
+    state visits: i64 = 0
+    when valid([]) {
+        visits += 1
+        if valid(x) { return visits * 100 + x }
+        return visits * 100
+    }
+}
+
+# END-5, TIME-7: `removed` names the entries that lost a value. A child that
+# never had one leaves without a word, also as a sibling ticks.
+fn lost(book: dict<i64, i64>) -> i64 {
+    when modified(book) {
+        for key in delta_value(book).removed { return key }
+        return 0
+    }
+}
+
+fn lost_entry(d: dict<i64, i64>) -> i64 => lost(mapped(d))
+
+test removal_without_a_value {
+    assert eval lost_entry(d: [{1: 0, 2: 7}, {2: 8}]) == [0, 0]
+    assert eval lost_entry(d: [{1: 5, 2: 7}, {2: 8}]) == [0, 1]
+}
+
+# The entry `a` has a value while its row is empty, and none once the row's
+# only child is silent. Its key stays.
+fn lost_row(book: dict<str, dict<i64, i64>>) -> str {
+    when modified(book) {
+        for key in delta_value(book).removed { return key }
+        return "none"
+    }
+}
+
+fn lost_rows(d: dict<str, dict<i64, i64>>) -> str => lost_row(nested(d))
+
+fn row_names(d: dict<str, dict<i64, i64>>) -> set<str> => keys(nested(d))
+
+test loss_of_a_value_whose_key_stays {
+    assert eval lost_rows(d: [
+        {"a": {:}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 4})}),
+    ]) == ["none", "a", "none"]
+    assert eval row_names(d: [
+        {"a": {:}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+    ]) == [{"a", "b"}, _]
+    assert eval nested(d: [
+        {"a": {:}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+    ]) == [{"a": {:}, "b": {2: 7}}, delta<dict<str, dict<i64, i64>>>(removed: {"a",})]
+}
+
+# TIME-9, END-7: an optional entry is not asked for a value.
+fn maybe(x: i64) -> i64? {
+    when { if x != 0 { return x } }
+}
+
+fn complete(book: dict<i64, i64?>) -> bool {
+    when valid([]) { return all_valid(book) }
+}
+
+fn optional_complete(d: dict<i64, i64>) -> bool => complete(map(maybe, d))
+
+test optional_entries_are_not_asked {
+    assert eval optional_complete(d: [{1: 0, 2: 7}]) == [true]
+    assert eval optional_complete(d: [{2: 7, 1: 0}, {1: 0}, {1: 4}]) == [true, false, true]
+}
+
+# TIME-10, MAP-8: a common key keeps its child as another result takes the
+# place of one, and holds nothing of the value before.
+fn outside(first: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 {
+    let x = map(later, a)
+    let y = map(later, b)
+    return map(visit, if first { x } else { y }, pulse)[1]
+}
+
+test value_does_not_cross_a_switch {
+    assert eval outside(first: [true, false], a: [{1: 7}], b: [{1: 0}], pulse: [1, 2]) == [107, 200]
+    assert eval outside(first: [true, false], a: [{1: 7}], b: [{1: 0, 2: 3}], pulse: [1, 2]) == [107, 200]
+    assert eval outside(first: [true, false, true], a: [{1: 7}], b: [{1: 0}], pulse: [1, 2, 3])
+        == [107, 200, 307]
+}
+
+fn outside_row(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>, pulse: i64) -> i64 {
+    let x = map(inner, a)
+    let y = map(inner, b)
+    let rows = map(copy, if first { x } else { y })
+    return map(visit, rows["a"], pulse)[1]
+}
+
+fn copy(row: dict<i64, i64>) -> dict<i64, i64> => row
+
+test row_value_does_not_cross_a_switch {
+    assert eval outside_row(first: [true, false], a: [{"a": {1: 7}}], b: [{"a": {1: 0}}], pulse: [1, 2])
+        == [107, 200]
+    assert eval outside_row(first: [true, false], a: [{"a": {1: 7}}], b: [{"a": {1: 0}, "b": {2: 3}}],
+        pulse: [1, 2]) == [107, 200]
+    assert eval outside_row(first: [true, false], a: [{"a": {1: 7, 3: 2}}], b: [{"a": {1: 0, 3: 4}}],
+        pulse: [1, 2]) == [107, 200]
+}
+
+# SET-1, CTRL-2: a dictionary with neither a value nor a key takes the place
+# of one with keys alone.
+fn pick(flag: bool, ref a: dict<i64, i64>, ref b: dict<i64, i64>) -> ref dict<i64, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn unpublished(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map(echo, pick(flag, mapped(a), b)))
+
+test nothing_after_silent {
+    assert eval unpublished(flag: [false, true], a: [{1: 0}], b: [_, _]) == [{1,}, {,}]
+    assert eval unpublished(flag: [false, true, false], a: [{1: 0}], b: [_, _]) == [{1,}, {,}, {1,}]
+    assert eval unpublished(flag: [false, true], a: [{1: 5}], b: [_, _]) == [{1,}, {,}]
+}
+
+fn pick_rows(flag: bool, ref a: dict<str, dict<i64, i64>>, ref b: dict<str, dict<i64, i64>>)
+    -> ref dict<str, dict<i64, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn unpublished_rows(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<str> =>
+    keys(map(copy, pick_rows(flag, nested(a), b)))
+
+test nothing_after_silent_rows {
+    assert eval unpublished_rows(flag: [false, true], a: [{"a": {1: 0}}], b: [_, _]) == [{"a",}, {,}]
+}
+
+# MAP-10, SET-1: three deep, a silent row beside one with a value.
+fn plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(inner, d)
+
+fn deep(d: dict<bool, dict<str, dict<i64, i64>>>) -> set<i64> => keys(map(plane, d)[true]["a"])
+
+test deep_silent_beside_a_value {
+    assert eval deep(d: [
+        {true: {"a": {1: 0}, "b": {2: 7}}},
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})}),
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})})}),
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})})}),
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {5: 9})})}),
+    ]) == [{1,}, {1, 3}, _, delta<set<i64>>(removed: {1,}), {3, 5}]
+}
+
+# The same with windows, whose entries are published one by one.
+fn delayed(x: i64) -> rolling_window<i64, 3> {
+    when { if x != 0 { return x } }
+}
+
+fn window_row(r: dict<i64, i64>) -> dict<i64, rolling_window<i64, 3>> => map(delayed, r)
+
+fn window_plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, rolling_window<i64, 3>>> => map(window_row, d)
+
+fn deep_windows(d: dict<bool, dict<str, dict<i64, i64>>>) -> set<i64> => keys(map(window_plane, d)[true]["a"])
+
+test deep_silent_window_beside_a_value {
+    assert eval deep_windows(d: [
+        {true: {"a": {1: 0}, "b": {2: 7}}},
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})}),
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 4})})}),
+    ]) == [{1,}, {1, 3}, _]
+}
+
+# The same through a second map and through a switch, whose nodes hold a copy.
+fn rows(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> {
+    let x = map(inner, a)
+    let y = map(inner, b)
+    return if first { x } else { y }
+}
+
+fn switched_inner(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> =>
+    keys(map(copy, rows(first, a, b))["a"])
+
+test switched_rows_exchange_silent_keys {
+    assert eval switched_inner(first: [true, false, true], a: [{"a": {1: 0}, "b": {2: 7}}], b: [{"a": {9: 0}, "b": {2: 7}}])
+        == [{1,}, delta<set<i64>>(added: {9,}, removed: {1,}), delta<set<i64>>(added: {1,}, removed: {9,})]
+}
+
+fn copied_loss(d: dict<str, dict<i64, i64>>) -> str => lost_row(map(copy, map(inner, d)))
+
+test loss_through_a_copy {
+    assert eval copied_loss(d: [{"a": {:}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})})]) == ["none", "a", "none"]
+}
+
+fn split_loss(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> str =>
+    lost_row(map(copy, rows(first, a, b)))
+
+test loss_through_a_split {
+    assert eval split_loss(first: [true, _], a: [{"a": {:}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})})], b: [{"c": {2: 7}}]) == ["none", "a"]
+}
+
+test loss_by_a_switch {
+    assert eval split_loss(first: [true, false], a: [{"a": {1: 7}, "b": {2: 7}}], b: [{"a": {1: 0}, "b": {2: 7}}]) == ["none", "a"]
+}
+
+# A key without a value leaves through the same routes: no loss.
+test no_loss_through_a_copy {
+    assert eval copied_loss(d: [{"a": {1: 0}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})}, removed: {"a",})]) == ["none", "none"]
+}
+
+fn mapped_twice(d: dict<i64, i64>) -> dict<i64, i64> => map(echo, map(later, d))
+
+fn lost_twice(d: dict<i64, i64>) -> i64 => lost(mapped_twice(d))
+
+test keys_and_values_come_and_go {
+    assert eval lost_twice(d: [{1: 5, 2: 7}, {1: 0, 2: 8}, {2: 9}, {1: 4, 2: 9}]) == [0, 0, 1, 0]
+}
+
+# A copy behind a switch learns of a key without a value as it next runs, also
+# where the change came in an earlier cycle (#2497: it is not woken for one).
+test silent_row_catches_up {
+    assert eval switched_inner(first: [true, _, _], a: [{"a": {1: 0}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0}, removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})})], b: [{"a": {9: 0}}])
+        == [{1,}, _, delta<set<i64>>(added: {3,}, removed: {1,})]
+}
+
+test valued_row_catches_up {
+    assert eval switched_inner(first: [true, _, _], a: [{"a": {1: 0, 4: 5}, "b": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0}, removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})})], b: [{"a": {9: 0}}])
+        == [{1, 4}, _, delta<set<i64>>(added: {3,}, removed: {1,})]
+}
+
+# TIME-7, TIME-10: a reader that follows a `ref` to another dictionary. A key
+# that had a value lost it, whether or not the new dictionary has the key.
+fn switched_loss(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> i64 => lost(pick(flag, mapped(a), mapped(b)))
+
+test silent_common_key_loses_its_value {
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true, false], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1, 0]
+}
+
+test silent_key_loses_nothing_by_a_switch {
+    assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
+    assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{2: 9}]) == [0, 0]
+}
+
+# The reader last saw the old dictionary before the cycle of the switch.
+test old_changes_in_the_cycle_of_a_switch {
+    assert eval switched_loss(flag: [false, true], a: [{2: 8}, {1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{2: 9}]) == [0, 1]
+}

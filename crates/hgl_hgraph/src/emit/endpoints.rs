@@ -30,6 +30,7 @@ use super::forms::Family;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
+use super::structs::endpoint_type;
 use super::values::INDENT;
 use crate::runtime;
 
@@ -185,6 +186,19 @@ fn bound_child(value: &Expr) -> bool {
     matches!(value.place_root().kind, ExprKind::BoundChild(_))
 }
 
+/// True where `value` is a part of what an atomic holds, `o.q` after
+/// `let o = book["a"]`: a member of that value and no endpoint (TYPE-9).
+fn part_of_atomic(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    let mut part = value;
+    while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &part.kind {
+        if matches!(declared_child(emitter, scope, base), Some(Type::Atomic(_))) {
+            return true;
+        }
+        part = base;
+    }
+    false
+}
+
 impl Family for Endpoints {
     fn schema(&self, _emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         // TYPE-12: a signal only observes ticks. TYPE-14: the optional mark
@@ -202,7 +216,7 @@ impl Family for Endpoints {
         let lib = runtime::NAMESPACE;
         match &value.kind {
             ExprKind::BoundChild(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
-                if bound_child(value) =>
+                if bound_child(value) && !part_of_atomic(emitter, scope, value) =>
             {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
@@ -681,5 +695,38 @@ impl Emitter<'_> {
             view
         };
         self.temporal_delta(&ty, &view, checked, at)
+    }
+}
+
+/// The type the child `value` of an input, of `out` or of a bound child is
+/// declared with, through structs, tuples, lists and dictionaries. `None`
+/// for a part of what an atomic, a window or a nullable holds, which is no
+/// endpoint (TYPE-9, TYPE-11, TYPE-14).
+pub(super) fn declared_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
+    let locals = &scope.body.locals;
+    if let Some(local) = value.local_read() {
+        return endpoint_type(emitter, locals, local);
+    }
+    match &value.kind {
+        ExprKind::BoundChild(local) => match &locals[*local].ty {
+            Type::Endpoint(declared) => Some(declared.as_ref().clone()),
+            _ => None,
+        },
+        ExprKind::Field { base, member } => emitter
+            .program
+            .field_types(&declared_child(emitter, scope, base)?)?
+            .get(*member)
+            .cloned(),
+        ExprKind::Index { base, index } => match declared_child(emitter, scope, base)? {
+            Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
+            Type::Tuple(positions) => {
+                let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                    return None;
+                };
+                positions.get(usize::try_from(position).ok()?).cloned()
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }

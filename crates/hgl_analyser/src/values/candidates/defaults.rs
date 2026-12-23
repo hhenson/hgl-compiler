@@ -330,10 +330,12 @@ impl Typer<'_> {
     }
 
     /// GEN-2d: where the generic parameters are declared that the
-    /// candidate's `requires` and the operator's read at `trial`'s call.
+    /// candidate's `requires` and the operator's read at `trial`'s call,
+    /// which writes `said` for the operator's.
     pub(super) fn read_by_admission(
         &mut self,
         trial: &CandidateTrial<'_>,
+        said: Option<&[Option<Argument>]>,
     ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let declared = |(module, declaration): (usize, usize)| {
@@ -354,8 +356,8 @@ impl Typer<'_> {
             let (arguments, packs) = self.public_bindings(
                 trial.operator,
                 trial.public,
-                trial.taken,
-                trial.place,
+                (trial.taken, (trial.type_packs, trial.bound)),
+                (trial.place, said),
                 trial.given,
             );
             read.extend(self.read_by_requirement(

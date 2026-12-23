@@ -12,7 +12,7 @@ use crate::calls::{LeftOut, left_out, may_fail};
 use crate::instances::NativePack;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
-use crate::types::{admitted_all_valid, fixed_list_size};
+use crate::types::{admitted_all_valid, fixed_list_size, unwidened};
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
@@ -239,7 +239,7 @@ impl Builder<'_, '_> {
                             element,
                             size: Some(size),
                         },
-                    ) = (taken.ty.omission_removed(), &read)
+                    ) = (unwidened(&taken.ty), &read)
                         && fixed_list_size(Some(size)).is_some()
                     {
                         read = Type::List {

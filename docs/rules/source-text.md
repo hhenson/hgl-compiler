@@ -93,7 +93,8 @@ lowering: partial
 hgraph: done
 
 - Emits a literal's exact zone name for provider lookup. A zoned datetime with a written
-  offset checks it against the zone at that instant.
+  offset checks it against the zone at that instant. Either failure is
+  `date_time.zone_resolution`.
 
 ## LEX-13
 
@@ -145,6 +146,7 @@ lexer: done
 lexer: done
 
 - Offset hours 00 to 23, minutes 00 to 59
+- The UTC instant of a literal with an offset is in the years 1 to 9999
 
 ## LEX-20
 
