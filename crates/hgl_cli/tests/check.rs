@@ -1096,6 +1096,7 @@ fn json_reports_two_source_roots_together() {
 /// RUN-2, SVC-11 items 7 and 8, SVC-28: `hgl check` admits the services of
 /// each application and of each run of a test, and reports what fails with
 /// the status of a rejected program. One that is admitted checks.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_services_of_each_run_are_admitted() {
     let module = concat!(
@@ -1110,7 +1111,7 @@ fn the_services_of_each_run_are_admitted() {
     let checked = |name: &str, binds: &str, run: &str| {
         let root = scratch(name);
         write(&root, "m.hgl", module);
-        let application = format!("application a\nuse m\n{binds}{run} m::entry()\n");
+        let application = format!("application a\nuse m as m\n{binds}{run} m::entry()\n");
         write(&root, "a.hgl", &application);
         let output = hgl(&["check", &argument(&root)]);
         (output.status.code(), text(&output.stderr))

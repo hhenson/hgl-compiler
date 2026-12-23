@@ -190,7 +190,10 @@ pub(super) fn named(
     table.find(program, named.interface, named.arguments, path)
 }
 
-/// One call of a service: a client each time a target writes it (SVC-6).
+/// One call of a service: a client of the instance it names, each time a
+/// target writes it. Clients of one `feed` share its stream, those of one
+/// `subscribe` a stream for each key, and each `request` is its own (SVC-4,
+/// SVC-5, SVC-6).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Client {
