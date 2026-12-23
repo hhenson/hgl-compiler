@@ -7,6 +7,7 @@
 #include <hgraph/runtime/push_source_node.h>
 #include <hgraph/util/date_time.h>
 
+#include <algorithm>
 #include <format>
 #include <ranges>
 
@@ -495,12 +496,16 @@ services::detail::ChannelSite& found(std::string_view name, std::type_index type
 }
 
 services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::string_view name,
-                                        std::type_index types) {
+                                        std::type_index types, std::size_t place) {
     services::detail::ChannelSite& site = found(name, types);
+    const bool several = services::detail::composed_site(name, place) != nullptr;
     const std::size_t composition = services::detail::composing()->compositions;
     const bool root = wiring.kind() == hgraph::WiringKind::TopLevel;
     if (std::exchange(site.composed_in, composition) == composition || (root && site.child != nullptr)) {
         fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+    }
+    if (several) {
+        return site;
     }
     if (!site.called) {
         misused(name, "is called before its graph says how it receives");
@@ -526,6 +531,27 @@ void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
     services::detail::ChannelSite& site = detail::site_of(name);
     site.instance->judge(max_burst);
     site.called = [instance = site.instance, form, max_burst] { instance->receives(form, max_burst); };
+}
+
+CallSites::CallSites(std::initializer_list<CallSite> sites)
+    : sites_(std::make_shared<services::detail::CallSites>()) {
+    const auto set = services::detail::composing();
+    for (const CallSite& site : sites) {
+        if (!detail::served_in_hgl(site.name)) {
+            detail::site_of(site.name).instance->judge(site.max_burst);
+        } else if (site.max_burst.has_value()) {
+            services::detail::check_max_burst(*site.max_burst);
+        }
+        const auto place = sites_->all.size();
+        sites_->all.push_back(
+            {.name = std::string{site.name}, .form = site.form, .max_burst = site.max_burst});
+        set->sites[{std::string{site.name}, place}] = sites_;
+    }
+}
+
+bool CallSites::of_one_instance() const {
+    const auto& all = sites_->all;
+    return std::ranges::all_of(all, [&](const auto& site) { return site.name == all.front().name; });
 }
 
 } // namespace hglrt::channels

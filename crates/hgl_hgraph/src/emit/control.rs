@@ -100,7 +100,8 @@ pub(super) fn composer(
     let captures = captures.join(", ");
     let given = given.join(", ");
     format!(
-        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }})"
+        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }}{})",
+        holds.later()
     )
 }
 

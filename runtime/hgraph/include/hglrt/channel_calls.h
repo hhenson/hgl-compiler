@@ -177,8 +177,10 @@ services::detail::ChannelSite& found(std::string_view name, std::type_index type
 /// The same, whose one call is composed (SVC-13, item 2): a second call in one
 /// graph fails its construction (RUN-4), and a child that starts again composes
 /// the one call again (SVC-40, item 1).
+/// `place` is that of the call among the sites of its channel, where the graph
+/// has several.
 services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::string_view name,
-                                        std::type_index types);
+                                        std::type_index types, std::size_t place);
 
 template <class R, class S>
 End<R, S>& end_of(const services::detail::ChannelSite& site) {
@@ -238,11 +240,77 @@ inline constexpr bool delta_is_value<void> = true;
 /// is judged before the run wherever the call stands.
 void receives(std::string_view name, Form form, std::optional<i64> max_burst = {});
 
+/// How one of several sites receives, which the instance `name` is called at.
+struct CallSite {
+    std::string_view name;
+    Form form;
+    std::optional<i64> max_burst{};
+};
+
+namespace detail {
+/// The member of the second of two sites where that is the call, and of the first
+/// otherwise. Each tick of it is a tick (CSVC-13).
+template <class T>
+struct ChosenMember {
+    static constexpr auto name = "hgl.channel.chosen_member";
+
+    static void eval(hgraph::In<"first", hgraph::TS<T>, hgraph::InputValidity::Unchecked> first,
+                     hgraph::In<"second", hgraph::TS<T>, hgraph::InputValidity::Unchecked> second,
+                     hgraph::Scalar<"site", services::detail::Shared<services::detail::Chosen>> site,
+                     hgraph::Out<hgraph::TS<T>> out) {
+        const auto follow = [&](const auto& member) {
+            if (member.modified()) {
+                out.set(member.value());
+            }
+        };
+        if (site.value().book->call) {
+            follow(second);
+        } else {
+            follow(first);
+        }
+    }
+};
+} // namespace detail
+
+/// The sites at which the graph being composed calls one channel, where it has
+/// several: what `receives` is for one. An ordinary value chooses the site that is
+/// composed (CTRL-15), and how the arrivals are received, their bound and the
+/// members are that one's (SVC-13, item 2). Each `max_burst` is judged.
+class CallSites {
+  public:
+    CallSites(std::initializer_list<CallSite> sites);
+
+    /// The member of the call's instance, given that of each site's in order:
+    /// that of the first where the graph composes none.
+    template <class T>
+    [[nodiscard]] hgraph::Port<hgraph::TS<T>> member(hgraph::Wiring& wiring,
+                                                     std::initializer_list<hgraph::Port<hgraph::TS<T>>> of) const {
+        hgraph::Port<hgraph::TS<T>> chosen = *of.begin();
+        if (of_one_instance()) {
+            return chosen;
+        }
+        sites_->members = true;
+        for (std::size_t place = 1; place < of.size(); ++place) {
+            const services::detail::Shared<services::detail::Chosen> site{sites_->all.at(place).chosen};
+            chosen = hgraph::wire<detail::ChosenMember<T>>(wiring, chosen, of.begin()[place], site);
+        }
+        return chosen;
+    }
+
+  private:
+    [[nodiscard]] bool of_one_instance() const;
+
+    std::shared_ptr<services::detail::CallSites> sites_;
+};
+
 /// A channel call, as what the compiler calls a graph with. It is given what it
 /// sends, where `Sends`, its `reset`, where `Resets`, and then the name of the
-/// instance and its wake.
+/// instance and its wake. `site` is its place in the graph's `CallSites`, where
+/// it has them.
 template <Form F, class R, class S, bool Sends, bool Resets>
 struct Call {
+    std::size_t site = 0;
+
     template <class... Inputs>
     auto operator()(hgraph::Wiring& wiring, const Inputs&... inputs) const {
         static_assert(sizeof...(Inputs) == 2 + Sends + Resets);
@@ -252,7 +320,9 @@ struct Call {
         if (detail::served_in_hgl(name)) {
             // Its `reset` starts nothing again (SVC-47).
             const auto& instances = services::detail::composing()->instances;
-            const services::Channel<F, S, R, Sends> call{name, instances.find(name)->second.max_burst};
+            const services::detail::CallSite* chosen = services::detail::site_of(name, site);
+            const services::Channel<F, S, R, Sends> call{
+                name, chosen != nullptr ? chosen->max_burst : instances.find(name)->second.max_burst, site};
             if constexpr (Sends) {
                 return call(wiring, std::get<0>(given));
             } else {
@@ -262,16 +332,16 @@ struct Call {
         if constexpr (!detail::delta_is_value<R>) {
             detail::no_delta(name);
         } else {
-            return native(wiring, given, name, wake);
+            return native(wiring, given, name, wake, site);
         }
     }
 
   private:
     /// The call where a native adaptor serves the instance.
     static auto native(hgraph::Wiring& wiring, const auto& given, std::string_view name,
-                       const hgraph::Port<hgraph::TS<i64>>& wake) {
+                       const hgraph::Port<hgraph::TS<i64>>& wake, std::size_t site) {
         using End = channels::End<R, S>;
-        End& end = detail::end_of<R, S>(detail::composed(wiring, name, typeid(End)));
+        End& end = detail::end_of<R, S>(detail::composed(wiring, name, typeid(End), site));
         const Handle<End> handle{&end};
         if constexpr (Resets) {
             reset(wiring, std::get<Sends>(given), end.instance());
@@ -289,16 +359,20 @@ struct Call {
 };
 
 /// What a channel call in a child sends, where it is made outside that child
-/// (SVC-25): composed before the child, which `services::holding` then names.
+/// (SVC-25): composed before the child, which `services::holding` then names. One
+/// of several sites sends where it is the call.
 template <class R, class S>
 struct Beside {
+    std::size_t site = 0;
+
     void operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& value, std::string_view name) const {
         if (detail::served_in_hgl(name)) {
-            services::send_beside<S, R>(wiring, name, value);
+            services::send_beside<S, R>(wiring, name, value, site);
             return;
         }
-        services::detail::ChannelSite& site = detail::found(name, typeid(End<R, S>));
-        site.beside = give_beside(wiring, value, detail::end_of<R, S>(site));
+        services::detail::ChannelSite& channel = detail::found(name, typeid(End<R, S>));
+        channel.beside.push_back(give_beside(wiring, value, detail::end_of<R, S>(channel),
+                                             services::detail::chosen_at(name, site)));
     }
 };
 

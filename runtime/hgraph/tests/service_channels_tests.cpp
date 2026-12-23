@@ -30,6 +30,7 @@ using hglrt_test::Ran;
 using hglrt_test::ran;
 using hglrt_test::replayed;
 using hglrt_test::said;
+namespace channels = hglrt::channels;
 using hgraph::Port;
 using hgraph::TS;
 using hgraph::Wiring;
@@ -442,7 +443,6 @@ TEST_CASE("only a value that is whole is sent, and a publication that is no tick
 }
 
 TEST_CASE("the call the compiler writes finds that an adaptor of HGL serves its channel (SVC-12, SVC-28, SVC-32, SVC-47)") {
-    namespace channels = hglrt::channels;
     CHECK(run<Integer, Integer>(
               [](Wiring& wiring, const auto& ports) {
                   services::serve_channel<Integer, Integer>(wiring, wire, ports.sent);
@@ -456,6 +456,71 @@ TEST_CASE("the call the compiler writes finds that an adaptor of HGL serves its 
               }) == Ran{{"1: heard [1]", "2: heard [2]"}, 3});
     CHECK_THROWS_WITH((run<void, Integer>(stub({1}),
                                           [](Wiring&, const auto&) { channels::receives(wire, Form::burst, 0); })),
+                      doctest::Contains("`max_burst` is more than zero, and this is 0"));
+}
+
+// ---- Several sites, of which one is composed (SVC-13, item 2) --------------------------------
+
+/// A child that composes the site `place` of `wire`, a burst.
+template <std::size_t place>
+struct SiteOf {
+    static auto compose(Wiring& wiring, Port<Integer>) {
+        return channels::Call<Form::burst, Integer, void, false, false>{place}(wiring, wire,
+                                                                               hglrt::never<Integer>(wiring));
+    }
+};
+
+/// `Child`, composed before the run or as it is selected, which may hold each of
+/// `held`.
+template <class Child>
+auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later, std::initializer_list<services::Held> held) {
+    using Schema = typename services::detail::Received<Form::burst, Integer>::schema;
+    const auto key = replayed(wiring, on);
+    std::vector<hgraph::SwitchBranchGraph> branches;
+    hgraph::SwitchBranchGraph branch;
+    if (later) {
+        branch.key = hgraph::Value{i64{1}};
+        branch.boundary = hgraph::boundary_of<Child>();
+        branch.compose = services::deferred_composer(
+            [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); }, held);
+        branch.checkpoint_signature = "test.services.site";
+    } else {
+        branch = {hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)};
+    }
+    branches.push_back(std::move(branch));
+    branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere<Schema>>(wiring)});
+    const std::array<hgraph::WiringPortRef, 1> inputs{key.erased()};
+    return services::holding(
+        wiring, Port<Schema>{wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches))},
+        held);
+}
+
+template <std::size_t place>
+Ran bounded(bool later, std::initializer_list<services::Held> held) {
+    return run<void, Integer>(stub({1, 2, 3}), [&](Wiring& wiring, const auto&) {
+        const channels::CallSites sites{{wire, Form::burst, 2}, {wire, Form::burst, 1}};
+        say(wiring, "heard", holding_sites<SiteOf<place>>(wiring, {0, _, _, _, 1}, later, held));
+    });
+}
+
+TEST_CASE("the bound is that of the site composed, whichever is written first (SVC-16, #2729)") {
+    CHECK(bounded<0>(false, {{wire, 0}, {wire, 1}}) == Ran{{"4: heard [1, 2]", "5: heard [3]"}, 5});
+    CHECK(bounded<1>(false, {{wire, 0}, {wire, 1}}) ==
+          Ran{{"4: heard [1]", "5: heard [2]", "6: heard [3]"}, 6});
+}
+
+TEST_CASE("a child composed later may hold one site of an instance, and not two (SVC-40)") {
+    CHECK(bounded<1>(true, {{wire, 1}}) == Ran{{"4: heard [1]", "5: heard [2]", "6: heard [3]"}, 6});
+    CHECK_THROWS_WITH(bounded<1>(true, {{wire, 0}, {wire, 1}}),
+                      doctest::Contains("which of them it composes is not known before"));
+}
+
+TEST_CASE("each `max_burst` is judged, whichever site is composed (SVC-16, item 2)") {
+    CHECK_THROWS_WITH((run<void, Integer>(stub({1}),
+                                          [](Wiring&, const auto&) {
+                                              const channels::CallSites sites{{wire, Form::plain},
+                                                                              {wire, Form::burst, 0}};
+                                          })),
                       doctest::Contains("`max_burst` is more than zero, and this is 0"));
 }
 

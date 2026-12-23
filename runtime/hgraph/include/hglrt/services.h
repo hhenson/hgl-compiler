@@ -65,6 +65,7 @@
 #include <hgraph/types/time_series_reference.h>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -83,6 +84,7 @@
 
 namespace hglrt::channels {
 class Instance;
+enum class Form;
 }
 
 namespace hglrt::services {
@@ -406,12 +408,41 @@ struct ChannelSite {
     /// Says to the instance that the run has a call of it, and how that
     /// receives (SVC-16). A run whose graphs compose none never says it.
     std::function<void()> called{};
-    /// The outermost child that holds the call, and the node that sends
-    /// beside it (SVC-25).
+    /// The outermost child that holds the call, and the nodes that send
+    /// beside it, one for each site it holds (SVC-25).
     const hgraph::WiringInstance* child = nullptr;
-    const hgraph::WiringInstance* beside = nullptr;
+    std::vector<const hgraph::WiringInstance*> beside{};
     /// The composition (`Set::compositions`) that last composed the call.
     std::size_t composed_in = 0;
+};
+
+/// Whether a site is the call that its graph has. It is settled before the run
+/// starts, and the nodes that depend on it read it then.
+struct Chosen {
+    bool call = false;
+};
+
+/// One of several places where an adaptor's graph calls one channel. An ordinary
+/// value chooses the one that is composed (CTRL-15), and that one alone is the
+/// call (SVC-13, item 2).
+struct CallSite {
+    /// The instance it names.
+    std::string name;
+    /// How it receives (SVC-16).
+    channels::Form form;
+    std::optional<i64> max_burst{};
+    std::shared_ptr<Chosen> chosen = std::make_shared<Chosen>();
+    bool composed = false;
+    /// It stands in a child that is composed while the run is under way, so
+    /// that whether it is composed is not known before.
+    bool later = false;
+};
+
+/// The places where one adaptor's graph calls one channel, in the order written.
+struct CallSites {
+    std::vector<CallSite> all{};
+    /// Whether the graph reads the channel's members, which are the call's.
+    bool members = false;
 };
 
 /// The instances of a run, by name, and its ids.
@@ -419,6 +450,10 @@ struct Set {
     std::shared_ptr<Ids> ids = std::make_shared<Ids>();
     std::map<std::string, Instance, std::less<>> instances{};
     std::map<std::string, ChannelSite, std::less<>> channels{};
+    /// The sites of each channel that a graph calls at several, by the instance
+    /// that each names and its place among them. An instance has one graph that
+    /// calls it (SVC-13, item 4).
+    std::map<std::pair<std::string, std::size_t>, std::shared_ptr<CallSites>> sites{};
     /// How often graphs of the run began to be composed: once before it, and
     /// once for each child composed while it is under way.
     std::size_t compositions = 0;
@@ -427,9 +462,9 @@ struct Set {
 /// The set of the run being composed on this thread; none outside one.
 [[nodiscard]] std::shared_ptr<Set> composing() noexcept;
 
-/// How often each channel instance is called in each graph that one
-/// composition builds, by the graph's wiring (SVC-13, item 2).
-using Counts = std::map<std::pair<const hgraph::Wiring*, std::string>, std::size_t>;
+/// How often each channel instance is called, at each site, in each graph that
+/// one composition builds, by the graph's wiring (SVC-13, item 2).
+using Counts = std::map<std::tuple<const hgraph::Wiring*, std::string, std::size_t>, std::size_t>;
 
 /// Has `set` be the thread's while it lives: one composition, of the run or of
 /// a child of it that is composed later.
@@ -449,7 +484,14 @@ class Within {
 /// Notes that `wiring` composes a call of the channel instance `name`, or a
 /// child that holds one. A second fails the construction of the graph (SVC-13,
 /// item 2; RUN-4). A child counts once, however often it starts (SVC-40).
-void count_call(const hgraph::Wiring& wiring, std::string_view name);
+void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t site = 0);
+
+/// The site `site` of the graph that calls the instance `name`; null where that
+/// graph calls the channel at one place.
+[[nodiscard]] CallSite* site_of(std::string_view name, std::size_t site);
+/// The same, whose call is composed: it is the graph's call. Fails the
+/// construction where another site's is composed too (SVC-13, item 2; RUN-4).
+CallSite* composed_site(std::string_view name, std::size_t site);
 
 /// The C++ types of an instance as one type, for `typeid`. It is complete: the
 /// `type_info` of a pointer to an incomplete type is another in each object file.
@@ -522,6 +564,12 @@ namespace detail {
 
 template <class Book>
 using InstanceOf = hgraph::Scalar<"instance", Shared<Book>>;
+
+/// What says that a call which is the only one of its graph is the call.
+[[nodiscard]] Shared<Chosen> the_one_site();
+/// What says whether the site `site` of the graph that calls the instance `name`
+/// is the call.
+[[nodiscard]] Shared<Chosen> chosen_at(std::string_view name, std::size_t site);
 
 /// `requests` of a `Req` (CSVC-6), and what the adaptor assigns.
 template <class Req>
@@ -798,10 +846,30 @@ class Composing {
     detail::Within within_;
 };
 
+/// A client, or the call of a channel, that a child holds: the instance it
+/// names, and for a channel that the graph calls at several places, which one.
+struct Held {
+    template <class Name>
+        requires std::convertible_to<const Name&, std::string_view>
+    Held(const Name& name, std::size_t site = 0) : name(name), site(site) {}
+
+    std::string_view name;
+    std::size_t site;
+};
+
+namespace detail {
+/// Notes that a child composed while the run is under way holds each of `held`
+/// that is one of several sites.
+void composed_later(std::initializer_list<Held> held);
+} // namespace detail
+
 /// [`hglrt::deferred_composer`] of a child that holds a client: the child,
-/// composed while the run is under way, finds the run's set.
+/// composed while the run is under way, finds the run's set. `held` are the
+/// channel calls in it that are each one of several sites.
 template <class Compose>
-std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose) {
+std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose,
+                                                                           std::initializer_list<Held> held = {}) {
+    detail::composed_later(held);
     return hglrt::deferred_composer(
         [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
             const detail::Within resumed(set);
@@ -958,18 +1026,18 @@ struct Request {
 };
 
 /// Names `child`, a node of the root graph, as the outermost child that holds
-/// a client of each of `names`, at any depth, or the call of a channel.
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
-           std::initializer_list<std::string_view> names);
+/// a client of each of `names`, at any depth, or the call of a channel. Of a
+/// channel's sites it holds the one composed, or that it may compose later.
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names);
 
 /// Counts the child that `wiring` composes as a call of each channel among
 /// `names` that an adaptor of HGL serves (`detail::count_call`).
-void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names);
+void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names);
 
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
 /// graph: a child of a child is within one that is named. Gives `result`.
 template <class P>
-P holding(hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+P holding(hgraph::Wiring& wiring, P result, std::initializer_list<Held> names) {
     counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
         holds(wiring, result.node(), names);
@@ -997,8 +1065,7 @@ struct Sink<G, void (*)(hgraph::Wiring&, Inputs...)> {
 
 /// [`holding`] of a child whose result is `S`, of `Nothing`, which nothing reads.
 template <class S>
-void holding_sink(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
-                  std::initializer_list<std::string_view> names) {
+void holding_sink(hgraph::Wiring& wiring, const hgraph::Port<S>& result, std::initializer_list<Held> names) {
     holding(wiring, result, names);
     detail::add<detail::Kept<S>>(wiring, result);
 }
