@@ -68,6 +68,8 @@ mod hglrt_package;
 mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
+#[path = "hgraph/left_out_offsets.rs"]
+mod left_out_offsets;
 #[path = "hgraph/lifted_functions.rs"]
 mod lifted_functions;
 #[path = "hgraph/list_branch_entry.rs"]

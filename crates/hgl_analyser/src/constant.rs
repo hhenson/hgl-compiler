@@ -50,7 +50,9 @@
 //!
 //! What it cannot work out is [`ConstantValue::Unevaluated`]: an
 //! operation that overflows, a division by zero, a symbol given
-//! configuration, a date moved by a tenor. That is "not valued": equal to
+//! configuration, a date moved by a tenor, and a `zoned_datetime`
+//! written without its offset, which LEX-12 has the run's provider find
+//! ([`left_out`]). That is "not valued": equal to
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
@@ -82,7 +84,9 @@ use crate::types::{
     Type,
 };
 
+mod left_out;
 mod parts;
+pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
 
 // ---- What a reading is given ----
 
@@ -141,6 +145,8 @@ pub(crate) struct Constants {
     parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
+    /// Which constants read a `zoned_datetime` with no offset (LEX-12).
+    left_out: Followed,
 }
 
 impl Constants {
@@ -934,8 +940,8 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
 }
 
 /// The parts of a temporal literal and its type, which goes by the
-/// parts it writes (LEX-11: "Offset-free date/time is civil, not an
-/// implicit UTC instant. A zoned datetime requires an explicit
+/// parts it writes (LEX-11: "Date/time with no offset and no zone is
+/// civil, not an implicit UTC instant. A zoned datetime may leave out its
 /// offset"). `None` for one the lexer has reported.
 fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
     let literal = decode_temporal(text).ok()?;
@@ -969,6 +975,8 @@ impl From<Value> for ConstantValue {
             Value::Null => ConstantValue::Null,
             Value::Duration(value) => ConstantValue::Duration(value),
             Value::Tenor(value) => ConstantValue::Tenor(value),
+            // LEX-12: it "is not known where the program is compiled".
+            Value::Temporal(value) if value.leaves_out_offset() => ConstantValue::Unevaluated,
             Value::Temporal(value) => ConstantValue::Temporal(value),
         }
     }
@@ -1565,18 +1573,26 @@ fn constant_expression(
             written_type((owner, body, written), program, file, scope.constants)
         }),
     };
-    // A call of a value function is held as the constant it is: the
-    // same as itself, and not known beside any other.
-    let named = Typed::of(
-        ConstantValue::Named {
-            module,
-            declaration,
-        },
-        ty.clone(),
-    );
     // The expression is the declaration's first written child that is
     // not its written type.
     let expression = crate::constant_terms::constant_expression(body);
+    // A call of a value function is held as the constant it is: the
+    // same as itself, and not known beside any other.
+    let named = |ty: Option<Type>| {
+        let offset_left_out = expression.is_some_and(|expression| {
+            reads_left_out_offset(program, (owner, expression), &scope.constants.left_out)
+        });
+        let key = (module, declaration);
+        scope.constants.left_out.keep(key, offset_left_out);
+        Typed::of(
+            ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out,
+            },
+            ty,
+        )
+    };
     let inner = Scope {
         program,
         file,
@@ -1605,9 +1621,9 @@ fn constant_expression(
             Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
             // A part of a constant that a call computes: this one is
             // held by its name too.
-            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named),
+            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
             Ok(value) => Ok(Typed::of(value, ty)),
-            Err(Fault::NotConstant) => Ok(named),
+            Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
             Err(_) => Err(Fault::Reported),
@@ -1616,7 +1632,7 @@ fn constant_expression(
             // A struct, a dictionary or a call: the parts of other
             // constants it reads are worked out now, and those are known.
             parts::work_out(expression, &inner);
-            Ok(named)
+            Ok(named(ty))
         }
         Err(_) => Err(Fault::Reported),
     }
@@ -1794,6 +1810,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
         ConstantValue::Named {
             module,
             declaration,
+            ..
         } => match program.modules[*module].details.get(*declaration)? {
             Detail::Constant(ty) => ty.clone(),
             _ => return None,
@@ -3308,9 +3325,14 @@ pub(crate) fn type_has_deferred_query(ty: &Type) -> bool {
 /// constant (UNIT-13) whatever its expression calls: one whose value is
 /// not worked out here is held by its name (`ConstantValue::Named`), and
 /// what is wrong with its expression is reported where it is declared.
+/// LEX-12: one that reads a `zoned_datetime` with no offset is none.
 pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Unevaluated
+        | ConstantValue::Named {
+            offset_left_out: true,
+            ..
+        }
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
@@ -3322,6 +3344,16 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(worked_out),
         _ => true,
+    }
+}
+
+/// Why the constant written at `used` of `owner`, which is not
+/// [`worked_out`], is no compile-time constant, for a report.
+pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
+    if reads_left_out_offset(program, used, &Followed::default()) {
+        LEFT_OUT
+    } else {
+        "this compiler does not work out its value"
     }
 }
 
@@ -3574,8 +3606,8 @@ mod tests {
     fn a_datetime_is_its_instant() {
         let at_one = datetime(1, 60);
         let at_midnight = datetime(0, 0);
-        assert!(same_temporal(&at_one, &at_midnight));
-        assert!(!same_temporal(&datetime(1, 0), &at_midnight));
+        assert_eq!(same_temporal(&at_one, &at_midnight), Some(true));
+        assert_eq!(same_temporal(&datetime(1, 0), &at_midnight), Some(false));
         assert_eq!(
             ConstantValue::Temporal(at_one).key(),
             ConstantValue::Temporal(at_midnight).key()
