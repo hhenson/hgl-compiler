@@ -1,0 +1,39 @@
+module sheet.branches
+
+enum Side { buy, sell }
+
+const fn price(big: bool) -> i64 => if big { 100 } else { 1 }
+const fn maybe(big: bool) -> i64? => if big { 100 }
+const fn sign(side: Side) -> i64 {
+    switch side {
+        case .buy: { return 1 }
+        case .sell: { return -1 }
+    }
+}
+
+test in_value_code {
+    assert price(true) == 100
+    assert maybe(false) == null
+    assert sign(.sell) == -1
+}
+
+fn either(c: bool, a: i64, b: i64) -> i64 => if c { a } else { b }
+fn gated(c: bool, a: i64) -> i64 => if c { a }
+fn routed(side: Side, a: i64, b: i64) -> i64 {
+    switch side {
+        case .buy: { return a }
+        default: { return b }
+    }
+}
+
+fn has_value(value: i64) -> bool {
+    when valid([]) { return valid(value) }
+}
+fn gate_has_value(c: bool, a: i64) -> bool => has_value(gated(c, a))
+
+test in_a_graph {
+    assert eval either(c: [true, _, false], a: [1, 2, _], b: [7, _, _]) == [1, 2, 7]
+    assert eval gated(c: [true, false, _, true], a: [1, _, 3, _]) == [1, _, _, 3]
+    assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]
+    assert eval routed(side: [Side.buy, Side.sell], a: [1, _], b: [7, _]) == [1, 7]
+}
