@@ -680,7 +680,14 @@ fn a_build_that_no_longer_holds_is_not_reused() {
     fs::remove_file(&pick).unwrap();
     link("..", "demo/pick");
     let (passed, said) = tested(&root);
-    assert!(!passed && said.contains("demo.twice::probe"), "{said}");
+    // Built, and its check of the value fails: a build that failed lists
+    // the test as not run.
+    assert!(
+        !passed
+            && said.contains("FAILED   executable  demo.twice::probe\n")
+            && said.contains("0 passed, 1 failed, 0 not run"),
+        "{said}"
+    );
     fs::remove_file(&pick).unwrap();
     link(".", "demo/pick");
     passes();
@@ -697,6 +704,40 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         "{said}"
     );
     passes();
+}
+
+/// NATIVE-7, #2544: a link above the providers leads the scan into a build
+/// directory in the project. What the build writes there is no input: the
+/// first build succeeds, the next reuses it, and a header of the project's
+/// that the link reaches is still one.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_build_directory_a_link_reaches_is_no_input() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/outputs");
+    write(&root, "value.hpp", "#define PICKED 2\n");
+    let picked = twice(TWICE_BODY).replace("2 *", "PICKED *");
+    write(
+        &root,
+        "native/hgraph/demo/twice.cpp",
+        &format!("#include \"../up/value.hpp\"\n{picked}"),
+    );
+    std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
+    let build = |reused: bool| {
+        let arguments = ["build", "--tests", "--format", "json", "--out", "build"];
+        let (status, output, errors) = hgl(&root, &arguments);
+        assert_eq!(status, Some(0), "{output}{errors}");
+        let built: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(built["reused"], reused, "{output}");
+    };
+    build(false);
+    build(true);
+    write(&root, "value.hpp", "#define PICKED (1 + 1)\n");
+    build(false);
+    build(true);
 }
 
 /// LIB-12, #519: roots given on the command line have no tree, and a native

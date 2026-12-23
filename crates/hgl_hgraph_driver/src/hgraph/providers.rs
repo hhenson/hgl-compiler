@@ -22,7 +22,8 @@ use hgl_source::SourceMap;
 use object::{Object as _, ObjectSymbol as _};
 use walkdir::WalkDir;
 
-use super::build::write_if_changed;
+use super::build::{LOCK, write_if_changed};
+use super::clean::is_output;
 use super::prepare::DIRECTORY;
 use super::stamp::file_digest;
 use crate::case_outcome::place;
@@ -70,12 +71,14 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
 
 /// The files under the provider directory of each tree a program is read
 /// from, with a digest of each. An edit to any may change what is built.
+/// What a build writes is no part of them, however a link leads to it.
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Files {
     roots: BTreeSet<PathBuf>,
     /// The digest of each file, or why it has none: an editor's dangling
     /// lock file is no reason to stop, and what cannot be opened here cannot
-    /// be compiled. A link to a directory has one of where it leads.
+    /// be compiled. A provider directory and each link to a file or a
+    /// directory hold where they lead.
     digests: BTreeMap<PathBuf, String>,
 }
 
@@ -90,6 +93,10 @@ impl Files {
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
         let mut digests = BTreeMap::new();
         for root in roots.iter().filter(|root| root.is_dir()) {
+            // `"../a.hpp"` is found from where the directory is, which a link
+            // on the way to it may move with every file under it as it was.
+            let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
+            digests.insert(root.clone(), format!("the directory {}", location(&real)));
             read_directory(root, &mut Vec::new(), &mut digests)?;
         }
         Ok(Self { roots, digests })
@@ -148,6 +155,10 @@ fn read_directory(
         if entry.depth() == 0 || entry.file_type().is_dir() {
             continue;
         }
+        // No link is followed below `directory`, so this is its own path.
+        if written_by_hgl(&first.join(path.strip_prefix(directory).unwrap_or(path))) {
+            continue;
+        }
         let kind = if entry.path_is_symlink() {
             match fs::metadata(path) {
                 Ok(found) => found.file_type(),
@@ -172,14 +183,28 @@ fn read_directory(
             }
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
-            // files under it do not say. Hashed, as a path need not be text.
-            let hash = blake3::hash(target.as_os_str().as_encoded_bytes());
-            format!("a link to the directory {hash}")
+            // files under it do not say.
+            format!("a link to the directory {}", location(&target))
         } else if kind.is_file() {
-            match file_digest(path) {
-                Ok(hash) => hash.to_string(),
-                Err(error) if unopened(&error) => error.kind().to_string(),
-                Err(error) => return Err(unseen(path, &error)),
+            let content = |path: &Path| match file_digest(path) {
+                Ok(hash) => Ok(hash.to_string()),
+                Err(error) if unopened(&error) => Ok(error.kind().to_string()),
+                Err(error) => Err(unseen(path, &error)),
+            };
+            if entry.path_is_symlink() {
+                // A compiler may know a file by where it is and not by what
+                // it holds: `#pragma once` reads two alike both.
+                let target = real(path)?;
+                let held = if written_by_hgl(&target) {
+                    // It follows from what the key holds already, and a
+                    // provider's `.inputs` would take in its own digest.
+                    "written by hgl".to_string()
+                } else {
+                    content(path)?
+                };
+                format!("a link to the file {}, {held}", location(&target))
+            } else {
+                content(path)?
             }
         } else {
             // To open a pipe waits for its writer.
@@ -188,6 +213,29 @@ fn read_directory(
         digests.insert(path.to_path_buf(), digest);
     }
     Ok(())
+}
+
+/// Where `path` is, as a digest holds it: hashed, as a path need not be text.
+fn location(path: &Path) -> blake3::Hash {
+    blake3::hash(path.as_os_str().as_encoded_bytes())
+}
+
+/// Whether `real`, a file's own path with no link in it, is one a build
+/// writes. A link above a provider directory can lead the scan to a build's
+/// workspace or to the cache: to read them would make each build's key the
+/// last one's output. Both hold their lock, whichever build made them.
+fn written_by_hgl(real: &Path) -> bool {
+    real.ancestors()
+        .skip(1)
+        .enumerate()
+        .any(|(above, directory)| {
+            // All of a toolchain's directory is made by the build of it.
+            let toolchain =
+                directory.parent().and_then(Path::file_name) == Some("toolchains".as_ref());
+            // The deepest of a workspace's outputs is `obj/modules/a.o`.
+            let output = above < 3 && real.strip_prefix(directory).is_ok_and(is_output);
+            (toolchain || output) && directory.join(LOCK).is_file()
+        })
 }
 
 /// Why a build stops at `path`: a directory that is there and is not listed
@@ -819,7 +867,7 @@ mod tests {
         set(0o755);
         let files = read.unwrap_or_else(|said| panic!("{said}"));
         let paths: Vec<_> = files.digests().map(|(path, _)| path).collect();
-        let wanted = ["one/a.hpp", "pick", "pick/a.hpp"].map(|name| root.join(name));
+        let wanted = ["", "one/a.hpp", "pick", "pick/a.hpp"].map(|name| root.join(name));
         assert_eq!(paths, wanted);
     }
 
@@ -837,6 +885,133 @@ mod tests {
         let files = Files::read(BTreeSet::from([root])).unwrap();
         assert!(files.unchanged().unwrap());
         fs::write(project.join("a.hpp"), "b").unwrap();
+        assert!(!files.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2544: a link above the providers leads the scan to what
+    /// builds write. None of it is read, there yet or not, and every other
+    /// file is, a header beside the outputs among them.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_build_writes_is_no_input() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("project");
+        let root = project.join("native/hgraph");
+        let write = |name: &str, text: &str| {
+            let path = project.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        // A workspace, one whose own directory is the project's, and a
+        // cache's toolchain, each with the lock a build takes first.
+        for held in ["build", ".", "cache/toolchains/k"] {
+            write(&format!("{held}/{LOCK}"), "");
+        }
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        // A link to an output holds where it leads alone.
+        write("build/modules/prov-m.inputs", "first");
+        std::os::unix::fs::symlink("../../build/modules/prov-m.inputs", root.join("inputs"))
+            .unwrap();
+        let roots = BTreeSet::from([root.clone()]);
+        let files = Files::read(roots.clone()).unwrap();
+        for output in [
+            "build/build.ninja",
+            "build/.hgl-built.json",
+            "build/.hgl-previous-build.json",
+            "build/.ninja_log",
+            "build/.ninja_deps",
+            "build/compile_commands.json",
+            "build/results.txt",
+            "build/modules/mod-m.cpp",
+            "build/modules/mod-m.2.cpp",
+            "build/modules/type-m.h",
+            "build/modules/check-m.cpp",
+            "build/modules/prov-m.inputs",
+            "build/tests/test-m.cpp",
+            "build/applications/app-m.cpp",
+            "build/obj/modules/prov-m.o",
+            "build/obj/modules/prov-m.dwo",
+            "build/obj/tests/test-m.o",
+            "build/bin/test-m",
+            "build/run/app-m",
+            "build/results/test-m.0.txt",
+            "build/debug-results/m.txt",
+            "build/debug-sources/m.hgl.source",
+            "modules/prov-m.inputs",
+            "build.ninja",
+            "cache/toolchains/k/toolchain.json",
+            "cache/toolchains/k/runtime-build/deep/er/a.o",
+        ] {
+            write(output, "second");
+            assert!(files.unchanged().unwrap(), "{output}");
+        }
+        for input in [
+            "a.hpp",
+            "build/config.hpp",
+            "build/modules/own.hpp",
+            "modules/own.hpp",
+            "toolchains/k/a.hpp",
+        ] {
+            let files = Files::read(roots.clone()).unwrap();
+            write(input, "");
+            assert!(!files.unchanged().unwrap(), "{input}");
+        }
+    }
+
+    /// NATIVE-7, #2544: `"../a.hpp"` is found from where the provider
+    /// directory leads, which the files under it do not say. Both the build's
+    /// key and a provider's `.inputs` hold it.
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_directory_that_leads_elsewhere_is_seen() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        for name in ["one", "two"] {
+            fs::create_dir_all(dir.path().join(name).join("inc")).unwrap();
+            fs::write(dir.path().join(name).join("inc/m.cpp"), "same").unwrap();
+        }
+        let mut planned = planned("");
+        planned.native.root = root.to_str().unwrap().to_string();
+        let inputs = inputs_path(&planned.native);
+        let providers = Providers {
+            planned: vec![planned],
+        };
+        let read = |name: &str| {
+            let _ = fs::remove_file(&root);
+            std::os::unix::fs::symlink(dir.path().join(name).join("inc"), &root).unwrap();
+            let files = Files::read(BTreeSet::from([root.clone()])).unwrap();
+            assert!(files.unchanged().unwrap());
+            let workspace = dir.path().join("workspace");
+            providers.write_inputs(&workspace, &files).unwrap();
+            let written = fs::read_to_string(workspace.join(&inputs)).unwrap();
+            (files, written)
+        };
+        let (first, first_inputs) = read("one");
+        let (second, second_inputs) = read("two");
+        assert!(first != second);
+        assert_ne!(first_inputs, second_inputs);
+        assert!(!first.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2544: a compiler may know a header by where it is, so a
+    /// link moved between two that hold the same is another input.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_link_that_leads_elsewhere_is_seen() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        for name in ["a.hpp", "b.hpp"] {
+            fs::write(root.join(name), "#pragma once\n+ 1\n").unwrap();
+        }
+        let link = root.join("pick.hpp");
+        std::os::unix::fs::symlink("a.hpp", &link).unwrap();
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        assert!(files.unchanged().unwrap());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("b.hpp", &link).unwrap();
         assert!(!files.unchanged().unwrap());
     }
 
@@ -861,7 +1036,8 @@ mod tests {
             std::os::unix::fs::symlink(target, root.join(name)).unwrap();
         }
         let files = Files::read(BTreeSet::from([root])).unwrap();
-        assert_eq!(files.digests().count(), links.len() + 1);
+        // And the directory's own, and `a.hpp`.
+        assert_eq!(files.digests().count(), links.len() + 2);
         assert!(files.unchanged().unwrap());
     }
 
@@ -876,7 +1052,8 @@ mod tests {
         nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let files = Files::read(BTreeSet::from([root.clone()])).unwrap();
         assert_eq!(
-            files.digests().collect::<Vec<_>>(),
+            // The first is the directory's own.
+            files.digests().skip(1).collect::<Vec<_>>(),
             [(pipe.as_path(), "not a regular file")]
         );
         let mut planned = planned("");
