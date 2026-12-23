@@ -581,7 +581,7 @@ fn each_conformance_pack_is_its_own_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            634 - listed.len(),
+            643 - listed.len(),
             listed.len()
         )),
         "{stdout}"
