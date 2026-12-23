@@ -47,6 +47,12 @@ check that the code shown is the code in its sources
   connection, a node with `state` and a scheduled wake, and a source that
   plays a script.
 
+## Services
+
+- [Payments desk](payments-desk/): a desk whose fee, rates and cash come
+  from services. A `feed`, a `subscribe` and a `request`, an adaptor that
+  serves all three, a refusal and a time-out, and a stand-in for tests.
+
 ## Native C++
 
 - [Native symbols](native-symbols/): a value function declared in HGL and

@@ -250,7 +250,7 @@ hgraph: partial
 
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
-- Left: service ID conversions (#1999) and nonempty tuple delta text (FMT-5).
+- Left: nonempty tuple delta text (FMT-5).
 
 ## OPS-5
 
@@ -687,6 +687,8 @@ hgraph: partial
   on republication (END-4, TYPE-11, #2140).
 - Clearing a keyed child's window cancels even an exit due that cycle.
   A sibling can still report an exit and an arrival together (#2161).
+- A reader that samples a window reads no removed value in that cycle, though
+  one left it (#2040).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
 - Left: Reports a handler selecting on its own window result, a native
@@ -1827,7 +1829,7 @@ hgraph: partial
 hgraph: partial
 
 - `services.h` carries `keys`, `requests` and responses across a feedback in the next cycle, which it schedules only where something crosses.
-- Left: emitted code (#1999), and the feedbacks of a `publish` (#2012) and of channels (#2000, #2001). hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
+- Left: the feedbacks of a `publish` (#2012) and of channels (#2000, #2001). hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
 
 ## CSVC-6
 
@@ -1835,10 +1837,9 @@ analyser: done
 
 - Binds the distinct native types `requestor_id` and `request_id`. Adaptor members are tracked under SVC-9.
 
-hgraph: partial
+hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
-- Left: emitted code (#1999).
 
 ## CSVC-7
 
@@ -1849,13 +1850,14 @@ analyser: done
 hgraph: partial
 
 - `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call.
-- Left: emitted code (#1999), and `response` as an HGL type (hgl_core#565).
+- Left: a `response` whose request is an atomic struct (#2593).
 
 ## CSVC-8
 
-hgraph: planned
+hgraph: partial
 
-- Runs channel-free adaptors and HGL-served channels identically in simulation and real time.
+- Runs an adaptor that calls no channel alike in simulation and in real time.
+- Left: a channel that an HGL adaptor serves (#2000).
 
 ## CSVC-9
 
@@ -1897,31 +1899,27 @@ hgraph: partial
 
 ## CSVC-14
 
-hgraph: partial
+hgraph: done
 
 - `services.h` counts both ids over the run, whatever the interface and instance. Two equal calls are two clients, and a child built again is a new one.
-- Left: emitted code (#1999).
 
 ## CSVC-15
 
-hgraph: partial
+hgraph: done
 
 - The entry leaves `requests` one smallest step after its response is taken (`services.h`).
-- Left: emitted code (#1999).
 
 ## CSVC-16
 
-hgraph: partial
+hgraph: done
 
 - `services.h` gives a timed-out request an `error` with the code `request.timeout`.
-- Left: emitted code (#1999).
 
 ## CSVC-17
 
-hgraph: partial
+hgraph: done
 
 - `services.h` delivers the responses that wait for a call one in a cycle, in the order their requests were sent.
-- Left: emitted code (#1999).
 
 ## CSVC-18
 
@@ -1967,45 +1965,39 @@ analyser: done
 
 - Resolves `convert<str>` for both IDs. Neither has ordering, arithmetic or conversion to the other.
 
-hgraph: partial
+hgraph: done
 
 - `services.h` gives both ids equality, a hash and a text.
-- Left: `convert<str>` of each in emitted code (#1999).
 
 ## CSVC-24
 
-hgraph: partial
+hgraph: done
 
 - `keys` and `requests` are valid and empty in the first cycle (`services.h`).
-- Left: emitted code (#1999).
 
 ## CSVC-25
 
-hgraph: partial
+hgraph: done
 
 - `services.h` schedules the cycle a time-out is due in, from the time of the request. The entry leaves as that cycle begins, and one due before it would cross a feedback never joins.
-- Left: emitted code (#1999).
 
 ## CSVC-26
 
-hgraph: partial
+hgraph: done
 
 - In one cycle, removal of the client wins over a reply, and a reply over a time-out (`services.h`).
-- Left: emitted code (#1999).
 
 ## CSVC-27
 
-hgraph: partial
+hgraph: done
 
 - Core's table of responses that wait is a test of `services.h`. A pass that a `capture` ends before the call is reached delays its response by a cycle and loses none.
-- Left: emitted code (#1999).
 
 ## CSVC-29
 
-hgraph: partial
+hgraph: done
 
 - `services.h` holds a client's key while its argument is valid.
-- Left: emitted code (#1999).
 
 ## CSVC-30
 
@@ -2025,10 +2017,9 @@ hgraph: partial
 
 ## CSVC-32
 
-hgraph: partial
+hgraph: done
 
 - `services.h` publishes each entry once, as it joins.
-- Left: emitted code (#1999).
 
 ## CSVC-33
 
@@ -2048,17 +2039,15 @@ hgraph: partial
 
 ## CSVC-35
 
-hgraph: partial
+hgraph: done
 
 - A request is answered as its response is taken, and its time-out is then no cycle (`services.h`).
-- Left: emitted code (#1999).
 
 ## CSVC-36
 
-hgraph: partial
+hgraph: done
 
 - Removing a client cancels every outstanding request of it, one due in that cycle included, and drops the responses that wait (`services.h`, core's tables).
-- Left: emitted code (#1999).
 
 ## CSVC-38
 

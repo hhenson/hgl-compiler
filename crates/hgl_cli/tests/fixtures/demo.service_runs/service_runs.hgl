@@ -1,0 +1,40 @@
+module demo.service_runs
+
+# A service in an application, simulated and in real time (SVC-11, SVC-27,
+# hgl-compiler#1999).
+
+export request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+export feed limit() -> i64
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+export adaptor desk{at: i64} serves limit, doubled {
+    limit = at
+    doubled = map(twice, doubled.requests)
+}
+fn unanswered(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when { }
+}
+export adaptor silent serves doubled { doubled = unanswered(doubled.requests) }
+fn ticks(const values: list<i64>, const every: duration) -> i64 {
+    for value in values { yield every: value }
+}
+fn code(outcome: result<i64, error>) -> str {
+    when {
+        if is_ok(outcome) { return convert<str>(outcome.value) }
+        let code = outcome.error.code
+        if code == null { return "no code" }
+        return code
+    }
+}
+export fn asked(const values: list<i64>, const every: duration = 1ms) -> str => code(doubled{timeout: 20ms}(ticks(values, every)).outcome)
+export fn topped(const values: list<i64>) -> i64 => ticks(values, 1ms) + limit()
+const fn texts(trace: list<tuple<datetime, str>>) -> list<str> => [for cell in trace: cell[1]]
+integration_test live {
+    bind desk{at: 1}
+    let seen = run{length: 200ms} asked(values: [1, 2])
+    assert texts(seen) == ["2", "4"]
+}
+integration_test timed_out {
+    bind silent
+    let seen = run{length: 200ms} asked(values: [1, 2])
+    assert texts(seen) == ["request.timeout", "request.timeout"]
+}

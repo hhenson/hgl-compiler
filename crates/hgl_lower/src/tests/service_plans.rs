@@ -728,6 +728,48 @@ adaptor relay serves heard, wire {
     });
 }
 
+/// SVC-49 item 8: "In an adaptor that serves `wire` and calls it at another
+/// path (SVC-12), `wire.status = link` sets the status of the instance it
+/// serves, and a read of `wire.status` is of the instance it calls".
+#[test]
+fn a_channel_served_and_called_is_two_instances() {
+    let text = r#"module m
+feed heard() -> i64
+channel wire(send: i64) -> i64
+adaptor listener serves heard { heard = wire(7) }
+adaptor relay serves wire { wire = wire{path: "far"}(wire.send) }
+adaptor echo serves wire { wire = wire.send }
+fn listened() -> i64 => heard()
+test relayed {
+    bind listener
+    bind relay
+    bind echo at "far"
+    assert eval listened() == [_, 7]
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let plan = only(lowered);
+        let names = instances(lowered);
+        let module = lowered.program.module_index("m").expect("module m");
+        let wire = (
+            module,
+            declaration(&lowered.program.modules[module], "wire"),
+        );
+        let found: Vec<(Option<&str>, Option<&str>)> = (0..plan.graphs.len())
+            .map(|graph| {
+                let served = plan.served_in(graph, wire);
+                let called = plan.called_in(graph, wire, &lowered.services);
+                (
+                    served.map(|instance| names[instance].as_str()),
+                    called.map(|instance| names[instance].as_str()),
+                )
+            })
+            .collect();
+        let (near, far) = (Some("wire"), Some("wire at far"));
+        assert_eq!(found, [(None, near), (near, far), (far, None)]);
+    });
+}
+
 /// A program with no service has no plan, and is lowered as before.
 #[test]
 fn a_program_with_no_service_has_no_plan() {

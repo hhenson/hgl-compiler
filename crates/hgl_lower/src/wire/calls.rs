@@ -2,7 +2,10 @@
 //! then omitted parameters in declaration order (EXPR-2, UNIT-8).
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, Value};
-use hgl_analyser::{DeclarationKind, Detail, Parameter, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type,
+    interface_signature,
+};
 use hgl_diagnostics::Location;
 
 use super::{
@@ -10,6 +13,7 @@ use super::{
     anonymous_signature, reader_operand,
 };
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::instances::Instance;
 use crate::reasons;
 use crate::selection::bind_expression;
 use crate::types::unwidened;
@@ -65,10 +69,28 @@ impl Builder<'_, '_> {
                 // be wired here. Leave other natives (including MAP-6 packs)
                 // to the target to diagnose at the call, before binding slots.
                 let kind = &program.modules[module].declarations[declaration].kind;
-                // SVC-2: an interface has no body. What serves it is
-                // chosen by admission (#1997).
-                if kind.interface().is_some() {
-                    return Err(Unwritten::new(expr.at, &reasons::SERVICES));
+                // SVC-2: an interface has no body and no instance of one.
+                // Admission says what serves it (`crate::services`), and a
+                // target makes a client of what a run opens for it.
+                if let Some(kind) = kind.interface() {
+                    if kind == InterfaceKind::Channel {
+                        return Err(Unwritten::new(expr.at, &reasons::CHANNELS));
+                    }
+                    signature = interface_signature(
+                        program,
+                        (module, declaration),
+                        callee.generics(),
+                        callee.type_packs(),
+                    )
+                    .ok_or_else(unknown)?;
+                    return self.call_with(
+                        expr,
+                        held,
+                        callee,
+                        &signature.parameters,
+                        arguments,
+                        None,
+                    );
                 }
                 if matches!(kind, DeclarationKind::NativeFunction(_))
                     || matches!(kind, DeclarationKind::NativeCandidate(..))
@@ -97,6 +119,32 @@ impl Builder<'_, '_> {
                 (&signature.parameters, arguments, instance)
             }
         };
+        self.call_with(expr, held, callee, parameters, arguments, instance)
+    }
+
+    /// Lowers the call `expr` of `callee`, whose signature has
+    /// `parameters`, given `arguments`: those of `instance` where it is a
+    /// generic declaration's.
+    fn call_with(
+        &mut self,
+        expr: &Expr,
+        held: Held,
+        callee: &Callee,
+        parameters: &[Parameter],
+        arguments: &[Argument],
+        instance: Option<&Instance>,
+    ) -> Result<Operand, Unwritten> {
+        let site = self.site;
+        let program = site.program;
+        let service = callee.declaration().is_some_and(|(module, declaration)| {
+            let kind = &program.modules[module].declarations[declaration].kind;
+            kind.interface().is_some()
+        });
+        // SVC-3: a `path` says which instance the call names, and is known
+        // where the program is lowered. It is no input of the call.
+        let names_instance = |parameter: &Parameter| {
+            service && parameter.configuration && parameter.name == INTERFACE_PATH
+        };
         let parameter_for = |arg: &Argument| {
             instance.map_or_else(
                 || arg.parameter.filter(|_| arg.pack.is_none()),
@@ -119,12 +167,17 @@ impl Builder<'_, '_> {
         let reads = variant.map_or(&[][..], |(_, reads)| reads);
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
+        let mut path = None;
         for (position, argument) in runtime_arguments(arguments) {
             let value = &argument.value;
             let index = parameter_for(argument)
                 .filter(|&i| i < parameters.len())
                 .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
             let parameter = &parameters[index];
+            if names_instance(parameter) {
+                path = Some(Box::new(value.clone()));
+                continue;
+            }
             let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
             let reading = reads.iter().find(|read| read.parameter == index);
             let given = held.given.iter().position(|&p| p == position);
@@ -198,7 +251,10 @@ impl Builder<'_, '_> {
             inputs[index] = Some(input);
         }
         for (index, parameter) in parameters.iter().enumerate() {
-            if matches!(parameter.ty, Type::Function(_)) || inputs[index].is_some() {
+            if matches!(parameter.ty, Type::Function(_))
+                || inputs[index].is_some()
+                || names_instance(parameter)
+            {
                 continue;
             }
             let declared = instance.map_or(index, |item| item.original_parameter(index));
@@ -207,6 +263,17 @@ impl Builder<'_, '_> {
             {
                 Ok(Operand::Input {
                     index: held.given.len() + slot,
+                })
+            } else if let Some(timeout) = callee
+                .service_options()
+                .and_then(|options| options.timeout.as_ref())
+                .filter(|_| parameter.configuration && parameter.name == REQUEST_TIMEOUT)
+            {
+                // SVC-3a: a `request` given as a function has its options
+                // with it.
+                order.include(timeout);
+                Ok(Operand::Value {
+                    value: Box::new(timeout.clone()),
                 })
             } else {
                 self.omitted(expr.at, callee, declared, parameter, &mut order)
@@ -219,6 +286,7 @@ impl Builder<'_, '_> {
             inputs: inputs.into_iter().flatten().collect(),
             variant: variant.map(|(number, _)| number),
             publishes: Vec::new(),
+            path,
         };
         Ok(self.push(
             expr.at,

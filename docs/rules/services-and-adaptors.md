@@ -23,9 +23,10 @@ analyser: done
 - Item 4: a `channel` as SVC-13 to SVC-15 say.
 - Item 7: a test declares an adaptor and no native one.
 
-hgraph: planned
+hgraph: partial
 
-- A program that reaches a service, by a call or a `bind`, is refused once (`SERVICES`, #1997). One that only declares interfaces and adaptors is written.
+- Writes the `feed`s, `subscribe`s and `request`s a program reaches, and nothing for one that is only declared.
+- Left: a program that calls or serves a channel (#2000) or binds a native adaptor (#2001) is refused once, at the first (`CHANNELS`).
 
 ## SVC-3
 
@@ -47,9 +48,11 @@ lowering: partial
 - Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
 - SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
 
-hgraph: planned
+hgraph: partial
 
-- Writes the instances and their clients (#1999).
+- Opens each instance of a run under its name, with its generic arguments and its path, and has each call name the instance lowering gives it.
+- SVC-3a: a service given as a function is called with the `path` and the `timeout` it was given.
+- Left: the instances of channels (#2000).
 
 ## SVC-4
 
@@ -61,9 +64,9 @@ lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: planned
+hgraph: done
 
-- Shares one `feed` stream across every client of a bound instance.
+- Shares one `feed` across every client of an instance. A client built while the run is under way samples what it holds.
 
 ## SVC-5
 
@@ -75,9 +78,10 @@ lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: planned
+hgraph: partial
 
-- Shares one `subscribe` stream across clients with equal keys on an instance.
+- Shares one stream across clients with equal keys on an instance. A key may be an id or a tuple of ids.
+- Left: a struct as a key (#2248).
 
 ## SVC-6
 
@@ -89,9 +93,10 @@ lowering: done
 
 - Joins each call site of a `request` to what serves its instance, with the `timeout` it gives (`ServicePlan`).
 
-hgraph: planned
+hgraph: partial
 
-- Issues one request per tick and delivers its response or cancels on removal or run end.
+- Sends one request for each tick of the argument, a tick of an equal value included.
+- Left: a request that is an atomic struct, whose `response` has no temporal form yet (#2593).
 
 ## SVC-7
 
@@ -100,15 +105,15 @@ analyser: partial
 - Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
 - Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, the difference of two instants, is not judged (OPS-1).
 
-hgraph: planned
+hgraph: done
 
-- Client removal cancels outstanding requests for the whole cycle (SVC-9). A reply takes priority over a timeout for a request still outstanding.
+- Gives a call its `response`: a reply, or the time-out's `err`. A `timeout` that only the building of the graph gives and that is not more than zero fails its construction.
 
 ## SVC-8
 
-hgraph: planned
+hgraph: done
 
-- Delivers at most one response per cycle to each `request` call in FIFO best-effort order.
+- Delivers at most one response in a cycle to a call. Those that wait follow in the order their requests were sent.
 
 ## SVC-9
 
@@ -117,6 +122,11 @@ analyser: done
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
 - Item 8: a `publish`'s member is SVC-52's, and nothing is assigned for one.
+
+hgraph: partial
+
+- Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
+- Left: a channel's members (#2000) and a `publish`'s dictionary (#2012).
 
 ## SVC-10
 
@@ -130,6 +140,11 @@ analyser: done
 - Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
+
+hgraph: partial
+
+- Writes an adaptor's body as a graph given its options, the names of its instances and what it reads of its clients (`AdaptorBody`).
+- Left: an adaptor that serves or calls a channel (#2000).
 
 ## SVC-11
 
@@ -155,9 +170,10 @@ lowering: partial
 - Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
-hgraph: planned
+hgraph: partial
 
-- Builds and starts the bound adaptors (#1999).
+- Composes each bound adaptor with the run, called or not, for a test's runs and for an application's, in simulation and in real time. Its options are evaluated before the run's graph is built.
+- Left: item 4 for a generic binding. Its options are evaluated once for each instantiation, and not at all where nothing uses it.
 
 ## SVC-12
 
@@ -260,9 +276,10 @@ lowering: done
 
 - `ServicePlan::order` puts an adaptor after those whose `feed` or `subscribe` it calls.
 
-hgraph: planned
+hgraph: partial
 
-- Ranks adaptor output nodes before client readers in the same cycle, except graph-answered responses.
+- Ranks an adaptor's nodes before the clients that read them, those in children among them, so that what it publishes is read in that cycle.
+- Left: a stream that comes from a channel (#2000).
 
 ## SVC-23
 
@@ -272,9 +289,10 @@ lowering: partial
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
 
-hgraph: planned
+hgraph: partial
 
-- Inserts the feedbacks of the plan (#1999).
+- Opens an instance with what its clients send given at once or through a feedback, as the plan says.
+- Left: a `publish`'s dictionary (#2012).
 
 ## SVC-24
 
@@ -283,9 +301,9 @@ lowering: partial
 - `Served::response` is fed back where the output of a `request` depends on its own `requests`. With `Served::arrives` it gives the three rows of the table.
 - Left: as SVC-23 (#2592).
 
-hgraph: planned
+hgraph: done
 
-- Routes the responses of the first row across a feedback, so that they take two cycles (#1999).
+- Opens a `request` with its response delivered at once or through a feedback, as the plan says.
 
 ## SVC-25
 
@@ -298,6 +316,10 @@ lowering: done
 analyser: planned
 
 - Admits channel-free adaptors in simulation `eval` runs as in real time.
+
+hgraph: done
+
+- Runs an adaptor that calls no channel in simulation as in real time.
 
 ## SVC-28
 
@@ -370,9 +392,9 @@ analyser: planned
 
 ## SVC-37
 
-hgraph: planned
+hgraph: done
 
-- Tracks a `subscribe` client's result dynamically by its key connection (`TIME-10`).
+- Follows the entry of a client's key with the node a graph's `dictionary[key]` has (TIME-10). A client that joins samples its stream, and a window in the sample has no delta.
 
 ## SVC-38
 

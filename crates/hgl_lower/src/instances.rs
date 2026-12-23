@@ -80,6 +80,12 @@ impl Instance {
         &self.key
     }
 
+    /// Its position among all instances, by which
+    /// [`Instances::at`] and a [`BodyId`](crate::services::BodyId) name it.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
     /// The concrete parameter an analysed argument supplies.
     pub fn parameter(&self, argument: &Argument) -> Option<usize> {
         if matches!(argument.value.kind, ExprKind::StaticCallable(_)) {

@@ -34,7 +34,8 @@
 //! `nullables` (a nullable scalar's temporal form), `structs` (a struct's,
 //! a tuple's and an atomic struct's), `keyed` (a set's and a
 //! dictionary's), `lists` (a list's);
-//! `lifecycle` writes a run's bounds for `tests` and `apps`. A construct
+//! `services` writes adaptors, calls of services and what a run opens
+//! for them; `lifecycle` writes a run's bounds for `tests` and `apps`. A construct
 //! lane adds its family as a module here and one entry in
 //! `forms::FAMILIES`.
 
@@ -43,6 +44,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
+use hgl_lower::services::{Services, Sites};
 use hgl_lower::wire::readers::Readers;
 
 use crate::codes;
@@ -76,6 +78,7 @@ mod reduction;
 mod references;
 mod scalars;
 mod scheduling;
+mod services;
 mod sources;
 mod statements;
 mod store;
@@ -123,6 +126,9 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
+    /// Whether the piece uses the library's header of services (SVC-4 to
+    /// SVC-11), which its unit then includes.
+    pub(crate) services: bool,
     /// What it reaches (`hgl_lower::pieces`): the first form in it that
     /// the target does not write yet, which leaves it out of the files,
     /// and the declarations of the program it names, whose definitions
@@ -169,6 +175,7 @@ pub(crate) fn module(
     let instances = &lowered.instances;
     let readers = &lowered.readers;
     let runs = &lowered.runs;
+    let services = &lowered.services;
     let mut emitter = Emitter {
         program,
         module: index,
@@ -179,6 +186,8 @@ pub(crate) fn module(
         instances,
         readers,
         runs,
+        services,
+        sites: None,
         test: None,
         diagnostics,
         piece: Piece::default(),
@@ -251,6 +260,11 @@ struct Emitter<'a> {
     readers: &'a Readers,
     /// The plan of each eval's run (`hgl_lower::runs`).
     runs: &'a Runs,
+    /// What serves each service, and what each body calls of them.
+    services: &'a Services,
+    /// What the body being written calls of services, or what the entry's
+    /// call of the run being written does (`services`).
+    sites: Option<&'a Sites>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
     /// Where what is not written yet is reported.
@@ -307,6 +321,8 @@ impl Emitter<'_> {
             DeclarationKind::Implementation(hgl_analyser::Role::Temporal, _) => {
                 self.temporal_function(index);
             }
+            // SVC-10: an adaptor's body is a graph (`services`).
+            DeclarationKind::Adaptor => self.adaptor(index),
             // An operator names its candidates and is no code of its
             // own. A native function or candidate is the runtime
             // library's or a provider's (NATIVE-7), and a contract body
@@ -314,7 +330,6 @@ impl Emitter<'_> {
             // each call is checked where it is written.
             DeclarationKind::Operator
             | DeclarationKind::Interface(_)
-            | DeclarationKind::Adaptor
             | DeclarationKind::NativeAdaptor
             | DeclarationKind::NativeAdaptorImplementation
             | DeclarationKind::NativeFunction(_)
@@ -333,37 +348,6 @@ impl Emitter<'_> {
     /// Reports a catalogued refusal and omits the broken piece.
     fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
         self.report_unsupported(at, refusal.into());
-    }
-
-    /// Refuses the piece being written, which reaches a service at `at`
-    /// (SVC-2). The program is told so once, at the first place found:
-    /// every other piece that reaches one is left out with that report.
-    fn refuse_services(&mut self, at: Location) {
-        let report = unsupported(at, reasons::Refusal::from(&hgl_lower::reasons::SERVICES));
-        let first = self
-            .diagnostics
-            .as_slice()
-            .iter()
-            .find(|told| told.message == report.message)
-            .cloned();
-        if first.is_none() {
-            self.diagnostics.emit(report.clone());
-        }
-        self.piece
-            .reach
-            .broken
-            .get_or_insert(first.unwrap_or(report));
-    }
-
-    /// Refuses the piece of a test, or of the application where `test`
-    /// is `None`, that binds an adaptor (SVC-11). True where one does.
-    fn refuse_binds(&mut self, test: Option<usize>) -> bool {
-        let binds = &self.program.modules[self.module].binds;
-        let first = binds.iter().find(|bind| bind.test == test);
-        if let Some(bind) = first {
-            self.refuse_services(bind.at);
-        }
-        first.is_some()
     }
 
     /// Reports an uncatalogued refusal and gives a stand-in for the expression.

@@ -4,6 +4,7 @@
 use hgl_analyser::Type;
 use hgl_diagnostics::Location;
 use hgl_lower::selection::Step;
+use hgl_lower::services::ChildKind;
 use hgl_lower::wire::{KeyedMap, MapSource};
 
 use super::Emitter;
@@ -205,12 +206,13 @@ impl Emitter<'_> {
         // FN-9, MAP-7: a member may compose a different graph on each
         // activation. Preserve direct dictionary pass-through where the
         // result needs neither independent withdrawal nor widening.
+        let holds = self.holds(map.at, &[ChildKind::Map]);
         let signature = names::string(&format!(
             "{}:map on line {}:{name}",
             self.program.modules[self.module].path,
             self.line_of(map.at)
         ));
-        let compose = super::control::composer(&name, &signature, scalars.into_iter());
+        let compose = super::control::composer(&name, &signature, scalars.into_iter(), &holds);
         let preserve = !own_terminal;
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
@@ -228,6 +230,10 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ));
+        if holds.any() {
+            let named = holds.named(format!("{name}children_"));
+            scope.before.push(format!("{named};"));
+        }
         publish
     }
 

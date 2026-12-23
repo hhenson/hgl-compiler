@@ -48,9 +48,16 @@ pub(super) fn capability(injected: Injectable) -> Option<(&'static str, &'static
     })
 }
 
+/// True for the name of core's type of the id of a client or a request
+/// (CSVC-23).
+pub(super) fn is_id(name: &str) -> bool {
+    matches!(name, "requestor_id" | "request_id")
+}
+
 /// The C++ type of the native type `declaration` of `module`, where it
-/// is one of core's capabilities (CAP-1): the library's own,
-/// `::hglrt::Clock`. `None` for any other.
+/// is one of core's capabilities (CAP-1) or the id of a client or a
+/// request of a service (CSVC-23): the library's own, `::hglrt::Clock`.
+/// `None` for any other.
 pub(super) fn capability_type(
     program: &Program,
     module: usize,
@@ -65,6 +72,8 @@ pub(super) fn capability_type(
         "Alarm",
         "GlobalState",
         "RunConfig",
+        "requestor_id",
+        "request_id",
     ]
     .contains(&declared.name.as_str());
     (core && known && declared.kind == DeclarationKind::NativeType)

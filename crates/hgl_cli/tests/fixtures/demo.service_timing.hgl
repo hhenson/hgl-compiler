@@ -1,0 +1,142 @@
+module demo.service_timing
+
+# When what a client sends reaches its adaptor, and when what comes back
+# reaches the client (SVC-22 to SVC-24, SVC-39).
+
+subscribe scaled(key: i64) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+request quadrupled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+request slow{timeout: duration = 2us}(value: i64) -> response<i64, i64>
+feed level() -> i64
+feed above() -> i64
+feed pending() -> i64
+feed joined() -> i64
+
+const fn tenfold(keys: set<i64>) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    for key in keys { entries[key] = key * 10 }
+    return entries
+}
+
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+
+const fn told(outcome: result<i64, error>) -> i64 => if is_ok(outcome) { outcome.value } else { -1 }
+
+fn published<T>(value: atomic<T>) -> T {
+    when { return value }
+}
+
+const fn table(unit: i64) -> dict<i64, i64> => [1: unit, 2: unit * 2]
+
+fn looked_up(key: i64) -> i64 => scaled(key)
+
+# ---- A key (SVC-23) --------------------------------------------------------------
+
+# No output reads the keys, so a client is given its entry in the cycle it
+# joins.
+adaptor fixed serves scaled { scaled = table(10) }
+
+test a_key_that_nothing_depends_on {
+    bind fixed
+    assert eval looked_up(key: [1, 2, 3, 1]) == [10, 20, _, 10]
+}
+
+adaptor worked_out serves scaled { scaled = tenfold(scaled.keys) }
+
+test a_key_that_its_own_output_depends_on {
+    bind worked_out
+    assert eval looked_up(key: [1, _, 2]) == [_, 10, _, 20]
+}
+
+# Item 2: the output of another service it serves is judged too.
+const fn count_of(keys: set<i64>) -> i64 {
+    var count = 0
+    for key in keys { count += 1 }
+    return count
+}
+
+adaptor counted serves scaled, joined {
+    scaled = table(10)
+    joined = count_of(scaled.keys)
+}
+
+fn clients(key: i64) -> i64 {
+    let entry = scaled(key)
+    return joined()
+}
+
+test a_key_that_another_output_depends_on {
+    bind counted
+    assert eval looked_up(key: [_, 1]) == [_, 10]
+    assert eval clients(key: [_, 1]) == [0, _, 1]
+}
+
+# ---- A request (SVC-24) ------------------------------------------------------------
+
+fn silent() -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when { }
+}
+
+const fn waiting(requests: dict<tuple<requestor_id, request_id>, i64>) -> i64 {
+    var count = 0
+    for key, value in requests { count += value }
+    return count
+}
+
+# The second row: `pending` reads the requests, and the reply does not.
+adaptor watched serves slow, pending {
+    slow = silent()
+    pending = waiting(slow.requests)
+}
+
+fn answered(value: i64) -> i64 => told(slow(value).outcome)
+
+fn watches(value: i64) -> i64 {
+    let reply = slow(value)
+    return pending()
+}
+
+test a_request_that_another_output_depends_on {
+    bind watched
+    assert eval answered(value: [_, 5]) == [_, _, _, -1]
+    assert eval watches(value: [_, 5]) == [0, _, 5, 0]
+}
+
+# Item 5: a call that an adaptor makes of a `request` is timed on its own.
+adaptor desk serves doubled { doubled = map(twice, doubled.requests) }
+
+fn again(value: i64) -> result<i64, error> => published(doubled(doubled_of(value)).outcome)
+
+fn doubled_of(value: i64) -> i64 => told(doubled(value).outcome)
+
+adaptor chained serves quadrupled { quadrupled = map(again, quadrupled.requests) }
+
+fn asks(value: i64) -> i64 => told(quadrupled(value).outcome)
+
+test a_request_of_an_adaptor {
+    bind chained
+    bind desk
+    assert eval asks(value: [3]) == [_, _, _, _, _, _, 12]
+}
+
+# ---- The order of adaptors (SVC-22) ----------------------------------------------------
+
+fn counting() -> i64 {
+    for value in [1, 2, 3] { yield 1us: value }
+}
+
+const fn next(value: i64) -> i64 => value + 1
+
+adaptor base serves level { level = counting() }
+adaptor over serves above { above = next(level()) }
+
+const fn told_both(left: i64, right: i64) -> str => format("{} {}", left, right)
+
+fn both() -> str => told_both(level(), above())
+
+# `above` ticks in the cycle `level` does, whichever is bound first.
+test an_adaptor_reads_another {
+    bind over
+    bind base
+    assert eval both() == [_, "1 2", "2 3", "3 4"]
+}
