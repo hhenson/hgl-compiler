@@ -4,12 +4,13 @@
 
 ## SDOC-1
 
-parser: done
+parser: partial
 
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
 - An interface, an adaptor and a native adaptor (SVC-2, SVC-10, SVC-30) take the comment before them
+- Left: a comment before an `application` line is `doc.unattached` (#2373).
 
 docs: done
 
