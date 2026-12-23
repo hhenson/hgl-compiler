@@ -373,7 +373,7 @@ hgraph: partial
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
   bundle is declined (an empty tuple field, #1173, say) are declined. A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
-  field or a tuple position, has no extent in its template: each application,
+  field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).

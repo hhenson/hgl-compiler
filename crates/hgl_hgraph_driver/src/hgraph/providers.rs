@@ -22,7 +22,8 @@ use hgl_source::SourceMap;
 use object::{Object as _, ObjectSymbol as _};
 use walkdir::WalkDir;
 
-use super::build::write_if_changed;
+use super::build::{LOCK, write_if_changed};
+use super::clean::is_output;
 use super::prepare::DIRECTORY;
 use super::stamp::file_digest;
 use crate::case_outcome::place;
@@ -36,12 +37,12 @@ fn directory(tree: &Tree) -> PathBuf {
 
 /// Where the provider of a native function declared at `at` is kept, or why
 /// it has none (`hgl_hgraph::provider::ProviderRoot`).
-pub(super) fn root(trees: &SourceTrees, at: Location) -> Result<String, &'static str> {
+pub(super) fn root(trees: &SourceTrees, at: Location) -> Root {
     trees.tree(at.file).map_or_else(|| no_provider(at), kept)
 }
 
 /// [`root`] for a declaration in `tree`.
-fn kept(tree: &Tree) -> Result<String, &'static str> {
+fn kept(tree: &Tree) -> Root {
     // `hgl prepare` reads the roots a build reads, so nothing writes a
     // header for one of these.
     if tree.kind == TreeKind::Tests {
@@ -56,10 +57,13 @@ fn kept(tree: &Tree) -> Result<String, &'static str> {
         .ok_or("kept in a directory whose name C++ cannot include")
 }
 
-/// For each source file in order, where the provider of a native it
-/// declares is kept, or why it has none: a part of the build key, as the
-/// manifest can change either and leave every file as it was.
-pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Result<String, &'static str>> {
+/// Where the provider of a source file's natives is kept, or why it has
+/// none.
+pub(super) type Root = Result<String, &'static str>;
+
+/// The [`Root`] of each source file in order: a part of the build key, as
+/// the manifest can change it and leave every file as it was.
+pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
     trees
         .by_file()
         .map(|tree| tree.map_or(Err("no manifest"), kept))
@@ -67,12 +71,14 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Result<String, 
 
 /// The files under the provider directory of each tree a program is read
 /// from, with a digest of each. An edit to any may change what is built.
+/// What a build writes is no part of them, however a link leads to it.
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Files {
     roots: BTreeSet<PathBuf>,
     /// The digest of each file, or why it has none: an editor's dangling
     /// lock file is no reason to stop, and what cannot be opened here cannot
-    /// be compiled.
+    /// be compiled. A provider directory and each link to a file or a
+    /// directory hold where they lead.
     digests: BTreeMap<PathBuf, String>,
 }
 
@@ -85,47 +91,13 @@ impl Files {
     }
 
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
-        let unread = |path: &Path, error: &dyn std::fmt::Display| {
-            format!(
-                "{} may hold a provider's files and cannot be read: {error}",
-                path.display()
-            )
-        };
         let mut digests = BTreeMap::new();
         for root in roots.iter().filter(|root| root.is_dir()) {
-            // A link is followed, as the compiler follows it.
-            for entry in WalkDir::new(root).follow_links(true) {
-                let (path, digest) = match entry {
-                    Ok(entry) if entry.file_type().is_dir() => continue,
-                    // To open a pipe waits for its writer.
-                    Ok(entry) if !entry.file_type().is_file() => {
-                        (entry.into_path(), "not a regular file".to_string())
-                    }
-                    Ok(entry) => {
-                        let digest = match file_digest(entry.path()) {
-                            Ok(hash) => hash.to_string(),
-                            Err(error) if unopened(&error) => error.kind().to_string(),
-                            Err(error) => return Err(unread(entry.path(), &error)),
-                        };
-                        (entry.into_path(), digest)
-                    }
-                    Err(error) => {
-                        let path = error.path().unwrap_or(root).to_path_buf();
-                        let digest = match error.io_error() {
-                            // A link to a directory above it, which is read.
-                            None => "a loop".to_string(),
-                            // A directory that is there and is not listed
-                            // may hold files the compiler finds by name.
-                            Some(error) if !unopened(error) || path.is_dir() => {
-                                return Err(unread(&path, error));
-                            }
-                            Some(error) => error.kind().to_string(),
-                        };
-                        (path, digest)
-                    }
-                };
-                digests.insert(path, digest);
-            }
+            // `"../a.hpp"` is found from where the directory is, which a link
+            // on the way to it may move with every file under it as it was.
+            let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
+            digests.insert(root.clone(), format!("the directory {}", location(&real)));
+            read_directory(root, &mut Vec::new(), &mut digests)?;
         }
         Ok(Self { roots, digests })
     }
@@ -143,11 +115,164 @@ impl Files {
     }
 }
 
+/// Directories one inside the other, from the first to the second, by their
+/// own paths with no link in them.
+type Inside = (PathBuf, PathBuf);
+
+/// Adds to `digests` what is under `directory`, which may be a link. `through`
+/// is how it was reached: the directories passed before each link on the way.
+///
+/// A link is followed, as the compiler follows it. That is done here and not
+/// by `walkdir`, which opens every directory above the first one to look for
+/// a loop: it fails where one of those cannot be listed, and takes a link to
+/// one for a loop, though nothing has read what is there.
+fn read_directory(
+    directory: &Path,
+    through: &mut Vec<Inside>,
+    digests: &mut BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
+    let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
+    let first = real(directory)?;
+    for entry in WalkDir::new(directory) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let path = error.path().unwrap_or(directory);
+                match error.io_error() {
+                    // It is gone, or in a directory nothing can be opened in.
+                    Some(error) if unopened(error) && !path.is_dir() => {
+                        digests.insert(path.to_path_buf(), error.kind().to_string());
+                        continue;
+                    }
+                    Some(error) => return Err(unseen(path, error)),
+                    // A loop, which there is none of with no link followed.
+                    None => return Err(unseen(path, &error)),
+                }
+            }
+        };
+        let path = entry.path();
+        // The directory itself comes first.
+        if entry.depth() == 0 || entry.file_type().is_dir() {
+            continue;
+        }
+        // No link is followed below `directory`, so this is its own path.
+        if written_by_hgl(&first.join(path.strip_prefix(directory).unwrap_or(path))) {
+            continue;
+        }
+        let kind = if entry.path_is_symlink() {
+            match fs::metadata(path) {
+                Ok(found) => found.file_type(),
+                Err(error) if unopened(&error) || leads_nowhere(&error) => {
+                    digests.insert(path.to_path_buf(), error.kind().to_string());
+                    continue;
+                }
+                Err(error) => return Err(unseen(path, &error)),
+            }
+        } else {
+            entry.file_type()
+        };
+        let digest = if kind.is_dir() {
+            let target = real(path)?;
+            through.push((first.clone(), real(path.parent().unwrap_or(directory))?));
+            // A directory on the way here is being read already.
+            let read = through
+                .iter()
+                .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
+            if !read {
+                read_directory(path, through, digests)?;
+            }
+            through.pop();
+            // `link/../a.hpp` is found from where the link leads, which the
+            // files under it do not say.
+            format!("a link to the directory {}", location(&target))
+        } else if kind.is_file() {
+            let content = |path: &Path| match file_digest(path) {
+                Ok(hash) => Ok(hash.to_string()),
+                Err(error) if unopened(&error) => Ok(error.kind().to_string()),
+                Err(error) => Err(unseen(path, &error)),
+            };
+            if entry.path_is_symlink() {
+                // A compiler may know a file by where it is and not by what
+                // it holds: `#pragma once` reads two alike both.
+                let target = real(path)?;
+                let held = if written_by_hgl(&target) {
+                    // It follows from what the key holds already, and a
+                    // provider's `.inputs` would take in its own digest.
+                    "written by hgl".to_string()
+                } else {
+                    content(path)?
+                };
+                format!("a link to the file {}, {held}", location(&target))
+            } else {
+                content(path)?
+            }
+        } else {
+            // To open a pipe waits for its writer.
+            "not a regular file".to_string()
+        };
+        digests.insert(path.to_path_buf(), digest);
+    }
+    Ok(())
+}
+
+/// Where `path` is, as a digest holds it: hashed, as a path need not be text.
+fn location(path: &Path) -> blake3::Hash {
+    blake3::hash(path.as_os_str().as_encoded_bytes())
+}
+
+/// Whether `real`, a file's own path with no link in it, is one a build
+/// writes. A link above a provider directory can lead the scan to a build's
+/// workspace or to the cache: to read them would make each build's key the
+/// last one's output. Both hold their lock, whichever build made them.
+fn written_by_hgl(real: &Path) -> bool {
+    real.ancestors()
+        .skip(1)
+        .enumerate()
+        .any(|(above, directory)| {
+            // All of a toolchain's directory is made by the build of it.
+            let toolchain =
+                directory.parent().and_then(Path::file_name) == Some("toolchains".as_ref());
+            // The deepest of a workspace's outputs is `obj/modules/a.o`.
+            let output = above < 3 && real.strip_prefix(directory).is_ok_and(is_output);
+            (toolchain || output) && directory.join(LOCK).is_file()
+        })
+}
+
+/// Why a build stops at `path`: a directory that is there and is not listed
+/// may hold files the compiler finds by name.
+fn unseen(path: &Path, error: &dyn std::fmt::Display) -> String {
+    format!(
+        "{} may hold a provider's files and cannot be read: {error}",
+        path.display()
+    )
+}
+
 /// Whether `error` says a path leads to nothing, or to nothing this user
 /// may open. The compiler, which is run by the same user, fails on it too.
 fn unopened(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{NotFound, PermissionDenied};
     matches!(error.kind(), NotFound | PermissionDenied)
+}
+
+/// Whether `error`, of following a link, says that it can lead to no file:
+/// it leads to itself, or on through a file, or to a name no file can have.
+/// Any other error may pass, and the compiler then find what was not seen.
+fn leads_nowhere(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory};
+    matches!(error.kind(), NotADirectory | InvalidFilename) || is_link_loop(error)
+}
+
+/// Whether `error` is of links that lead to each other. The standard
+/// library's name for it, `ErrorKind::FilesystemLoop`, is not stable yet.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_link_loop(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32)
+}
+
+/// No other system's number for it is known here: the scan stops on it.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn is_link_loop(_: &std::io::Error) -> bool {
+    false
 }
 
 /// One provider of a build.
@@ -217,13 +342,7 @@ impl Providers {
                     Some(format) if format > FORMAT => say(
                         &header,
                         &format!("has format {format}, and this hgl writes format {FORMAT}{whose}"),
-                        &match &planned.fetched {
-                            Some(library) => format!(
-                                "{library}: use the hgl that wrote it, or a later one, or another \
-                                 release"
-                            ),
-                            None => "Use the hgl that wrote it, or a later one".to_string(),
-                        },
+                        &later_format(planned.fetched.as_deref()),
                     ),
                     _ => say(&header, &planned.difference(&found), &planned.advice),
                 },
@@ -452,6 +571,17 @@ fn advice(tree: Option<&Tree>) -> String {
     }
 }
 
+/// What the user can do about a header of a later format, in the library
+/// `fetched` names where it is in one.
+fn later_format(fetched: Option<&str>) -> String {
+    match fetched {
+        Some(library) => {
+            format!("{library}: use the hgl that wrote it, or a later one, or another release")
+        }
+        None => "Use the hgl that wrote it, or a later one".to_string(),
+    }
+}
+
 /// The library of `tree` and its release, where it is fetched: its user
 /// can change nothing in it (LIB-15f).
 fn fetched(tree: &Tree) -> Option<String> {
@@ -650,6 +780,267 @@ mod tests {
         }
     }
 
+    /// LIB-15, NATIVE-7: a link moved from one directory to another finds
+    /// other files through `link/a.hpp` or `link/../a.hpp`, though every
+    /// file that is read is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_elsewhere_is_seen() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        for name in ["demo/one", "demo/two/deep"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("same.hpp"), "same").unwrap();
+        }
+        let link = root.join("demo/pick");
+        for (now, then) in [(".", ".."), ("one", "two/deep")] {
+            std::os::unix::fs::symlink(now, &link).unwrap();
+            let files = Files::read(BTreeSet::from([root.clone()])).unwrap();
+            assert!(files.unchanged().unwrap());
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(then, &link).unwrap();
+            assert!(!files.unchanged().unwrap(), "{now} to {then}");
+            fs::remove_file(&link).unwrap();
+        }
+    }
+
+    /// Nothing can be opened in a directory that lists its names and no
+    /// more, by the compiler either: it hides nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_entered_is_no_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        let closed = root.join("closed");
+        fs::create_dir_all(closed.join("inner")).unwrap();
+        fs::write(closed.join("a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("inner", closed.join("pick")).unwrap();
+        let set = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o444);
+        let read = Files::read(BTreeSet::from([root]));
+        set(0o755);
+        assert_eq!(read.err(), None);
+    }
+
+    /// A link to a directory that cannot be listed stops the build, and is
+    /// what is named: where it leads is not the user's to look for.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_that_cannot_be_listed_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let (root, hidden) = (dir.path().join("native/hgraph"), dir.path().join("hidden"));
+        fs::create_dir_all(root.join("demo")).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        std::os::unix::fs::symlink(&hidden, root.join("demo/pick")).unwrap();
+        let set = |mode| fs::set_permissions(&hidden, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o311);
+        // Root lists it all the same.
+        let listed = fs::read_dir(&hidden).is_ok();
+        let read = Files::read(BTreeSet::from([root]));
+        set(0o755);
+        if !listed {
+            let said = read.err().expect("it is not listed");
+            assert!(
+                said.contains("demo/pick may hold a provider's files"),
+                "{said}"
+            );
+        }
+    }
+
+    /// The compiler needs no list of a directory above the providers, so one
+    /// that cannot be listed is no reason to stop, with a link here or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_above_the_providers_need_not_be_listed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let above = dir.path().join("above");
+        let root = above.join("native/hgraph");
+        fs::create_dir_all(root.join("one")).unwrap();
+        fs::write(root.join("one/a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("one", root.join("pick")).unwrap();
+        let set = |mode| fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o311);
+        let read = Files::read(BTreeSet::from([root.clone()]));
+        set(0o755);
+        let files = read.unwrap_or_else(|said| panic!("{said}"));
+        let paths: Vec<_> = files.digests().map(|(path, _)| path).collect();
+        let wanted = ["", "one/a.hpp", "pick", "pick/a.hpp"].map(|name| root.join(name));
+        assert_eq!(paths, wanted);
+    }
+
+    /// LIB-15, NATIVE-7: what a link leads to above the provider directory
+    /// is read, as the compiler reads it there.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_link_leads_to_above_the_providers_is_seen() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("project");
+        let root = project.join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(project.join("a.hpp"), "a").unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        assert!(files.unchanged().unwrap());
+        fs::write(project.join("a.hpp"), "b").unwrap();
+        assert!(!files.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2544: a link above the providers leads the scan to what
+    /// builds write. None of it is read, there yet or not, and every other
+    /// file is, a header beside the outputs among them.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_build_writes_is_no_input() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("project");
+        let root = project.join("native/hgraph");
+        let write = |name: &str, text: &str| {
+            let path = project.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        // A workspace, one whose own directory is the project's, and a
+        // cache's toolchain, each with the lock a build takes first.
+        for held in ["build", ".", "cache/toolchains/k"] {
+            write(&format!("{held}/{LOCK}"), "");
+        }
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        // A link to an output holds where it leads alone.
+        write("build/modules/prov-m.inputs", "first");
+        std::os::unix::fs::symlink("../../build/modules/prov-m.inputs", root.join("inputs"))
+            .unwrap();
+        let roots = BTreeSet::from([root.clone()]);
+        let files = Files::read(roots.clone()).unwrap();
+        for output in [
+            "build/build.ninja",
+            "build/.hgl-built.json",
+            "build/.hgl-previous-build.json",
+            "build/.ninja_log",
+            "build/.ninja_deps",
+            "build/compile_commands.json",
+            "build/results.txt",
+            "build/modules/mod-m.cpp",
+            "build/modules/mod-m.2.cpp",
+            "build/modules/type-m.h",
+            "build/modules/check-m.cpp",
+            "build/modules/prov-m.inputs",
+            "build/tests/test-m.cpp",
+            "build/applications/app-m.cpp",
+            "build/obj/modules/prov-m.o",
+            "build/obj/modules/prov-m.dwo",
+            "build/obj/tests/test-m.o",
+            "build/bin/test-m",
+            "build/run/app-m",
+            "build/results/test-m.0.txt",
+            "build/debug-results/m.txt",
+            "build/debug-sources/m.hgl.source",
+            "modules/prov-m.inputs",
+            "build.ninja",
+            "cache/toolchains/k/toolchain.json",
+            "cache/toolchains/k/runtime-build/deep/er/a.o",
+        ] {
+            write(output, "second");
+            assert!(files.unchanged().unwrap(), "{output}");
+        }
+        for input in [
+            "a.hpp",
+            "build/config.hpp",
+            "build/modules/own.hpp",
+            "modules/own.hpp",
+            "toolchains/k/a.hpp",
+        ] {
+            let files = Files::read(roots.clone()).unwrap();
+            write(input, "");
+            assert!(!files.unchanged().unwrap(), "{input}");
+        }
+    }
+
+    /// NATIVE-7, #2544: `"../a.hpp"` is found from where the provider
+    /// directory leads, which the files under it do not say. Both the build's
+    /// key and a provider's `.inputs` hold it.
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_directory_that_leads_elsewhere_is_seen() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        for name in ["one", "two"] {
+            fs::create_dir_all(dir.path().join(name).join("inc")).unwrap();
+            fs::write(dir.path().join(name).join("inc/m.cpp"), "same").unwrap();
+        }
+        let mut planned = planned("");
+        planned.native.root = root.to_str().unwrap().to_string();
+        let inputs = inputs_path(&planned.native);
+        let providers = Providers {
+            planned: vec![planned],
+        };
+        let read = |name: &str| {
+            let _ = fs::remove_file(&root);
+            std::os::unix::fs::symlink(dir.path().join(name).join("inc"), &root).unwrap();
+            let files = Files::read(BTreeSet::from([root.clone()])).unwrap();
+            assert!(files.unchanged().unwrap());
+            let workspace = dir.path().join("workspace");
+            providers.write_inputs(&workspace, &files).unwrap();
+            let written = fs::read_to_string(workspace.join(&inputs)).unwrap();
+            (files, written)
+        };
+        let (first, first_inputs) = read("one");
+        let (second, second_inputs) = read("two");
+        assert!(first != second);
+        assert_ne!(first_inputs, second_inputs);
+        assert!(!first.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2544: a compiler may know a header by where it is, so a
+    /// link moved between two that hold the same is another input.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_link_that_leads_elsewhere_is_seen() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        for name in ["a.hpp", "b.hpp"] {
+            fs::write(root.join(name), "#pragma once\n+ 1\n").unwrap();
+        }
+        let link = root.join("pick.hpp");
+        std::os::unix::fs::symlink("a.hpp", &link).unwrap();
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        assert!(files.unchanged().unwrap());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("b.hpp", &link).unwrap();
+        assert!(!files.unchanged().unwrap());
+    }
+
+    /// A link that can lead to no file hides none, and is no reason to stop.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_link_that_leads_nowhere_is_no_failure() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.hpp"), "a").unwrap();
+        let long = "a".repeat(300);
+        let links = [
+            ("scratch", "scratch"),
+            ("there", "back"),
+            ("back", "there"),
+            ("through", "a.hpp/b.hpp"),
+            ("gone", "gone.hpp"),
+            ("long", long.as_str()),
+        ];
+        for (name, target) in links {
+            std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+        }
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        // And the directory's own, and `a.hpp`.
+        assert_eq!(files.digests().count(), links.len() + 2);
+        assert!(files.unchanged().unwrap());
+    }
+
     /// A pipe is not opened: that would wait for a writer.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
@@ -661,7 +1052,8 @@ mod tests {
         nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let files = Files::read(BTreeSet::from([root.clone()])).unwrap();
         assert_eq!(
-            files.digests().collect::<Vec<_>>(),
+            // The first is the directory's own.
+            files.digests().skip(1).collect::<Vec<_>>(),
             [(pipe.as_path(), "not a regular file")]
         );
         let mut planned = planned("");
@@ -677,32 +1069,42 @@ mod tests {
     /// where its header has a later format.
     #[test]
     fn a_later_format_in_a_fetched_library_names_the_library() {
-        let dir = tempdir().unwrap();
-        let header = format!(
-            "// Written by hgl prepare, format {}: the provider of module m for hgraph. Do not \
-             edit.\n",
-            FORMAT + 1
-        );
-        fs::write(dir.path().join("m.hpp"), header).unwrap();
-        fs::write(dir.path().join("m.cpp"), "").unwrap();
-        let mut planned = planned("");
-        planned.native.root = dir.path().to_str().unwrap().to_string();
-        planned.fetched = fetched(&Tree {
-            directory: dir.path().to_path_buf(),
+        let mut tree = Tree {
+            directory: PathBuf::from("/far"),
             library: Some("far".to_string()),
             release: Some("1.2.0".to_string()),
             kind: TreeKind::Fetched,
-        });
-        let providers = Providers {
-            planned: vec![planned],
         };
-        let said = providers.check_headers().unwrap_err();
-        assert!(
-            said.contains(
-                "It is part of the library `far` at 1.2.0: use the hgl that wrote it, or a later \
-                 one, or another release"
-            ),
-            "{said}"
+        assert_eq!(
+            later_format(fetched(&tree).as_deref()),
+            "It is part of the library `far` at 1.2.0: use the hgl that wrote it, or a later one, \
+             or another release"
         );
+        tree.kind = TreeKind::Path;
+        assert_eq!(
+            later_format(fetched(&tree).as_deref()),
+            "Use the hgl that wrote it, or a later one"
+        );
+    }
+
+    /// LIB-12: a root the manifest moves from `source` to `tests` has no
+    /// provider, and one in another tree has another.
+    #[test]
+    fn a_provider_is_kept_by_its_tree() {
+        let root = |name: &str, kind| {
+            kept(&Tree {
+                directory: PathBuf::from(name),
+                library: None,
+                release: None,
+                kind,
+            })
+        };
+        let kept = [
+            root("a", TreeKind::Project),
+            root("b", TreeKind::Project),
+            root("a", TreeKind::Tests),
+        ];
+        assert!(kept[0].is_ok() && kept[1].is_ok() && kept[2].is_err());
+        assert_ne!(kept[0], kept[1]);
     }
 }

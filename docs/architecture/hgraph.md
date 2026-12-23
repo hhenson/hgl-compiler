@@ -161,7 +161,7 @@ call of its wiring function (`graphs::Printer`), so no other
 unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
-`w_::i_::f::of_i64`. hgraph 0.9.36 compares native Float zero signs directly
+`w_::i_::f::of_i64`. hgraph 0.9.39 compares native Float zero signs directly
 and inside nominal bundles, tuples and fixed lists when it interns nodes. When an opaque HGL
 configuration can hide an `f64`, `nodes::opaque_float_configuration` selects
 `Wiring::add_unique_node` to preserve the zero signs (NUM-2).
@@ -549,10 +549,11 @@ optimisation, whose objects hold no names.
 
 After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
-core, every file under `native/hgraph/` of each tree the sources are in,
-where each source's providers are kept or why it has none, the
-HGL compiler version and executable contents, the prepared
-toolchain and flags, and any application replacements. The inventory
+core, every file under `native/hgraph/` of each tree the sources are in and
+where each link to a directory there leads, where each source's providers
+are kept or why it has none, the HGL compiler version and executable
+contents, the prepared toolchain and flags, and any application
+replacements. The inventory
 records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted

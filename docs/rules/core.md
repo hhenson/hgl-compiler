@@ -1352,8 +1352,8 @@ hgraph: partial
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear or invalidation restores the same membership (#1812).
-- Left: direct invalidation and restoration of a scalar dictionary with the same
-  keys can wake a key-set subscriber (hgraph#2198).
+- Direct invalidation and restoration of a dictionary with the same keys
+  leaves a key-set subscriber silent (hgraph#2198).
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 

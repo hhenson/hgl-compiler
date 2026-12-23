@@ -191,6 +191,13 @@ fn shown(path: &str) -> String {
     format!("{}/{path}", DIRECTORY.join("/"))
 }
 
+/// `path`, a relative one, with `/` between its parts on every system, as a
+/// [`Provider`] names its files. Windows itself writes `\` between them.
+fn slashed(path: &Path) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+    parts.join("/")
+}
+
 /// Where `path` goes under `project`: every directory on the way is the
 /// project's own, and nothing there is spelled in another case.
 fn place(project: &PrepareArgs, path: &str) -> Result<PathBuf, String> {
@@ -368,7 +375,7 @@ fn unneeded(project: &PrepareArgs, written: &[Provider]) -> (Vec<String>, Vec<St
         if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "hpp") {
             continue;
         }
-        let inside = path.strip_prefix(&root).unwrap_or(path).to_string_lossy();
+        let inside = slashed(path.strip_prefix(&root).unwrap_or(path));
         if needed.contains(&inside.to_ascii_lowercase()) {
             continue;
         }

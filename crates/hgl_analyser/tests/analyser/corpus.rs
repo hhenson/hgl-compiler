@@ -139,6 +139,36 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
     ),
     (
+        "hgl_core/spec/numeric-operators.md",
+        "examples.money",
+        "NUM-13: Core does not declare `abs` yet (hgl_core#742)",
+    ),
+    (
+        "hgl_core/spec/tenor-operations.md",
+        "examples.fiscal",
+        "TEN-10, TEN-11: Core does not declare `day_of_week` or `end_of_month` yet (hgl_core#743, hgl_core#744)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_sample",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_window",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_connections",
+        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_whole_payload",
+        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    ),
+    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_specificity",
         "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
@@ -167,6 +197,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.delta_tuple_removed",
         "TYPE-16i, END-11: check updated and removed tuple positions and accept invalidate(out[1]) (#2024)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.date_parts",
+        "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
     (
         "hgl_spec/explanations/services-and-adaptors.md",
@@ -296,6 +331,19 @@ fn declaration_lines(text: &str, name: &str) -> std::ops::Range<usize> {
         .into_iter()
         .next()
         .expect("the declaration exists")
+}
+
+/// Whether `entry`, a `file:line category/code` of one of `files`, stands
+/// in one of the declarations `names` of its file.
+fn in_declarations(files: &[(&str, &str)], names: &[&str], entry: &str) -> bool {
+    let Some((file, rest)) = entry.rsplit_once(':') else {
+        return false;
+    };
+    let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
+    let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
+    names
+        .iter()
+        .any(|name| declaration_lines(text, name).contains(&line))
 }
 
 /// Runs `work` on a thread with [`hgl_analyser::stack_size`].
@@ -452,15 +500,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             .collect();
         // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
         if module == "examples.generic_argument_kinds" {
-            let in_gap = |entry: &str| {
-                let Some((file, rest)) = entry.rsplit_once(':') else {
-                    return false;
-                };
-                let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
-                let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
-                declaration_lines(text, "parameter").contains(&line)
-                    || declaration_lines(text, "local").contains(&line)
-            };
+            let in_gap = |entry: &str| in_declarations(&files, &["parameter", "local"], entry);
             let mut omitted_expected = 0usize;
             expected.retain(|entry| {
                 if in_gap(entry) {
@@ -492,6 +532,28 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                         .any(|e| e.ends_with(" type/type.not_a_type")),
                 "{module}: #1622 gap changed: {gap_findings:?}"
             );
+        }
+        // FN-7, FN-17: `examples.function_parameters` is checked except for
+        // two rejections not built yet, each the only one its declaration
+        // states: the connection a direct call gives a `const` parameter
+        // (#2448) and a `let` of an anonymous function (#2445).
+        if module == "examples.function_parameters" {
+            for (name, code, issue) in [
+                ("graph_arg", "phase/connection.as_constant", "#2448"),
+                ("held_anonymous", "type/function.value", "#2445"),
+            ] {
+                let in_gap = |entry: &String| in_declarations(&files, &[name], entry);
+                let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
+                assert!(
+                    omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
+                    "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
+                );
+                let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
+                assert!(
+                    reported.is_empty(),
+                    "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
+                );
+            }
         }
         // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
         if module == "examples.selectors" {

@@ -130,23 +130,31 @@ fn nested_scalar_boolean_forms_fit_the_reading_budget() {
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_nullable_guards_fit_the_reading_budget() {
-    let parameters = (0..24)
-        .map(|index| format!("const a{index}: i64?"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    for mixed in [false, true] {
-        let expression = (0..24).rev().fold("true".to_string(), |inside, index| {
-            if mixed && index % 2 == 1 {
-                format!("(a{index} == null || {inside})")
-            } else {
-                format!("(a{index} != null && {inside})")
+    // As below: the levels go past the default Rust test thread's stack.
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            let parameters = (0..24)
+                .map(|index| format!("const a{index}: i64?"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            for mixed in [false, true] {
+                let expression = (0..24).rev().fold("true".to_string(), |inside, index| {
+                    if mixed && index % 2 == 1 {
+                        format!("(a{index} == null || {inside})")
+                    } else {
+                        format!("(a{index} != null && {inside})")
+                    }
+                });
+                let checked = module(&format!(
+                    "fn nested({parameters}) -> bool => {expression}\n"
+                ));
+                assert_eq!(checked.summary(), NONE, "{}", checked.report);
             }
-        });
-        let checked = module(&format!(
-            "fn nested({parameters}) -> bool => {expression}\n"
-        ));
-        assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    }
+        })
+        .expect("the analysis thread starts")
+        .join()
+        .expect("nested guards check");
 }
 
 /// EXPR-6 and ERR-12: each nested level uses the binding its guard refines.
