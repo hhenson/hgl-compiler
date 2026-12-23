@@ -159,7 +159,7 @@ const WiringInstance* child_node(Wiring& wiring, hgraph::WiringPortRef result) {
 
 /// `Child` with `argument` while `on` is 1, and `Idle` while it is 0; `Child`
 /// is composed as the run selects it where `deferred`.
-template <class Child>
+template <class Child, class Other = Idle>
 hgraph::WiringPortRef switched(Wiring& wiring, const Port<TS<i64>>& on, const Port<TS<i64>>& argument,
                                bool deferred = false) {
     std::vector<hgraph::SwitchBranchGraph> branches;
@@ -174,7 +174,7 @@ hgraph::WiringPortRef switched(Wiring& wiring, const Port<TS<i64>>& on, const Po
     } else {
         branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
     }
-    branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Idle>(wiring)});
+    branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Other>(wiring)});
     const std::array<hgraph::WiringPortRef, 1> inputs{argument.erased()};
     return hgraph::compiled::switch_(wiring, on.erased(), inputs, std::move(branches));
 }
@@ -324,6 +324,11 @@ TEST_CASE("the ids compare, hash and convert to text (CSVC-14, CSVC-23)") {
     };
     check(hglrt::requestor_id{1}, hglrt::requestor_id{1}, hglrt::requestor_id{2}, "requestor_id");
     check(hglrt::request_id{1}, hglrt::request_id{1}, hglrt::request_id{2}, "request_id");
+    // `convert<str>` of each, as the compiler calls it.
+    CHECK(hglrt::convert_requestor_id<hglrt::str>(hglrt::requestor_id{1}) !=
+          hglrt::convert_requestor_id<hglrt::str>(hglrt::requestor_id{2}));
+    CHECK(hglrt::convert_request_id<hglrt::str>(hglrt::request_id{7}) ==
+          hglrt::convert_request_id<hglrt::str>(hglrt::request_id{7}));
 }
 
 // ---- Through both feedbacks: the first row of SVC-24's table -----------------------
@@ -664,6 +669,82 @@ TEST_CASE("a client in a child joins as it is built and leaves as it is removed 
                        8};
     CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0})) == expected);
     CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0}, true)) == expected);
+}
+
+// ---- As the compiler writes them ------------------------------------------------------
+
+/// A child that gives no result, with a client of `scaled`.
+struct Silent {
+    static constexpr auto name = "test::silent";
+    static void compose(Wiring& wiring, Port<TS<i64>> key) {
+        hgraph::wire<Read>(wiring, services::Subscribe<i64, TS<i64>, Selected>{scaled}(wiring, key));
+    }
+};
+
+/// A branch with no client, of the same result.
+struct Nowhere {
+    static Port<services::Nothing> compose(Wiring& wiring, Port<TS<i64>>) {
+        return hglrt::never<services::Nothing>(wiring);
+    }
+};
+
+/// A branch that holds a child with a client.
+struct Outer {
+    static constexpr auto name = "test::outer";
+    static Port<services::Nothing> compose(Wiring& wiring, Port<TS<i64>> key) {
+        // The child of a child is not a node of the root graph: it names none.
+        services::holding_sink<services::Nothing>(
+            wiring, Port<services::Nothing>{wiring, switched<services::Sink<Silent>, Nowhere>(wiring, hglrt::constant<i64>(wiring, 1), key)},
+            {scaled});
+        return hglrt::never<services::Nothing>(wiring);
+    }
+};
+
+TEST_CASE("each call as the compiler writes it (SVC-4 to SVC-6, SVC-37)") {
+    delays.clear();
+    owed.clear();
+    const Ran found = ran([](Wiring& wiring) {
+        services::open_feed<TS<i64>>("test::limit");
+        const auto keys = services::open_subscribe<i64, TS<i64>>(wiring, scaled, true);
+        const auto requests =
+            services::open_request<i64, i64>(wiring, doubled, {.request = true, .response = true});
+        services::serve_feed<TS<i64>>(wiring, "test::limit", hglrt::constant<i64>(wiring, 100));
+        services::serve_subscribe<i64, TS<i64>>(wiring, scaled, hgraph::wire<Scale>(wiring, keys));
+        services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Desk>(wiring, requests));
+        const auto argument = replayed(wiring, Dense<i64>{3});
+        hgraph::wire<Read>(wiring, services::Feed<TS<i64>>{"test::limit"}(wiring));
+        hgraph::wire<Read>(wiring, services::Subscribe<i64, TS<i64>, Selected>{scaled}(wiring, argument));
+        hgraph::wire<hglrt_test::Got>(
+            wiring, services::Request<ResponseTS, i64, i64>{doubled}(wiring, 1000us, argument));
+        for (const std::string_view name : {std::string_view{"test::limit"}, scaled, doubled}) {
+            services::close(wiring, name);
+        }
+    });
+    CHECK(found == Ran{{"0: read 100", "1: read 30", "2: got 3 -> 6"}, 3});
+}
+
+TEST_CASE("a child with no result holds a client, and one in a child names the outermost (SVC-13)") {
+    const auto run = []<class Child>() {
+        return ran([](Wiring& wiring) {
+            const auto keys = services::open_subscribe<i64, TS<i64>>(wiring, scaled, true);
+            hgraph::wire<ReadChange>(wiring, keys);
+            services::serve_subscribe<i64, TS<i64>>(wiring, scaled, hgraph::wire<Scale>(wiring, keys));
+            std::vector<hgraph::SwitchBranchGraph> branches;
+            branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
+            branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere>(wiring)});
+            const auto on = replayed(wiring, Dense<i64>{1, _, _, 0});
+            const std::array<hgraph::WiringPortRef, 1> inputs{replayed(wiring, Dense<i64>{3}).erased()};
+            services::holding_sink<services::Nothing>(
+                wiring,
+                Port<services::Nothing>{
+                    wiring, hgraph::compiled::switch_(wiring, on.erased(), inputs, std::move(branches))},
+                {scaled});
+            services::close(wiring, scaled);
+        });
+    };
+    const Ran expected{{"0: keys", "1: keys +3", "1: read 30", "4: keys -3"}, 4};
+    CHECK(run.operator()<services::Sink<Silent>>() == expected);
+    CHECK(run.operator()<Outer>() == expected);
 }
 
 // ---- Streams that cross into a child ------------------------------------------------

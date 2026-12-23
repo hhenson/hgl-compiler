@@ -353,7 +353,7 @@ hgraph: partial
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A sampled window has no delta at branch entry (CTRL-2), including when
-  that cycle also removes an old value. `removed_value` still reads the exit.
+  that cycle also removes an old value, and no removed value either (#2040).
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
   A dictionary entry, struct field, tuple position or fixed or growing list
@@ -504,8 +504,9 @@ parser: done
 analyser: partial
 
 - `list<f64?>` and `list<f64>?` are two types
-- A published scalar null takes the null branch. Invalidation and silence in
-  `demo.nullable_branches` exercise separate observations (TIME-1, ERR-12).
+- A published scalar null takes the null branch. Invalidation, which reads
+  as null (FN-11), and silence in `demo.nullable_branches` exercise separate
+  observations (TIME-1, ERR-12).
 
 lowering: partial
 
@@ -518,7 +519,7 @@ hgraph: partial
   connections. A supported bundle's absent optional field reads as null.
 - A graph's comparison of a nullable scalar or tuple connection with null
   publishes a Boolean on each input publication, including a published null
-  (#1777).
+  (#1777), and reads one that loses its value as null (FN-11, #2584).
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.

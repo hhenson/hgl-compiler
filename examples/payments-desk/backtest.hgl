@@ -1,0 +1,13 @@
+application examples.payments_desk.backtest
+
+use examples.payments_desk as payments
+
+fn asked(const amounts: list<tuple<str, i64>>) -> dict<str, i64> {
+    for payment in amounts { yield 1s: delta<dict<str, i64>>(updated: [payment[0]: payment[1]]) }
+}
+
+fn day(const amounts: list<tuple<str, i64>>) -> dict<str, str> => payments::desk(asked(amounts))
+
+bind payments::treasury{cash: 1_000, rates: ["EUR": 1.5, "CHF": 2.0, "USD": 1.25]}
+
+eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])

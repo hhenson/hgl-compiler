@@ -55,9 +55,6 @@ impl Emitter<'_> {
             self.unsupported(test.at, "a test with no block");
             return;
         };
-        if self.refuse_binds(Some(index)) {
-            return;
-        }
         let mut scope = Scope::cold(self.program, body);
         scope.testing = true;
         let mut text = format!("void {}()\n{{\n", names::test_identifier(test, index));
@@ -100,6 +97,15 @@ impl Emitter<'_> {
             Ok(plan) => plan,
             Err(error) => return self.unwritten_wire(error),
         };
+        // SVC-11: what the test binds serves the run, and each run has its
+        // own instances (`services`).
+        let services = self.services;
+        let bound = self
+            .test
+            .and_then(|test| services.eval(self.module, test, value.at));
+        let Some(served) = self.run_services(value.at, bound) else {
+            return "0".to_string();
+        };
         let library = names::testing("");
         let library = library.trim_end_matches("::");
         // EXPR-13: the configuration, written before the call (RUN-6),
@@ -118,6 +124,15 @@ impl Emitter<'_> {
             "[&](::hgraph::Wiring& {WIRING}, [[maybe_unused]] ::hgraph::DateTime start_) {{\n"
         );
         let indent = INDENT.repeat(2);
+        // SVC-11 item 4: the options of each `bind` come before the bounds
+        // and the arguments.
+        for (at, option) in &served.options {
+            let lines = indented(option, &indent);
+            steps.push_str(&self.debug_stamp(*at, lines));
+        }
+        for line in &served.opening {
+            text.push_str(&indented(line, &indent));
+        }
         // RUN-6: the run's configuration gives its bounds (CRUN-2). An
         // integration test's `run` gives its mode.
         let configured_run = plan.bounds.configured();
@@ -226,11 +241,18 @@ impl Emitter<'_> {
             sink: plan.record.is_none(),
         };
         let mut target = String::new();
-        self.with_statement_prelude(scope, 2, &mut text, |emitter, scope, _| {
-            emitter.in_context(&mut context, |emitter| {
-                target = emitter.print_run(scope, plan.call.clone(), held);
+        self.with_sites(bound.map(|bound| &bound.entry), |emitter| {
+            emitter.with_statement_prelude(scope, 2, &mut text, |emitter, scope, _| {
+                emitter.in_context(&mut context, |emitter| {
+                    target = emitter.print_run(scope, plan.call.clone(), held);
+                });
             });
         });
+        let closing: String = served
+            .closing
+            .iter()
+            .map(|line| indented(line, &indent))
+            .collect();
         // A node written already, where the eval is written again, is
         // not written twice.
         for node in context.lifted {
@@ -251,7 +273,7 @@ impl Emitter<'_> {
         // CEVAL-5).
         let run = match &plan.record {
             None => {
-                text.push_str(&format!("{indent}{target};\n{INDENT}}}"));
+                text.push_str(&format!("{indent}{target};\n{closing}{INDENT}}}"));
                 format!("{library}::run({text}{configured})")
             }
             Some(record) => {
@@ -297,7 +319,7 @@ impl Emitter<'_> {
                     target = port;
                 }
                 text.push_str(&format!(
-                    "{indent}{record_with}({WIRING}, {target}, ::hgraph::Str{{{library}::run_output}});\n{INDENT}}}"
+                    "{indent}{record_with}({WIRING}, {target}, ::hgraph::Str{{{library}::run_output}});\n{closing}{INDENT}}}"
                 ));
                 format!("{library}::evaluate<{types}>({text}{configured})")
             }
@@ -459,6 +481,13 @@ fn preludes(scope: &mut Scope, outer: usize, indent: &str) -> String {
                 .map(|line| format!("{indent}{line}\n"))
                 .collect::<Vec<_>>()
         })
+        .collect()
+}
+
+/// The lines of `text`, each at `indent`.
+fn indented(text: &str, indent: &str) -> String {
+    text.lines()
+        .map(|line| format!("{indent}{line}\n"))
         .collect()
 }
 

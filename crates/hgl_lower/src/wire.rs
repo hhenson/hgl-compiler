@@ -13,6 +13,7 @@ mod mapping;
 pub mod readers;
 mod reads;
 
+pub use calls::unwritten_interface;
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};
@@ -214,6 +215,10 @@ pub struct Call {
     pub variant: Option<usize>,
     /// ERR-15: reads the producer performs before publication.
     pub publishes: Vec<Read>,
+    /// SVC-3: the `path` a call of a service writes, a compile-time
+    /// constant. It says which instance the call names
+    /// ([`Services::called`](crate::services::Services::called)).
+    pub path: Option<Box<Expr>>,
 }
 
 impl Call {

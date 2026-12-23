@@ -193,6 +193,9 @@ fn bundle_field(
             ))
         }
         Type::Named { .. } if enumeration(program, ty) => cpp_type(program, ty),
+        // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
+        // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
+        Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`).
         Type::Nullable(inner)

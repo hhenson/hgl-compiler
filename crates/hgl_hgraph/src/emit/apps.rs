@@ -75,9 +75,6 @@ impl Emitter<'_> {
             }
             return;
         };
-        if self.refuse_binds(None) {
-            return;
-        }
         let library = runtime::NAMESPACE;
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
@@ -161,6 +158,12 @@ impl Emitter<'_> {
                 "{INDENT}[[maybe_unused]] const auto& {entry} = {store};\n"
             ));
         }
+        // SVC-11: what the application binds serves its run.
+        let services = self.services;
+        let bound = services.application(self.module);
+        let Some(served) = self.run_services(run.at, bound) else {
+            return;
+        };
         // Each held after what it needs run before it, at `indent`, each of
         // those lines given the HGL file and line of what it holds
         // (`Emitter::line_directive`, `stamped`).
@@ -181,6 +184,12 @@ impl Emitter<'_> {
                 None => text.push_str(&held),
             }
         };
+        // SVC-11 item 4: the options of each `bind`, before the bounds.
+        for (at, option) in &served.options {
+            let directive = self.line_directive(*at);
+            let option = option.replace('\n', &format!("\n{INDENT}"));
+            hold(&mut text, &mut scope, INDENT, directive, option);
+        }
         // RUN-6, CRUN-2: the bounds of the configuration supplied, every
         // field of the application's `run_config` (`lifecycle`), read
         // before the entry's arguments (EXPR-13) and checked by the run
@@ -264,8 +273,10 @@ impl Emitter<'_> {
             sink: plan.record.is_none(),
         };
         let mut target = String::new();
-        self.in_context(&mut context, |emitter| {
-            target = emitter.print_run(&mut called, plan.call.clone(), held);
+        self.with_sites(bound.map(|bound| &bound.entry), |emitter| {
+            emitter.in_context(&mut context, |emitter| {
+                target = emitter.print_run(&mut called, plan.call.clone(), held);
+            });
         });
         for before in std::mem::take(&mut called.before) {
             for line in before.lines() {
@@ -304,13 +315,20 @@ impl Emitter<'_> {
                 format!("::{library}::application::run")
             }
         };
+        let lines = |lines: &[String]| -> String {
+            lines
+                .iter()
+                .map(|line| format!("{inner}{line}\n"))
+                .collect()
+        };
+        entry.push_str(&lines(&served.closing));
         let entry = match directive {
             Some(directive) => super::stamped(&directive, &entry),
             None => entry,
         };
-        // The inputs held, each stamped with its own line, ahead of the
-        // call's lines.
-        let entry = inputs + &entry;
+        // What serves the run, and then the inputs held, each stamped with
+        // its own line, ahead of the call's lines.
+        let entry = lines(&served.opening) + &inputs + &entry;
         let run_at = declared
             .run
             .as_ref()

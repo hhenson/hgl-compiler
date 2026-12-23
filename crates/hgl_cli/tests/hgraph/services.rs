@@ -1,0 +1,175 @@
+//! The services an HGL adaptor serves, built and run on hgraph (SVC-4 to
+//! SVC-9, SVC-27, SVC-37, hgl-compiler#1999): the emitted clients, adaptors
+//! and runs beside the library's own tests of one instance.
+
+use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// Runs `hgl` with `arguments` over `files`, written into the directory
+/// `name`: what it printed, once it ended with success.
+fn printed(name: &str, arguments: &[&str], files: &[(&str, &str)]) -> String {
+    let root = scratch(name);
+    let written: Vec<String> = files
+        .iter()
+        .map(|(file, program)| write(&root, file, program))
+        .collect();
+    let arguments: Vec<&str> = arguments
+        .iter()
+        .copied()
+        .chain(written.iter().map(String::as_str))
+        .collect();
+    let output = hgl_in(&arguments, &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    stdout
+}
+
+/// Asserts that the `cases` tests of `program` all pass on hgraph.
+fn runs(name: &str, program: &str, cases: usize) {
+    if !sdk_named() {
+        return;
+    }
+    let stdout = printed(
+        name,
+        &["test", "--target", "hgraph"],
+        &[(&format!("{name}.hgl"), program)],
+    );
+    let passed = format!("executable cases: {cases} passed, 0 failed, 0 not run");
+    assert!(stdout.contains(&passed), "{stdout}");
+}
+
+/// The chapter's `examples.services.desk` and its test `timing` (SVC-24).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_chapters_desk_runs_on_the_sdk() {
+    runs(
+        "service-desk",
+        include_str!("../../../hgl_lower/src/tests/fixtures/services/desk.hgl"),
+        1,
+    );
+}
+
+/// SVC-3, SVC-4 to SVC-7, CSVC-14, CSVC-23, ERR-8: clients in each kind of
+/// child, and the instances of adaptors.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn clients_and_instances_run_on_the_sdk() {
+    runs(
+        "services",
+        include_str!("../fixtures/demo.services.hgl"),
+        10,
+    );
+}
+
+/// SVC-6 to SVC-9, CSVC-15 to CSVC-17, CSVC-25 to CSVC-27, CSVC-36.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn replies_time_outs_and_removals_run_on_the_sdk() {
+    runs(
+        "service-replies",
+        include_str!("../fixtures/demo.service_replies.hgl"),
+        9,
+    );
+}
+
+/// SVC-37, CSVC-29, END-9: the windows a `subscribe` gives.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn windows_of_a_subscription_run_on_the_sdk() {
+    runs(
+        "service-windows",
+        include_str!("../fixtures/demo.service_windows.hgl"),
+        8,
+    );
+}
+
+/// TYPE-11, ERR-14, END-9: `removed_value` of a sampled window (#2040).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_sampled_window_loses_nothing_on_the_sdk() {
+    runs(
+        "window-samples",
+        include_str!("../fixtures/demo.window_samples.hgl"),
+        4,
+    );
+}
+
+/// SVC-22 to SVC-24, SVC-39: what is given at once and what crosses a
+/// feedback, an adaptor's own calls, and the order of adaptors.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_timing_of_each_form_runs_on_the_sdk() {
+    runs(
+        "service-timing",
+        include_str!("../fixtures/demo.service_timing.hgl"),
+        6,
+    );
+}
+
+/// SVC-11, SVC-27: an application that binds an adaptor, simulated.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_application_binds_an_adaptor_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let stdout = printed(
+        "service-application",
+        &["run"],
+        &[
+            ("service_runs.hgl", SERVICE_RUNS),
+            (
+                "simulated.hgl",
+                include_str!("../fixtures/demo.service_runs/simulated.hgl"),
+            ),
+        ],
+    );
+    assert_eq!(
+        stdout,
+        "1970-01-01T00:00:00.001003Z  \"2\"
+1970-01-01T00:00:00.002003Z  \"4\"
+ran demo.service_runs.simulated on hgraph: 2 publications
+"
+    );
+}
+
+/// The module of the applications and the integration tests below.
+const SERVICE_RUNS: &str = include_str!("../fixtures/demo.service_runs/service_runs.hgl");
+
+/// SVC-27, CSVC-5, CSVC-16: what crosses a feedback and what times out do so
+/// in real time as in a simulation. In the integration tier.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn services_run_in_real_time_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let stdout = printed(
+        "service-live-tests",
+        &["test", "--integration-only", "--target", "hgraph"],
+        &[("service_runs.hgl", SERVICE_RUNS)],
+    );
+    assert!(
+        stdout.contains("executable cases: 2 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+    let stdout = printed(
+        "service-live-application",
+        &["run"],
+        &[
+            ("service_runs.hgl", SERVICE_RUNS),
+            (
+                "live.hgl",
+                include_str!("../fixtures/demo.service_runs/live.hgl"),
+            ),
+        ],
+    );
+    assert!(
+        stdout.ends_with("ran demo.service_runs.live on hgraph: 2 publications\n"),
+        "{stdout}"
+    );
+}

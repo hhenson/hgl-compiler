@@ -33,10 +33,74 @@ fn invalidatable(command: i64) -> i64? {
 fn across_invalidation(acc: i64, command: i64) -> i64 =>
     or_thousand(acc, invalidatable(command))
 
-# TIME-1 and ERR-12: a projected value loses validity with its source.
+# FN-11, TIME-1 and ERR-12: a source that loses its value reads as null, so
+# the null branch publishes. Before its first publication neither does (LIFT-8).
 test invalidation_clears_the_projected_payload {
     assert eval across_invalidation(acc: [1, 2, 3, 4], command: [5, -1, 7, 0]) ==
-        [6, _, 10, 1004]
+        [6, 1002, 10, 1004]
+    assert eval across_invalidation(acc: [1, 2, 3, 4], command: [_, -1, 7, _]) ==
+        [_, _, 10, 11]
+}
+
+fn is_missing(command: i64) -> bool => invalidatable(command) == null
+fn is_present(command: i64) -> bool => null != invalidatable(command)
+fn shown(command: i64) -> i64 {
+    let held = invalidatable(command)
+    return if held == null { -1 } else { held + 100 }
+}
+
+# FN-11 and TYPE-15: a scalar that loses its value reads as null, once.
+test an_invalidated_scalar_reads_as_null {
+    assert eval is_missing(command: [_, 5, -1, -1, 7, 0, -1]) ==
+        [_, false, true, _, false, true, true]
+    assert eval is_present(command: [5, -1, 7]) == [true, false, true]
+    assert eval shown(command: [5, -1, 7]) == [105, -1, 107]
+}
+
+fn invalidatable_pair(command: i64) -> tuple<i64, i64>? {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return null
+        } else {
+            return (command, command + 1)
+        }
+    }
+}
+
+fn pair_is_missing(command: i64) -> bool => invalidatable_pair(command) == null
+fn pair_is_present(command: i64) -> bool => invalidatable_pair(command) != null
+
+# FN-11 and TYPE-15: a tuple held whole reads as the scalar does.
+test an_invalidated_tuple_reads_as_null {
+    assert eval pair_is_missing(command: [_, 5, -1, -1, 7, 0, -1]) ==
+        [_, false, true, _, false, true, true]
+    assert eval pair_is_present(command: [5, -1, 7]) == [true, false, true]
+}
+
+fn invalidatable_outcome(command: i64) -> result<i64, error> {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return err(error(message: "none"))
+        } else {
+            return ok(command)
+        }
+    }
+}
+
+fn outcome_is_missing(command: i64) -> bool => invalidatable_outcome(command) == null
+
+# FN-11 and ERR-15: a result reads as its nullable form, an error as null.
+test an_invalidated_result_reads_as_null {
+    assert eval outcome_is_missing(command: [_, 5, -1, -1, 7]) ==
+        [_, false, true, _, false]
+    assert eval outcome_is_missing(command: [5, 0, -1, 7]) ==
+        [false, true, true, false]
 }
 
 fn reduced(items: list<i64, 2>) -> i64 =>

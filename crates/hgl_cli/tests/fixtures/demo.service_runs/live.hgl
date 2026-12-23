@@ -1,0 +1,9 @@
+application demo.service_runs.live
+
+use demo.service_runs as runs
+
+inject run_config{length: 200ms}
+
+bind runs::desk{at: 7}
+
+run runs::topped(values: [1, 2])

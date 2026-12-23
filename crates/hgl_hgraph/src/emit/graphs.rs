@@ -29,6 +29,7 @@ use hgl_lower::calls::DefaultValue;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
+use hgl_lower::services::ServedBody;
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
 use super::Emitter;
@@ -94,6 +95,41 @@ impl Emitter<'_> {
         body: &Body,
         shown: &str,
     ) {
+        self.graph_serving(index, instance, signature, body, shown, &[]);
+    }
+
+    /// [`Emitter::graph`], or the graph of an adaptor, whose body has what
+    /// `serves` says it gives to instances of services (SVC-10).
+    pub(super) fn graph_serving(
+        &mut self,
+        index: usize,
+        instance: Option<&str>,
+        signature: &Signature,
+        body: &Body,
+        shown: &str,
+        serves: &[ServedBody],
+    ) {
+        let instances = self.instances.declared(self.module, index);
+        let made = instances
+            .iter()
+            .find(|made| Some(made.suffix.as_str()) == instance);
+        let sites = self
+            .services
+            .sites(super::services::body_id(self.module, index, made));
+        self.with_sites(sites, |emitter| {
+            emitter.graph_text(index, instance, signature, body, shown, serves);
+        });
+    }
+
+    fn graph_text(
+        &mut self,
+        index: usize,
+        instance: Option<&str>,
+        signature: &Signature,
+        body: &Body,
+        shown: &str,
+        serves: &[ServedBody],
+    ) {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
@@ -112,6 +148,7 @@ impl Emitter<'_> {
             (at, end),
             expectations,
             None,
+            serves,
         ) else {
             return;
         };
@@ -134,6 +171,7 @@ impl Emitter<'_> {
                 (at, end),
                 expectations,
                 Some(&routes),
+                serves,
             ) else {
                 return;
             };
@@ -267,7 +305,15 @@ impl Emitter<'_> {
             Some(line) => format!("{}::fn on line {line}", module.path),
             None => format!("{}::fn", module.path),
         };
-        self.guarded_definition((name, &called), signature, body, (at, end), None, split)
+        self.guarded_definition(
+            (name, &called),
+            signature,
+            body,
+            (at, end),
+            None,
+            split,
+            &[],
+        )
     }
 
     /// [`Emitter::graph_definition`] as the struct `name`, of the graph a
@@ -276,6 +322,8 @@ impl Emitter<'_> {
     /// (FN-20): "A graph's are checked where the graph is built", a
     /// failure of its building. A condition reads only what is fixed
     /// then (FN-1), so it is written as value code, before the wiring.
+    /// Its last statements give what its body assigned to `serves`.
+    #[allow(clippy::too_many_arguments)]
     fn guarded_definition(
         &mut self,
         (name, called): (&str, &str),
@@ -284,6 +332,7 @@ impl Emitter<'_> {
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
         split: Option<&hgl_lower::references::GraphRoutes>,
+        serves: &[ServedBody],
     ) -> Option<String> {
         let program = self.program;
         // Expansion makes nested selection calls from a flat source range.
@@ -367,6 +416,7 @@ impl Emitter<'_> {
                 &mut statements,
             );
         }
+        let served = self.serve_outputs(serves, body, &local_names, at)?;
         let mut scope = Scope::with_names(program, body, local_names);
         if let Some(routes) = split {
             scope.ref_ports = ref_ports;
@@ -375,6 +425,10 @@ impl Emitter<'_> {
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &body.statements, 2, &mut statements);
         });
+        for line in served {
+            let line = format!("{INDENT}{INDENT}{line}\n");
+            statements.push_str(&self.debug_stamp(at, line));
+        }
         let mut text = format!("struct {name}\n{{\n");
         for lifted in &context.lifted {
             for line in lifted.lines() {
@@ -474,8 +528,8 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
-        if error.reason == &lowering::SERVICES {
-            self.refuse_services(error.at);
+        if [&lowering::CHANNELS, &lowering::PUBLISHES].contains(&error.reason) {
+            self.refuse_interface(error.at, error.reason);
             return "0".to_string();
         }
         self.missing_reason(error.at, error.reason)
@@ -491,10 +545,7 @@ impl Emitter<'_> {
             DeclarationKind::Function(_) | DeclarationKind::Implementation(..) => {}
             // SVC-3a: a service given to a parameter that takes a
             // function is called there.
-            DeclarationKind::Interface(_) => {
-                self.refuse_services(at);
-                return None;
-            }
+            DeclarationKind::Interface(_) => return self.service_call(at, call),
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {

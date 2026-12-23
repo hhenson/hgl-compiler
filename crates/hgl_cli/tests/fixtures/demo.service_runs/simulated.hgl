@@ -1,0 +1,7 @@
+application demo.service_runs.simulated
+
+use demo.service_runs as runs
+
+bind runs::desk{at: 7}
+
+eval runs::asked(values: [1, 2])

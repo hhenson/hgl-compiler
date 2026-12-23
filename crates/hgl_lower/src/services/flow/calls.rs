@@ -10,7 +10,7 @@ use hgl_diagnostics::Location;
 use super::super::bodies::Named;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
-use super::walk::{node, read, source};
+use super::walk::{node, read, root, source};
 use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
 use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
@@ -21,7 +21,44 @@ impl<'a> Flows<'a> {
     /// The call `value`: its arguments in written order, then what it calls.
     pub(super) fn invoke(&mut self, value: &Expr, path: &mut Path) -> Shape {
         let given = self.arguments(value, path);
-        self.called(value, given, path)
+        let result = self.called(value, given, path);
+        self.changed(value, path);
+        result
+    }
+
+    /// FN-15: the call `value` has assigned each place it gives a `var`
+    /// parameter, and what the place holds is not known. Read after the
+    /// call, and only of one that is written: the arguments of one that the
+    /// walk makes are no locals of the body it is in.
+    fn changed(&self, value: &Expr, path: &mut Path) {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+        else {
+            return;
+        };
+        // What has no signature is given no place: a function type marks
+        // no parameter `var`.
+        let Some((module, declaration)) = callee.declaration() else {
+            return;
+        };
+        let Some(Detail::Callable(signature)) =
+            self.program.modules[module].details.get(declaration)
+        else {
+            return;
+        };
+        let Some(state) = &mut path.state else {
+            return;
+        };
+        for argument in arguments {
+            let parameter = argument.parameter;
+            let parameter = parameter.and_then(|index| signature.parameters.get(index));
+            if parameter.is_some_and(|parameter| parameter.var)
+                && let Some(local) = root(&argument.value)
+            {
+                state.forget(local);
+            }
+        }
     }
 
     /// What `value`'s call gives each of its arguments.
