@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use crate::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, ValueCategory, walk_block_nodes_if};
+use crate::hir::{
+    Body, Callee, Expr, ExprKind, Node, Stmt, Value, ValueCategory, walk_block_nodes_if,
+};
 use crate::program::{DeclarationKind, InterfaceKind, Program};
 use crate::services::kind_of;
 use crate::types::{ConstantValue, Type};
@@ -46,6 +48,25 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                 count.block(&body.statements, None, &mut Sites::new());
             }
         }
+    }
+}
+
+impl Program {
+    /// Reports each second site of a channel in `body`, an instance of the
+    /// generic adaptor `adaptor`: its generic arguments may write how many
+    /// passes a loop has (SVC-13 item 2).
+    pub fn check_channel_sites(
+        &self,
+        adaptor: (usize, usize),
+        body: &Body,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let mut count = Count {
+            program: self,
+            adaptor: &self.modules[adaptor.0].declarations[adaptor.1].name,
+            diagnostics,
+        };
+        count.block(&body.statements, None, &mut Sites::new());
     }
 }
 

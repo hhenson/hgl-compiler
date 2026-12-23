@@ -34,6 +34,10 @@ driver: partial
 - `--config FIELD=VALUE` supplies a field of the run's configuration (RUN-6): written in the braces of the application's `inject run_config`, over the default of the field, or in an `inject run_config{...}` written before the run statement where the application has none
 - Left: interfaces and providers
 
+lowering: done
+
+- Admits the services of each run (SVC-11): what fails has no plan and is reported (`hgl_lower::services`)
+
 ## RUN-3
 
 analyser: done

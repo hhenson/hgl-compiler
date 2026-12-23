@@ -1,6 +1,6 @@
 //! A program that reaches a service (SVC-2, SVC-11): the hgraph target
-//! writes none yet, and says so once (hgl-compiler#1996; admission and
-//! what runs is #1997).
+//! writes none yet, and says so once (hgl-compiler#1996; #1999 writes
+//! them). A run that fails admission is reported by lowering.
 
 use super::{Emitted, emit_with};
 
@@ -71,7 +71,10 @@ fn a_program_is_told_once() {
         "fn read() -> i64 => market::ticks()
 fn again() -> i64 => market::ticks() + 1
 fn plain(x: i64) -> i64 => x + 1
-test reaches { assert eval again() == [1] }
+test reaches {
+    bind market::steady{level: 1}
+    assert eval again() == [2]
+}
 test binds {
     bind market::steady{level: 1}
     assert eval plain([1]) == [2]

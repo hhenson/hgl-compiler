@@ -656,6 +656,7 @@ run @0:676..732 sequenced simulation
             defer_pack_members: false,
             contextual: [],
             test_candidates: None,
+            options: None,
           }
   record list<i64, 2> core.record`list_i64__2_` whole
 run @0:764..827 sequenced simulation
@@ -775,6 +776,7 @@ run @0:764..827 sequenced simulation
             defer_pack_members: false,
             contextual: [],
             test_candidates: None,
+            options: None,
           }
   record list<i64, 2> core.record`list_i64__2_` whole
 === places

@@ -1,0 +1,34 @@
+//! The diagnostic codes this stage reports of its own: those of a run's
+//! admission (RUN-2, SVC-11). The specification's catalogue has no row for
+//! one yet (hgl_spec#479), so each is local.
+
+/// Codes of this compiler's own.
+pub mod local {
+    /// An instance of an interface that is called and not bound (SVC-11
+    /// item 7).
+    pub const NOT_BOUND: &str = "admission.not_bound";
+
+    /// Two bindings that serve one instance (SVC-11 item 8, SVC-3b
+    /// item 6).
+    pub const BOUND_TWICE: &str = "admission.bound_twice";
+
+    /// An instance of a channel that two adaptor graphs call (SVC-13
+    /// item 4).
+    pub const CHANNEL_CALLERS: &str = "admission.channel_callers";
+
+    /// A `max_burst` above the `max_pending` that its channel's binding
+    /// writes (SVC-16 item 4).
+    pub const BURST_ABOVE_PENDING: &str = "admission.max_burst";
+
+    /// A native adaptor bound in a run written `eval` (SVC-28).
+    pub const NATIVE_SIMULATED: &str = "admission.native_simulated";
+
+    /// Every local code of this stage.
+    pub const ALL: [&str; 5] = [
+        NOT_BOUND,
+        BOUND_TWICE,
+        CHANNEL_CALLERS,
+        BURST_ABOVE_PENDING,
+        NATIVE_SIMULATED,
+    ];
+}
