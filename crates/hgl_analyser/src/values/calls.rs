@@ -735,7 +735,10 @@ impl<'a> Typer<'a> {
                     return self.unread_call(list);
                 }
             }
-            return self.call_function(name, list, (module, declaration), expected, generics);
+            let reported = self.results.diagnostics.len();
+            let call = self.call_function(name, list, (module, declaration), expected, generics);
+            self.publish_call((module, declaration), name, reported);
+            return call;
         }
         let structure = declarations
             .iter()

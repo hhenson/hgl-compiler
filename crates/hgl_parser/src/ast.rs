@@ -112,8 +112,8 @@ ast_nodes! {
     TestDecl,
     /// `test { ... }`: an unnamed context holding helpers and tests
     TestContext,
-    /// `export feed ticks() -> Tick`: a `feed`, `subscribe`, `request`
-    /// or `channel` (SVC-2)
+    /// `export feed ticks() -> Tick`: a `feed`, `subscribe`, `request`,
+    /// `publish` or `channel` (SVC-2)
     InterfaceDecl,
     /// `adaptor fix{depth: i64 = 1} serves ticks { ... }` (SVC-10)
     AdaptorDecl,
@@ -330,7 +330,8 @@ pub enum Item {
     /// `put(global_state, "limit", 3)`: what an application gives its
     /// run's configuration as defaults and sets its run's store with
     Store(StoreStmt),
-    /// `feed`, `subscribe`, `request` or `channel`: an interface (SVC-2)
+    /// `feed`, `subscribe`, `request`, `publish` or `channel`: an interface
+    /// (SVC-2)
     Interface(InterfaceDecl),
     /// `adaptor` (SVC-10)
     Adaptor(AdaptorDecl),
@@ -539,8 +540,8 @@ fn export_of(parent: &SyntaxNode) -> Option<SyntaxToken> {
 }
 
 impl InterfaceDecl {
-    /// The interface's kind, as written: `feed`, `subscribe`, `request`
-    /// or `channel`. The four are identifiers (LEX-10), so it is the
+    /// The interface's kind, as written: `feed`, `subscribe`, `request`,
+    /// `publish` or `channel`. The five are identifiers (LEX-10), so it is the
     /// first.
     pub fn word(&self) -> Option<SyntaxToken> {
         nth_ident(&self.syntax, 0)

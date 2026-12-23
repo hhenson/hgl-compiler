@@ -60,8 +60,8 @@ fn rejected(entry: Entry, text: &str) -> Vec<String> {
 #[test]
 fn each_kind_of_interface_is_a_name_with_a_signature() {
     // SVC-2: "The word that begins an interface's declaration names its
-    // kind: `feed`, `subscribe`, `request` or `channel`. The declaration
-    // is a name with a signature, and has no body."
+    // kind: `feed`, `subscribe`, `request`, `publish` or `channel`. The
+    // declaration is a name with a signature, and has no body."
     assert_eq!(
         declarations("export feed ticks() -> Tick"),
         "InterfaceDecl[\"export\" \"feed\" \"ticks\" ParamList[\"(\" \")\"] \
@@ -85,6 +85,12 @@ fn each_kind_of_interface_is_a_name_with_a_signature() {
          ParamList[\"(\" Param[\"order\" \":\" AtomicType[\"atomic\" \"<\" NamedType[\"Order\"] \">\"]] \")\"] \
          ReturnType[\"->\" NamedType[\"response\" GenericArgs[\"<\" \
          AtomicType[\"atomic\" \"<\" NamedType[\"Order\"] \">\"] \",\" NamedType[\"Ack\"] \">\"]]]]"
+    );
+    // SVC-51: one parameter in parentheses, and no result type.
+    assert_eq!(
+        declarations("export publish audit(event: Event)"),
+        "InterfaceDecl[\"export\" \"publish\" \"audit\" \
+         ParamList[\"(\" Param[\"event\" \":\" NamedType[\"Event\"]] \")\"]]"
     );
     // SVC-14: a channel's parameter and its result are each optional.
     assert_eq!(
@@ -116,6 +122,12 @@ fn an_interface_takes_generic_parameters_and_a_requires() {
          RequiresClause[\"requires\" ConstraintRelation[NamedType[\"T\"] \"in\" \
          ConstraintSet[\"{\" ScalarType[\"i64\"] \",\" ScalarType[\"f64\"] \"}\"]]]]"
     );
+    assert_eq!(
+        declarations("publish sent<T>(value: T) requires numeric(T)"),
+        "InterfaceDecl[\"publish\" \"sent\" GenericParams[\"<\" GenericParam[\"T\"] \">\"] \
+         ParamList[\"(\" Param[\"value\" \":\" NamedType[\"T\"]] \")\"] \
+         RequiresClause[\"requires\" ConstraintCall[\"numeric\" \"(\" NamedType[\"T\"] \")\"]]]"
+    );
     // After its parentheses where it has no result.
     assert_eq!(
         declarations("channel tap<T>(send: T) requires numeric(T)"),
@@ -127,13 +139,14 @@ fn an_interface_takes_generic_parameters_and_a_requires() {
 
 #[test]
 fn the_shape_of_each_kind_is_the_analysers() {
-    // SVC-2 items 1 to 5 say which parameters each kind takes, and that
+    // SVC-2 items 1 to 5 and 8 say which parameters each kind takes, and that
     // a mark or a default rejects "where it is declared": the analyser
     // judges those (hgl-compiler#1995). The parser reads the one form.
     for text in [
         "feed ticks(x: i64) -> i64",
         "subscribe quotes(const symbol: str = \"a\") -> f64",
         "request place(order: i64) -> response<i64, i64>",
+        "publish audit{level: i64 = 1}() -> i64",
         "channel wide(a: i64, b: i64) -> i64",
     ] {
         declarations(text);
@@ -474,6 +487,7 @@ fn the_chapters_words_are_names_where_no_declaration_begins() {
         "feed",
         "subscribe",
         "request",
+        "publish",
         "channel",
         "adaptor",
         "serves",
