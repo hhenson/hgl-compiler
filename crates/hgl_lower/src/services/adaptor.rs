@@ -49,7 +49,8 @@ pub struct ServiceTypes {
 
 impl ServiceTypes {
     /// The types of `interface` with its generic arguments in place.
-    /// `None` for a channel, and where analysis read no such interface.
+    /// `None` for a channel and a `publish`, and where analysis read no such
+    /// interface.
     pub(super) fn of(
         program: &Program,
         interface: Id,
@@ -59,7 +60,7 @@ impl ServiceTypes {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
             .interface()
-            .filter(|&kind| kind != InterfaceKind::Channel)?;
+            .filter(|&kind| !matches!(kind, InterfaceKind::Channel | InterfaceKind::Publish))?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
         let result = signature.result.clone()?;
         Some(ServiceTypes {
@@ -130,7 +131,8 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                InterfaceKind::Feed | InterfaceKind::Channel => None,
+                // Analysis rejects an adaptor of a `publish` so far (#2010).
+                InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => None,
             };
             let input = member.and_then(|member| {
                 let ty = program.interface_member(

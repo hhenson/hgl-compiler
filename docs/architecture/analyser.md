@@ -277,8 +277,9 @@ These rejections have no row of the catalogue, so each has a local code
 
 | Rejected | Code | Rule |
 | --- | --- | --- |
-| A form the interface's kind does not have: its parameters and their marks, its result, an option other than a `request`'s `timeout` | `interface.form` | SVC-2, SVC-3, SVC-7 |
+| A form the interface's kind does not have: its parameters and their marks, its result, an option other than a `request`'s `timeout` | `interface.form` | SVC-2, SVC-3, SVC-7, SVC-51 |
 | A key or a request that is not one atomic argument with no `?`, where a `set` of the type has no code | `interface.parameter` | SVC-42 |
+| What a `publish` takes, written with a `signal` or a `?` | `interface.parameter` | SVC-54 |
 | A `path` that is no compile-time constant | `service.path` | SVC-3 |
 | A `timeout` that is not more than zero | `service.timeout` | SVC-7 |
 | A channel given as a function, or options written for one that is no service | `service.reference` | SVC-3a |
@@ -296,6 +297,7 @@ These rejections have no row of the catalogue, so each has a local code
 | A receiving form of no channel call, or of one with no result; a `max_burst` that is no constant more than zero | `channel.receiving` | SVC-16 |
 | A `bind` of what is no adaptor | `bind.adaptor` | SVC-11 |
 | A bound that is not more than zero, or of an adaptor that is not native | `bind.bound` | SVC-20, SVC-44 |
+| A `publish` called, given as a function or served: not checked yet (hgl-compiler#2010) | `services.unsupported` | SVC-50, SVC-51 |
 
 Lowering plans and admits what serves each run
 ([lowering](lowering.md#admission-of-a-runs-services)), and the hgraph

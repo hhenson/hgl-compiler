@@ -718,11 +718,12 @@ pub mod codes {
         pub const APPLICATION_VALUE: &str = "application.value";
 
         /// An interface declared in a form its kind does not have
-        /// (SVC-2, SVC-3, SVC-7).
+        /// (SVC-2, SVC-3, SVC-7, SVC-51).
         pub const INTERFACE_FORM: &str = "interface.form";
 
         /// The parameter of a `subscribe` or a `request` that is not one
-        /// atomic argument with no `?` (SVC-42).
+        /// atomic argument with no `?` (SVC-42), or that of a `publish`
+        /// written with a `signal` or a `?` (SVC-54).
         pub const INTERFACE_PARAMETER: &str = "interface.parameter";
 
         /// The `path` of a call that is no compile-time constant (SVC-3).
@@ -791,8 +792,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// A call of a `publish`, one given as a function, or a `serves`
+        /// of one: read, and not checked yet. See issue #2010.
+        pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
@@ -817,6 +822,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            SERVICES_UNSUPPORTED,
         ];
     }
 }

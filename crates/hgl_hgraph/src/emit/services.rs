@@ -255,7 +255,7 @@ impl<'a> Emitter<'a> {
         let (client, arguments) = match types.kind {
             InterfaceKind::Feed => ("Feed", written.called),
             InterfaceKind::Request => ("Request", written.called),
-            InterfaceKind::Subscribe | InterfaceKind::Channel => {
+            InterfaceKind::Subscribe | InterfaceKind::Channel | InterfaceKind::Publish => {
                 // SVC-37: what the call gives is what `dictionary[key]`
                 // over the adaptor's output gives.
                 let instance = &services.instances()[number];
@@ -389,7 +389,7 @@ impl<'a> Emitter<'a> {
                         ));
                         given[graph].push(port);
                     }
-                    InterfaceKind::Feed | InterfaceKind::Channel => {
+                    InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => {
                         run.opening.push(format!("{open}({name});"));
                     }
                 }

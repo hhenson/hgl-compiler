@@ -12,17 +12,17 @@ analyser: done
 
 parser: partial
 
-- Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
+- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
-- Left: `publish` and item 8 (one parameter, no result; #2009). `export adaptor` in a named test is `syntax.expected_token`, as `export fn` is there, and not `test.export` (item 7).
+- Left: `export adaptor` in a named test is `syntax.expected_token`, as `export fn` is there, and not `test.export` (item 7).
 
 analyser: partial
 
-- Items 1 to 3 and 5: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
+- Items 1 to 3, 5 and 8: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
 - Item 6: private unless exported, one name with every other declaration of the module.
 - Item 4: a `channel` as SVC-13 to SVC-15 say.
 - Item 7: a test declares an adaptor and no native one.
-- Left: item 8, `publish` (#2009).
+- Left: a client and an adaptor of a `publish` (#2010).
 
 hgraph: partial
 
@@ -122,7 +122,7 @@ analyser: partial
 
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
-- Left: a `publish`'s member (#2009).
+- Left: a `publish`'s member (#2010).
 
 hgraph: partial
 
@@ -140,7 +140,7 @@ analyser: partial
 
 - Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
-- Left: a `publish` (#2009).
+- Left: a `publish`, whose `serves` is the local `services.unsupported` (#2010).
 
 hgraph: partial
 
@@ -479,9 +479,10 @@ lowering: done
 
 ## SVC-50
 
-analyser: planned
+analyser: partial
 
-- Admits a `publish` as a service taking one ticking input with no output, no key and no queue.
+- Declares a `publish` as a service taking one ticking input with no output, no key and no queue. An adaptor that assigns to one is the local `adaptor.output` (item 3).
+- Left: an adaptor that serves one (#2010), reported once as the local `services.unsupported`.
 
 lowering: planned
 
@@ -493,13 +494,14 @@ hgraph: planned
 
 ## SVC-51
 
-parser: planned
+parser: done
 
-- Parses `publish name(parameter: T)` declarations without bodies (`grammar.ebnf`).
+- Parses `publish name<...>(parameter: T) requires ...` without a body, in the permissive form of every interface (`InterfaceDecl`). The word begins a declaration where `feed` does (item 1).
 
-analyser: planned
+analyser: partial
 
-- Checks `publish` declarations (one plain parameter, no result type, no configuration parameter), client calls as statements and `publish` fitting a function type with no result.
+- Items 1 to 3: one plain parameter, no result type and no configuration parameter (local `interface.form`).
+- Left: items 4 and 5, a client's call and a `publish` given as a function (#2010). Each is reported once as the local `services.unsupported`, unless the call rejects for another reason.
 
 ## SVC-52
 
@@ -520,9 +522,9 @@ hgraph: planned
 
 ## SVC-54
 
-analyser: planned
+analyser: done
 
-- Restricts a `publish`'s parameter to a temporal input type with no `signal` at any depth (outside a `delta` argument) and no `?` on the whole type (`list<i64?>` is allowed, `i64?` and `rolling_window<f64, 3>?` are not; `CSVC-44` item 1); a `rolling_window` is accepted.
+- Restricts a `publish`'s parameter to a temporal input type with no `signal` at any depth (outside a `delta` argument) and no `?` on the whole type (`list<i64?>` is allowed, `i64?` and `rolling_window<f64, 3>?` are not; `CSVC-44` item 1); a `rolling_window` is accepted, alone or at any depth. Any other type is the local `interface.parameter`, where it is declared and for each instantiation a call, a `serves` or a `bind` gives.
 
 ## SVC-55
 
