@@ -267,7 +267,7 @@ hgraph: done
 
 analyser: done
 
-- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`), and so is a `var` declared outside a loop that makes one child for each member (local `loop.carried`, #373)
+- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`)
 
 lowering: partial
 
@@ -319,7 +319,7 @@ analyser: partial
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
 - In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
 - In composition, over a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
-- Over a connection of `list<T>` the loop keeps `list.size` until CTRL-15's `for.sequence` (`#1290`).
+- Over a connection whose members change, or of a tuple, the loop is `for.sequence`, whatever its place expects (CTRL-15).
 - Left: a range whose bounds are known only when building the graph keeps `list.size`; EXPR-17 lists only collections and calls among such iterables. Constants the constant reader cannot evaluate also keep `list.size`.
 
 lowering: partial

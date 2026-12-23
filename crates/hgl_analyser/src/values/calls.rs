@@ -37,9 +37,7 @@ use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{
-    Binding, DeclarationKind, InterfaceKind, LocalKind, OperatorRef, Program, Role,
-};
+use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -181,7 +179,6 @@ impl PairScope {
             naming: typer.modes.naming,
             binding_child: typer.modes.binding_child,
             designating: typer.modes.designating,
-            dynamic: typer.flow.dynamic,
             range_bindings: typer.flow.unrolled_range_bindings.clone(),
             generic_bindings: typer.flow.bound.clone(),
             instance: typer.env.inputs.arguments.clone(),
@@ -218,17 +215,6 @@ impl PairScope {
                     .and_then(|local| typer.flow.locals.get(local))
                     .is_some_and(|local| phases.local_unread_in(typer, local, call))
         };
-        let dynamic_matches = self.dynamic == typer.flow.dynamic
-            || (project_locals
-                && [self.dynamic, typer.flow.dynamic]
-                    .into_iter()
-                    .flatten()
-                    .all(|outside| {
-                        typer.flow.locals.iter().take(outside).all(|local| {
-                            local.kind != LocalKind::Var
-                                || phases.local_unread_in(typer, local, call)
-                        })
-                    }));
         let anonymous_matches = match (&self.anonymous, &typer.env.anonymous) {
             (None, None) => true,
             (Some(probed), Some(current)) => {
@@ -284,7 +270,6 @@ impl PairScope {
             && self.naming == typer.modes.naming
             && self.binding_child == typer.modes.binding_child
             && self.designating == typer.modes.designating
-            && dynamic_matches
             && self.range_bindings == typer.flow.unrolled_range_bindings
             && self.generic_bindings == typer.flow.bound
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()

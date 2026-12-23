@@ -254,7 +254,6 @@ impl Typer<'_> {
             .as_ref()
             .is_some_and(|scope| scope.immediate_values.is_some());
         self.flow.temporal = None;
-        self.flow.dynamic = None;
         // FN-20: a graph's condition's own reports start here.
         let reported = self.results.diagnostics.len();
         let (checked, nested_call) = self.with_env(env, |typer| {

@@ -7,13 +7,13 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
-use crate::body::terms::Operand;
 use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
-    RANGE_LOWER, RANGE_UPPER, bound_by_loop, composed_extent, comprehension_extent_error,
-    counted_when_built, duplicate_switch_label, iterates, range_connection,
+    RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error, composed_extent,
+    comprehension_extent_error, counted_when_built, duplicate_switch_label, iterates,
+    iteration_types, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
@@ -23,12 +23,11 @@ use super::lifting::{
 };
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
-use super::places::child_loop_write;
 use super::results::{error_fields, tagged_side};
 use super::shared_packs::{
     bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
 };
-use super::statements::{child_loop_return, missing_return, place_assignment_category, required};
+use super::statements::{missing_return, place_assignment_category, required};
 use super::{BOOL, Selected, Tables, Typer};
 use crate::hir::{
     self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,
@@ -48,6 +47,8 @@ pub(crate) struct GraphDestinations {
     unsettled_tuple_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
+    /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
+    rejected_sequences: HashSet<Location>,
     replay_source: bool,
 }
 
@@ -62,7 +63,15 @@ impl GraphDestinations {
         let mut unsettled_tuple_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
+        let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
+            if let Some((sequence, names)) = looped_over(&node)
+                && !open(&sequence.ty)
+                && (iteration_types(&sequence.ty, names).is_none()
+                    || changing_sequence(sequence, sequence.category))
+            {
+                rejected_sequences.insert(sequence.at);
+            }
             let value = match node {
                 Node::Expression(value) => value,
                 Node::Statement(Stmt::Assign {
@@ -157,8 +166,33 @@ impl GraphDestinations {
             unsettled_tuple_indices,
             list_assignments,
             unsettled_iterations,
+            rejected_sequences,
             replay_source,
         }
+    }
+
+    /// CTRL-15: a sequence may turn out a connection whose members change
+    /// only once its type and category have settled here. Gives the
+    /// sequences that reject, which nothing more is said of.
+    fn reject_changing_sequences(
+        &self,
+        typer: &mut Typer<'_>,
+        statements: &[Stmt],
+    ) -> HashSet<Location> {
+        let mut rejected = HashSet::new();
+        hir::walk_statement_nodes(statements, &mut |node| {
+            if let Some((sequence, _)) = looped_over(&node)
+                && !self.rejected_sequences.contains(&sequence.at)
+                && changing_sequence(sequence, typer.category(sequence))
+                && rejected.insert(sequence.at)
+            {
+                typer
+                    .results
+                    .diagnostics
+                    .emit(changing_sequence_error(sequence));
+            }
+        });
+        rejected
     }
 
     /// Record the concrete categories and recover the types that turn on
@@ -250,12 +284,13 @@ impl GraphDestinations {
         typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
         typer.flow.locals.clone_from(&body.locals);
+        let rejected = self.reject_changing_sequences(&mut typer, &body.statements);
         if !self.expressions.is_empty()
             || !self.list_assignments.is_empty()
             || !self.unsettled_iterations.is_empty()
         {
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-                self.fit_destination(&mut typer, node);
+                self.fit_destination(&mut typer, node, &rejected);
             });
             record(program, body, true);
         }
@@ -286,7 +321,12 @@ impl GraphDestinations {
         );
     }
 
-    fn fit_destination(&self, typer: &mut Typer<'_>, node: NodeMut<'_>) {
+    fn fit_destination(
+        &self,
+        typer: &mut Typer<'_>,
+        node: NodeMut<'_>,
+        rejected: &HashSet<Location>,
+    ) {
         let (value, expected, place, input) = match node {
             NodeMut::Statement(Stmt::Return {
                 value: Some(value), ..
@@ -337,7 +377,7 @@ impl GraphDestinations {
             NodeMut::Statement(Stmt::For {
                 names, sequence, ..
             }) => {
-                if self.known(sequence) {
+                if self.known(sequence) && !rejected.contains(&sequence.at) {
                     *sequence = typer.received(sequence.clone(), iterates);
                     typer.loop_bindings(sequence, names.len());
                 }
@@ -377,13 +417,15 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.fit_comprehension_sequence(
-                    typer,
-                    sequence,
-                    (names.len(), collection_size.as_deref()),
-                    ty,
-                    *at,
-                );
+                if !rejected.contains(&sequence.at) {
+                    self.fit_comprehension_sequence(
+                        typer,
+                        sequence,
+                        (names.len(), collection_size.as_deref()),
+                        ty,
+                        *at,
+                    );
+                }
                 let Type::List { element, .. } = ty else {
                     return;
                 };
@@ -1143,17 +1185,29 @@ fn covers_enum(typer: &Typer<'_>, selector: &Expr, cases: &[hir::Case]) -> bool 
     covered.len() == members
 }
 
-/// The nearest runtime branch and child loop enclosing a typed node.
-/// The selectors and loop sequences are outside their own boundaries.
-#[derive(Default)]
-struct Boundaries {
-    runtime: Regions,
-    children: Regions,
+/// What a graph's `for` or loop form iterates, with the number of its names.
+fn looped_over<'h>(node: &Node<'h>) -> Option<(&'h Expr, usize)> {
+    match node {
+        Node::Statement(Stmt::For {
+            names, sequence, ..
+        }) => Some((sequence, names.len())),
+        Node::Expression(Expr {
+            kind:
+                ExprKind::ListComprehension {
+                    composition: true,
+                    names,
+                    sequence,
+                    ..
+                },
+            ..
+        }) => Some((sequence, names.len())),
+        _ => None,
+    }
 }
 
-/// CTRL-14 and CTRL-15: a deferred selector can move writes or returns
-/// into a runtime branch or a child graph. Recheck whole and nested
-/// assignments, including ordinary values written by FN-15 calls.
+/// CTRL-14: a deferred selector can move writes or returns into a
+/// runtime branch. Recheck whole and nested assignments, including
+/// ordinary values written by FN-15 calls.
 fn check_control(
     typer: &mut Typer<'_>,
     statements: &[Stmt],
@@ -1161,7 +1215,8 @@ fn check_control(
 ) {
     let check_return =
         check_return.is_some_and(|check| check.needs_continuation(typer, statements));
-    let mut scopes = Boundaries::default();
+    // The selectors are outside the branches they select.
+    let mut runtime = Regions::default();
     hir::walk_statement_nodes(statements, &mut |node| match node {
         Node::Expression(Expr {
             kind:
@@ -1173,7 +1228,7 @@ fn check_control(
                 },
             ..
         }) if condition.category == ValueCategory::Connection => {
-            let mut mark = scopes.runtime.enter(&[]);
+            let mut mark = runtime.enter();
             then.walk_nodes(&mut mark);
             if let Some(otherwise) = otherwise {
                 otherwise.walk_nodes(&mut mark);
@@ -1185,18 +1240,10 @@ fn check_control(
             default,
             ..
         }) if selector.category == ValueCategory::Connection => {
-            let mut mark = scopes.runtime.enter(&[]);
+            let mut mark = runtime.enter();
             for statements in cases.iter().map(|case| &case.body).chain(default) {
                 hir::walk_statement_nodes(statements, &mut mark);
             }
-        }
-        Node::Statement(Stmt::For {
-            names,
-            sequence,
-            body,
-            ..
-        }) if bound_by_loop(sequence.category, &sequence.ty, names.len()).1 => {
-            hir::walk_statement_nodes(body, &mut scopes.children.enter(names));
         }
         _ => {}
     });
@@ -1206,44 +1253,25 @@ fn check_control(
             Node::Expression(Expr { kind, at, .. }) => {
                 if let Some(selected) = Selected::of(typer.env.program, kind) {
                     for (local, written, inside) in typer.places_given(&selected) {
-                        scopes.check_write(
+                        runtime.check_write(
                             typer,
                             local,
                             *at,
                             (ValueCategory::Value, written),
                             inside,
-                            written,
                         );
                     }
                 }
             }
             Node::Statement(Stmt::Return { value, at }) => {
-                if scopes.children.enclosing.contains_key(at) {
-                    typer.results.diagnostics.emit(child_loop_return(*at));
-                } else if check_return
-                    && value.is_some()
-                    && scopes.runtime.enclosing.contains_key(at)
-                {
+                if check_return && value.is_some() && runtime.enclosing.contains_key(at) {
                     needs_continuation = true;
                 }
             }
             Node::Statement(Stmt::Assign {
                 local, value, at, ..
             }) => {
-                // EXPR-15: report the original place, including in a
-                // runnable example whose positions refer to its comment.
-                let written = typer
-                    .retained_operand(super::Read::Assignment, *at)
-                    .and_then(|assignment| assignment.operand(Operand::Place))
-                    .map_or(*at, super::Written::at);
-                scopes.check_write(
-                    typer,
-                    *local,
-                    *at,
-                    (value.category, value.at),
-                    false,
-                    written,
-                );
+                runtime.check_write(typer, *local, *at, (value.category, value.at), false);
             }
             Node::Statement(Stmt::AssignPlace {
                 place, value, at, ..
@@ -1281,7 +1309,7 @@ fn check_control(
                 if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);
-                    scopes.check_write(typer, local, *at, given, true, place.at);
+                    runtime.check_write(typer, local, *at, given, true);
                 }
             }
             _ => {}
@@ -1300,30 +1328,9 @@ fn check_control(
     }
 }
 
-impl Boundaries {
-    fn check_write(
-        &self,
-        typer: &mut Typer<'_>,
-        local: LocalId,
-        at: Location,
-        given: (ValueCategory, Location),
-        inside: bool,
-        written: Location,
-    ) {
-        let binding = &typer.flow.locals[local];
-        let report = if self.children.outside(local, at) {
-            Some(child_loop_write(binding, written))
-        } else {
-            assignment_category(binding, given, inside, self.runtime.outside(local, at))
-        };
-        if let Some(report) = report {
-            typer.results.diagnostics.emit(report);
-        }
-    }
-}
-
-/// CTRL-14, CTRL-15: each region inherits the enclosing locals. Remember
-/// the locals it introduces so only a write across its entry is checked.
+/// CTRL-14: each runtime branch is a region that inherits the enclosing
+/// locals. Remember the locals it introduces so only a write across its
+/// entry is checked.
 /// The HIR traversal visits a parent before a child, so an inner region
 /// replaces the enclosing one at the same write, call or return.
 #[derive(Default)]
@@ -1333,9 +1340,9 @@ struct Regions {
 }
 
 impl Regions {
-    fn enter(&mut self, names: &[LocalId]) -> impl FnMut(Node<'_>) + '_ {
+    fn enter(&mut self) -> impl FnMut(Node<'_>) + '_ {
         let region = self.introduced.len();
-        self.introduced.push(names.iter().copied().collect());
+        self.introduced.push(HashSet::new());
         move |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
                 self.introduced[region].insert(*local);
@@ -1363,5 +1370,19 @@ impl Regions {
         self.enclosing
             .get(&at)
             .is_some_and(|&region| !self.introduced[region].contains(&local))
+    }
+
+    fn check_write(
+        &self,
+        typer: &mut Typer<'_>,
+        local: LocalId,
+        at: Location,
+        given: (ValueCategory, Location),
+        inside: bool,
+    ) {
+        let binding = &typer.flow.locals[local];
+        if let Some(report) = assignment_category(binding, given, inside, self.outside(local, at)) {
+            typer.results.diagnostics.emit(report);
+        }
     }
 }
