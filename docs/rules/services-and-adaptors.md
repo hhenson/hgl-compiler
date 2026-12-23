@@ -26,7 +26,7 @@ analyser: done
 hgraph: partial
 
 - Writes the `feed`s, `subscribe`s and `request`s a program reaches, and nothing for one that is only declared.
-- Left: a program that calls or serves a channel (#2000) or binds a native adaptor (#2001) is refused once, at the first (`CHANNELS`).
+- Left: a program that calls or serves a channel (#2000) or binds a native adaptor (#2001) is refused once, at the first (`CHANNELS`), and so is one that calls or serves a `publish` (#2012, `PUBLISHES`).
 
 ## SVC-3
 
