@@ -1,0 +1,794 @@
+// The channels that native adaptors serve (the language's SVC-14 to SVC-20,
+// SVC-30, SVC-31, SVC-47; core's services contract, CSVC-1 to CSVC-42): the
+// connector's logic, and the nodes of a call. connector.h is what a provider
+// sees of it.
+//
+// A program makes one `Adaptors` before its run, and binds each channel
+// instance on it, in the order of the `bind` statements:
+//
+//     ::hglrt::channels::Adaptors adaptors_;
+//     auto& file_ = adaptors_.bind<file_reader_hgl>({.file_name_hgl = "a.txt"}, {.names = {...}});
+//     // in the entry, on the root's wiring
+//     auto wake_ = adaptors_.wake(wiring_, file_);
+//     auto status_ = ::hglrt::channels::status(wiring_, wake_, file_);
+//     auto lines_ = ::hglrt::channels::take<Form::plain, Schema>(wiring_, wake_, file_);
+//
+// An instance is an object of the run and no node: it holds the pending
+// arrivals, the settings that wait, and the provider's object. No arrival
+// crosses hgraph. What crosses is a wake, one root push source for each
+// instance whose value means nothing: a call in a child reads it as an outer
+// connection, as no push source may stand in a nested graph.
+//
+// Two marks bound each cycle, which hgraph gives through a lifecycle observer.
+// `begin_cycle` fixes what the cycle may take and pops the setting it delivers,
+// so that nothing made while it runs joins it (CSVC-1, CSVC-13). `end_cycle`
+// makes the next cycle due for what is left. Between the two nothing sends on
+// the wake, so no send is spent on the cycle under way.
+#pragma once
+
+#include <hglrt/collections.h>
+#include <hglrt/connector.h>
+#include <hglrt/endpoints.h>
+#include <hglrt/failure.h>
+#include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/structs.h>
+#include <hglrt/values.h>
+
+#include <hgraph/runtime/lifecycle_observer.h>
+#include <hgraph/types/generated.h>
+#include <hgraph/types/metadata/type_realization.h>
+
+#include <algorithm>
+#include <array>
+#include <condition_variable>
+#include <cstddef>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <type_traits>
+#include <typeinfo>
+#include <utility>
+#include <vector>
+
+namespace hglrt {
+
+namespace codes {
+/// The final `failed` of a link that sets its status faster than its settings
+/// are delivered (CSVC-34).
+inline constexpr std::string_view channel_flapping = "channel.flapping";
+} // namespace codes
+
+namespace channels {
+
+/// How a call receives its channel's arrivals (SVC-16), or that no call names
+/// the instance, which then holds none (CSVC-39).
+enum class Form { plain, burst, conflate, uncalled };
+
+/// What a failure of an adaptor's call names (CSVC-30).
+struct Names {
+    /// The adaptor, `file_reader`.
+    str adaptor{};
+    /// The channel with its generic arguments, `ticks<i64>`.
+    str channel{};
+    /// The path it is bound at.
+    str path{};
+};
+
+/// What a channel instance is made with: the connector's options of its `bind`
+/// (SVC-20, SVC-44), each with core's default, and the form of its call.
+struct Settings {
+    Names names{};
+    Form form = Form::plain;
+    /// How many arrivals may be pending (CSVC-2, CSVC-10).
+    i64 max_pending = 10'000;
+    /// How many settings may wait (CSVC-34).
+    i64 max_status_pending = 100;
+    /// The most arrivals one cycle takes under `burst`, or all (SVC-16).
+    std::optional<i64> max_burst{};
+};
+
+/// A status as a cycle delivers it, with the error of a `failed` (CSVC-13).
+struct Setting {
+    channel_status status;
+    std::optional<error> failure{};
+};
+
+/// A channel instance that a native adaptor serves, whatever its types: its
+/// life, its status and its reset. The run's calls are made on the run's
+/// thread, and the setters from any. `mutex_` guards every member but
+/// `delivered_` and `resets_`, which only the run's thread reads. No call of
+/// the adaptor's is made with it held.
+class Instance {
+  public:
+    explicit Instance(Settings settings);
+    Instance(const Instance&) = delete;
+    Instance& operator=(const Instance&) = delete;
+    virtual ~Instance() = default;
+
+    // ---- The run ----
+
+    /// Gives what makes a cycle due. It is called with the instance's lock held.
+    void wakes(std::function<void()> wake);
+
+    /// Makes the adaptor and starts it, in the run's start phase (CSVC-9,
+    /// CSVC-18). A failure closes the instance and is thrown again, naming it.
+    void start(datetime now);
+
+    /// A cycle begins: stops the adaptor where a terminal `failed` asks for it
+    /// (CSVC-42), then fixes the arrivals the cycle may take and the setting it
+    /// delivers. The first delivers `not_connected` (CSVC-22).
+    void begin_cycle(datetime now);
+
+    /// The cycle under way has ended: what is left makes the next one due,
+    /// arrivals only where the call is live (CSVC-19).
+    void end_cycle();
+
+    /// The run stops: closes the instance, and stops the adaptor where it is
+    /// started (CSVC-18).
+    void stop(datetime now);
+
+    /// Closes the instance, stopping nothing.
+    void close();
+
+    // ---- The call ----
+
+    /// The call is live from `now`, or no longer (CSVC-19).
+    void live(bool is_live, datetime now);
+
+    /// Whether the call sends its argument at `now`: it is live, and the
+    /// argument ticked or the call's child starts in this cycle (CSVC-20).
+    [[nodiscard]] bool sends(bool ticked, datetime now);
+
+    /// A tick of `reset` (SVC-47): starts the adaptor again where a terminal
+    /// `failed` ended it and has been delivered, and else does nothing.
+    void reset(datetime now);
+
+    /// The setting the cycle under way delivers, or none.
+    [[nodiscard]] const std::optional<Setting>& delivered() const noexcept { return delivered_; }
+
+  protected:
+    using Lock = std::unique_lock<std::mutex>;
+
+    /// The provider's object is made, started and stopped.
+    virtual void make_adaptor() = 0;
+    virtual void start_adaptor() = 0;
+    virtual void stop_adaptor() = 0;
+
+    // The arrivals, which a channel with a result type has. Each is called with
+    // the lock held.
+    virtual void fix_arrivals() {}
+    virtual void settle_arrivals() {}
+    virtual void release_waiting() {}
+    [[nodiscard]] virtual bool arrivals_pending() const { return false; }
+
+    /// The connector's setters.
+    void make_setting(Setting setting);
+    void make_terminal(error failure);
+
+    /// Calls the adaptor's input entry with `entry`, where the instance is
+    /// still open, then stops the adaptor where a terminal `failed` was made
+    /// meanwhile.
+    void call_input(datetime now, const std::function<void()>& entry);
+
+    /// Whether what is sent now reaches the adaptor: not while it is stopped,
+    /// nor in the cycle of the reset that starts it (CSVC-40, CSVC-42).
+    [[nodiscard]] bool receives();
+
+    /// Makes a cycle due for an arrival, where the call is live (CSVC-19).
+    void arrived(const Lock& held);
+
+    /// Whether the run is calling the adaptor on this thread.
+    [[nodiscard]] bool called_here(const Lock& held) const;
+
+    [[nodiscard]] Lock locked() const { return Lock{mutex_}; }
+
+    /// How many times a reset has started the adaptor: what was sent before
+    /// one is forgotten after it (CSVC-42, item 5).
+    [[nodiscard]] std::size_t resets() const noexcept { return resets_; }
+
+    const Settings settings_;
+    bool open_ = false;
+
+  private:
+    /// Where a terminal `failed` stands: none, waiting for its cycle, or
+    /// delivered, after which a reset starts the adaptor.
+    enum class Terminal { none, waiting, delivered };
+
+    void open_and_start(Lock& held, const char* phase, datetime now);
+    void stop_where_due(Lock& held, const char* phase, datetime now);
+    void call(Lock& held, const char* phase, datetime now, const std::function<void()>& made);
+    void terminate(error failure, const Lock& held);
+    void close(const Lock& held);
+    void wake(const Lock& held);
+
+    mutable std::mutex mutex_;
+    std::function<void()> wake_;
+    std::deque<Setting> waiting_;
+    std::optional<Setting> delivered_;
+    std::optional<std::thread::id> caller_;
+    std::optional<datetime> live_since_;
+    std::size_t resets_ = 0;
+    Terminal terminal_ = Terminal::none;
+    bool started_ = false;
+    bool stop_due_ = false;
+    /// Whether the first cycle has begun: nothing wakes the run before it, as
+    /// the status has that cycle run at the run's start (CSVC-22).
+    bool begun_ = false;
+    bool in_cycle_ = false;
+    bool reset_now_ = false;
+};
+
+namespace detail {
+
+/// An instance as the connector `C`, `link` or a `connector<D>`: its setters.
+template <class C>
+class Linked : public Instance, public C {
+  public:
+    using Instance::Instance;
+
+    void set_status(channel_status status) final {
+        if (status == channel_status::failed) {
+            throw std::invalid_argument("hglrt: a `failed` carries an error: `set_failed` sets it");
+        }
+        make_setting(Setting{status});
+    }
+    void set_failed(error failure) final {
+        make_setting(Setting{channel_status::failed, std::move(failure)});
+    }
+    void end_failed(error failure) final { make_terminal(std::move(failure)); }
+};
+
+/// The arrivals of a channel whose result's delta is D, and its offers. D is
+/// a type whose delta is its value: no two collapse, and under `conflate` the
+/// later replaces the earlier (CSVC-11, CSVC-20).
+template <class D>
+class Receiving : public Linked<connector<D>> {
+  public:
+    using Linked<connector<D>>::Linked;
+
+    [[nodiscard]] bool try_send(D delta) final {
+        const auto held = this->locked();
+        return this->open_ && accepted(delta, held);
+    }
+
+    void send_blocking(D delta) final {
+        auto held = this->locked();
+        if (!this->open_) {
+            return;
+        }
+        if (this->called_here(held)) {
+            throw std::logic_error("hglrt: `send_blocking` on the thread on which the run is calling the "
+                                   "adaptor, which may not wait");
+        }
+        if (accepted(delta, held)) {
+            return;
+        }
+        Waiter waiter{std::move(delta)};
+        waiters_.push_back(&waiter);
+        waiter.served.wait(held, [&] { return waiter.done; });
+    }
+
+    /// The arrival a cycle takes under the call alone and under `conflate`
+    /// (CSVC-3): the earliest that was pending as it began, or none.
+    [[nodiscard]] std::optional<D> take() {
+        const auto held = this->locked();
+        if (fixed_ == 0) {
+            return std::nullopt;
+        }
+        std::optional<D> taken = pop();
+        admit_waiting();
+        return taken;
+    }
+
+    /// The arrivals a cycle takes under `burst`: those that were pending as it
+    /// began, the earliest `max_burst` of them.
+    [[nodiscard]] list<D> take_burst() {
+        const auto held = this->locked();
+        const std::size_t most = this->settings_.max_burst.has_value()
+                                     ? static_cast<std::size_t>(*this->settings_.max_burst)
+                                     : fixed_;
+        list<D> taken;
+        for (std::size_t left = std::min(most, fixed_); left > 0; --left) {
+            taken.push_back(pop());
+        }
+        admit_waiting();
+        return taken;
+    }
+
+  protected:
+    void fix_arrivals() final { fixed_ = pending_.size(); }
+
+    /// CSVC-11, item 4: a candidate not taken merges with what was held beside
+    /// it, which for this D is all of the one arrival.
+    void settle_arrivals() final {
+        if (this->settings_.form == Form::conflate && pending_.size() > 1) {
+            pending_.pop_front();
+        }
+        fixed_ = 0;
+    }
+
+    void release_waiting() final {
+        while (!waiters_.empty()) {
+            serve_first();
+        }
+    }
+
+    [[nodiscard]] bool arrivals_pending() const final { return !pending_.empty(); }
+
+  private:
+    /// An offer that waits for room, on its own thread's stack.
+    struct Waiter {
+        D delta;
+        bool done = false;
+        std::condition_variable served{};
+    };
+
+    [[nodiscard]] bool room() const {
+        return pending_.size() < static_cast<std::size_t>(this->settings_.max_pending);
+    }
+
+    /// Whether an open instance takes `delta`, which it then moves from. No
+    /// offer waits while there is room, so none is overtaken.
+    template <class Lock>
+    bool accepted(D& delta, const Lock& held) {
+        switch (this->settings_.form) {
+        case Form::uncalled:
+            return true;
+        case Form::conflate:
+            // One that is not this cycle's candidate is replaced (CSVC-11).
+            if (pending_.size() > fixed_) {
+                pending_.pop_back();
+            }
+            break;
+        case Form::plain:
+        case Form::burst:
+            if (!room()) {
+                return false;
+            }
+            break;
+        }
+        pending_.push_back(std::move(delta));
+        this->arrived(held);
+        return true;
+    }
+
+    D pop() {
+        D taken = std::move(pending_.front());
+        pending_.pop_front();
+        --fixed_;
+        return taken;
+    }
+
+    void admit_waiting() {
+        while (!waiters_.empty() && room()) {
+            pending_.push_back(std::move(waiters_.front()->delta));
+            serve_first();
+        }
+    }
+
+    /// Lets the first waiter go. It is notified with the lock held: it leaves,
+    /// and its stack with it, only once the lock is free.
+    void serve_first() {
+        Waiter& first = *waiters_.front();
+        waiters_.pop_front();
+        first.done = true;
+        first.served.notify_one();
+    }
+
+    std::deque<D> pending_;
+    std::deque<Waiter*> waiters_;
+    /// How many of the first were pending as the cycle under way began.
+    std::size_t fixed_ = 0;
+};
+
+/// The D of a provider's `connector`: none for a `link`, a channel's with no
+/// result type.
+template <class C>
+struct offered;
+template <>
+struct offered<link> {
+    using type = void;
+    using base = Linked<link>;
+};
+template <class D>
+struct offered<connector<D>> {
+    using type = D;
+    using base = Receiving<D>;
+};
+
+/// The S of a provider's `on_input(const S&)`: none where it has none, its
+/// channel's having no parameter (SVC-14).
+template <class P>
+struct sent {
+    using type = void;
+};
+template <class P, class S>
+S input_type(void (P::*)(const S&));
+template <class P>
+    requires requires { &P::on_input; }
+struct sent<P> {
+    using type = decltype(input_type(&P::on_input));
+};
+
+/// Whether a T published whole over `held`, a T too, leaves nothing to publish
+/// in the form `Schema` (TIME-7, CSVC-33): a scalar and an atomic always
+/// tick, a set with the same members does not, and a list or a struct does
+/// where a part of it does.
+template <class Schema>
+struct unchanged;
+template <class T>
+struct unchanged<hgraph::TS<T>> {
+    template <class V>
+    static bool by(const V&, const V&) {
+        return false;
+    }
+};
+template <class K>
+struct unchanged<hgraph::TSS<K>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return held == value;
+    }
+};
+template <class C, auto N>
+struct unchanged<hgraph::TSL<C, N>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return std::equal(held.begin(), held.end(), value.begin(), value.end(),
+                          [](const auto& left, const auto& right) { return unchanged<C>::by(left, right); });
+    }
+};
+template <class S>
+    requires hglrt::detail::bundle<S>
+struct unchanged<S> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            if constexpr (hglrt::detail::is_tuple<V>::value) {
+                return (part<I>(std::get<I>(held), std::get<I>(value)) && ...);
+            } else {
+                constexpr auto& members = hglrt::detail::members_of<V>;
+                return (part<I>(held.*std::get<I>(members), value.*std::get<I>(members)) && ...);
+            }
+        }(std::make_index_sequence<hglrt::detail::field_count<S>>{});
+    }
+
+  private:
+    template <std::size_t I, class V>
+    static bool part(const V& held, const V& value) {
+        return unchanged<typename hglrt::detail::field_of<I, S>::schema>::by(held, value);
+    }
+};
+
+} // namespace detail
+
+/// A channel instance served by the provider `P`, the class that `hgl prepare`
+/// writes for the native adaptor: `P::options`, `P::connector`, `P::make`,
+/// `start`, `stop` and, where the channel has a parameter, `on_input`.
+template <class P>
+class Channel final : public detail::offered<typename P::connector>::base {
+    using Base = typename detail::offered<typename P::connector>::base;
+
+  public:
+    /// `delta<R>` of the result type R, or void.
+    using result_delta = typename detail::offered<typename P::connector>::type;
+    /// The parameter's type, or void.
+    using parameter = typename detail::sent<P>::type;
+
+    Channel(typename P::options options, Settings settings)
+        : Base(std::move(settings)), options_(std::move(options)) {}
+
+    /// The provider's object goes first: its destructor joins its threads,
+    /// which may still call the connector.
+    ~Channel() override { adaptor_.reset(); }
+
+    /// Sends `value`, a whole value of the parameter's type, whose form is
+    /// `Schema`: gives it to the adaptor where publishing it over the last
+    /// one given is a tick (CSVC-33).
+    template <class Schema, class S>
+        requires std::is_same_v<S, parameter>
+    void give(const S& value, datetime now) {
+        if (!this->receives()) {
+            return;
+        }
+        if (last_resets_ != this->resets()) {
+            last_.reset();
+            last_resets_ = this->resets();
+        }
+        if (last_.has_value() && detail::unchanged<Schema>::by(*last_, value)) {
+            return;
+        }
+        last_ = value;
+        this->call_input(now, [&] { adaptor_->on_input(value); });
+    }
+
+  private:
+    void make_adaptor() override { adaptor_ = P::make(options_, *this); }
+    void start_adaptor() override { adaptor_->start(); }
+    void stop_adaptor() override { adaptor_->stop(); }
+
+    /// What stands for `last_` where the channel has no parameter.
+    struct nothing {};
+
+    const typename P::options options_;
+    std::unique_ptr<P> adaptor_;
+    /// The last value sent, which outlives the nodes of the call's child.
+    std::optional<std::conditional_t<std::is_void_v<parameter>, nothing, parameter>> last_;
+    std::size_t last_resets_ = 0;
+};
+
+/// The native adaptors of one run, which the program makes before the run and
+/// which outlives it. It starts them after every node has started and stops
+/// them before any node stops, in the order bound and its reverse (CSVC-18),
+/// and gives each instance the marks of a cycle. It joins the run's lifecycle
+/// observers as its first wake starts, so the run needs nothing else.
+class Adaptors final : private hgraph::LifecycleObserver {
+  public:
+    Adaptors() = default;
+    Adaptors(const Adaptors&) = delete;
+    Adaptors& operator=(const Adaptors&) = delete;
+    /// Destroys the providers' objects, the last bound first.
+    ~Adaptors() override;
+
+    /// Binds an instance that the provider `P` serves.
+    template <class P>
+    Channel<P>& bind(typename P::options options, Settings settings) {
+        auto made = std::make_unique<Channel<P>>(std::move(options), std::move(settings));
+        Channel<P>& channel = *made;
+        instances_.push_back(std::move(made));
+        return channel;
+    }
+
+    /// Wires the wake of `instance`, which every instance bound has, on the
+    /// run's root graph: the push source its nodes read.
+    hgraph::Port<hgraph::TS<i64>> wake(hgraph::Wiring& wiring, Instance& instance);
+
+    // What the run's observer calls, in this order. Public so that a test
+    // scripts a run.
+
+    /// Every node has started. Where an adaptor fails, those started before it
+    /// are stopped, and the failure is thrown again (CSVC-9, item 4).
+    void start(datetime now);
+    /// A cycle begins.
+    void begin_cycle(datetime now);
+    /// The cycle under way has ended.
+    void end_cycle();
+    /// No node has stopped yet. Every adaptor is stopped, whatever fails. The
+    /// first failure is kept for `stopped`, as one thrown here would leave
+    /// hgraph's nodes started.
+    void stop(datetime now) noexcept;
+    /// Every node has stopped: throws what `stop` kept.
+    void stopped();
+
+  private:
+    void on_after_start_graph(const hgraph::GraphView& graph) override;
+    void on_before_graph_evaluation(const hgraph::GraphView& graph) override;
+    void on_after_graph_evaluation(const hgraph::GraphView& graph) override;
+    void on_before_stop_graph(const hgraph::GraphView& graph) override;
+    void on_after_stop_graph(const hgraph::GraphView& graph) override;
+
+    std::vector<std::unique_ptr<Instance>> instances_;
+    std::exception_ptr stop_failure_;
+    bool observing_ = false;
+};
+
+// ---- The nodes of a call ---------------------------------------------------
+
+/// A channel instance as a node's configuration: which it is.
+template <class C>
+struct Handle {
+    C* channel = nullptr;
+    friend bool operator==(const Handle&, const Handle&) = default;
+};
+
+/// What a call receives (CSVC-3), and that it is live (CSVC-19): its node
+/// takes in the cycle its child starts, whether or not the wake ever ticked.
+/// `Schema` is the form of the channel's result type R.
+template <Form F, class Schema, class C>
+struct Take {
+    static_assert(std::is_same_v<typename C::result_delta, schema_value_t<Schema>>,
+                  "hglrt: a result type whose delta is its value (hgl-compiler#2483)");
+    static_assert(F != Form::uncalled, "hglrt: a call takes in some form");
+    using Output = std::conditional_t<F == Form::burst, hgraph::TS<list<typename C::result_delta>>, Schema>;
+
+    static constexpr auto name = "hgl.channel.take";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        channel.value().channel->live(true, now);
+    }
+    static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                     hgraph::Scalar<"channel", Handle<C>> channel, hgraph::Out<Output> out) {
+        if constexpr (F == Form::burst) {
+            if (list<typename C::result_delta> taken = channel.value().channel->take_burst(); !taken.empty()) {
+                out.set(std::move(taken));
+            }
+        } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
+            publish_as_form(out, *taken, std::source_location::current());
+        }
+    }
+    static void stop(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        channel.value().channel->live(false, now);
+    }
+};
+
+/// That a call of a channel with no result type is live: what `Take` says
+/// where there is something to take.
+template <class C>
+struct Live {
+    static constexpr auto name = "hgl.channel.live";
+
+    static void start(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        channel.value().channel->live(true, now);
+    }
+    static void eval(hgraph::Scalar<"channel", Handle<C>>) {}
+    static void stop(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        channel.value().channel->live(false, now);
+    }
+};
+
+/// What a call sends (CSVC-20): its argument, where it can be read whole. It
+/// is a node of its own, with no connection to `Take`, so that what is sent
+/// may depend on what is received in the cycle (SVC-25).
+template <class Schema, class C>
+struct Give {
+    static constexpr auto name = "hgl.channel.give";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"value", Schema, hgraph::InputValidity::Unchecked> value,
+                     hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        send(*channel.value().channel, value, now);
+    }
+
+    template <class E>
+    static void send(C& channel, const E& value, datetime now) {
+        if (!channel.sends(value.modified(), now)) {
+            return;
+        }
+        if (const auto read = whole<Schema>::read(value); read.has_value()) {
+            channel.template give<Schema>(*read, now);
+        }
+    }
+};
+
+/// `Give` for a call in a child whose argument is made outside it: it stands
+/// beside the child, so that the child's rank does not bind the argument's
+/// (SVC-25). It is ranked after the child, and `selector`, what selects the
+/// child, wakes it in the cycle the child starts.
+template <class Schema, class C>
+struct GiveBeside {
+    static constexpr auto name = "hgl.channel.give";
+
+    static void eval(hgraph::In<"value", Schema, hgraph::InputValidity::Unchecked> value,
+                     hgraph::In<"selector", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
+        Give<Schema, C>::send(*channel.value().channel, value, now);
+    }
+};
+
+/// A channel's status (SVC-17): each setting is a tick, one equal to the
+/// status before it included (CSVC-13). It has the run's first cycle run
+/// (CSVC-22).
+struct Status {
+    static constexpr auto name = "hgl.channel.status";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                     hgraph::Scalar<"channel", Handle<Instance>> channel,
+                     hgraph::Out<hgraph::TS<channel_status>> out);
+};
+
+/// The error of each `failed` that is delivered (SVC-33).
+struct StatusError {
+    static constexpr auto name = "hgl.channel.error";
+
+    static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                     hgraph::Scalar<"channel", Handle<Instance>> channel, hgraph::Out<hgraph::TS<error>> out);
+};
+
+/// A call's `reset` (SVC-47). A child that starts reads a connection it holds
+/// as modified, so the node asks when the connection's own output ticked
+/// (CSVC-13, item 6: the start of a child starts no adaptor). A `ref` result
+/// that turns to another endpoint ticks so too (TIME-10).
+struct Reset {
+    static constexpr auto name = "hgl.channel.reset";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"reset", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> reset,
+                     hgraph::Scalar<"channel", Handle<Instance>> channel, hgraph::DateTime now);
+};
+
+} // namespace channels
+} // namespace hglrt
+
+template <class C>
+struct std::hash<hglrt::channels::Handle<C>> {
+    std::size_t operator()(const hglrt::channels::Handle<C>& value) const noexcept {
+        return std::hash<C*>{}(value.channel);
+    }
+};
+
+/// A handle is registered with hgraph as an atomic, by the C++ name of what it
+/// is a handle of, which tells every one apart.
+template <class C>
+struct hgraph::scalar_descriptor<hglrt::channels::Handle<C>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::channels::Handle<C>>(
+            [] { return std::string{"hgl.channel."} + typeid(C).name(); });
+    }
+};
+
+namespace hglrt::channels {
+
+/// Wires what the call of `channel` receives in the form F, on the graph the
+/// call stands in: `wire(x)`, `burst(wire(x))` or `conflate(wire(x))`.
+template <Form F, class Schema, class P>
+auto take(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, Channel<P>& channel) {
+    return hgraph::wire<Take<F, Schema, Channel<P>>>(wiring, wake, Handle<Channel<P>>{&channel});
+}
+
+/// Wires the call of `channel`, which has no result type, on the graph it
+/// stands in.
+template <class P>
+void live(hgraph::Wiring& wiring, Channel<P>& channel) {
+    hgraph::wire<Live<Channel<P>>>(wiring, Handle<Channel<P>>{&channel});
+}
+
+/// Wires what the call sends on `channel`, on the graph the call stands in.
+template <class Schema, class P>
+void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P>& channel) {
+    hgraph::wire<Give<Schema, Channel<P>>>(wiring, value, Handle<Channel<P>>{&channel});
+}
+
+/// Wires what a call in the child `child` sends on `channel`, beside the child
+/// that `selector` selects, and ranked after it.
+template <class Schema, class Selector, class P>
+void give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value,
+                 const hgraph::Port<Selector>& selector, const hgraph::WiringPortRef& child,
+                 Channel<P>& channel) {
+    using Node = GiveBeside<Schema, Channel<P>>;
+    // `hgraph::wire` gives nothing back for a node with no output, and the rank
+    // needs the node.
+    const std::array<hgraph::WiringPortRef, 2> inputs{
+        hgraph::graph_wiring_detail::adapt_source_for_input(
+            wiring, hgraph::schema_descriptor<Schema>::ts_meta(), value.erased()),
+        hgraph::graph_wiring_detail::adapt_source_for_input(
+            wiring, hgraph::schema_descriptor<hgraph::SIGNAL>::ts_meta(), selector.erased())};
+    hgraph::Value scalars{hgraph::value_type_for_wiring(
+        hgraph::StaticNodeSignature<Node>::scalar_schema(), wiring.realization_options())};
+    scalars.as_bundle().begin_mutation()["channel"].set(Handle<Channel<P>>{&channel});
+    hgraph::NodeBuilder builder;
+    builder.implementation<Node>();
+    const hgraph::WiringPortRef node =
+        wiring.add_node(typeid(Node), std::move(builder), inputs, std::move(scalars));
+    wiring.add_rank_dependency(node.peered_node(), child.peered_node());
+}
+
+/// Wires the status of `instance`, on the run's root graph: every instance has
+/// one, read or not (CSVC-22).
+hgraph::Port<hgraph::TS<channel_status>> status(hgraph::Wiring& wiring,
+                                                const hgraph::Port<hgraph::TS<i64>>& wake,
+                                                Instance& instance);
+
+/// Wires the error beside the status, on the run's root graph.
+hgraph::Port<hgraph::TS<error>> status_error(hgraph::Wiring& wiring,
+                                             const hgraph::Port<hgraph::TS<i64>>& wake, Instance& instance);
+
+/// Wires the `reset` of the call of `instance`, on the graph the call stands in.
+template <class S>
+void reset(hgraph::Wiring& wiring, const hgraph::Port<S>& again, Instance& instance) {
+    hgraph::wire<Reset>(wiring, again, Handle<Instance>{&instance});
+}
+
+} // namespace hglrt::channels
