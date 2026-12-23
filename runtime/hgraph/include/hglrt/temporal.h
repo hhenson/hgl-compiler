@@ -253,8 +253,7 @@ enum class OffsetChoice : bool { warned, acknowledged };
 /// twice the first is taken, and one that does not occur is moved forward by
 /// the length of the gap. The process's log warns of either once for each
 /// `place` (`date_time.offset_chosen`), unless it is `acknowledged`. An
-/// instant outside the years 1 to 9999 fails, and so, until hgraph's zone
-/// data goes on (hgl-compiler#2559), does a year after 2037.
+/// instant outside the years 1 to 9999 fails.
 zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view name, LiteralPlace place,
                                          OffsetChoice choice,
                                          std::source_location where = std::source_location::current());
