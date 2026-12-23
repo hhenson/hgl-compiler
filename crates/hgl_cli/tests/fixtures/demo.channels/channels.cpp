@@ -2,12 +2,72 @@
 
 #include <string>
 
+#include <hglrt/testing.h>
+
 namespace hgl_native::demo_hgl::channels_hgl::n_
 {
 namespace
 {
 /// An error of the code `code`.
 ::hglrt::error coded(const ::std::string& code) { return ::hglrt::make_error("the link said so", code); }
+
+/// Ends the run at the last beat.
+struct Rest final : rest_hgl
+{
+    static constexpr ::hgraph::Int beats = 3;
+    void start() override {}
+    void stop() override {}
+    void on_input(const ::hgraph::Int& beat) override
+    {
+        if (beat == beats) { ::hglrt::testing::stop_run(); }
+    }
+};
+
+/// Gives the number of each step, which `Ear` has it offer.
+struct Guide final : guide_hgl
+{
+    explicit Guide(connector& out) : out{out} {}
+    void start() override { of_run = this; }
+    void stop() override { of_run = nullptr; }
+    connector& out;
+    /// The one of the run under way: a process makes one run at a time.
+    static inline Guide* of_run = nullptr;
+};
+
+/// Counts what is heard, and moves the case on as `answers` says.
+struct Ear final : ear_hgl
+{
+    Ear(const options& given, connector& out) : answers{given.answers_hgl}, out{out} {}
+    void start() override
+    {
+        if (Guide::of_run != nullptr) { (void)Guide::of_run->out.try_send(0); }
+        move_on();
+    }
+    void stop() override {}
+    void on_input(const ::hgraph::Str&) override
+    {
+        ++heard;
+        move_on();
+    }
+    /// Takes each step that has all its answers. One with none is given with
+    /// the next: a call takes one arrival in a cycle, so each has its own.
+    void move_on()
+    {
+        while (step < answers.size() && heard == answers[step] - '0')
+        {
+            heard = 0;
+            if (++step == answers.size())
+            {
+                for (::hgraph::Int beat = 1; beat <= Rest::beats; ++beat) { (void)out.try_send(beat); }
+            }
+            else if (Guide::of_run != nullptr) { (void)Guide::of_run->out.try_send(static_cast<::hgraph::Int>(step)); }
+        }
+    }
+    ::std::string answers;
+    connector& out;
+    ::std::size_t step = 0;
+    int heard = 0;
+};
 
 /// Gives back what it is sent, and first the numbers its options say.
 struct Socket final : socket_hgl
@@ -124,6 +184,12 @@ struct Counting final : counting_hgl
 };
 }
 
+::std::unique_ptr<ear_hgl> ear_hgl::make(const options& given, connector& out)
+{
+    return ::std::make_unique<Ear>(given, out);
+}
+::std::unique_ptr<rest_hgl> rest_hgl::make(const options&, connector&) { return ::std::make_unique<Rest>(); }
+::std::unique_ptr<guide_hgl> guide_hgl::make(const options&, connector& out) { return ::std::make_unique<Guide>(out); }
 ::std::unique_ptr<socket_hgl> socket_hgl::make(const options& given, connector& out)
 {
     if (given.absent_hgl.value_or(false)) { return nullptr; }

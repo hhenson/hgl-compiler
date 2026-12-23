@@ -26,8 +26,8 @@ const FIXTURE: [(&str, &str); 4] = [
     ),
 ];
 
-/// Each provider offers what it does in `start` and in `on_input`, and so
-/// makes its events before or in a cycle: the `length` of a run only ends it.
+/// Each case moves on by what has been heard, and so does the end of its run:
+/// a run's `length` is a guard, and the clock decides no outcome.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn native_adaptors_run_in_real_time_on_the_sdk() {

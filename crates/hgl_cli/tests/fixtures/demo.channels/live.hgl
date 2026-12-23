@@ -2,9 +2,12 @@ application demo.channels.live
 
 use demo.channels as channels
 
-inject run_config{length: 300ms}
+inject run_config{length: 30s}
 
 bind channels::listener
 bind{max_pending: 3} channels::socket{count: 2}
+bind channels::hearing
+bind channels::ear{answers: "3"}
+bind channels::rest
 
 run channels::listened()
