@@ -43,8 +43,9 @@ analyser: partial
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
 
-lowering: done
+lowering: partial
 
+- Left: item 2, a `path` from a constant that a call computes past `let`s and one `return` (UNIT-13). A run that reaches one is refused (local `admission.path_unread`).
 - Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
 - SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
 
@@ -161,12 +162,14 @@ analyser: partial
 - A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
 - Left: an instance that a type pack gives.
 
-lowering: done
+lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
-- `hgl check` reports both, and the reports of SVC-13, SVC-16, SVC-28 and SVC-35.
+- A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
+- Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
+- `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: partial
 

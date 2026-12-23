@@ -155,6 +155,9 @@ impl Names<'_> {
                 at(channel.at)
             );
         }
+        for &path in &sites.unread {
+            let _ = writeln!(out, "  path not known {}", at(path));
+        }
         for input in &sites.inputs {
             let reads: Vec<String> = input.reads.iter().map(|&read| at(read)).collect();
             let _ = writeln!(

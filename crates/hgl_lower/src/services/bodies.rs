@@ -126,15 +126,48 @@ fn key(
     program.instance_key(interface, generics, &[], inputs)
 }
 
+/// The path a call of an interface or a `bind` writes (SVC-3 item 2).
+/// Analysis has rejected one that is no constant. It takes one whose value
+/// it does not work out, as UNIT-13 has it.
+pub(super) enum Path<'e> {
+    /// It writes none.
+    None,
+    /// It writes this text.
+    Text(String),
+    /// It writes this constant, whose text is not known here.
+    Unread(&'e Expr),
+}
+
+impl<'e> Path<'e> {
+    /// Reads the `path` option as `written`.
+    pub(super) fn of(program: &Program, written: Option<&'e Expr>) -> Self {
+        match written {
+            None => Path::None,
+            Some(value) => program
+                .constant_text(value)
+                .map_or(Path::Unread(value), Path::Text),
+        }
+    }
+
+    /// The path of an instance, `None` for the default one; or the
+    /// constant that is not known.
+    pub(super) fn known(self) -> Result<Option<String>, &'e Expr> {
+        match self {
+            Path::None => Ok(None),
+            Path::Text(text) => Ok(Some(text)),
+            Path::Unread(value) => Err(value),
+        }
+    }
+}
+
 /// What a call of an interface names: the interface and the options that
 /// say which instance and how.
 struct Named<'e> {
     interface: Id,
     kind: InterfaceKind,
     arguments: (&'e [GenericArgument], &'e [TypePackArgument]),
-    /// The `path` it writes. `Some(None)` is one with no known text, which
-    /// analysis rejects.
-    path: Option<Option<String>>,
+    /// The path it writes.
+    path: Path<'e>,
     timeout: Option<&'e Expr>,
     reset: Option<&'e Expr>,
 }
@@ -167,7 +200,7 @@ impl<'e> Named<'e> {
             interface,
             kind,
             arguments: (callee.generics(), callee.type_packs()),
-            path: path.map(|path| program.constant_text(path)),
+            path: Path::of(program, path),
             timeout,
             reset: given(CHANNEL_RESET),
         })
@@ -183,15 +216,16 @@ pub(super) fn named(
     arguments: &[Argument],
 ) -> Option<usize> {
     let named = Named::of(program, callee, arguments)?;
-    if named.kind == InterfaceKind::Channel && named.path.is_none() {
+    if named.kind == InterfaceKind::Channel && matches!(named.path, Path::None) {
         return None;
     }
-    let path = named.path.map_or(Some(None), |path| path.map(Some))?;
+    let path = named.path.known().ok()?;
     table.find(program, named.interface, named.arguments, path)
 }
 
 /// The instance that a lowered call of the service `callee` names, which
-/// writes `path` or, given as a function, has it with its options.
+/// writes `path` or, given as a function, has it with its options. `None`
+/// where that path is not known here (UNIT-13).
 pub(super) fn called(
     program: &Program,
     table: &Table,
@@ -199,10 +233,11 @@ pub(super) fn called(
     path: Option<&Expr>,
 ) -> Option<usize> {
     let named = Named::of(program, callee, &[])?;
-    let path = match path {
-        Some(path) => Some(program.constant_text(path)?),
-        None => named.path.map_or(Some(None), |path| path.map(Some))?,
+    let written = match path {
+        Some(path) => Path::of(program, Some(path)),
+        None => named.path,
     };
+    let path = written.known().ok()?;
     table.find(program, named.interface, named.arguments, path)
 }
 
@@ -377,6 +412,12 @@ pub struct Sites {
     pub children: Vec<Child>,
     /// The instances whose clients stand in it at any depth.
     pub reaches: BTreeSet<usize>,
+    /// The `path` of each of its calls of an interface that names no
+    /// instance, as the compiler does not work the constant out. A run
+    /// that reaches one is not admitted.
+    pub unread: Vec<Location>,
+    /// True where one of [`Sites::unread`] stands in it at any depth.
+    pub(super) reaches_unread: bool,
     /// The channel calls of an adaptor's body.
     pub channels: Vec<ChannelCall>,
     /// The members an adaptor's body reads.
@@ -386,6 +427,11 @@ pub struct Sites {
 }
 
 impl Sites {
+    /// True where no call of an interface stands in it at any depth.
+    pub(super) fn reaches_nothing(&self) -> bool {
+        self.reaches.is_empty() && !self.reaches_unread
+    }
+
     /// The outermost child that `child` stands in, itself where it stands
     /// in none.
     pub fn outermost(&self, mut child: usize) -> usize {
@@ -496,25 +542,30 @@ impl<'a> Bodies<'a> {
         walk.block(&[], Some(call));
         let mut sites = walk.sites;
         reach(&mut sites, |body| {
-            bodies.get(&body).map(|sites| sites.reaches.clone())
+            let sites = bodies.get(&body)?;
+            Some((sites.reaches.clone(), sites.reaches_unread))
         });
         sites
     }
 }
 
 /// Adds to `sites` what it reaches itself and through the graphs it
-/// composes, each as `of` has it so far. True where that is news.
-fn reach(sites: &mut Sites, of: impl Fn(BodyId) -> Option<BTreeSet<usize>>) -> bool {
+/// composes, each as `of` has it so far: its [`Sites::reaches`] and its
+/// [`Sites::reaches_unread`]. True where that is news.
+fn reach(sites: &mut Sites, of: impl Fn(BodyId) -> Option<(BTreeSet<usize>, bool)>) -> bool {
     let mut added: Vec<(Option<usize>, BTreeSet<usize>)> = Vec::new();
     for client in &sites.clients {
         added.push((client.child, BTreeSet::from([client.instance])));
     }
+    let mut unread = !sites.unread.is_empty();
     for call in &sites.calls {
-        if let Some(reached) = of(call.body) {
+        if let Some((reached, below)) = of(call.body) {
             added.push((call.child, reached));
+            unread |= below;
         }
     }
-    let mut news = false;
+    let mut news = unread && !sites.reaches_unread;
+    sites.reaches_unread |= unread;
     for (mut child, reached) in added {
         while let Some(index) = child {
             sites.children[index].reaches.extend(&reached);
@@ -542,9 +593,11 @@ fn settle(bodies: &mut BTreeMap<BodyId, Sites>, settled: &BTreeMap<BodyId, Sites
             let reaches = |body| {
                 settled
                     .get(body)
-                    .is_some_and(|sites| !sites.reaches.is_empty())
+                    .is_some_and(|sites| !sites.reaches_nothing())
             };
-            !sites.clients.is_empty() || sites.calls.iter().any(|call| reaches(&call.body))
+            !sites.clients.is_empty()
+                || !sites.unread.is_empty()
+                || sites.calls.iter().any(|call| reaches(&call.body))
         })
         .map(|(&body, _)| body)
         .collect();
@@ -553,13 +606,13 @@ fn settle(bodies: &mut BTreeMap<BodyId, Sites>, settled: &BTreeMap<BodyId, Sites
         let Some(mut sites) = bodies.remove(&body) else {
             continue;
         };
-        let own = sites.reaches.clone();
+        let own = (sites.reaches.clone(), sites.reaches_unread);
         let news = reach(&mut sites, |called| {
             if called == body {
                 return Some(own.clone());
             }
             let known = bodies.get(&called).or_else(|| settled.get(&called));
-            known.map(|sites| sites.reaches.clone())
+            known.map(|sites| (sites.reaches.clone(), sites.reaches_unread))
         });
         bodies.insert(body, sites);
         if news {
@@ -888,9 +941,14 @@ impl<'a, 't> Walk<'a, 't> {
         let Some(named) = Named::of(program, callee, arguments) else {
             return false;
         };
-        // Analysis has rejected a path that is not constant (SVC-3).
-        let Some(path) = named.path.map_or(Some(None), |path| path.map(Some)) else {
-            return true;
+        let path = match named.path.known() {
+            Ok(path) => path,
+            Err(unread) => {
+                if !self.sites.unread.contains(&unread.at) {
+                    self.sites.unread.push(unread.at);
+                }
+                return true;
+            }
         };
         if named.kind == InterfaceKind::Channel {
             if self.sites.channels.iter().any(|call| call.at == at) {
