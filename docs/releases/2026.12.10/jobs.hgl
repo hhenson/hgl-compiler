@@ -1,0 +1,7 @@
+module notes.jobs
+
+fn doubled(value: i64) -> i64 => value * 2
+
+test values_are_doubled {
+    assert eval doubled(value: [1, 2]) == [2, 4]
+}

@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read as _;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -153,6 +154,17 @@ pub(super) struct BuildSession {
     files: Files,
 }
 
+/// How many jobs a command runs at once, in its builds and its test
+/// executables: `--jobs`, else the variable [`build::JOBS`] where it is
+/// set and not empty, else `None`, which leaves it to each. It is no
+/// part of the toolchain's key or the build's, so that another number
+/// builds nothing again.
+fn chosen_jobs(option: Option<NonZeroUsize>, variable: Option<String>) -> Option<String> {
+    option
+        .map(|jobs| jobs.to_string())
+        .or_else(|| variable.filter(|jobs| !jobs.is_empty()))
+}
+
 /// What the target wrote for a program, with its providers.
 pub(super) struct Written {
     output: Output,
@@ -172,6 +184,7 @@ impl BuildSession {
         keep: Option<&Path>,
         debug: bool,
         clean: bool,
+        jobs: Option<NonZeroUsize>,
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let cache = build::cache()?;
@@ -210,9 +223,7 @@ impl BuildSession {
             eprintln!("hgl: {}", toolchain.hgraph().said());
         }
         let toolchain_key = toolchain.key();
-        let jobs = std::env::var(build::JOBS)
-            .ok()
-            .filter(|jobs| !jobs.is_empty());
+        let jobs = chosen_jobs(jobs, std::env::var(build::JOBS).ok());
         Ok(Self {
             workspace,
             previous,
@@ -801,5 +812,21 @@ fn seconds(limit: Duration) -> String {
         format!("{}m", (seconds / 60.0) as u64)
     } else {
         format!("{seconds}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_option_comes_before_the_variable_and_then_neither() {
+        let four = NonZeroUsize::new(4);
+        let variable = || Some("7".to_string());
+        assert_eq!(chosen_jobs(four, variable()).as_deref(), Some("4"));
+        assert_eq!(chosen_jobs(four, None).as_deref(), Some("4"));
+        assert_eq!(chosen_jobs(None, variable()).as_deref(), Some("7"));
+        assert_eq!(chosen_jobs(None, Some(String::new())), None);
+        assert_eq!(chosen_jobs(None, None), None);
     }
 }

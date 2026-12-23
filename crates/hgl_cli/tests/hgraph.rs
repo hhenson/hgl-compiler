@@ -68,6 +68,9 @@ mod hglrt_package;
 mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
+#[cfg(unix)]
+#[path = "hgraph/jobs.rs"]
+mod jobs;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/lifted_functions.rs"]
