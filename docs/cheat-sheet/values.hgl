@@ -5,6 +5,13 @@ struct Quote {
     ask: i64
 }
 
+struct Order { lots: i64 }
+
+test a_struct {
+    let order = Order(lots: 3)
+    assert order.lots == 3
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }

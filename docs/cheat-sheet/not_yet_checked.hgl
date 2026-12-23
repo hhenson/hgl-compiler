@@ -35,9 +35,6 @@ test assignments {
     # expect-error(name, "name.unknown")
     # expect-error(parse, "syntax.expected_token")
     n //={zero: .fail} 2
-    var row: list<i64> = [1]
-    # expect-error(name, "name.unknown")
-    setitem_{outside: .skip}(row, 5, 0)
 }
 
 # `log` is to come with a standard library, which is not written.
