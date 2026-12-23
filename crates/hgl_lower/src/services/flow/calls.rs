@@ -252,14 +252,13 @@ impl<'a> Flows<'a> {
                 sent = Some((given.shape.whole(), straight));
             }
         }
-        // Admission fails a run that reaches a path whose text is not known
-        // (SVC-3, UNIT-13), so none is timed.
+        // A run that reaches a path that is not known fails admission.
         let named = Named::of(program, callee, arguments);
         let call = self.numbered(ServiceCall {
             interface,
             generics: callee.generics().to_vec(),
             type_packs: callee.type_packs().to_vec(),
-            path: named.and_then(|named| named.path.known().ok().flatten()),
+            path: named.and_then(|named| named.path.known().ok()?),
             at,
         });
         let channel = kind == InterfaceKind::Channel;
