@@ -1,5 +1,5 @@
-//! The provider header and stub of a module's native value functions
-//! (NATIVE-4, NATIVE-7, #2353).
+//! The provider header and stub of a module's native value functions and
+//! native adaptors (NATIVE-4, NATIVE-7, SVC-30, #2353, #2357).
 //!
 //! The headers are written out whole here. A library commits them, and a
 //! later compiler compares them byte for byte: a change to one of these
@@ -229,6 +229,309 @@ namespace hgl_native::mixed_hgl::n_
 ::hgraph::Int good_hgl(::hgraph::Int value_hgl);
 }
 "
+    );
+}
+
+/// SVC-30, CSVC-9: the class of an adaptor that offers and takes nothing, as
+/// #2001 fixed its shape, beside a value function, whose lines are first.
+#[test]
+fn a_header_declares_a_native_adaptor() {
+    let (found, reported) = provided(&[(
+        "file.hgl",
+        "module std.file\n\
+         export channel file_input() -> result<str?, error>\n\
+         export native adaptor file_reader{\n    file_name: str, follow: bool = false,\n} \
+         serves file_input\n\
+         native const fn size(name: str) -> i64\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    assert_eq!(
+        provider.text,
+        "\
+// Written by hgl prepare, format 1: the provider of module std.file for hgraph. Do not edit.
+#pragma once
+
+#include <hglrt/connector.h>
+#include <hgraph/types/primitive_types.h>
+#include <memory>
+#include <optional>
+
+namespace hgl_native::std_hgl::file_hgl::n_
+{
+::hgraph::Int size_hgl(const ::hgraph::Str& name_hgl);
+
+struct file_reader_hgl
+{
+    struct options
+    {
+        ::hgraph::Str file_name_hgl;
+        ::hgraph::Bool follow_hgl;
+    };
+    using connector = ::hglrt::connector<::hglrt::result<::std::optional<::hgraph::Str>>>;
+
+    /// The one function the author defines.
+    static ::std::unique_ptr<file_reader_hgl> make(const options& given, connector& out);
+
+    virtual ~file_reader_hgl() = default;
+    virtual void start() = 0;
+    virtual void stop() = 0;
+};
+}
+"
+    );
+    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
+    let functions: Vec<_> = provider
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function.kind,
+                &*function.name,
+                &*function.defined,
+                &*function.symbol,
+            )
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            (
+                "adaptor",
+                "file_reader",
+                "file_reader_hgl::make",
+                "_ZN10hgl_native7std_hgl8file_hgl2n_15file_reader_hgl4makeE".trim_end_matches('E'),
+            ),
+            (
+                "function",
+                "size",
+                "size_hgl",
+                "_ZN10hgl_native7std_hgl8file_hgl2n_8size_hgl",
+            ),
+        ]
+    );
+}
+
+/// SVC-30 item 5: what a channel sends and gives, each type of the slice. A
+/// struct or an enum is declared once, before what names it, and one of
+/// another module apart from this one's of the same name. A generic
+/// channel's types have the arguments of the `serves` (SVC-35).
+#[test]
+fn a_header_declares_the_types_an_adaptor_names() {
+    let (found, reported) = provided(&[
+        (
+            "types.hgl",
+            "module demo.types\nexport struct Order { day: date }\n",
+        ),
+        (
+            "wire.hgl",
+            "module demo.wire\n\
+             use demo.types as types\n\
+             enum Side { buy = 4, sell = 2 }\n\
+             struct Order {\n    side: Side\n    sizes: list<i64>\n    note: str? = null\n}\n\
+             channel orders(send: atomic<Order>) -> atomic<Order>\n\
+             channel sides(send: Side?) -> Side\n\
+             channel others(send: types::Order)\n\
+             channel batches<T>(send: list<T>) -> result<T, error>\n\
+             native adaptor orders_wire serves orders\n\
+             native adaptor sides_wire{after: duration?} serves sides\n\
+             native adaptor others_wire serves others\n\
+             native adaptor batches_wire serves batches<f64>\n",
+        ),
+    ]);
+    assert_eq!(reported, [""; 0]);
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    let class = |name: &str, options: &str, connector: &str, input: &str| {
+        format!(
+            "\nstruct {name}\n{{\n    struct options\n    {{\n{options}    }};\n    \
+             using connector = {connector};\n\n    \
+             /// The one function the author defines.\n    \
+             static ::std::unique_ptr<{name}> make(const options& given, connector& out);\n\n    \
+             virtual ~{name}() = default;\n    virtual void start() = 0;\n    \
+             virtual void stop() = 0;\n    \
+             virtual void on_input(const {input}& value) = 0;\n}};\n"
+        )
+    };
+    let own = "::hgl_native::demo_hgl::wire_hgl::n_";
+    let wanted = [
+        "\
+// Written by hgl prepare, format 1: the provider of module demo.wire for hgraph. Do not edit.
+#pragma once
+
+#include <hglrt/connector.h>
+#include <hglrt/values.h>
+#include <hgraph/types/primitive_types.h>
+#include <hgraph/util/date_time.h>
+#include <memory>
+#include <optional>
+
+namespace hgl_native::demo_hgl::wire_hgl::n_
+{
+enum class Side_hgl
+{
+    buy_hgl,
+    sell_hgl,
+};
+
+struct Order_hgl
+{
+    ::hgl_native::demo_hgl::wire_hgl::n_::Side_hgl side_hgl;
+    ::hglrt::list<::hgraph::Int> sizes_hgl;
+    ::std::optional<::hgraph::Str> note_hgl;
+};
+"
+        .to_string(),
+        class(
+            "orders_wire_hgl",
+            "",
+            &format!("::hglrt::connector<{own}::Order_hgl>"),
+            &format!("{own}::Order_hgl"),
+        ),
+        class(
+            "sides_wire_hgl",
+            "        ::std::optional<::hgraph::TimeDelta> after_hgl;\n",
+            &format!("::hglrt::connector<{own}::Side_hgl>"),
+            &format!("::std::optional<{own}::Side_hgl>"),
+        ),
+        "
+namespace m_::demo_hgl::types_hgl::t_
+{
+struct Order_hgl
+{
+    ::hgraph::Date day_hgl;
+};
+}
+"
+        .to_string(),
+        class(
+            "others_wire_hgl",
+            "",
+            "::hglrt::link",
+            &format!("{own}::m_::demo_hgl::types_hgl::t_::Order_hgl"),
+        ),
+        class(
+            "batches_wire_hgl",
+            "",
+            "::hglrt::connector<::hglrt::result<::hgraph::Float>>",
+            "::hglrt::list<::hgraph::Float>",
+        ),
+        "}\n".to_string(),
+    ];
+    assert_eq!(provider.text, wanted.concat());
+}
+
+/// An adaptor outside the slice is reported by name, with the type that
+/// keeps it out, and nothing of it is written, its types and headers among
+/// it. An implementation part adds nothing (SVC-30 item 4).
+#[test]
+fn an_adaptor_not_written_yet_is_reported_and_left_out() {
+    let (found, reported) = provided(&[
+        (
+            "wire.hgl",
+            "module wire\n\
+             enum Mode { on, off }\n\
+             struct Pair<T> { a: T }\n\
+             abstract struct Shape { mode: Mode }\n\
+             struct Round : Shape { size: i64 }\n\
+             struct Book {\n    mode: Mode\n    sizes: dict<str, i64>\n}\n\
+             channel a(send: Pair<i64>)\n\
+             channel b(send: atomic<Shape>)\n\
+             channel c(send: Book)\n\
+             channel d() -> str?\n\
+             channel e() -> list<i64>\n\
+             channel f() -> Round\n\
+             channel g<T>() -> T\n\
+             channel h() -> atomic<str?>\n\
+             channel i(send: timezone)\n\
+             channel j(send: Round)\n\
+             native adaptor on_a serves a\n\
+             native adaptor on_b serves b\n\
+             native adaptor on_c serves c\n\
+             native adaptor on_d serves d\n\
+             native adaptor on_e serves e\n\
+             native adaptor on_f serves f\n\
+             native adaptor on_g<T> serves g<T>\n\
+             native adaptor on_h serves h\n\
+             native adaptor on_i serves i\n\
+             native adaptor on_j{mode: Mode} serves j\n\
+             native adaptor good serves g<i64>\n",
+        ),
+        (
+            "part.hgl",
+            "module wire part provider\nnative adaptor good serves g<i64> { start; stop; }\n",
+        ),
+    ]);
+    let said: Vec<_> = reported
+        .iter()
+        .map(|report| report.split_once("native adaptor ").expect(report).1)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "`on_a` (a value of `Pair<i64>`, which is generic) yet",
+            "`on_b` (a value of `Shape`, which is abstract) yet",
+            "`on_c` (a value of `Book`, whose `sizes` is `dict<str, i64>`) yet",
+            "`on_d` (a value of `str?`) yet",
+            "`on_e` (a value of `list<i64>`) yet",
+            "`on_f` (a value of `Round`) yet",
+            "`on_g` (generic) yet",
+            "`on_h` (a value of `str?`) yet",
+            "`on_i` (a value of `timezone`) yet",
+            "`on_j` (a value of `Mode`) yet",
+        ]
+    );
+    assert!(reported[0].starts_with("wire.hgl:20:16 "), "{reported:?}");
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    let [function] = provider.functions.as_slice() else {
+        panic!("one adaptor is written: {provider:?}");
+    };
+    assert_eq!(function.declared.len(), 1);
+    let start = "\
+#include <hglrt/connector.h>
+#include <hgraph/types/primitive_types.h>
+#include <memory>
+
+namespace hgl_native::wire_hgl::n_
+{
+struct good_hgl
+";
+    assert!(provider.text.contains(start), "{}", provider.text);
+}
+
+/// NATIVE-7, SVC-30: the check of a provider asks its object for an adaptor's
+/// `make`, though no call names it, and the module's provider is there
+/// for each executable that links the module.
+#[test]
+fn a_build_asks_for_an_adaptors_make() {
+    let (_, program, mut diagnostics) = analysed(&[(
+        "wire.hgl",
+        "module demo.wire\n\
+         channel ticks() -> i64\n\
+         native adaptor socket serves ticks\n\
+         test nothing { assert true }\n",
+    )]);
+    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let name = |_| "m.hgl".to_string();
+    let root = |_| Ok("/lib".to_string());
+    let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+    assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+    let [native] = output.providers.as_slice() else {
+        panic!("one module has a provider: {:?}", output.providers);
+    };
+    let check = output.files.iter().find(|file| file.path == native.check);
+    let check = &check.expect("the check is written").text;
+    let make = "= &::hgl_native::demo_hgl::wire_hgl::n_::socket_hgl::make;\n";
+    assert!(check.contains(make), "{check}");
+    // Its text changes with the class, and so its object is made again.
+    assert!(
+        check.contains("//       virtual void start() = 0;\n"),
+        "{check}"
     );
 }
 
