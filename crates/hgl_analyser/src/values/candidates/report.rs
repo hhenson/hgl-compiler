@@ -4,7 +4,8 @@
 use super::*;
 use crate::selections as out;
 use crate::values::forms::Taken;
-use crate::values::reports::{Event, identity};
+use crate::values::read_results::Event;
+use crate::values::reports::identity;
 use std::rc::Rc;
 
 impl<'a> Typer<'a> {

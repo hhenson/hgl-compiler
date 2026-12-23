@@ -1,14 +1,69 @@
 //! Results of a typing read, including the changes a speculative read can undo.
 
 use std::cell::{Cell, Ref, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use hgl_diagnostics::{Code, Diagnostics, Location};
 
-use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
+use super::{Selecting, candidates::InstanceResultRead};
+use crate::TestCandidateScope;
 use crate::body::TermKey;
+use crate::instance_set::Decision;
 use crate::program::DirectAnonymous;
+use crate::selections::{Call, Identity, Read, Selected};
 use crate::types::Type;
+
+#[derive(Clone)]
+pub(super) enum Event {
+    /// Open a written site even when checking exits before admission (ERR-9).
+    Site(Rc<Call>),
+    /// The decision for the name or symbol at this location.
+    Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
+    /// GEN-7: this default's call depends on an enclosing parameter.
+    PerInstance(Location),
+    /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
+    OpenPlace(Location),
+    /// An implicit result read at a whole expression (ERR-12, ERR-15).
+    Read(Location, Read),
+    /// A comparison called by a default at this operator token (OPS-12).
+    Comparison(Location, Rc<(Identity, bool, Selected)>),
+}
+
+/// Optional selection output shared by the lexical body readers.
+#[derive(Default)]
+pub(crate) struct Reports(RefCell<Vec<Event>>);
+
+impl Reports {
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    pub(super) fn truncate(&self, len: usize) {
+        self.0.borrow_mut().truncate(len);
+    }
+
+    pub(super) fn since(&self, start: usize) -> Box<[Event]> {
+        self.0.borrow()[start..].into()
+    }
+
+    pub(super) fn replay(&self, reports: &[Event]) {
+        self.0.borrow_mut().extend_from_slice(reports);
+    }
+
+    pub(super) fn push(&self, event: Event) {
+        self.0.borrow_mut().push(event);
+    }
+
+    /// The events in order, for [`Reports::finish`].
+    pub(super) fn into_events(self) -> Vec<Event> {
+        self.0.into_inner()
+    }
+}
+
+/// Non-generic body written types whose deferred `type(...)` arguments
+/// resolved during body typing, by owner and term.
+pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 
 /// The read's results and the driver sinks where they are collected.
 pub(super) struct Results<'a> {
@@ -37,7 +92,7 @@ pub(super) struct Results<'a> {
     /// Whether a nested cold operand selected an overload provisionally (TYPE-18).
     pub(super) nested_query_selects: bool,
     /// Optional GEN-5 observations, independent of runtime selections.
-    pub(super) reports: Option<&'a super::Reports>,
+    pub(super) reports: Option<&'a Reports>,
     /// The source region currently being typed.
     pub(super) part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
@@ -131,7 +186,7 @@ impl<'a> Results<'a> {
     /// Saves one position in the results journal and the diagnostic sink.
     pub(super) fn mark(&self) -> ResultsMark {
         ResultsMark {
-            reports: self.reports.map_or(0, super::Reports::len),
+            reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
             warnings: self.diagnostics.warning_mark(),
@@ -443,7 +498,7 @@ impl Results<'_> {
     /// Captures the journal and its typed views for the rollback assertion.
     pub(super) fn snapshot(&self) -> ResultsState {
         ResultsState {
-            reports: self.reports.map_or(0, super::Reports::len),
+            reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             selected_pack_branches: self
                 .selected_pack_branches

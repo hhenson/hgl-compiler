@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
+use super::read_state::BoundPack;
 use super::requirements::{IndependentSourceBodies, called_or_referenced};
 use crate::constant::{Fault, Scope};
 use crate::declared::{names_parameter, substitute_within};
@@ -103,17 +104,6 @@ pub(super) struct ForwardedArgument {
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
-}
-
-/// The compile-time shape of a pack bound by `let` (FN-19).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum BoundPack {
-    /// This binding awaits the instance or a condition's constant value.
-    Deferred,
-    /// This binding refers to the same entries as another pack.
-    Alias(LocalId),
-    /// Each entry is initialized once, in pass order, in its own local.
-    Entries(Vec<(PackKey, LocalId)>),
 }
 
 impl<'a> Typer<'a> {

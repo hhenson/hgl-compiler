@@ -16,6 +16,7 @@ use super::fit::{accepts_float, is_integer_literal, open, whole};
 use super::held::ordinary_place;
 use super::modes::Initializer;
 use super::operands::ungrouped;
+use super::read_state::ChildPath;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::RUN_CONFIG;
@@ -915,7 +916,7 @@ impl<'a> Typer<'a> {
             // The instance resolves its selector before it checks this read.
             return;
         }
-        let pack_path = key.map(|key| children::ChildPath::pack_entry(local, key));
+        let pack_path = key.map(|key| ChildPath::pack_entry(local, key));
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
