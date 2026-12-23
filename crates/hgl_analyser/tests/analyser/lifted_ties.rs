@@ -233,6 +233,35 @@ const fn in_value(x: i64) -> i64 => g(fn(v) => v + 1, {arguments})
     }
 }
 
+/// GEN-6j, condition 3, FN-17a: so it does where the function type reflects
+/// a pack of its inputs, whose types it writes (GEN-17, #2714).
+#[test]
+fn a_reflected_anonymous_function_leaves_the_kind_to_the_call() {
+    for (operator, value, temporal, arguments) in FUNCTION_KINDS {
+        let scalars = arguments.replace('x', "1");
+        let checked = module(&format!(
+            "operator {operator}
+impl const fn {value}
+impl fn {temporal}
+fn connected(x: i64) -> i64 => g(fn(v: i64) => v + 1, {arguments})
+fn scalar() -> i64 => g(fn(v: i64) => v + 1, {scalars})
+const fn in_value(x: i64) -> i64 => g(fn(v: i64) => v + 1, {arguments})
+test kinds {{ assert g(fn(v: i64) => v + 1, {scalars}) > 0 }}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        for (function, expected) in [("connected", false), ("scalar", true), ("in_value", true)] {
+            let chosen = selected(&checked, function);
+            assert_eq!(chosen.len(), 1, "{value}: {function}: {chosen:?}");
+            assert_eq!(
+                is_value(&chosen[0]),
+                expected,
+                "{value}: {function}: {chosen:?}"
+            );
+        }
+    }
+}
+
 /// GEN-6j, condition 2: the temporal candidate alone takes a temporal
 /// function. A graph selects it, and value code selects it and rejects.
 #[test]

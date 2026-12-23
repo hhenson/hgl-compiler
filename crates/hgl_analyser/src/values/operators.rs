@@ -37,8 +37,8 @@ use crate::declared::{agree, names_parameter, substitute_with_packs, substitute_
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, DependentPack, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    NamedKind, Pack, Scalar, Signature, Type,
+    Argument, CallArguments, Constant, ConstantValue, Detail, FunctionType, GenericKind,
+    GenericParameter, NamedKind, Pack, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -47,6 +47,23 @@ use crate::{codes, error};
 struct OperatorContext<'a> {
     generics: Option<&'a [Option<Argument>]>,
     brace_schemas: &'a [Option<Type>],
+    /// One for each of the operator's parameters ([`lambda_kinds`]).
+    lambda_kinds: &'a [LambdaKind],
+}
+
+/// The kind an anonymous function takes where the operator declares a
+/// function type that reflects a pack (FN-17a, GEN-6c, GEN-6j). The
+/// function is read once for the pack before a candidate is selected, and
+/// each candidate may take it as `const fn(...)` or as `fn(...)`.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LambdaKind {
+    /// The kind the operator's own function type writes.
+    #[default]
+    Public,
+    /// Every candidate takes a `const fn(...)`.
+    Value,
+    /// The candidates differ: each reads the function as its own kind.
+    Each,
 }
 
 /// A deferred named call's arguments and its place as written in the
@@ -545,6 +562,7 @@ impl<'a> Typer<'a> {
                         .is_empty()
                 });
         let signature = (operator, public, dependent_pack, candidate_evidence);
+        let lambda_kinds = lambda_kinds(public, &candidates);
         let written = self.operator_arguments(
             name,
             list,
@@ -648,6 +666,7 @@ impl<'a> Typer<'a> {
                     written.iter().cloned(),
                     OperatorContext {
                         generics: Some(&inferred),
+                        lambda_kinds: &lambda_kinds,
                         ..Default::default()
                     },
                     pack.as_ref(),
@@ -670,6 +689,7 @@ impl<'a> Typer<'a> {
             OperatorContext {
                 generics: context.as_deref(),
                 brace_schemas: &brace_schemas,
+                lambda_kinds: &lambda_kinds,
             },
             pack.as_ref(),
             replay,
@@ -1900,6 +1920,7 @@ impl<'a> Typer<'a> {
         OperatorContext {
             generics: context,
             brace_schemas,
+            lambda_kinds,
         }: OperatorContext,
         pack: Option<&hir::TypePackArgument>,
         replay: Option<ReplayedCall<'_>>,
@@ -2089,12 +2110,19 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
                 .flatten();
+                // FN-17a, GEN-6j: a reflected anonymous function has the
+                // kind of the candidate's parameter, not the operator's.
+                let lambda_kind = public_slot
+                    .filter(|_| node.ungrouped().lambda())
+                    .and_then(|slot| lambda_kinds.get(slot).copied())
+                    .unwrap_or_default();
                 let by_function = dependent_callback.is_some()
                     || !candidates.is_empty()
-                    && !dependent_function
                     && ready.is_none()
-                    && (public_type.is_some_and(fixed_template)
-                        || public_type.is_none() && candidate_callback());
+                    && (lambda_kind == LambdaKind::Each
+                        || !dependent_function
+                            && (public_type.is_some_and(fixed_template)
+                                || public_type.is_none() && candidate_callback()));
                 // GEN-29a (proposed), condition 2: where the written
                 // types expand a pack of the caller's, an argument
                 // written out for them has the type at its place among
@@ -2156,8 +2184,9 @@ impl<'a> Typer<'a> {
                 } else if dependent_callback.is_none()
                     && context.is_some()
                     && let Some(pattern) = public_type
-                    && let Type::Function(template) = substitute_within(pattern, &map)
+                    && let Type::Function(mut template) = substitute_within(pattern, &map)
                 {
+                    template.value |= lambda_kind == LambdaKind::Value;
                     let inputs = if dependent_function {
                         CallbackInputs {
                             supplied: Some(&supplied),
@@ -2170,30 +2199,16 @@ impl<'a> Typer<'a> {
                     } else {
                         CallbackInputs::default()
                     };
-                    let mark = by_function.then(|| self.mark());
                     // GEN-5: with no candidate to select among, none can
                     // complete the callback's template (FN-17); the call's
                     // report is then that it has no candidate.
                     let unselectable = candidates.is_empty() && !dependent_function;
-                    // OPS-2, GEN-10: a callback read against a reflected
-                    // public template waits for the reflected pack's
-                    // validation before its parts are checked
-                    // (`check_reflected_public_callbacks`).
-                    let mut value = self.with_position(
-                        |modes| &mut modes.defer_parts,
-                        self.modes.defer_parts || template.named_pack.is_some(),
-                        |typer| {
-                            if unselectable {
-                                typer.function_argument_with_inputs(&node, &template, &inputs)
-                            } else {
-                                typer.operator_function_argument(&node, &template, &inputs)
-                            }
-                        },
+                    let (value, by_function) = self.read_public_callback(
+                        &node,
+                        &template,
+                        &inputs,
+                        (unselectable, by_function, lambda_kind),
                     );
-                    if mark.is_some_and(|mark| !self.take_back(mark, false)) {
-                        value.kind = ExprKind::Unread;
-                        value.ty = Type::Unknown;
-                    }
                     // An open callback is left to selection, as one a
                     // candidate's template reads.
                     let open_callback = unselectable && !whole(&value.ty);
@@ -2271,6 +2286,58 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect()
+    }
+
+    /// Reads the function `node` under the operator's own `template`, for
+    /// what it says of the call before a candidate is selected (GEN-2,
+    /// FN-17), and whether each candidate reads it again (`by_function`).
+    /// One that is read again leaves nothing of this reading but its type.
+    fn read_public_callback(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+        inputs: &CallbackInputs<'_>,
+        (unselectable, by_function, lambda_kind): (bool, bool, LambdaKind),
+    ) -> (Expr, bool) {
+        // OPS-2, GEN-10: a callback read against a reflected public
+        // template waits for the reflected pack's validation before its
+        // parts are checked (`check_reflected_public_callbacks`).
+        let read = |typer: &mut Self, template: &FunctionType| {
+            typer.with_position(
+                |modes| &mut modes.defer_parts,
+                typer.modes.defer_parts || template.named_pack.is_some(),
+                |typer| {
+                    if unselectable {
+                        typer.function_argument_with_inputs(node, template, inputs)
+                    } else {
+                        typer.operator_function_argument(node, template, inputs)
+                    }
+                },
+            )
+        };
+        if lambda_kind == LambdaKind::Each {
+            // GEN-6j: one kind that reads the function cleanly leaves it
+            // to the candidates. Where neither does, no candidate takes
+            // it, and the reading as the operator writes it is kept, with
+            // what it reports.
+            for kind in [template.value, !template.value] {
+                let mark = self.mark();
+                let mut template = template.clone();
+                template.value = kind;
+                let value = read(self, &template);
+                if self.take_back(mark, false) {
+                    return (value, by_function);
+                }
+            }
+            return (read(self, template), false);
+        }
+        let mark = by_function.then(|| self.mark());
+        let mut value = read(self, template);
+        if mark.is_some_and(|mark| !self.take_back(mark, false)) {
+            value.kind = ExprKind::Unread;
+            value.ty = Type::Unknown;
+        }
+        (value, by_function)
     }
 
     /// GEN-3 and FN-17: the enclosing declaration's memberships can
@@ -3200,6 +3267,35 @@ impl<'a> Typer<'a> {
             lifted: false,
         }
     }
+}
+
+/// How the candidates take an anonymous function at each of the
+/// operator's parameters ([`LambdaKind`]). Only a function type that
+/// reflects a pack asks: a callback of any other is read under each
+/// candidate's own template (GEN-6).
+fn lambda_kinds(public: &Signature, candidates: &[Candidate<'_>]) -> Vec<LambdaKind> {
+    let mut kinds = vec![LambdaKind::Public; public.parameters.len()];
+    for (slot, (kind, parameter)) in kinds.iter_mut().zip(&public.parameters).enumerate() {
+        if !matches!(&parameter.ty, Type::Function(template) if template.named_pack.is_some()) {
+            continue;
+        }
+        let mut taken = candidates.iter().filter_map(|&(_, _, candidate)| {
+            let index = public.candidate_parameters(candidate).nth(slot).flatten()?;
+            match &candidate.parameters[index].ty {
+                Type::Function(template) => Some(template.value),
+                _ => None,
+            }
+        });
+        let Some(first) = taken.next() else {
+            continue;
+        };
+        if taken.any(|value| value != first) {
+            *kind = LambdaKind::Each;
+        } else if first {
+            *kind = LambdaKind::Value;
+        }
+    }
+    kinds
 }
 
 /// FN-17: the public function template of the parameter the call gives.

@@ -586,3 +586,105 @@ fn an_open_reflected_result_still_tests_the_callbacks_requires() {
         assert!(!accepted.rejected, "{}", accepted.report);
     }
 }
+
+/// FN-17a (#2714): an anonymous function given to an operator whose function
+/// type reflects a pack has the kind its candidates take. The operator
+/// declares `fn(...{Ps})`, and `candidates` say how each one takes it.
+fn applied(candidates: &[&str], calls: &str) -> Checked {
+    let mut source =
+        "operator ap<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R\n".to_string();
+    for candidate in candidates {
+        let kind = candidate.trim_start_matches("impl ");
+        source.push_str(&format!(
+            "{candidate} ap<R, ...Ps, ...As>(f: {kind}(...{{Ps}}) -> R, args: ...{{As for f}}) -> R\n    requires each a in arg_keys(As) {{ As[a] == Ps[a] }} => f(...args)\n"
+        ));
+    }
+    source.push_str("fn step(x: i64) -> i64 => x + 2\n");
+    source.push_str(calls);
+    module(&source)
+}
+
+const VALUE: &str = "impl const fn";
+const TEMPORAL: &str = "impl fn";
+
+/// FN-17a, condition 2: the body is value code, in a value function, a
+/// generic one and a hook, and in a graph that lifts the candidate.
+#[test]
+fn a_value_candidate_takes_a_reflected_anonymous_function() {
+    for candidates in [&[VALUE][..], &[VALUE, TEMPORAL]] {
+        let checked = applied(
+            candidates,
+            "const fn plain(n: i64) -> i64 => ap(fn(x: i64) => x + 1, n)
+const fn written(n: i64) -> i64 => ap(fn(x: i64) -> i64 => x + 1, n)
+const fn captured(n: i64, m: i64) -> i64 => ap(fn(x: i64) => x + m, n)
+const fn nested(n: i64) -> i64 => ap(fn(x: i64) => ap(fn(y: i64) => y + x, 1), n)
+const fn generic<T>(n: T) -> T => ap(fn(x: T) => x, n)
+const fn instance(n: i64) -> i64 => generic(n)
+fn hook(n: i64) -> i64 { when { return ap(fn(x: i64) => x + n, 2) } }
+fn connected(n: i64) -> i64 => ap(fn(x: i64) => x + 1, n)
+",
+        );
+        assert!(!checked.rejected, "{candidates:?}: {}", checked.report);
+        let (_, taken) = callback(&checked, "plain");
+        assert!(taken.value, "{candidates:?}: {taken:?}");
+    }
+}
+
+/// A function no candidate can take is reported, whether the candidates
+/// take one kind or both: the reading for the pack is not dropped (GEN-5).
+#[test]
+fn a_reflected_anonymous_function_no_candidate_takes_is_reported() {
+    for candidates in [&[VALUE][..], &[VALUE, TEMPORAL]] {
+        for (call, code) in [
+            (
+                "const fn b(n: i64) -> i64 => ap(fn(x: i64) => x + \"s\", n)",
+                "operator/operator.no_candidate",
+            ),
+            (
+                "fn b(n: i64) -> i64 => ap(fn(x: i64) => x + \"s\", n)",
+                "operator/operator.no_candidate",
+            ),
+            (
+                "const fn b(n: i64) -> i64 => ap(fn(x) => x, n)",
+                "type/generic.unresolved",
+            ),
+            (
+                "fn b(n: i64) -> i64 => ap(fn(x) => x, n)",
+                "type/generic.unresolved",
+            ),
+            (
+                "const fn b(n: i64) -> i64 => ap(fn(x: str) => 1, n)",
+                "operator/operator.no_candidate",
+            ),
+            (
+                "const fn b(n: i64) -> i64 => ap(fn(x: i64) => step(x), n)",
+                "function-kind/call.role",
+            ),
+        ] {
+            let checked = applied(candidates, call);
+            assert_eq!(
+                checked
+                    .findings
+                    .iter()
+                    .map(|finding| finding.code.as_str())
+                    .collect::<Vec<_>>(),
+                [code],
+                "{candidates:?}: {call}: {}",
+                checked.report,
+            );
+        }
+    }
+}
+
+/// FN-17a, condition 1: the temporal candidate alone takes a function whose
+/// body composes a temporal call.
+#[test]
+fn a_reflected_anonymous_function_may_still_compose() {
+    let checked = applied(
+        &[VALUE, TEMPORAL],
+        "fn g(n: i64) -> i64 => ap(fn(x: i64) => step(x), n)\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let (_, taken) = callback(&checked, "g");
+    assert!(!taken.value, "{taken:?}");
+}
