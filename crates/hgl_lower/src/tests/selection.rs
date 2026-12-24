@@ -1387,7 +1387,7 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
         over, names, pass, ..
     } = each(1);
     assert!(
-        matches!(over, Over::Positions { list: Expr { kind: ExprKind::Local(id), .. }, count: 2 } if id == at.local("fixed"))
+        matches!(over, Over::Positions { list: Expr { kind: ExprKind::Local(id), .. }, count: 2, .. } if id == at.local("fixed"))
     );
     assert_eq!(names, at.locals(&["item"]));
     let [Step::Hir(branch)] = pass.as_slice() else {
@@ -1423,7 +1423,8 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
                         kind: ExprKind::Call { .. },
                         ..
                     },
-                    count: 2
+                    count: 2,
+                    ..
                 },
                 ..
             }),

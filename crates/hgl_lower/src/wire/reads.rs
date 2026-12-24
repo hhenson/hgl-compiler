@@ -2,7 +2,7 @@
 //! in the graph (ERR-4, ERR-12, ERR-15).
 
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
-use crate::selection::{Output, Step};
+use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
 use hgl_analyser::{Detail, Phase, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
@@ -228,7 +228,13 @@ impl Builder<'_, '_> {
         // ERR-12, OPS-2: a refused operand still has a reader. Preserve
         // each input so its diagnostic precedes the reader's own checks.
         let of = self.port(input);
-        let other = other.map(|right| self.port(right));
+        let other = other.map(|right| {
+            // EXPR-2: the left operand is evaluated first.
+            if of.is_ok() {
+                bind_expression(&mut self.bound, input);
+            }
+            self.port(right)
+        });
         self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false)
     }
 }

@@ -263,3 +263,29 @@ fn a_choice_in_a_value_that_returns_is_refused() {
     });
     assert_eq!(refused, Some(&reasons::CHOICE_RETURN));
 }
+
+/// EXPR-18: the value of a compound assignment reads its place again. What of
+/// the place wires is lowered once, and `check` finds no two at one place.
+#[test]
+fn the_place_of_a_compound_assignment_is_lowered_once() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn seen(x: f64) {}
+fn placed(p: f64, const n: i64) {
+    var row = [1, 2]
+    row[if n > 0 { seen(p)
+        0 } else { 1 }] += 2
+    row[[for i in 0..<2: if n > i { seen(p)
+        0 } else { 1 }][0]] += 2
+}
+",
+    )]);
+    let at = At::new(&program, "placed", 1);
+    for index in [1, 2] {
+        let (Step::Evaluate(Evaluate { inside, .. }), false) = step(at.lower(index)) else {
+            panic!("value code")
+        };
+        assert_eq!(inside.len(), 1);
+    }
+}

@@ -213,7 +213,10 @@ impl<'a, 'p> Finder<'a, 'p> {
             ExprKind::Block { statements, .. } if statements.is_empty() => true,
             ExprKind::If { .. } | ExprKind::Block { .. } => {
                 // The target refuses one that returns from the graph.
-                if let Some(statements) = value_statements(value)
+                // One already found stands in the place of a compound
+                // assignment, which its value reads again (EXPR-18).
+                if !self.found.iter().any(|found| found.at == value.at)
+                    && let Some(statements) = value_statements(value)
                     && !returning(Some(value))
                 {
                     let site = Site {
@@ -245,8 +248,11 @@ impl<'a, 'p> Finder<'a, 'p> {
                 };
                 let mut pass = Finder::new(&site);
                 pass.nodes(&[], Some(entry));
-                let found = pass.found;
-                self.found.extend(found);
+                for found in pass.found {
+                    if !self.found.iter().any(|other| other.at == found.at) {
+                        self.found.push(found);
+                    }
+                }
                 false
             }
             _ => true,

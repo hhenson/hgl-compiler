@@ -56,12 +56,11 @@ impl Builder<'_, '_> {
             );
         };
 
-        let before = self.bound.to_vec();
         // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
         // alternative in the tail can also capture a binding of this pass.
         selection::bind_expression(&mut self.bound, sequence);
-        let mut bound = self.bound.to_vec();
-        bound.extend(names);
+        let after = self.bound.to_vec();
+        let mut bound = [after.as_slice(), names].concat();
         let rebound = crate::graphs::assigned_outside(&[], Some(entry));
         let mut pass = Vec::new();
         while let ExprKind::Block {
@@ -90,7 +89,7 @@ impl Builder<'_, '_> {
             at: value.at,
             over,
             names: names.to_vec(),
-            bound: before,
+            bound: after,
             pass: body.steps,
             rebound,
             entry: Some(Entry {
