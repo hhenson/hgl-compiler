@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::Location;
 use hgl_driver::tree::{SourceTrees, Tree, TreeKind};
-use hgl_hgraph::provider::{FORMAT, Function, marked, no_provider};
+use hgl_hgraph::provider::{Committed, FORMAT, Function, marked, no_provider};
 use hgl_hgraph::{GENERATED_HEADER, Native, Output};
 use hgl_source::SourceMap;
 use object::{Object as _, ObjectSymbol as _};
@@ -55,6 +55,22 @@ fn kept(tree: &Tree) -> Root {
         // C++ has no escape for either in the name of an included file.
         .filter(|path| !path.contains(['"', '\n']))
         .ok_or("kept in a directory whose name C++ cannot include")
+}
+
+/// What stands at `header`, the path of a provider's header, which
+/// [`Providers::check_headers`] then compares
+/// (`hgl_hgraph::provider::ProviderFiles`).
+pub(super) fn committed(header: &str) -> Committed {
+    if fs::symlink_metadata(header).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Committed::Missing;
+    }
+    // Only a regular file is read: to read a pipe waits for its writer.
+    regular(header)
+        .ok()
+        .and_then(|()| fs::read(header).ok())
+        .and_then(|text| marked(&text))
+        .map_or(Committed::Other, Committed::Format)
 }
 
 /// Where the provider of a source file's natives is kept, or why it has

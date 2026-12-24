@@ -1,0 +1,145 @@
+module demo.channels.shapes
+
+# What crosses between a call and a provider at any depth (SVC-30, TYPE-16,
+# CSVC-20, hgl-compiler#2483). Each provider is in `shapes.cpp`.
+use demo.channels as channels
+
+enum Level { low = 3, high = 1 }
+struct Piece {
+    id: i64
+    level: Level
+}
+struct Shape {
+    pieces: list<Piece>
+    streams: dict<i64, Level>
+    seen: set<str>
+    at: tuple<i64, Level>
+    two: list<Piece, 2>
+    last: Piece?
+}
+const fn texts(trace: list<tuple<datetime, str>>) -> list<str> => [for cell in trace: cell[1]]
+const fn piece(id: i64) -> Piece => Piece(id: id, level: if id % 2 == 0 { Level.low } else { Level.high })
+
+# A parameter is given whole, as the provider's own types.
+channel describe(send: atomic<Shape>) -> str
+export native adaptor describer serves describe
+channel keyed(send: dict<Level, Piece>) -> str
+export native adaptor keyer serves keyed
+channel members(send: atomic<set<Level>>) -> str
+export native adaptor counter serves members
+
+adaptor describing serves channels::heard {
+    let shape = Shape(
+        pieces: [piece(1), piece(2)], streams: [7: .high], seen: ["a"], at: (4, .low), two: [piece(3), piece(4)],
+        last: piece(5),
+    )
+    channels::heard = describe(shape)
+}
+fn entries() -> dict<Level, Piece> { yield 1ms: [.high: piece(1), .low: piece(6)] }
+adaptor keying serves channels::heard { channels::heard = keyed(entries()) }
+fn levels() -> atomic<set<Level>> {
+    yield 1ms: [.high]
+    yield 1ms: [.high]
+}
+adaptor counting_members serves channels::heard { channels::heard = members(levels()) }
+
+integration_test a_struct_of_collections {
+    bind describing
+    bind describer
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["1 high, 2 low; 7 high; a; 4 low; 3 high, 4 low; 5 high"]
+}
+integration_test a_dictionary {
+    bind keying
+    bind keyer
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["high 1 high, low 6 low"]
+}
+# CSVC-33: an atomic is given each time.
+integration_test an_atomic_set {
+    bind counting_members
+    bind counter
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["high", "high"]
+}
+# A set is asked for at once, and what it asks for comes from a thread of the
+# provider's, one quote at a time. The run ends as the fourth is heard.
+struct Quote {
+    symbol: str
+    round: i64
+}
+channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
+export native adaptor quoter serves venue
+fn shown(quote: atomic<Quote>) -> str { when { return quote.symbol + " " + convert<str>(quote.round) } }
+adaptor asking{symbols: set<str>} serves channels::heard { channels::heard = shown(venue(symbols)) }
+integration_test one_channel_quotes_each_symbol_asked_for {
+    bind asking{symbols: {"VOD.L", "BT.L"}}
+    bind{max_pending: 1} quoter
+    bind channels::hearing
+    bind channels::ear{answers: "4"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["BT.L 1", "VOD.L 1", "BT.L 2", "VOD.L 2"]
+}
+
+# SVC-35: a type pack takes every argument that is left.
+channel batch<...Ts>(send: atomic<tuple<...Ts>>) -> str
+export native adaptor batcher serves batch<i64, Level>
+adaptor batching serves channels::heard { channels::heard = batch<i64, Level>((4, Level.low)) }
+integration_test a_tuple_of_a_pack {
+    bind batching
+    bind batcher
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["4 low"]
+}
+
+# `live.hgl` binds this one and calls nothing of this module, whose struct its
+# unit then names in the conversion alone.
+export channel outcomes(send: result<Piece, error>)
+export native adaptor sink serves outcomes
+
+# What a provider offers is the program's delta before it is queued. Nothing
+# calls these yet (CSVC-11, CSVC-20), so each offer is made and dropped. A
+# provider throws in its `start` where one is not taken as it should be.
+struct Board {
+    levels: list<Level>
+    last: Level?
+    piece: Piece
+    note: str
+}
+export channel boards() -> Board
+export native adaptor boarder serves boards
+export channel pieces() -> dict<i64, Piece>
+export native adaptor piecer serves pieces
+export channel chosen() -> Level?
+export native adaptor chooser serves chosen
+export channel level_set() -> set<Level>
+export native adaptor setter serves level_set
+export channel level_list() -> list<Level>
+export native adaptor lister serves level_list
+export channel held() -> atomic<Piece?>
+export native adaptor holder serves held
+
+integration_test offers_of_deltas {
+    bind describing
+    bind describer
+    bind boarder
+    bind piecer
+    bind chooser
+    bind setter
+    bind lister
+    bind holder
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["1 high, 2 low; 7 high; a; 4 low; 3 high, 4 low; 5 high"]
+}
+
+# eval-run: compiler, 0 tests: Emitted conversions, at any depth, of what crosses between a call and a native provider, and its offers of deltas (SVC-30, TYPE-16, CSVC-20, #2483)

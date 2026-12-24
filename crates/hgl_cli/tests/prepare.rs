@@ -90,7 +90,7 @@ fn a_native_adaptor_is_in_its_modules_header() {
     let source = format!(
         "{NATIVE}struct Row {{ size: i64 }}\n\
          channel lines(send: atomic<Row>) -> str\n\
-         channel tables() -> dict<str, i64>\n\
+         channel tables() -> tuple<str, i64>\n\
          export native adaptor tail{{name: str}} serves lines\n\
          native adaptor table serves tables\n"
     );
@@ -102,7 +102,7 @@ fn a_native_adaptor_is_in_its_modules_header() {
     );
     let error = text(&output.stderr);
     assert!(
-        error.contains("the native adaptor `table` (a value of `dict<str, i64>`) yet"),
+        error.contains("the native adaptor `table` (the delta of `tuple<str, i64>`) yet"),
         "{error}"
     );
     let header = read(dir, HEADER);
@@ -132,6 +132,18 @@ fn a_native_adaptor_is_in_its_modules_header() {
         );
         assert_ne!(read(dir, HEADER), header, "{then}");
     }
+    // A dictionary's delta is a type of its own, which format 2 brought.
+    write(
+        dir,
+        "src/text.hgl",
+        &source.replace("-> tuple<str, i64>", "-> dict<str, i64>"),
+    );
+    let output = prepare(dir, &[], 0);
+    assert!(!text(&output.stderr).contains("yet"), "{output:?}");
+    let changed = read(dir, HEADER);
+    assert!(header.contains("hgl prepare, format 1:"), "{header}");
+    assert!(changed.contains("hgl prepare, format 2:"), "{changed}");
+    assert!(changed.contains("struct table_hgl\n"), "{changed}");
 }
 
 /// A changed declaration replaces the header, and so does an edit of a
