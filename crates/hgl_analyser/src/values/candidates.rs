@@ -67,7 +67,7 @@ use super::dependent_packs::{
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
     fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
-    operator_callback_type, placed, whole,
+    operator_callback_type, placed, whole, window_value,
 };
 use super::forms::Taken;
 use super::inference::{
@@ -1266,8 +1266,8 @@ impl<'a> Typer<'a> {
                     .collect();
                 // GEN-5k (R4): whether it reads the T of a `T?` operand.
                 let reads_nullable = given.iter().zip(&bound).any(|(given, &place)| {
-                    !given.by_place
-                        && given.explicit.is_none()
+                    // CTRL-10: an `if` its place types can be a `T?` too.
+                    (given.by_place || given.explicit.is_none())
                         && parameter_type(&taken, &type_packs, place)
                             .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
                 });
@@ -2115,10 +2115,10 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
-    /// widenings. Nullable widening includes `delta<V>` to `delta<V?>`
-    /// (TYPE-16). Literal precision is settled before admission. A `?`
+    /// widenings. Literal precision is settled before admission. A `?`
     /// that marks omission, on the argument or the parameter, is no part
-    /// of either type (TYPE-14), so what is under it is compared.
+    /// of either type (TYPE-14), so what is under it is compared. `None`
+    /// where the argument is read, or its type is not known.
     pub(super) fn argument_widening(
         &self,
         argument: &Given,
@@ -2129,35 +2129,82 @@ impl<'a> Typer<'a> {
         if !whole(expected) {
             return None;
         }
-        let nullable_delta = match expected {
-            Type::Delta(of) => match of.as_ref() {
-                Type::Nullable(_) => true,
-                Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
-                _ => false,
-            },
-            _ => false,
-        };
         if argument.by_place {
-            // GEN-5l (R5): admission has already checked the entries in
-            // each candidate's reading (EXPR-8, EXPR-9). Only the outer
-            // value can widen here. Both list extents are exact until R6.
-            return matches!(
-                argument.value.kind,
-                ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_)
-            )
-            .then_some(
-                matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any)) || nullable_delta,
-            );
+            // GEN-5l, condition 6: a `.member` is of the type it is given
+            // to, and a `?` on that type widens it (TYPE-7).
+            let member = || argument.node.as_ref().is_some_and(writes_member);
+            return self
+                .written_widening(&argument.value, expected, widening)
+                .or_else(|| member().then_some(matches!(expected, Type::Nullable(_))));
         }
+        // GEN-5d: lifting passes an atomic as its payload and a window as
+        // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
+        let window;
+        let actual = match argument.ty().omission_removed() {
+            Type::Atomic(payload)
+                if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters) =>
+            {
+                payload
+            }
+            held if self.lifted_window(expected, true, &argument.value, Takes::Parameters) => {
+                window = window_value(held);
+                &window
+            }
+            _ => argument.ty(),
+        };
+        let literal =
+            widening && argument.explicit.is_none() && is_integer_literal(&argument.value);
+        self.type_widening(actual, expected, literal)
+    }
+
+    /// GEN-5l (R5): the same for an argument its place gives a type.
+    /// Admission has already checked it in each candidate's reading.
+    fn written_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
+        match &value.kind {
+            // EXPR-8, EXPR-9: only the outer value can widen here. Both
+            // list extents are exact until R6.
+            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => Some(
+                matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
+                    || nullable_delta(expected),
+            ),
+            // CTRL-10: an `if` has the one type of its branches' values,
+            // and a null among them makes it a `T?`.
+            ExprKind::Block { .. } | ExprKind::If { .. } => match (&value.ty, expected) {
+                (Type::Nullable(_), Type::Nullable(expected)) => {
+                    self.branch_widening(value, expected, widening)
+                }
+                (Type::Nullable(_), _) => self.type_widening(&value.ty, expected, false),
+                _ => self.branch_widening(value, expected, widening),
+            },
+            // TYPE-7, TYPE-14: `null` and `.member` have no type to compare.
+            _ => None,
+        }
+    }
+
+    /// How the branches' values, a null left out, are taken as `expected`.
+    fn branch_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
+        if let Some(values) = value.kind.branch_values() {
+            return (values.into_iter())
+                .filter_map(|value| self.branch_widening(value, expected, widening))
+                .reduce(|left, right| left || right);
+        }
+        self.written_widening(value, expected, widening)
+            .or_else(|| {
+                let actual = not_null(Some(&value.ty))?;
+                self.type_widening(actual, expected, widening && is_integer_literal(value))
+            })
+    }
+
+    /// Whether a value of type `actual` is widened as `expected`, by one
+    /// of the five widenings of GEN-5d; `literal` for an integer literal
+    /// that may be an `f64`. Nullable widening includes `delta<V>` to
+    /// `delta<V?>` (TYPE-16).
+    fn type_widening(&self, actual: &Type, expected: &Type, literal: bool) -> Option<bool> {
         let floated = Type::Scalar(Scalar::F64);
-        let actual = if widening
-            && argument.explicit.is_none()
-            && accepts_float(expected)
-            && is_integer_literal(&argument.value)
-        {
+        let actual = if literal && accepts_float(expected) {
             &floated
         } else {
-            argument.ty().omission_removed()
+            actual.omission_removed()
         };
         if !whole(actual) {
             return None;
@@ -2169,7 +2216,7 @@ impl<'a> Typer<'a> {
             return Some(false);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
-            || (matches!(expected, Type::Nullable(_)) || nullable_delta)
+            || (matches!(expected, Type::Nullable(_)) || nullable_delta(expected))
                 && self.admits(expected, actual)
             || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
@@ -5095,6 +5142,15 @@ fn infer_payload<'t>(
     }
 }
 
+/// TYPE-16: a `delta<V?>`, or its atomic twin `delta<atomic<W?>>`.
+fn nullable_delta(ty: &Type) -> bool {
+    matches!(ty, Type::Delta(of) if match of.as_ref() {
+        Type::Nullable(_) => true,
+        Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
+        _ => false,
+    })
+}
+
 /// GEN-5 and FN-17: a candidate can take an inferred callback's inputs
 /// without widening and keep the value of its unwritten result.
 fn callback_match(
@@ -5264,6 +5320,20 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
             .filter_map(|yes| node.branch(yes))
             .any(|branch| typed_by_place(&branch)),
         _ => takes_its_type(node),
+    }
+}
+
+/// True where `node` is an enum member written `.member` (TYPE-7), or a
+/// block or an `if` that comes to one (CTRL-10).
+fn writes_member(node: &SourceUse) -> bool {
+    let node = &node.ungrouped();
+    match node.term() {
+        Term::Region { .. } => node.tail().is_some_and(|value| writes_member(&value)),
+        Term::Select { .. } if node.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| node.branch(yes))
+            .any(|branch| writes_member(&branch)),
+        _ => node.implied(),
     }
 }
 
