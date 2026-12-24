@@ -865,7 +865,7 @@ impl<'a> Printer<'a> {
     fn each(&self, out: &mut String, indent: usize, each: &Each) {
         let mut line = Line::default();
         let over = match &each.over {
-            Over::Positions { list, count } => {
+            Over::Positions { list, count, .. } => {
                 format!("positions {} count {count}", line.payload("list", list))
             }
             Over::Children { list, count } => {

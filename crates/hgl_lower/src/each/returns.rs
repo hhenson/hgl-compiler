@@ -337,7 +337,7 @@ impl Expansion<'_> {
             } = &statement
                 && let [item] = names.as_slice()
                 && temporal_return(body)
-                && let Ok(over) = positions(names, sequence, *at)
+                && let Ok(over) = positions(&[], names, sequence, *at)
                 && self.passes(*item, (over, sequence), body, &mut expanded)
             {
                 continue;
@@ -379,7 +379,7 @@ impl Expansion<'_> {
                 };
                 Box::new((start..end).map(move |index| integer(index, at)))
             }
-            (Some(Over::Positions { list, count }), _) => {
+            (Some(Over::Positions { list, count, .. }), _) => {
                 let element = self.locals[item].ty.clone();
                 if let ExprKind::Sequence(entries) = list.kind {
                     // FN-19: fitted packs supply separate ports in argument order.

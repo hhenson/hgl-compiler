@@ -63,10 +63,14 @@ impl Emitter<'_> {
                     text.push_str(&format!("{indent}}}\n"));
                     return;
                 }
-                Over::Positions { list, count } => {
+                Over::Positions {
+                    list,
+                    count,
+                    bound: before,
+                } => {
                     emitter.position_passes(
                         scope,
-                        (names[0], &list, count),
+                        (names[0], &list, count, &before),
                         (&pass, &bound),
                         at,
                         depth,
@@ -90,7 +94,7 @@ impl Emitter<'_> {
     fn position_passes(
         &mut self,
         scope: &mut Scope,
-        (item, sequence, size): (usize, &Expr, u64),
+        (item, sequence, size, before): (usize, &Expr, u64, &[usize]),
         (pass, bound): (&[Step], &[usize]),
         at: Location,
         depth: usize,
@@ -108,7 +112,9 @@ impl Emitter<'_> {
                 let mut held = Vec::with_capacity(entries.len());
                 for entry in entries {
                     let name = names::temporary("each_entry", self.temporary());
-                    let port = self.connection(scope, entry, element);
+                    let port = self.with_bound(before.to_vec(), |emitter| {
+                        emitter.connection(scope, entry, element)
+                    });
                     scope
                         .before
                         .push(format!("const ::hgraph::Port<{schema}> {name} = {port};"));
@@ -118,7 +124,9 @@ impl Emitter<'_> {
             } else {
                 // CTRL-2, TIME-10, FN-16: selecting children needs the
                 // structural port even when a switch also carries a reference.
-                let port = self.wiring_projection_parent(scope, sequence);
+                let port = self.with_bound(before.to_vec(), |emitter| {
+                    emitter.wiring_projection_parent(scope, sequence)
+                });
                 let held = names::temporary("each_source", self.temporary());
                 scope
                     .before

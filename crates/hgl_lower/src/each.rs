@@ -5,6 +5,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{ConstantValue, Type};
 use hgl_diagnostics::Location;
 
+use crate::choice::bound_after;
 use crate::reasons;
 use crate::selection::{Output, Site, Step, Unwritten, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
@@ -25,8 +26,9 @@ pub struct Each {
     pub names: Vec<LocalId>,
     /// The pass body shares the enclosing graph's locals (CTRL-7).
     pub pass: Vec<Step>,
-    /// The locals with a value where the loop stands, which the target lowers
-    /// its passes at until lowering does (#1657).
+    /// The locals with a value once what the loop iterates, or its condition,
+    /// is evaluated (EXPR-2), which the target lowers its passes at until
+    /// lowering does (#1657).
     pub bound: Vec<LocalId>,
     /// CTRL-15: outer bindings the next pass can read after a write.
     pub(crate) rebound: Vec<LocalId>,
@@ -52,6 +54,9 @@ pub enum Over {
     Positions {
         /// The list connection or fitted pack.
         list: Expr,
+        /// The locals with a value where the loop stands, which the target
+        /// lowers the list at until lowering does (#1657).
+        bound: Vec<LocalId>,
         /// The fixed number of children (TYPE-4).
         count: u64,
     },
@@ -88,7 +93,7 @@ pub(crate) fn lower(
         at,
         over: classify(site, names, sequence, at)?,
         names: names.to_vec(),
-        bound: site.bound.to_vec(),
+        bound: bound_after(site, sequence),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, None),
         pass: body.iter().cloned().map(Step::Hir).collect(),
@@ -101,7 +106,7 @@ pub(crate) fn repeated(site: &Site, condition: &Expr, body: &[Stmt], at: Locatio
         at,
         over: Over::While(statement::ordinary(site, condition)),
         names: Vec::new(),
-        bound: site.bound.to_vec(),
+        bound: bound_after(site, condition),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, Some(condition)),
         pass: body.iter().cloned().map(Step::Hir).collect(),
@@ -135,8 +140,14 @@ impl Each {
 }
 
 /// What a loop over a connection iterates: `None` over an ordinary value.
-/// CTRL-15: only a fixed list has a known number of children.
-fn positions(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<Over>, Unwritten> {
+/// CTRL-15: only a fixed list has a known number of children. `bound` is what
+/// has a value where the loop stands.
+fn positions(
+    bound: &[LocalId],
+    names: &[LocalId],
+    sequence: &Expr,
+    at: Location,
+) -> Result<Option<Over>, Unwritten> {
     Ok(if sequence.is_connection() {
         let size = match (&sequence.ty, names) {
             (Type::List { size, .. }, [_]) => fixed_list_size(size.as_ref()),
@@ -150,6 +161,7 @@ fn positions(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<
         };
         Some(Over::Positions {
             list: sequence.clone(),
+            bound: bound.to_vec(),
             count: u64::try_from(*count).unwrap_or(0),
         })
     } else {
@@ -164,7 +176,7 @@ fn classify(
     sequence: &Expr,
     at: Location,
 ) -> Result<Over, Unwritten> {
-    Ok(match positions(names, sequence, at)? {
+    Ok(match positions(site.bound, names, sequence, at)? {
         Some(over) => over,
         None => ordinary(site, names, sequence),
     })
