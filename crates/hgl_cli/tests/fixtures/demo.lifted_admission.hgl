@@ -1,4 +1,5 @@
 module demo.lifted_admission
+# eval-run: compiler, 18 tests: the admission a lifted node is written with (#1608)
 
 # FN-11, FN-12, core's LIFT-11: a lifted helper is not called while a struct,
 # a tuple, a fixed list or a window in an argument, however deep, is valid and

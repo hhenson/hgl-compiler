@@ -1,4 +1,5 @@
 module demo.active_losses
+# eval-run: compiler, 22 tests: the wake test the transpiler writes, over losses hgraph does not report (#1708)
 
 # TIME-3, TIME-11, END-4: an active input that loses its value wakes the node,
 # ahead of a due alarm, whatever its type and however it lost it. A change that
