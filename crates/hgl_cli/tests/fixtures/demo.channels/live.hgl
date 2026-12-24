@@ -11,3 +11,4 @@ bind channels::ear{answers: "3"}
 bind channels::rest
 
 run channels::listened()
+# eval-run: compiler, 0 tests: An emitted application that binds a native adaptor (SVC-11, #2001)

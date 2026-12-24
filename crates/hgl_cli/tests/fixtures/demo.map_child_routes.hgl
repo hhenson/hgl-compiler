@@ -400,3 +400,4 @@ fn maybe(first: bool, a: dict<i64, i64>) -> i64 {
 test maybe_first {
     assert eval maybe(first: [true, _, false, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4})]) == [_, 4, 4]
 }
+# eval-run: compiler, 34 tests: Hgraph key and value clocks of a map result copied through nested maps, switch branches, split adapters and references #2043

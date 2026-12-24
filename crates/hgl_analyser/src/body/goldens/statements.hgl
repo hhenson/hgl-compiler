@@ -46,3 +46,4 @@ test raising {
     assert raises("numeric.division_by_zero") { eval divide(by: 0) }
     divide(by: 1)
 }
+# eval-run: golden, 1 test: Body-tree builder goldens: built and printed, never analysed or run #1437

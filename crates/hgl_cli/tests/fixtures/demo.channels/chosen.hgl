@@ -153,3 +153,4 @@ integration_test the_link_of_a_child {
     bind channels::rest
     assert texts(run{length: 30s} channels::listened()) == failures()
 }
+# eval-run: compiler, 0 tests: The one of several emitted calls of a native channel that is composed: its form, bound, members and child (SVC-13, SVC-16, SVC-17, SVC-40, #2729)

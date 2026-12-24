@@ -254,3 +254,4 @@ test selected_test_scoped_graph {
     }
     assert eval seeded(enabled: [false, true, false, true], pulse: [0, 0, 0, 0]) == [0, 0, 1, 1]
 }
+# eval-run: compiler, 12 tests: FN-9 selection-time store and lowered callbacks #541

@@ -19,3 +19,4 @@ test wrong_cell {
     # expect-error(type, "type.mismatch")
     assert eval reflected(integer, ["wrong"]) == [3]
 }
+# eval-run: compiler, 3 tests: baseline 2026-12-06

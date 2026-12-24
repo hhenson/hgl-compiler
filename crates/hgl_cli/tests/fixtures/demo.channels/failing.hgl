@@ -52,3 +52,4 @@ integration_test a_site_chosen_under_way {
     bind channels::socket
     let seen = run{length: 100ms} channels::listened()
 }
+# eval-run: compiler, 0 tests: Emitted runs of channels that fail as they are built (SVC-13, SVC-16, SVC-20, #2001)

@@ -314,3 +314,4 @@ test list_bool_failures_and_order {
 test state_places_in_node_hook {
     assert eval stateful_var_places(trigger: [1]) == [(23, true)]
 }
+# eval-run: compiler, 5 tests: baseline 2026-12-06

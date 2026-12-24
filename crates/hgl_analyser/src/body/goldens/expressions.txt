@@ -1,7 +1,7 @@
-file 0 SourceFile@0..1365/261 module demo.expressions ModuleDecl@0..23/2
+file 0 SourceFile@0..1467/261 module demo.expressions ModuleDecl@0..23/2
   use demo.lib UseDecl@24..42/2 alias="pc"@40..42
   items=[o0, o1, o2, o3, o4, o5, o6] examples=[]
-  #0 SourceFile@0..1365/261 order=0
+  #0 SourceFile@0..1467/261 order=0
   #1 ModuleDecl@0..23/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..23/1 order=2 name="demo"@7..11 dot="."@11..12 name="expressions"@12..23
   #3 UseDecl@24..42/2 order=3 keyword="use"@24..27 keyword="as"@37..39 name="pc"@40..42

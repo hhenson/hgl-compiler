@@ -470,3 +470,4 @@ test lifted_calls_and_branches_are_given_any_value {
 }
 
 errors { "a", "b", "c" }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

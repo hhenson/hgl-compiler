@@ -498,3 +498,4 @@ test self_typed_constant_query {
 }
 # expect-error(name, "constant.cycle")
 const SELF_VALUE_CYCLE: Type = SELF_VALUE_CYCLE
+# eval-run: compiler, 28 tests: baseline 2026-12-06; the hgraph target writes a local of a struct with str and duration value arguments #1676

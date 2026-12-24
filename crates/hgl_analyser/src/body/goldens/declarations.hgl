@@ -71,3 +71,4 @@ const fn rounded{places: i64 = 2}(value: f64) -> f64
 {
     return value
 }
+# eval-run: golden, 2 tests: Body-tree builder goldens: built and printed, never analysed or run #1437

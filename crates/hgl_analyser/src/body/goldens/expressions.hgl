@@ -47,3 +47,4 @@ test evaluated {
     assert eval{length: 4s} beats(every: 1s) == 3
     assert ![1, 2][0] == 1
 }
+# eval-run: golden, 1 test: Body-tree builder goldens: built and printed, never analysed or run #1437

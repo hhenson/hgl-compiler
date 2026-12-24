@@ -5,7 +5,17 @@
 
 mod common;
 
+use common::cases::annotated_cases;
 use common::{argument, hgl, scratch, text, write};
+
+/// What `hgl test` prints when every rejection case that `files` annotate
+/// passes (hgl-compiler#2685).
+fn all_pass(files: &[&str]) -> String {
+    let files: Vec<_> = files.iter().map(std::path::PathBuf::from).collect();
+    let cases = annotated_cases(&files);
+    assert!(cases > 0, "no rejection case in {files:?}");
+    format!("rejection cases: {cases} passed, 0 failed\n")
+}
 
 /// A program of rejection cases that pass, with one test to run.
 const PASSING: &str = concat!(
@@ -933,7 +943,7 @@ fn dependent_call_packs_reject_invalid_arguments() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("rejection cases: 11 passed, 0 failed"),
+        stdout.contains(&all_pass(&[&declarations, &cases])),
         "{stdout}"
     );
     // TST-13: `hgl check` meets the same annotations, and reports each
@@ -974,10 +984,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(
-        stdout.contains("rejection cases: 17 passed, 0 failed"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
     let checked = hgl(&["check", "--json", &file]);
     assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stdout));
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
@@ -1015,10 +1022,7 @@ fn forwarded_packs_reject_invalid_arguments() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(
-        stdout.contains("rejection cases: 28 passed, 0 failed"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
 }
 
 /// FN-17, FN-18 and GEN-17: reflected callbacks reject unknown
@@ -1040,10 +1044,7 @@ fn reflected_pack_followups_reject_invalid_calls() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(
-        stdout.contains("rejection cases: 9 passed, 0 failed"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
 }
 
 /// GEN-17: a member lookup of a name missing from the bound pack reports
@@ -1086,8 +1087,5 @@ fn any_and_operator_law_rejections_are_checked() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(
-        stdout.contains("rejection cases: 17 passed, 0 failed\n"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
 }

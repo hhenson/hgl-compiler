@@ -6,3 +6,4 @@ inject global_state
 put(global_state, "base", Quote(bid: 10, ask: 11))
 
 eval quotes(values: [1, 2])
+# eval-run: compiler, 0 tests: baseline 2026-12-06

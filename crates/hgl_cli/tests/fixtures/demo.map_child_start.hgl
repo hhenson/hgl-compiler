@@ -407,3 +407,4 @@ test different_member {
 test later_parent {
     assert eval changes(ticks: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [7, 4, 5]
 }
+# eval-run: compiler, 28 tests: Hgraph map slots held before a child's first publication; the documented cases move to Core with hgl_core#640 #2043

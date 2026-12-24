@@ -199,3 +199,4 @@ fn scalar_logic(const enabled: bool, on: bool, a: i64) -> i64 {
 test skipped_operands_do_not_bind {
     assert eval scalar_logic(false, [true, false], [1, 2]) == [23, 22]
 }
+# eval-run: compiler, 9 tests: Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386

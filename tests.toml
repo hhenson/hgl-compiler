@@ -18,6 +18,34 @@ env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native
 paths = ["docs/releases"]
 steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-sdk-sanitize-full"]
 
+# --- Every check of a hand-kept count or list (#2694), before the long steps ---
+# `test` runs these among all the tests; here a failure shows at once. The pins' checks run
+# the pinned cases, which `cargo test` leaves to `nightly`: a change of a pin runs them.
+[[step]]
+name = "check-lists"
+on = ["main", "pull-request", "workflow-dispatch"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 4
+time = "10m"
+parser = "cargo"
+needs = ["tool:tar", "tool:python3", "tool:git"]
+
+[[step]]
+name = "check-lists-pins"
+on = ["main", "pull-request", "workflow-dispatch"]
+paths = ["spec/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 8
+time = "40m"
+parser = "cargo"
+needs = ["tool:tar", "tool:python3", "tool:git"]
+
 # --- The workspace's tests ---
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.

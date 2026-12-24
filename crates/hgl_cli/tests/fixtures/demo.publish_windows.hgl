@@ -266,3 +266,4 @@ test a_child_that_gives_an_outer_window_samples_it {
     assert eval outer_client(prices: [{:}, {1: 0}], price: [4, _, 5]) ==
         [_, "{:} of {,}", "{:} of {1,}", "{1: 5} of {1,}"]
 }
+# eval-run: compiler, 14 tests: A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)

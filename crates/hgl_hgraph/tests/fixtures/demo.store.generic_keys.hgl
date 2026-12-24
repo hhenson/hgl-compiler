@@ -39,3 +39,4 @@ test indirect_key_rejects {
     # expect-error(injectable, "store.reserved_key")
     eval indirect_key<"run.output">(value: [1])
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

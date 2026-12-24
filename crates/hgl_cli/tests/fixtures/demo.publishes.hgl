@@ -240,3 +240,4 @@ test an_adaptor_that_reads_nothing {
     bind silent
     assert eval unread(x: [4, 5]) == [3]
 }
+# eval-run: compiler, 15 tests: The emitted nodes of a `publish`: its calls, dictionary, adaptor and feedback (SVC-50 to SVC-55, #2012)

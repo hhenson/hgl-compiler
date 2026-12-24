@@ -928,3 +928,4 @@ test same_value_retarget {
 }
 
 test plain_is_present { assert eval unsourced([[1],[2]], [_,7]) == [[true],[true]] }
+# eval-run: compiler, 96 tests: Hgraph `*_refs_` forms of anonymous functions, REF inputs of map and reduce children, and captures of a fold in a branch #2120, and of separate connections #2614, and parts of them read in a map child #2617

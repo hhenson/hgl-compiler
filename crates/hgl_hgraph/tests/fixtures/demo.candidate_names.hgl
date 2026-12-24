@@ -75,3 +75,4 @@ test symbol_candidates {
     assert eval in_graph(room: [Room(size: 5)]) == [17]
     assert eval in_hook(room: [Room(size: 5)]) == [7]
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06
