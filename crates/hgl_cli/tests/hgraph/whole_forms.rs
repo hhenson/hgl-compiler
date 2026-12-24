@@ -83,7 +83,7 @@ fn a_list_position_given_again_is_new_on_the_sdk() {
     runs(
         "demo.resized_lists",
         include_str!("../fixtures/demo.resized_lists.hgl"),
-        12,
+        13,
     );
 }
 
@@ -94,7 +94,7 @@ fn a_list_asks_its_positions_by_their_forms_on_the_sdk() {
     runs(
         "demo.list_positions",
         include_str!("../fixtures/demo.list_positions.hgl"),
-        9,
+        11,
     );
 }
 

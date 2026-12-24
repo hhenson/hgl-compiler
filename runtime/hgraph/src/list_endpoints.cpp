@@ -36,6 +36,36 @@ bool holds_value(const hgraph::TSOutputView& part) {
     return size == 0;
 }
 
+/// Whether `part`, which holds no value now, lost one earlier in the cycle: it
+/// was cleared, or a write to it cleared or dropped a part of it. Such a write
+/// leaves `part` itself stamped as modified, not as cleared.
+bool lost_value(const hgraph::TSOutputView& part) {
+    const auto now = part.evaluation_time();
+    const auto& tracking = part.data_view().tracking();
+    if (tracking.cleared_at(now)) {
+        return true;
+    }
+    const auto kind = part.schema()->kind;
+    if (tracking.last_modified_time != now ||
+        (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL)) {
+        return false;
+    }
+    if (kind == hgraph::TSTypeKind::TSL) {
+        const auto list = part.as_list();
+        const auto removed = list.removed_positions();
+        if (removed.begin() != removed.end()) {
+            return true;
+        }
+    }
+    const auto size = part.data_view().indexed_child_count();
+    for (std::size_t index = 0; index < size; ++index) {
+        if (lost_value(part.indexed_child_at(index))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Clears `part`. hgraph marks what it clears as cleared in the cycle, and a
 /// list then names the position in `removed`. One that held no value before the
 /// clear, and lost none earlier in the cycle, has the mark taken off (TIME-7).
@@ -45,7 +75,7 @@ void withdraw(const hgraph::TSOutputView& part) {
     const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
     const auto now = part.evaluation_time();
     const bool owned = owner.bound() && !owner.forwarding();
-    const bool lost = holds_value(part) || (owned && owner.data_view().tracking().cleared_at(now));
+    const bool lost = holds_value(part) || (owned && lost_value(owner));
     static_cast<void>(part.begin_mutation(now).invalidate());
     if (!lost && owned) {
         const auto& data = owner.data_view();

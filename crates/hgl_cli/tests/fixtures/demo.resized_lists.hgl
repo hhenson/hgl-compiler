@@ -253,6 +253,47 @@ test one_that_held_no_value_is_not_removed {
     assert eval none_removed([0, 1, 2, 3, 4, 5, 6]) == [_, _, "{,}", "{,}", "{0,}", "{,}", "{0,}"]
 }
 
+# One that lost its value by an earlier write of the evaluation did hold one:
+# `removed` names it, whatever form it has.
+fn emptied(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1], [5]] }
+        if step == 1 {
+            out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(removed: [0])])
+            out = delta<list<list<i64>>>(size_modified: 0)
+            out = delta<list<list<i64>>>(updated: [1: delta<list<i64>>(updated: [0: 6])])
+        }
+    }
+}
+struct Bin { rows: list<list<i64>, 1> }
+fn bins(step: i64) -> list<Bin> {
+    inject out
+    when {
+        if step == 0 {
+            let row = delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 1])])
+            out = delta<list<Bin>>(updated: [0: delta<Bin>(rows: row), 1: delta<Bin>(rows: row)])
+        }
+        if step == 1 {
+            out = delta<list<Bin>>(updated: [0: delta<Bin>(rows: delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(removed: [0])]))])
+            out = delta<list<Bin>>(size_modified: 0)
+            out = delta<list<Bin>>(updated: [1: delta<Bin>(rows: delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 6])]))])
+        }
+    }
+}
+fn bin_removed(xs: list<Bin>, step: i64) -> str {
+    when modified(xs) && step == 1 { return format("{}", delta_value(xs).removed) }
+}
+fn emptied_removed(xs: list<list<i64>>, step: i64) -> str {
+    when modified(xs) && step == 1 { return format("{}", delta_value(xs).removed) }
+}
+fn emptied_told(step: i64) -> str => emptied_removed(emptied(step), step)
+fn bins_told(step: i64) -> str => bin_removed(bins(step), step)
+test one_emptied_and_then_dropped_is_removed {
+    assert eval emptied_told([0, 1]) == [_, "{0,}"]
+    assert eval bins_told([0, 1]) == [_, "{0,}"]
+}
+
 # A struct given again with nothing is not valid, though a list in it that lost
 # every value had a size to clear (TIME-9).
 struct Named {
@@ -295,4 +336,4 @@ fn no_position_told(xs: list<list<i64, 0>>) -> bool { when { return delta_value(
 fn no_positions_told(step: i64) -> bool => no_position_told(no_positions(step))
 test a_list_of_no_positions { assert eval no_positions_told([0, 1]) == [false, true] }
 
-# eval-run: compiler, 12 tests: Hgraph keeps a dropped list position until the cycle ends and gives the same child back (#2744, #2757)
+# eval-run: compiler, 13 tests: Hgraph keeps a dropped list position until the cycle ends and gives the same child back (#2744, #2757)
