@@ -372,7 +372,16 @@ if(BUILD_TESTING)
         tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
+        tests/publish_crossing_deep_dicts_tests.cpp
+        tests/publish_crossing_dict_tuples_tests.cpp
+        tests/publish_crossing_dicts_tests.cpp
+        tests/publish_crossing_growing_lists_tests.cpp
+        tests/publish_crossing_list_dicts_tests.cpp
+        tests/publish_crossing_lists_tests.cpp
+        tests/publish_crossing_nested_dicts_tests.cpp
         tests/publish_crossing_tests.cpp
+        tests/publish_crossing_tuple_dicts_tests.cpp
+        tests/publish_crossing_tuples_tests.cpp
         tests/publish_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
