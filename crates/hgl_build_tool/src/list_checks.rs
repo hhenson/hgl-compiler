@@ -44,7 +44,10 @@ struct Check {
     tests: &'static [&'static str],
 }
 
-/// The checks that read only the sources and the pins.
+/// The checks that read only the sources and the pins, run on every change.
+/// Those of Core's conformance packs take seconds and hold the findings that
+/// the sources give on them, so a change that adds or removes a warning
+/// there fails here (#2764).
 const STATIC: &[Check] = &[
     Check {
         krate: "hgl_analyser",
@@ -56,6 +59,8 @@ const STATIC: &[Check] = &[
         program: Program::Test("analyser_declarations"),
         tests: &[
             "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
+            "corpus::each_conformance_pack_module_assembles_from_its_parts",
+            "corpus::the_conformance_rejections_are_rejected_as_annotated",
             "core::the_core_supplied_is_every_file_of_the_pinned_core",
             "resolution::the_capability_names_are_the_chapters_list",
         ],
@@ -193,11 +198,7 @@ const PINS: &[Check] = &[
     Check {
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
-        tests: &[
-            "corpus::every_example_module_is_accepted_but_for_its_stated_rejections",
-            "corpus::each_conformance_pack_module_assembles_from_its_parts",
-            "corpus::the_conformance_rejections_are_rejected_as_annotated",
-        ],
+        tests: &["corpus::every_example_module_is_accepted_but_for_its_stated_rejections"],
     },
     Check {
         krate: "hgl_cli",

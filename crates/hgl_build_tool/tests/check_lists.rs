@@ -120,6 +120,8 @@ impl Scratch {
 fn a_change_of_nothing_that_follows_the_pins_leaves_their_checks_out() {
     let scratch = Scratch::new();
     write(&scratch.root, "README.md", "changed\n");
+    // The compiler's sources are no list that follows the pins.
+    write(&scratch.root, "crates/hgl_analyser/src/new.rs", "changed\n");
     commit(&scratch.root, "unrelated");
     // Uncommitted files of a submodule are no change of its pin.
     write(&scratch.root, "spec/lib/rules.md", "edited\n");
@@ -166,12 +168,7 @@ fn a_checkout_moved_off_its_pin_or_never_made_is_named() {
 fn a_list_that_follows_the_pins_is_a_change_though_not_committed() {
     for path in checkout::PIN_PATHS.iter().skip(1) {
         let scratch = Scratch::new();
-        // A directory of the list is changed by a file in it.
-        let file = match Path::new(path).extension() {
-            Some(_) => (*path).to_string(),
-            None => format!("{path}/new.rs"),
-        };
-        write(&scratch.root, &file, "changed\n");
+        write(&scratch.root, path, "changed\n");
         git(&scratch.root, &["add", "--all"]);
         assert!(scratch.differs(), "{path}");
     }
