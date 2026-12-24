@@ -303,7 +303,9 @@ class Receiving : public Linked<connector<D>> {
         const auto held = this->locked();
         return this->open_in(opening, held) && accepted(delta, held);
     }
-    void send_blocking(D delta, std::optional<std::size_t> opening) {
+    /// `delta` is a reference, so that an offer is moved only with the lock held,
+    /// as it is accepted or begins to wait.
+    void send_blocking(D&& delta, std::optional<std::size_t> opening) {
         auto held = this->locked();
         if (!this->open_in(opening, held)) {
             return;
@@ -886,6 +888,19 @@ struct hgraph::scalar_descriptor<hglrt::channels::Handle<C>> {
 namespace hglrt::channels {
 
 namespace detail {
+/// Whether `delta<R>` of the result's form is a value of R, or there is none.
+template <class R>
+inline constexpr bool delta_is_value = std::is_same_v<typename endpoint_read<R>::delta_type, schema_value_t<R>>;
+template <>
+inline constexpr bool delta_is_value<void> = true;
+
+/// Whether a channel bound with the form `Result` may be taken in the form
+/// `Schema`: the two are one, or none was given and the delta is its value. The
+/// queue of a channel bound with none does not know the parts of a delta, and
+/// under `conflate` keeps the last offer alone (CSVC-11, CSVC-20).
+template <class Result, class Schema>
+concept taken_as = std::is_same_v<Result, Schema> || (std::is_void_v<Result> && delta_is_value<Schema>);
+
 /// Wires the `Take` of a call. It is kept where the program reads no result, as
 /// it is what makes the call live: without it nothing is sent (CSVC-19, CSVC-20).
 template <Form F, class Schema, class C>
@@ -898,8 +913,11 @@ auto taken(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, co
 } // namespace detail
 
 /// Wires what the call of `channel` receives in the form F, on the graph the
-/// call stands in: `wire(x)`, `burst(wire(x))` or `conflate(wire(x))`.
+/// call stands in: `wire(x)`, `burst(wire(x))` or `conflate(wire(x))`. Where the
+/// delta of `Schema` is a type of its own, `channel` is bound with that form:
+/// `bind<P, Sent, Schema>`.
 template <Form F, class Schema, class P, class Sent, class Result>
+    requires detail::taken_as<Result, Schema>
 auto take(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, Channel<P, Sent, Result>& channel) {
     return detail::taken<F, Schema>(wiring, wake, Handle<Channel<P, Sent, Result>>{&channel});
 }
@@ -912,9 +930,10 @@ void live(hgraph::Wiring& wiring, Channel<P>& channel) {
 }
 
 /// Wires what the call sends on `channel`, on the graph the call stands in.
-template <class Schema, class P>
-void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P>& channel) {
-    hgraph::wire<Give<Schema, Channel<P>>>(wiring, value, Handle<Channel<P>>{&channel});
+template <class Schema, class P, class Sent, class Result>
+void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P, Sent, Result>& channel) {
+    using Bound = Channel<P, Sent, Result>;
+    hgraph::wire<Give<Schema, Bound>>(wiring, value, Handle<Bound>{&channel});
 }
 
 /// Wires what the call of `channel` in a child sends, beside that child.

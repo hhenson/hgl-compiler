@@ -204,8 +204,7 @@ class Served final : public End<R, S> {
 
   public:
     /// The form of the result type where its delta is a type of its own.
-    using Result = std::conditional_t<std::is_same_v<typename detail::carried<R>::delta, typename detail::carried<R>::type>,
-                                      void, R>;
+    using Result = std::conditional_t<delta_is_value<R>, void, R>;
     using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>, Result,
                             std::conditional_t<std::is_void_v<R>, void, typename Base::result_delta>, Received>;
 
@@ -298,14 +297,6 @@ namespace detail {
 /// Whether an adaptor of HGL serves the instance `name` of the run being
 /// composed, and no native one (SVC-32).
 [[nodiscard]] bool served_in_hgl(std::string_view name);
-
-/// Whether `delta<R>` of the result's form is a value of R, or there is none: a
-/// provider offers no other yet (hgl-compiler#2483).
-template <class R>
-inline constexpr bool delta_is_value = std::is_same_v<typename services::detail::Carried<R>::delta,
-                                                      typename services::detail::Carried<R>::value>;
-template <>
-inline constexpr bool delta_is_value<void> = true;
 
 /// Fails for a call of `name` that no provider can serve yet.
 [[noreturn]] void no_delta(std::string_view name);
