@@ -881,7 +881,7 @@ impl<'a> Typer<'a> {
         // `connection.as_constant`; the `tuple.index` row (EXPR-7)
         // leaves that case to it. An index whose category awaits the
         // instance's selection is checked there (GEN-7).
-        let category = if self.modes.graph {
+        let category = if self.modes.graph() {
             self.category(index)
         } else {
             ValueCategory::Value

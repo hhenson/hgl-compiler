@@ -257,23 +257,23 @@ impl<'a> Typer<'a> {
         if self.env.testing() {
             return Raise::Test;
         }
-        if self.env.applying() || self.modes.value_code && !self.modes.graph {
+        if self.env.applying() || self.modes.value_code() && !self.modes.graph() {
             return Raise::Application;
         }
-        if self.modes.graph {
+        if self.modes.graph() {
             return Raise::Build;
         }
         // TIME-5: a `state`'s and a `cache`'s initializer are evaluated
         // as the node starts.
-        if self.modes.initializer.is_some() {
+        if self.modes.initializer().is_some() {
             return Raise::Lifecycle(Hook::Start);
         }
-        match self.modes.hook {
+        match self.modes.hook() {
             Some(Hook::When) => return Raise::Node,
             Some(hook) => return Raise::Lifecycle(hook),
             None => {}
         }
-        if self.modes.generating {
+        if self.modes.generating() {
             return Raise::Source;
         }
         let value_function = self.env.declaration.kind.role() == Some(Role::Value);

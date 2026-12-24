@@ -137,13 +137,13 @@ impl PairPhases {
 impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
-            graph: typer.modes.graph,
+            graph: typer.modes.graph(),
             testing: typer.env.testing(),
-            value_code: typer.modes.value_code,
-            evaluating: typer.modes.evaluating,
+            value_code: typer.modes.value_code(),
+            evaluating: typer.modes.evaluating(),
             integration: typer.env.integration(),
-            generating: typer.modes.generating,
-            valued: typer.modes.valued,
+            generating: typer.modes.generating(),
+            valued: typer.modes.valued(),
             under_test: typer.solver.depth(),
         }
     }
@@ -176,11 +176,11 @@ impl PairScope {
                 .anonymous_flow
                 .as_ref()
                 .and_then(|scope| scope.immediate_values.clone()),
-            hook: typer.modes.hook,
-            callable: typer.modes.callable,
-            naming: typer.modes.naming,
-            binding_child: typer.modes.binding_child,
-            designating: typer.modes.designating,
+            hook: typer.modes.hook(),
+            callable: typer.modes.callable(),
+            naming: typer.modes.naming(),
+            binding_child: typer.modes.binding_child(),
+            designating: typer.modes.designating(),
             range_bindings: typer.flow.unrolled_range_bindings.clone(),
             generic_bindings: typer.flow.bound.clone(),
             instance: typer.env.inputs.arguments.clone(),
@@ -199,7 +199,7 @@ impl PairScope {
             && typer.flow.aliases.is_empty()
             && typer.flow.bound_children.is_empty()
             && typer.flow.captures.is_empty()
-            && typer.modes.hook.is_none()
+            && typer.modes.hook().is_none()
     }
 
     fn matches(
@@ -267,11 +267,11 @@ impl PairScope {
             && self.children == typer.flow.bound_children
             && self.captures == typer.flow.captures
             && anonymous_matches
-            && self.hook == typer.modes.hook
-            && self.callable == typer.modes.callable
-            && self.naming == typer.modes.naming
-            && self.binding_child == typer.modes.binding_child
-            && self.designating == typer.modes.designating
+            && self.hook == typer.modes.hook()
+            && self.callable == typer.modes.callable()
+            && self.naming == typer.modes.naming()
+            && self.binding_child == typer.modes.binding_child()
+            && self.designating == typer.modes.designating()
             && self.range_bindings == typer.flow.unrolled_range_bindings
             && self.generic_bindings == typer.flow.bound
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
@@ -333,7 +333,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let before = self.results.diagnostics.len();
         let (mut kind, ty) = self.call_read(node, expected, used, fit);
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             self.unread_rejected_callbacks(&mut kind, before);
         }
         (kind, ty)
@@ -548,7 +548,7 @@ impl<'a> Typer<'a> {
         // core's own, and what it gives is the same.
         // So is one named through an alias of core, `c::valid(a)`: it is
         // core's `valid` however it is named.
-        if self.modes.hook.is_some()
+        if self.modes.hook().is_some()
             && Some(module) == self.env.program.core()
             && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
         {
@@ -581,7 +581,7 @@ impl<'a> Typer<'a> {
         let (value, temporal) = function_pair(program, module, declarations);
         // FN-4: a composition call takes the direct match before a
         // lifted one. Only the selected definition checks the signature.
-        let function = match (self.modes.graph, value, temporal) {
+        let function = match (self.modes.graph(), value, temporal) {
             (true, Some(value), Some(temporal)) => {
                 let root = self.selection.pair_phases.is_none();
                 if root {
@@ -604,7 +604,7 @@ impl<'a> Typer<'a> {
                 let call = if open_callback_role && self.env.inputs.unsettled_results.is_some() {
                     self.independent_pair(name, list, (module, value, temporal), expected, generics)
                 } else if self.selection.probing_pair_role > 0
-                    && !self.modes.evaluating
+                    && !self.modes.evaluating()
                     && (selected == temporal || all_fn_args_probed)
                 {
                     self.probe_selected_pair(
@@ -625,7 +625,7 @@ impl<'a> Typer<'a> {
             }
             (false, Some(value), Some(_))
                 if self.selection.probing_pair_role > 0
-                    && !self.modes.evaluating
+                    && !self.modes.evaluating()
                     && self.value_pair_probe_shape(list, (module, value)) == Some(false) =>
             {
                 if let Some(ty) = self.cached_probe_type(list, expected) {
@@ -723,11 +723,11 @@ impl<'a> Typer<'a> {
             // proposed as `call.role`.
             let (place, rule) = if self.env.testing() {
                 ("a test, outside an `eval` or a `run`,", "TST-3")
-            } else if self.modes.value_code {
+            } else if self.modes.value_code() {
                 ("an application's statement", "UNIT-14")
-            } else if self.modes.hook.is_some() {
+            } else if self.modes.hook().is_some() {
                 ("a hook", "FN-3")
-            } else if self.modes.generating {
+            } else if self.modes.generating() {
                 ("a source", "FN-3")
             } else {
                 ("a value function", "FN-3")
@@ -790,7 +790,7 @@ impl<'a> Typer<'a> {
         let argument = argument.retain();
         let (value, source) =
             self.expression_with_fit(&argument, None, ValueUse::Required, ExpressionFit::Value);
-        let kind = if self.modes.graph
+        let kind = if self.modes.graph()
             && matches!(value.ty, Type::Unknown)
             && !matches!(value.kind, ExprKind::Unread)
         {
@@ -809,7 +809,7 @@ impl<'a> Typer<'a> {
     pub(super) fn call_arguments(&self, list: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
         arguments_of(list)
             .into_iter()
-            .filter(|(_, value)| self.modes.callable != Some(value.site()))
+            .filter(|(_, value)| self.modes.callable() != Some(value.site()))
             .collect()
     }
 
@@ -1451,7 +1451,7 @@ impl<'a> Typer<'a> {
                     "`is_active` takes a direct temporal input of the node".to_string(),
                     "TIME-9",
                 ));
-            } else if self.modes.hook == Some(Hook::Start) {
+            } else if self.modes.hook() == Some(Hook::Start) {
                 let input_name = self.flow.locals[input].name.clone();
                 self.input_lifecycle(Location::new(self.env.file, name.span), &input_name);
             }
@@ -1629,7 +1629,7 @@ impl<'a> Typer<'a> {
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
             let given = given_types(&arguments);
             self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &arguments);
-            if !self.modes.defer_parts {
+            if !self.modes.defer_parts() {
                 self.check_call_parts(at, (module, declaration), (&[], &given), &requirements);
             }
             let callee = Callee::Function {
@@ -1773,7 +1773,7 @@ impl<'a> Typer<'a> {
         // width. Values sharing the pack must wait for that capture.
         let late_tuple = |index| {
             (unknown || !contextual.is_empty())
-                && self.modes.graph
+                && self.modes.graph()
                 && !evaluating
                 && !self.env.signature.generics.is_empty()
                 && !written_pack
@@ -1832,7 +1832,7 @@ impl<'a> Typer<'a> {
                             && matches!(&argument.value.kind, ExprKind::ChildEndpointOf(entry)
                                 if matches!(entry.kind, ExprKind::DeferredPackRead))
                     });
-                    pack.infer_from_arguments = (self.modes.graph || deferred_borrow)
+                    pack.infer_from_arguments = (self.modes.graph() || deferred_borrow)
                         && !self.env.signature.generics.is_empty()
                         && !evaluating
                         && written.is_none()
@@ -1850,7 +1850,7 @@ impl<'a> Typer<'a> {
             // GEN-10: a tuple parameter's pack member that the graph
             // has yet to type is completed from that argument when it
             // settles, and the call is judged then.
-            pack.infer_from_arguments = self.modes.graph
+            pack.infer_from_arguments = self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && !evaluating
                 && pack.forwarded_from.is_none()
@@ -1878,7 +1878,7 @@ impl<'a> Typer<'a> {
         // place of a written value even if all packs are known. Keep
         // that value and the defaults it may preempt for the instance.
         let wait_for_values = unknown
-            && self.modes.graph
+            && self.modes.graph()
             && !self.env.signature.generics.is_empty()
             && !known_packs.is_empty()
             && values.iter().any(|(slot, _)| {
@@ -2121,7 +2121,7 @@ impl<'a> Typer<'a> {
             (&resolved, &type_packs),
             &arguments,
         );
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
         } else if first_pack.is_none() {
             self.check_call_parts(
                 at,
@@ -2149,7 +2149,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
-        if self.modes.graph
+        if self.modes.graph()
             && generics.iter().any(
                 |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
             )

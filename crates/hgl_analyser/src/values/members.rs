@@ -24,7 +24,7 @@ use super::held::held_type;
 use super::inference::type_pack;
 use super::read_state::BoundPack;
 
-use super::modes::CapturePlace;
+use super::modes::{CapturePlace, Modes};
 use super::results::proof_binding;
 use super::{Fact, Read, Typer};
 use crate::constant::Fault;
@@ -370,7 +370,7 @@ impl<'a> Typer<'a> {
         }
         // ERR-7: a capture is "read through two connections".
         let base = self.with_position(
-            |modes| &mut modes.holding_capture,
+            Modes::HOLDING_CAPTURE,
             Some(CapturePlace::Projected(base.ungrouped().at())),
             |typer| typer.projection_base(base),
         );
@@ -386,7 +386,7 @@ impl<'a> Typer<'a> {
     /// `getattr_` call with a constant name reads through here as well.
     pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
         let variant_proven = self.payload_proven(&base, name);
-        let deferred_graph = self.modes.graph
+        let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
                 Type::Unknown => true,
@@ -404,7 +404,7 @@ impl<'a> Typer<'a> {
                     kind: NamedKind::Struct,
                     ..
                 } if !self.env.testing()
-                    && self.modes.hook.is_none()
+                    && self.modes.hook().is_none()
                     && self.category(&base) == ValueCategory::Unsettled =>
                 {
                     self.struct_field_is_atomic(ty, name)
@@ -444,9 +444,9 @@ impl<'a> Typer<'a> {
                 ValueCategory::Value => {}
             }
         }
-        if self.modes.graph
+        if self.modes.graph()
             && !self.env.testing()
-            && self.modes.hook.is_none()
+            && self.modes.hook().is_none()
             && self.category(base) == ValueCategory::Unsettled
             && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
         {
@@ -599,9 +599,9 @@ impl<'a> Typer<'a> {
     /// True when reading a field of `base` reads an ordinary struct value
     /// rather than a temporal connection or a hook's input/`out` endpoint.
     fn ordinary_field_read(&self, base: &Expr) -> bool {
-        if self.modes.hook.is_some() {
+        if self.modes.hook().is_some() {
             self.steps_of(base).is_none() && !self.rooted_at_out(base)
-        } else if !self.modes.graph || self.env.testing() {
+        } else if !self.modes.graph() || self.env.testing() {
             true
         } else {
             self.category(base) == ValueCategory::Value
@@ -662,7 +662,7 @@ impl<'a> Typer<'a> {
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
-                && self.modes.naming != Some(root.at())
+                && self.modes.naming() != Some(root.at())
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -686,7 +686,8 @@ impl<'a> Typer<'a> {
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
-                    && (key.is_some() || !matches!(self.modes.hook, Some(Hook::When | Hook::Stop)))
+                    && (key.is_some()
+                        || !matches!(self.modes.hook(), Some(Hook::When | Hook::Stop)))
                 {
                     self.pack_input_read(
                         pack,
@@ -699,7 +700,7 @@ impl<'a> Typer<'a> {
             }
             // FN-20: a node's condition reads an entry as a hook does,
             // its payload (FN-12, TYPE-11).
-            let ty = if input && (self.modes.hook.is_some() || self.node_condition()) {
+            let ty = if input && (self.modes.hook().is_some() || self.node_condition()) {
                 hook_payload_type(&ty)
             } else {
                 ty
@@ -751,8 +752,8 @@ impl<'a> Typer<'a> {
         };
         let received = received_type(&value.ty, |_| false);
         if matches!(collection, Type::Dict { .. })
-            && self.modes.graph
-            && self.modes.hook.is_none()
+            && self.modes.graph()
+            && self.modes.hook().is_none()
             && matches!(received.omission_removed(), Type::Atomic(payload)
                 if self.admits(expected, payload))
         {

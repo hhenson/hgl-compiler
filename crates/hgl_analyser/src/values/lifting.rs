@@ -293,7 +293,7 @@ impl<'a> Typer<'a> {
         let known = self
             .anonymous_flow
             .as_ref()
-            .filter(|_| !self.modes.type_query)
+            .filter(|_| !self.modes.type_query())
             .and_then(|body| body.immediate_values.as_deref())
             .map(|locals| ImmediateValues::new(self.env.program, self.env.instance(), locals));
         self.category_with_reached_locals(&self.flow.locals, value, known, None)
@@ -341,7 +341,7 @@ impl<'a> Typer<'a> {
     /// True while a graph's composition is read, where a place expects a
     /// connection (FN-3).
     pub(super) fn in_composition(&self) -> bool {
-        self.modes.graph && !self.env.testing() && self.modes.hook.is_none()
+        self.modes.graph() && !self.env.testing() && self.modes.hook().is_none()
     }
 }
 
