@@ -7,27 +7,28 @@ use std::collections::HashSet;
 
 use super::Written;
 use crate::body::{
-    Site, Term, TermKey, TokenSite,
+    Site, Term, TermKey,
     terms::{CoreName, Head, NameKey, Operand, Primitive},
     walk,
 };
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
+use super::constants::INTEGER;
 use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
-use super::fit::{hook_payload_type, is_atomic_field, not_null, open, whole};
-use super::forms::received_type;
-use super::forwarded_packs::BoundPack;
+use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
+use super::forms::{index_collection, index_result, received_type};
 use super::held::held_type;
-use super::inference::{placed, type_pack};
+use super::inference::type_pack;
+use super::read_state::BoundPack;
 
-use super::modes::CapturePlace;
+use super::modes::{CapturePlace, Modes};
 use super::results::proof_binding;
 use super::{Fact, Read, Typer};
 use crate::constant::Fault;
-use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
+use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
@@ -369,7 +370,7 @@ impl<'a> Typer<'a> {
         }
         // ERR-7: a capture is "read through two connections".
         let base = self.with_position(
-            |modes| &mut modes.holding_capture,
+            Modes::HOLDING_CAPTURE,
             Some(CapturePlace::Projected(base.ungrouped().at())),
             |typer| typer.projection_base(base),
         );
@@ -385,7 +386,7 @@ impl<'a> Typer<'a> {
     /// `getattr_` call with a constant name reads through here as well.
     pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
         let variant_proven = self.payload_proven(&base, name);
-        let deferred_graph = self.modes.graph
+        let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
                 Type::Unknown => true,
@@ -403,7 +404,7 @@ impl<'a> Typer<'a> {
                     kind: NamedKind::Struct,
                     ..
                 } if !self.env.testing()
-                    && self.modes.hook.is_none()
+                    && self.modes.hook().is_none()
                     && self.category(&base) == ValueCategory::Unsettled =>
                 {
                     self.struct_field_is_atomic(ty, name)
@@ -443,9 +444,9 @@ impl<'a> Typer<'a> {
                 ValueCategory::Value => {}
             }
         }
-        if self.modes.graph
+        if self.modes.graph()
             && !self.env.testing()
-            && self.modes.hook.is_none()
+            && self.modes.hook().is_none()
             && self.category(base) == ValueCategory::Unsettled
             && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
         {
@@ -598,9 +599,9 @@ impl<'a> Typer<'a> {
     /// True when reading a field of `base` reads an ordinary struct value
     /// rather than a temporal connection or a hook's input/`out` endpoint.
     fn ordinary_field_read(&self, base: &Expr) -> bool {
-        if self.modes.hook.is_some() {
+        if self.modes.hook().is_some() {
             self.steps_of(base).is_none() && !self.rooted_at_out(base)
-        } else if !self.modes.graph || self.env.testing() {
+        } else if !self.modes.graph() || self.env.testing() {
             true
         } else {
             self.category(base) == ValueCategory::Value
@@ -638,97 +639,6 @@ impl<'a> Typer<'a> {
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
     }
 
-    /// The member `name` of the enum `declaration` of `module`.
-    fn enum_member(
-        &mut self,
-        name: &TokenSite,
-        module: usize,
-        declaration: usize,
-    ) -> (ExprKind, Type) {
-        let program = self.env.program;
-        let declared = &program.modules[module].declarations[declaration];
-        let ty = Type::Named {
-            name: declared.name.clone(),
-            module,
-            declaration,
-            arguments: Vec::new(),
-            kind: NamedKind::Enum,
-        };
-        let member = match program.modules[module].details.get(declaration) {
-            Some(Detail::Enum(read)) => read
-                .members
-                .iter()
-                .position(|member| member.name == name.text.as_ref()),
-            _ => None,
-        };
-        match member {
-            Some(member) => {
-                let kind = ExprKind::EnumMember {
-                    module,
-                    declaration,
-                    member,
-                };
-                (kind, ty)
-            }
-            None => {
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::MEMBER_UNKNOWN,
-                        Location::new(self.env.file, name.span),
-                        format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
-                        "TYPE-7",
-                    )
-                    .with_related(declared.at, "declared here"),
-                );
-                // It is of the enum still: one report.
-                (ExprKind::Unread, ty)
-            }
-        }
-    }
-
-    /// `.member` (TYPE-7): "names a member of the enum type its
-    /// position expects and rejects where none is."
-    pub(super) fn implied_member(
-        &mut self,
-        node: Written<'_>,
-        expected: Option<&Type>,
-    ) -> (ExprKind, Type) {
-        let Some(name) = walk::tokens(node.body(), node.used).last() else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        match not_null(expected) {
-            Some(Type::Named {
-                module,
-                declaration,
-                ..
-            }) if self.env.program.modules[*module].declarations[*declaration].kind
-                == DeclarationKind::Enum =>
-            {
-                self.enum_member(name, *module, *declaration)
-            }
-            // What the place expects is not known.
-            Some(expected) if open(expected) => (ExprKind::Unread, Type::Unknown),
-            expected => {
-                let place = match expected {
-                    Some(expected) => format!("a `{expected}` is expected here"),
-                    None => "nothing here says which".to_string(),
-                };
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::ENUM_CONTEXT,
-                    node.at(),
-                    format!(
-                        "`.{}` is a member of the enum its place expects, and {place}",
-                        name.text.as_ref()
-                    ),
-                    "TYPE-7",
-                ));
-                (ExprKind::Unread, Type::Unknown)
-            }
-        }
-    }
-
     /// `base[index]`: an element of a list or a tuple, or the value a
     /// dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
@@ -752,7 +662,7 @@ impl<'a> Typer<'a> {
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
-                && self.modes.naming != Some(root.at())
+                && self.modes.naming() != Some(root.at())
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -776,7 +686,8 @@ impl<'a> Typer<'a> {
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
-                    && (key.is_some() || !matches!(self.modes.hook, Some(Hook::When | Hook::Stop)))
+                    && (key.is_some()
+                        || !matches!(self.modes.hook(), Some(Hook::When | Hook::Stop)))
                 {
                     self.pack_input_read(
                         pack,
@@ -789,7 +700,7 @@ impl<'a> Typer<'a> {
             }
             // FN-20: a node's condition reads an entry as a hook does,
             // its payload (FN-12, TYPE-11).
-            let ty = if input && (self.modes.hook.is_some() || self.node_condition()) {
+            let ty = if input && (self.modes.hook().is_some() || self.node_condition()) {
                 hook_payload_type(&ty)
             } else {
                 ty
@@ -841,8 +752,8 @@ impl<'a> Typer<'a> {
         };
         let received = received_type(&value.ty, |_| false);
         if matches!(collection, Type::Dict { .. })
-            && self.modes.graph
-            && self.modes.hook.is_none()
+            && self.modes.graph()
+            && self.modes.hook().is_none()
             && matches!(received.omission_removed(), Type::Atomic(payload)
                 if self.admits(expected, payload))
         {
@@ -1050,34 +961,6 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
-    fn constant_index(
-        &self,
-        index: &Expr,
-        written: Option<Written<'_>>,
-    ) -> Result<ConstantValue, Fault> {
-        // A wrong index type is reported by the normal fit.
-        if !self.admits(INTEGER, &index.ty) {
-            return Err(Fault::Reported);
-        }
-        match index.kind {
-            ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
-            _ => self
-                .index_source(index, written)
-                .map_or(Err(Fault::Reported), |node| {
-                    self.read_value(node, Some(INTEGER))
-                }),
-        }
-    }
-
-    /// The written index: given with a lexical read, kept for a later one.
-    fn index_source<'w>(&self, index: &Expr, written: Option<Written<'w>>) -> Option<Written<'w>>
-    where
-        'a: 'w,
-    {
-        written.or_else(|| self.retained_operand(Read::Key, index.at))
-    }
-
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count
     /// negative indices from the end, including through an atomic wrapper.
     pub(super) fn check_list_index(
@@ -1103,93 +986,6 @@ impl<'a> Typer<'a> {
             ));
         }
     }
-
-    /// EXPR-7: a tuple index is a constant within its length. Read it
-    /// as UNIT-13 reads other constants and retain the folded position.
-    /// Type settlement can recover the type without reporting until
-    /// the instance checks its destinations.
-    pub(super) fn tuple_index(
-        &mut self,
-        base: &Type,
-        index: &mut Expr,
-        written: Option<Written<'_>>,
-        report: bool,
-    ) -> Type {
-        let Type::Tuple(elements) = base else {
-            return Type::Unknown;
-        };
-        match self.constant_index(index, written) {
-            Ok(ConstantValue::Int(position)) => {
-                if let Some(ty) = tuple_element(self.env.program, elements, position) {
-                    index.kind = ExprKind::Literal(Value::Int(position));
-                    index.ty = INTEGER.clone();
-                    return ty;
-                }
-            }
-            Err(Fault::NotConstant) => {}
-            // GEN-7l: an index a generic argument decides selects its
-            // element in the instance, where the place that takes it is
-            // checked. ERR-9: one whose evaluation fails, `t[XS[9]]`, has
-            // no value to be within the length or not.
-            Ok(value) => {
-                if let Some(node) = self.index_source(index, written)
-                    && !self.defer_value_check(&value, node)
-                    && report
-                {
-                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
-                }
-                return Type::Unknown;
-            }
-            // A module's failed constant is reported where it is
-            // declared, and like any reported fault does not establish
-            // the type of the element.
-            Err(_) => return Type::Unknown,
-        }
-        // FN-3: a connection where a constant is required rejects as
-        // `connection.as_constant`; the `tuple.index` row (EXPR-7)
-        // leaves that case to it. An index whose category awaits the
-        // instance's selection is checked there (GEN-7).
-        let category = if self.modes.graph {
-            self.category(index)
-        } else {
-            ValueCategory::Value
-        };
-        if category == ValueCategory::Unsettled {
-            return Type::Unknown;
-        }
-        if report && category == ValueCategory::Connection {
-            self.results.diagnostics.emit(error(
-                Category::Phase,
-                codes::CONNECTION_AS_CONSTANT,
-                index.at,
-                "a tuple's index is a constant that selects the element's type, and this is a \
-                 connection"
-                    .to_string(),
-                "FN-3",
-            ));
-        } else if report {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TUPLE_INDEX,
-                index.at,
-                if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
-                    if super::requirements::type_pack_bounds(self.env.program, *at).is_some())) {
-                    "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
-                } else if elements.is_empty() {
-                    // EXPR-8: no index selects an element of the empty
-                    // tuple; the range `0 to 0` would misdescribe it.
-                    "the empty tuple has no elements; no index selects one".to_string()
-                } else {
-                    format!(
-                        "a tuple's index is a constant, here one of 0 to {}: it selects the element's type",
-                        elements.len() - 1
-                    )
-                },
-                "EXPR-7",
-            ));
-        }
-        Type::Unknown
-    }
 }
 
 /// An FN-19 key can name a module constant that the constant reader
@@ -1205,20 +1001,6 @@ fn named_key(value: &ConstantValue) -> bool {
     }
 }
 
-/// EXPR-7: the collection kinds read by brackets, including through a `T?`.
-pub(super) fn index_collection(ty: &Type) -> bool {
-    matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
-}
-
-/// ERR-12 and ERR-15: the type an index sees after the same implicit
-/// reads as `Typer::received`. Settlement uses it before inserting reads.
-pub(super) fn indexed_payload(ty: &Type) -> &Type {
-    received_type(ty, index_collection)
-}
-
-/// EXPR-7: lists and tuples both take an `i64` index.
-const INTEGER: &Type = &Type::Scalar(Scalar::I64);
-
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
     match ty {
@@ -1227,87 +1009,6 @@ pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),
         _ => None,
     }
-}
-
-/// EXPR-7: the result of indexing an already selected collection type.
-pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
-    match ty {
-        Type::List { element, .. } => Some(element),
-        Type::Dict { value, .. } => Some(value),
-        Type::Tuple(elements) => elements.get(usize::try_from(position?).ok()?),
-        _ => None,
-    }
-}
-
-/// The name of the pack declared at `at` as `pattern`, a pattern of its
-/// expansion, writes it (GEN-30).
-fn pack_name(pattern: &Type, at: Location) -> Option<String> {
-    // `any_part` only answers yes or no; the cell keeps the name it saw.
-    let name = std::cell::RefCell::new(None);
-    pattern.any_part(
-        &|part| match part {
-            Type::Parameter {
-                at: declared,
-                name: written,
-            } if *declared == at => {
-                *name.borrow_mut() = Some(written.clone());
-                true
-            }
-            _ => false,
-        },
-        &|_| false,
-    );
-    name.into_inner()
-}
-
-/// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
-/// one tuple element. A guaranteed member retains its source and key for
-/// specialization; a position that can cross a variable boundary is unknown.
-pub(super) fn tuple_element(
-    program: &crate::Program,
-    elements: &[Type],
-    position: i64,
-) -> Option<Type> {
-    let mut remaining = u64::try_from(position).ok()?;
-    for ty in elements {
-        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
-        // each the pattern with one of the pack's types in it.
-        let spread = match ty {
-            Type::Parameter { at, name } => Some((*at, name.clone(), None)),
-            Type::Expansion { pack, pattern } => {
-                pack_name(pattern, *pack).map(|name| (*pack, name, Some(pattern.as_ref())))
-            }
-            _ => None,
-        };
-        if let Some((at, name, pattern)) = spread
-            && let Some((minimum, maximum)) = super::requirements::type_pack_bounds(program, at)
-        {
-            if remaining < minimum {
-                let position = i64::try_from(remaining).ok()?;
-                let member = Type::PackMember {
-                    pack: at,
-                    name,
-                    key: Constant {
-                        text: position.to_string(),
-                        value: ConstantValue::Int(position),
-                    },
-                };
-                return Some(match pattern {
-                    Some(pattern) => crate::declared::expand_pattern(pattern, at, &member),
-                    None => member,
-                });
-            }
-            if maximum != Some(minimum) {
-                return None;
-            }
-            remaining -= minimum;
-        } else if remaining == 0 {
-            return Some(ty.clone());
-        } else {
-            remaining -= 1;
-        }
-    }
-    None
 }
 
 /// True when a value of `ty` has members that `value.member` reads: a

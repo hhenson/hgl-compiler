@@ -22,13 +22,14 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
 | `each` | Classifies composition loops. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-15 |
+| `statement` | Says what one statement of a graph is, for a target's walk: the one entry, `statement::lower` (#1657). It asks `selection`, then `wire`. A statement that wires nothing is one step: `Evaluate` for value code, `Reserve` for a connection given later, `Leave` for a bare `return`, `Refused` for one not expressed. `Step::Hir` leaves an `if`, a `switch`, a `while` or a block over ordinary values to the walk. `Walked::ends` says that the statements after it are in it | FN-3, FN-7, FN-9, CTRL-1, CTRL-5, CTRL-14 |
 | `selection` | Lowers runtime `if` and `switch` to `Step::Selection`. Each child graph carries its captures, ordered steps, outputs and composition timing. Lowering follows named specializations and anonymous graph bodies for store access and fallible work. | CTRL-2 to CTRL-7, CTRL-13 to CTRL-15, FN-9, ERR-5 |
 | `wire` | Orders graph calls, calls of services (a `Call` of the interface, whose `path` is set aside and whose `timeout` is an input), lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
-| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 46 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
+| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 49 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:
@@ -92,7 +93,7 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 | --- | --- | --- |
 | `Served::arrives` | Whether a key, a request or what is published reaches the adaptor in its cycle or through a feedback: fed back where an output of a service that the adaptor assigns depends on it | SVC-23, SVC-53 |
 | `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
-| `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
+| `ServicePlan::order` | The adaptor graphs in the order to compose them, each after those whose `feed`, `subscribe` or `publish` it calls. That a dictionary delivered direct is read after its clients is `Served::arrives` | SVC-22, SVC-39 |
 
 Where a value that only the building of the graph has decides one of
 these, or whether the connections form a cycle, the run is not written
@@ -135,11 +136,14 @@ what lowering gives without a target (#1949, #1942 stage 1).
   call takes exactly once, and no two plans of a test stand at one
   place. `Step::Hir` stands only before
   the lowered steps of a selection's branch or a composition pass, or
-  as a `for` that `selection::statement` leaves whole. `Operand::Hir`
+  as the one step of a statement that holds statements. `Evaluate`,
+  `Reserve`, `Leave` and `Refused` are each the one step of a statement,
+  and no connection is in what is evaluated, but for what an `if`, a
+  block or a loop inside it holds. `Operand::Hir`
   is only an ordinary `if` or a block with statements that gives a
   connection (#1657). In a debug build `wire::value`,
-  `wire::connection`, `wire::held_call`, `wire::statement`,
-  `wire::lifted`, `selection::statement`, `selection::value` and
+  `wire::connection`, `wire::held_call`, `wire::lifted`,
+  `statement::lower`, `selection::value` and
   `runs::Runs::of` check what they give, and panic on a broken rule. So `cargo test
   --workspace` checks every run that its fixtures and goldens lower. A
   release build checks nothing. `tests/check.rs` breaks each rule of a
@@ -153,9 +157,8 @@ for one place at a time, so the goldens print each place.
 Each fixture under `crates/hgl_lower/src/tests/fixtures/` has a golden
 in `crates/hgl_lower/src/tests/goldens/`. A golden holds the fixture's
 `Lowered`, then each statement of each graph of module `m`, lowered
-where it stands: `selection::statement`, then `wire::statement` where
-that gives no step. The walk binds what each statement binds on every
-path (`selection::bind_statement`). Renew them with
+where it stands by `statement::lower`. The walk binds what each
+statement binds on every path (`selection::bind_statement`). Renew them with
 
 ```sh
 HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden

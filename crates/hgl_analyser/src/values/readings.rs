@@ -71,128 +71,18 @@
 //! The memo is emptied where a construct begins or ends.
 
 use crate::values::SourceUse;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::body::Site;
 
-use super::anonymous::ImmediateBindings;
-use super::control::ValueUse;
-use super::env::Env;
-use super::expressions::ExpressionFit;
-use super::modes::Modes;
-use super::read_flow::Flow;
-use super::read_results::{ResultsMark, Sinks};
-use super::requirement_solver::{SolverContext, SolverFootprint};
-use super::selection::SelectionMark;
-use super::{Typer, calls::PairPhases};
-use crate::hir::{BinaryOperator, Callee, Expr, ValueCategory};
-use crate::program::{DeclarationKind, OperatorRef, PatternKey, PendingPattern};
+use super::Typer;
+use super::read_state::{
+    Context, Expected, ExpressionFit, Footprint, ImmediateBindings, PairPhases, Read, Reading,
+    ValueUse,
+};
+use crate::hir::{BinaryOperator, Callee, Expr};
+use crate::program::{DeclarationKind, OperatorRef};
 use crate::types::{Detail, FunctionType, Type};
-
-/// The readings kept for this construct, by written occurrence.
-#[derive(Default)]
-pub(super) struct Readings<'a> {
-    by_node: HashMap<Site, Vec<Reading<'a>>>,
-    /// How many readings for trials that will be taken back are under
-    /// way ([`Typer::trial_expression`]).
-    trials: u32,
-    /// How many times a reading was used again whose effects were not
-    /// applied: an impure one, in a trial. A reading around such a use
-    /// is not judged pure: what it would have changed was not seen.
-    unapplied: u64,
-}
-
-impl Readings<'_> {
-    /// Forgets every reading: a construct begins or ends.
-    pub(super) fn clear(&mut self) {
-        self.by_node.clear();
-    }
-}
-
-/// What was expected of a reading.
-#[derive(PartialEq)]
-enum Expected {
-    /// A value of this type (`Typer::expression`).
-    Value(Type),
-    /// A call of an operator whose result is this closed type, however
-    /// its place is typed, read for this use and this fit
-    /// ([`Typer::closed_result`]).
-    Closed(Type, ValueUse, ExpressionFit),
-    /// A function of this template (FN-17).
-    Callback(FunctionType),
-}
-
-/// What a reading gave.
-#[derive(Clone)]
-enum Read {
-    /// The expression read.
-    Value(Expr),
-    /// The anonymous function read, and the type it was found to have.
-    Callback(Option<(Callee, FunctionType)>),
-}
-
-/// One kept reading.
-struct Reading<'a> {
-    // GEN-5 observations follow the HIR without making a pure read impure.
-    reports: Box<[super::reports::Event]>,
-    expected: Expected,
-    context: Context<'a>,
-    read: Read,
-    /// FMT-3: these deferred calls have no effect on typing. Replay them
-    /// with their HIR even when the original trial was taken back.
-    patterns: Box<[(PatternKey, PendingPattern)]>,
-    /// True when it reported nothing.
-    clean: bool,
-    /// True when it left typing unchanged apart from its deferred calls.
-    pure: bool,
-}
-
-/// The reader's state where a reading begins: what the reading reads
-/// besides its syntax and its expected type (see the module's comment).
-pub(super) struct Context<'a> {
-    /// The environment, held so that it is compared while it lives.
-    env: Rc<Env<'a>>,
-    /// The modes the reading is in.
-    modes: Modes,
-    /// The locals, facts, and assignment and return state.
-    flow: Flow,
-    /// The values a direct anonymous call knows of its inputs.
-    immediate_values: Option<ImmediateBindings>,
-    /// The pair call whose phases are being learnt (FN-4).
-    pair_scope: Option<Site>,
-    /// The capture categories an open graph declaration is checked with.
-    callback_captures: Vec<ValueCategory>,
-    /// How many pair role probes the reading is inside (FN-4).
-    probing_pair_role: u32,
-    /// Which result sinks are collecting.
-    sinks: Sinks,
-    /// The requirement tests underway (GEN-10, GEN-16).
-    solver: SolverContext,
-    /// Whether the construct's allowance was spent: a reading made then
-    /// reads less.
-    spent: bool,
-    /// First selection observation of this reading.
-    reports: usize,
-    /// First deferred format call made by this reading.
-    patterns: usize,
-    /// What the reading may change besides the flow: compared after it.
-    footprint: Footprint,
-}
-
-/// The counts and positions a reading that records something moves.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Footprint {
-    results: ResultsMark,
-    type_queries: usize,
-    immediate_calls: Option<usize>,
-    graph_immediate_values: Option<usize>,
-    selection: SelectionMark,
-    probe_saw_temporal: bool,
-    solver: SolverFootprint,
-    spent: bool,
-    unapplied: u64,
-}
 
 /// True when two lists of immediate values hold the same values: the
 /// same locals, each with the same shared `Rc` (`Rc::ptr_eq` compares
@@ -231,7 +121,7 @@ impl<'a> Typer<'a> {
             sinks: self.results.sinks(),
             solver,
             spent: self.spent,
-            reports: self.results.reports.map_or(0, super::Reports::len),
+            reports: self.results.reports().map_or(0, super::Reports::len),
             patterns: self.env.program.pattern_mark(),
             footprint: self.footprint(),
         })
@@ -315,7 +205,7 @@ impl<'a> Typer<'a> {
     /// context. Using an impure one is counted ([`Readings::unapplied`]).
     fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
         let found = self.kept_reading(at, expected, pure)?;
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.replay(&found.reports);
         }
         if !found.patterns.is_empty() {
@@ -360,7 +250,7 @@ impl<'a> Typer<'a> {
         self.readings.by_node.entry(at).or_default().push(Reading {
             reports: self
                 .results
-                .reports
+                .reports()
                 .filter(|_| pure)
                 .map(|reports| reports.since(context.reports))
                 .unwrap_or_default(),

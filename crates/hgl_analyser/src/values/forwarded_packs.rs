@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
+use super::read_state::BoundPack;
 use super::requirements::{IndependentSourceBodies, called_or_referenced};
 use crate::constant::{Fault, Scope};
 use crate::declared::{names_parameter, substitute_within};
@@ -103,17 +104,6 @@ pub(super) struct ForwardedArgument {
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
-}
-
-/// The compile-time shape of a pack bound by `let` (FN-19).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum BoundPack {
-    /// This binding awaits the instance or a condition's constant value.
-    Deferred,
-    /// This binding refers to the same entries as another pack.
-    Alias(LocalId),
-    /// Each entry is initialized once, in pass order, in its own local.
-    Entries(Vec<(PackKey, LocalId)>),
 }
 
 impl<'a> Typer<'a> {
@@ -314,7 +304,7 @@ impl<'a> Typer<'a> {
             let mut locals = Vec::with_capacity(entries.len());
             for entry in entries {
                 let local = self.flow.locals.len();
-                let category = if self.modes.graph {
+                let category = if self.modes.graph() {
                     self.category(&entry.value)
                 } else {
                     ValueCategory::Value
@@ -381,7 +371,7 @@ impl<'a> Typer<'a> {
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals[pack].category;
         // FN-20: and so in a node's condition (FN-12).
-        let reads_payload = self.modes.hook.is_some() || self.node_condition();
+        let reads_payload = self.modes.hook().is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
                 super::held::held_type(self.env.program, ty.omission_removed())
@@ -422,7 +412,7 @@ impl<'a> Typer<'a> {
         // pack's membership is fixed before any of its connections tick.
         let size = self
             .modes
-            .graph
+            .graph()
             .then(|| i64::try_from(entries.len()).ok())
             .flatten()
             .map(|count| Constant {
@@ -849,7 +839,7 @@ impl<'a> Typer<'a> {
             // does, and reads each entry's payload (FN-12, TYPE-11).
             let condition = self.node_condition() && self.is_temporal_input(local);
             let temporal = (condition
-                || (self.modes.hook.is_some() && self.is_temporal_input(local)))
+                || (self.modes.hook().is_some() && self.is_temporal_input(local)))
             .then_some(local);
             for input in inputs
                 .values

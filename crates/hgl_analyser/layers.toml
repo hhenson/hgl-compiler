@@ -9,19 +9,101 @@
 # Files that hold their private children: one unit each.
 families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written"]
 
-# Units allowed to call a higher layer: one forwarding file for each of the three
-# recursions (R1, R2, R3 of #1951). None yet; the stage that makes a door adds it.
-doors = []
+# Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
+# R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
+# A door's uses keep their row below; only `largest_cycle_without_doors` leaves them
+# out. A new door, or a new use of one, needs the architect.
+[[doors]]
+from = "constant"
+function = "value"
+to = "values/type_queries"
+call = "query_type_of"
+uses = 1
+reason = "R3: a constant can hold `type(e)`, and needs the type of any expression `e` at that point (TYPE-18)"
 
-# Counts held. Each falls, never rises; `largest_cycle` is recorded, not held.
+[[doors]]
+from = "substitution"
+function = "Program::resolve_instance_type"
+to = "values/type_queries"
+call = "Program::instance_query_type"
+uses = 1
+reason = "R3: a type being specialised can hold `type(e)`, whose type depends on the instance's arguments (TYPE-18)"
+
+[[doors]]
+from = "substitution"
+function = "Program::specialize_query"
+to = "values/type_queries"
+call = "Program::instance_query_type"
+uses = 1
+reason = "R3: a constant argument can hold `type(e)`, whose type depends on the instance's arguments (TYPE-18)"
+
+[[doors]]
+from = "values/operands"
+function = "Typer::read_source"
+to = "values/expressions"
+call = "Typer::expression"
+uses = 1
+reason = "R1: a form reads an expression written inside it, and a call reads its operand again for each candidate (EXPR-5, GEN-5)"
+
+[[doors]]
+from = "values/lifting"
+function = "record_with"
+to = "values/calls"
+call = "Typer::settle_function_call"
+uses = 1
+reason = "R2: a function call whose types a graph left open is chosen once they settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+function = "record_with"
+to = "values/operators"
+call = "Typer::settle_operator"
+uses = 1
+reason = "R2: an operator call left open is chosen once its operands settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+function = "record_with"
+to = "values/symbols"
+call = "Typer::settle_symbol"
+uses = 1
+reason = "R2: a symbol's operator left open is chosen once its operands settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+function = "record_with"
+to = "values/members"
+call = "Typer::settle_member"
+uses = 1
+reason = "R2: a member left open is read once its base settles (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+function = "settled_type"
+to = "values/arguments"
+call = "Typer::infer_settled_fields"
+uses = 1
+reason = "R2: a struct's types left open are inferred once its fields settle (FN-3)"
+
+[[doors]]
+from = "values/instance_requests"
+function = "Program::make_instance"
+to = "instance"
+call = "Program::checked_instance"
+uses = 1
+reason = "R3: a generic declaration is read again for each instance (GEN-7)"
+
+# Counts held. Each falls, never rises, but for the two cycles: each may rise by as many
+# units as the change adds.
 [counts]
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
-largest_cycle = 84
-modes_writers = 14
+largest_cycle = 87
+largest_cycle_without_doors = 60
+modes_writers = 1
 program_writers = 23
-results_writers = 12
+results_writers = 1
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
 [layers]
@@ -64,7 +146,7 @@ results_writers = 12
 "constant/left_out" = 5
 "constant/parts" = 5
 "constant_terms" = 5
-"laws" = 5
+"substitution" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6
@@ -73,6 +155,7 @@ results_writers = 12
 "signatures" = 6
 "documentation" = 6
 "key_types" = 6
+"laws" = 6
 "layout_queries" = 6
 "pack_types" = 6
 "type_parts" = 6
@@ -84,6 +167,7 @@ results_writers = 12
 "values/modes" = 7
 "values/read_flow" = 7
 "values/read_results" = 7
+"values/read_state" = 7
 "values/tables" = 7
 "values/written" = 7
 "values/operands" = 7
@@ -102,6 +186,7 @@ results_writers = 12
 "values/type_queries" = 8
 "values/constants" = 8
 "values/places" = 8
+"values/references" = 8
 # 9 Typing: generic selection
 "values/inference" = 9
 "values/requirements" = 9
@@ -153,6 +238,7 @@ results_writers = 12
 "values" = 13
 "values/instantiations" = 13
 "values/application_views" = 13
+"values/defaults" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
 "instance" = 14
@@ -167,6 +253,7 @@ results_writers = 12
 # 16 Output
 "monomorphise" = 16
 "call_inputs" = 16
+"layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16
 "body/written" = 16
@@ -179,24 +266,17 @@ results_writers = 12
 "store_keys" = 3
 
 [exceptions."constant"]
-"declared" = 1
 "values/type_queries" = 1
 
-[exceptions."declared"]
+[exceptions."substitution"]
 "values/type_queries" = 2
-
-[exceptions."laws"]
-"declared" = 2
-
-[exceptions."layout_queries"]
-"values/type_queries" = 1
 
 [exceptions."values"]
 "const_inputs" = 1
 "store_keys" = 2
 
 [exceptions."values/anonymous"]
-"values/control" = 5
+"values/control" = 1
 "values/expectations" = 1
 "values/statements" = 1
 
@@ -205,17 +285,13 @@ results_writers = 12
 "values/calls" = 5
 "values/endpoints" = 6
 "values/evals" = 3
-"values/expressions" = 4
+"values/expressions" = 3
 "values/forwarded_packs" = 5
 "values/function_arguments" = 3
 "values/results" = 1
 
 [exceptions."values/attribute_reads"]
-"values/expressions" = 1
 "values/members" = 4
-
-[exceptions."values/braces"]
-"values/expressions" = 1
 
 [exceptions."values/call_checks"]
 "const_inputs" = 1
@@ -226,12 +302,11 @@ results_writers = 12
 "values" = 1
 
 [exceptions."values/calls"]
-"values/anonymous" = 3
-"values/control" = 1
+"values/anonymous" = 1
 "values/endpoints" = 4
 "values/evals" = 2
-"values/expressions" = 6
-"values/node" = 4
+"values/expressions" = 2
+"values/node" = 1
 "values/results" = 2
 
 [exceptions."values/candidates"]
@@ -246,29 +321,8 @@ results_writers = 12
 "values/results" = 2
 "values/symbols" = 1
 
-[exceptions."values/capabilities"]
-"values/anonymous" = 1
-"values/expressions" = 1
-
-[exceptions."values/children"]
-"values/anonymous" = 1
-"values/control" = 1
-"values/endpoints" = 1
-"values/expressions" = 6
-"values/node" = 7
-
 [exceptions."values/constants"]
-"values" = 1
-"values/candidates" = 2
-"values/expressions" = 6
-"values/inference" = 1
-"values/reports" = 2
 "values/requirements" = 1
-
-[exceptions."values/deltas"]
-"values/calls" = 2
-"values/expressions" = 2
-"values/inference" = 1
 
 [exceptions."values/dependent_packs"]
 "values/expressions" = 1
@@ -277,23 +331,17 @@ results_writers = 12
 
 [exceptions."values/endpoints"]
 "values/control" = 1
-"values/node" = 9
-
-[exceptions."values/env"]
-"values/anonymous" = 1
+"values/node" = 5
 
 [exceptions."values/expressions"]
 "instance" = 2
-"values/control" = 20
+"values/control" = 10
 "values/evals" = 6
-"values/node" = 13
+"values/node" = 5
 "values/statements" = 1
 
 [exceptions."values/fit"]
 "values/arguments" = 6
-"values/calls" = 1
-"values/candidates" = 1
-"values/reports" = 1
 "values/requirements" = 1
 "values/shared_packs" = 4
 
@@ -301,16 +349,11 @@ results_writers = 12
 "formatting" = 48
 "values" = 3
 
-[exceptions."values/forms"]
-"values/candidates" = 1
-"values/reports" = 2
-
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 9
 "instance" = 2
 "store_keys" = 2
-"values" = 3
-"values/expressions" = 3
+"values" = 2
 "values/node" = 6
 
 [exceptions."values/function_arguments"]
@@ -323,10 +366,9 @@ results_writers = 12
 "values/calls" = 2
 "values/endpoints" = 1
 "values/evals" = 6
-"values/expressions" = 2
+"values/expressions" = 1
 "values/forwarded_packs" = 2
 "values/function_arguments" = 3
-"values/members" = 1
 
 [exceptions."values/instance_requests"]
 "instance" = 1
@@ -337,49 +379,26 @@ results_writers = 12
 [exceptions."values/lifting"]
 "const_inputs" = 2
 "values/arguments" = 1
-"values/calls" = 3
-"values/control" = 9
-"values/expressions" = 1
-"values/members" = 5
+"values/calls" = 1
+"values/members" = 1
 "values/operators" = 1
-"values/results" = 3
 "values/symbols" = 1
 
 [exceptions."values/members"]
-"values/control" = 2
 "values/node" = 3
 
 [exceptions."values/nullable_ties"]
 "values/candidate_contracts" = 1
 
 [exceptions."values/operands"]
-"values/constants" = 3
 "values/expressions" = 1
 
 [exceptions."values/operator_defaults"]
 "instance" = 4
 
 [exceptions."values/operators"]
-"values/expressions" = 11
-"values/members" = 1
+"values/expressions" = 6
 "values/readings" = 1
-
-[exceptions."values/provisional_types"]
-"values/members" = 1
-
-[exceptions."values/read_flow"]
-"values/children" = 1
-"values/forwarded_packs" = 1
-
-[exceptions."values/read_results"]
-"values" = 2
-"values/reports" = 4
-
-[exceptions."values/readings"]
-"values/control" = 2
-
-[exceptions."values/reports"]
-"values/expressions" = 4
 
 [exceptions."values/requirements"]
 "const_inputs" = 10
@@ -388,36 +407,15 @@ results_writers = 12
 "obligations" = 1
 "store_keys" = 2
 "values" = 4
-"values/calls" = 1
 "values/endpoints" = 2
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
-
-[exceptions."values/sizes"]
-"values/expressions" = 2
 
 [exceptions."values/symbols"]
 "values/control" = 1
 "values/evals" = 3
 "values/expressions" = 3
 
-[exceptions."values/tables"]
-"values" = 2
-
 [exceptions."values/type_queries"]
-"values/expressions" = 1
-
-[exceptions."values/typer"]
-"values/anonymous" = 3
-"values/calls" = 2
-"values/children" = 2
-"values/constants" = 1
-"values/dependent_packs" = 1
-"values/nullable_ties" = 2
-"values/readings" = 4
-"values/sizes" = 2
-
-[exceptions."values/written"]
-"values/anonymous" = 1
-"values/capabilities" = 1
+"values/provisional_types" = 1

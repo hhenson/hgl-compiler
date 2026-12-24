@@ -75,10 +75,11 @@ impl Typer<'_> {
         if lines.is_empty() {
             return Expectations::default();
         }
-        self.declare_parameters(phase == Some(Phase::Graph));
+        let graph = phase == Some(Phase::Graph);
+        self.declare_parameters(graph);
         // FN-20: "A condition is no hook": a node's hook mode stays off,
         // and its temporal parameters are read as values.
-        self.modes.expecting = true;
+        self.modes.enter_condition(graph);
         let lines = lines
             .into_iter()
             .map(|(condition, code)| self.expectation(condition, code))
@@ -113,7 +114,6 @@ impl Typer<'_> {
             }
         }
         self.bind_required();
-        self.modes.graph = graph;
     }
 
     /// One line, from the roots of its condition and its code.
@@ -282,7 +282,7 @@ impl Typer<'_> {
     /// `reported`, the length of the diagnostics then, is not reported
     /// again.
     fn fixed_condition(&mut self, condition: &Expr, reported: usize) {
-        if !self.modes.graph || self.reports_connection_since(reported) {
+        if !self.modes.graph() || self.reports_connection_since(reported) {
             return;
         }
         if let Some(at) = self.first_connection(|visit| condition.walk(visit)) {
@@ -297,9 +297,9 @@ impl Typer<'_> {
     /// nothing (TYPE-18). `reported` is the length of the diagnostics
     /// before the body was read.
     pub(super) fn fixed_body(&mut self, body: &[crate::hir::Stmt], reported: usize) {
-        if !self.modes.expecting
-            || !self.modes.graph
-            || self.modes.type_query
+        if !self.modes.expecting()
+            || !self.modes.graph()
+            || self.modes.type_query()
             || self.reports_connection_since(reported)
         {
             return;

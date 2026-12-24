@@ -4,7 +4,8 @@
 use super::*;
 use crate::selections as out;
 use crate::values::forms::Taken;
-use crate::values::reports::{Event, identity};
+use crate::values::read_results::Event;
+use crate::values::reports::identity;
 use std::rc::Rc;
 
 impl<'a> Typer<'a> {
@@ -17,7 +18,7 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> (Selection<'a>, usize) {
-        if self.results.reports.is_none() {
+        if self.results.reports().is_none() {
             return (
                 self.admit_candidates(operator, candidates, given, wanted, options),
                 0,
@@ -107,7 +108,7 @@ impl<'a> Typer<'a> {
         choices: &[Chosen],
         excluded: usize,
     ) {
-        let Some(reports) = self.results.reports else {
+        let Some(reports) = self.results.reports() else {
             return;
         };
         let requested = wanted
@@ -224,7 +225,7 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
-        let lifted = self.modes.graph
+        let lifted = self.modes.graph()
             && candidate.role == Role::Value
             && !declared.parameters.iter().any(|p| p.var)
             && parameters
@@ -349,7 +350,8 @@ impl<'a> Typer<'a> {
             at: value.at,
             name: argument.key.name().map(str::to_owned),
             ty: ty.clone(),
-            connection: self.modes.graph && self.category(value) == hir::ValueCategory::Connection,
+            connection: self.modes.graph()
+                && self.category(value) == hir::ValueCategory::Connection,
             taken: widening.map_or(out::Taken::Exact, out::Taken::Widened),
             reads,
             reading,

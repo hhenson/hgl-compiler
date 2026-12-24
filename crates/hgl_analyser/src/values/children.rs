@@ -19,7 +19,8 @@
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
 
-use super::Written;
+use super::modes::Modes;
+use super::{SourceUse, Written};
 use crate::body::{
     Term,
     terms::{CoreName, Head, Operand},
@@ -27,10 +28,10 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
-use super::anonymous::LiftedChild;
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
-use super::node::RefRead;
+use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step};
+use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
 use crate::declared::agree;
 use crate::hir::{
@@ -38,21 +39,9 @@ use crate::hir::{
     PackKey, ValueCategory,
 };
 
-use crate::program::LocalKind;
+use crate::program::{LocalKind, Program};
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
-
-/// A child of a temporal input that the program names when it is
-/// compiled: the input, and each step from it to the child in turn.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ChildPath {
-    /// The temporal input.
-    pub(super) input: LocalId,
-    /// Which physical input of a pack the path starts at.
-    entry: Option<PackKey>,
-    /// The steps from it, outermost first. None for the input itself.
-    pub(super) steps: Vec<Step>,
-}
 
 impl ChildPath {
     /// The root of one selected input, rather than the whole pack.
@@ -76,18 +65,6 @@ impl ChildPath {
     }
 }
 
-/// One step from a collection to a child of it, named as a constant.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Step {
-    /// A struct's field, by its position among the struct's members.
-    Field(usize),
-    /// A list's or a tuple's position, or a dictionary's integer key.
-    Position(i64),
-    /// A dictionary's key of another kind, by its value: a string, a
-    /// bool, a float or a member of the key's enum.
-    Key(LabelValue),
-}
-
 /// What a child of a temporal input is, as the program names it.
 pub(super) enum Child {
     /// Named when the program is compiled: each step is a field or a
@@ -96,15 +73,6 @@ pub(super) enum Child {
     /// Known only when the program runs: a step's index is no
     /// constant, `parts[i]`.
     Runtime,
-}
-
-/// The input and path captured by an inferred `let` (ERR-14). A path
-/// with a runtime index still has a known root.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ChildOrigin {
-    input: LocalId,
-    entry: Option<PackKey>,
-    steps: Option<Vec<Step>>,
 }
 
 /// True where the temporal form of `ty` has children valid on their own
@@ -147,7 +115,8 @@ impl Typer<'_> {
     /// input at all, and a `state`'s or a `cache`'s initializer none
     /// either, which is reported where the input is named.
     pub(super) fn reads_children(&self) -> bool {
-        matches!(self.modes.hook, Some(Hook::When | Hook::Stop)) && self.modes.initializer.is_none()
+        matches!(self.modes.hook(), Some(Hook::When | Hook::Stop))
+            && self.modes.initializer().is_none()
     }
 
     /// The child of a temporal input of the node that `value` is: an
@@ -492,7 +461,7 @@ impl Typer<'_> {
         };
         let written = self.retained_operand(Read::Key, index.at)?;
         let value = self.read_value(written, Some(&key)).ok()?;
-        match super::label(self.env.program, &value, &key)? {
+        match label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
             _ => None,
@@ -557,9 +526,9 @@ impl Typer<'_> {
         // is not read.
         let named = self
             .steps_of(&value)
-            .is_some_and(|(_, at)| self.modes.naming == Some(at));
+            .is_some_and(|(_, at)| self.modes.naming() == Some(at));
         if named
-            || (self.modes.binding_child == Some(value.at) && self.child_origin(&value).is_some())
+            || (self.modes.binding_child() == Some(value.at) && self.child_origin(&value).is_some())
         {
             return value;
         }
@@ -584,7 +553,7 @@ impl Typer<'_> {
         // atomic child of `out` is read as its payload too.
         // The place an assignment names is not read, and a window there is
         // the window, which takes an arrival.
-        let read = self.modes.naming != Some(value.at);
+        let read = self.modes.naming() != Some(value.at);
         if (read || is_atomic_field(&value.ty)) && self.rooted_at_out(&value) {
             let ty = if read {
                 held_type(self.env.program, &value.ty)
@@ -824,11 +793,9 @@ impl Typer<'_> {
             return None;
         }
         let naming = Some(root.at());
-        let child = self.with_position(
-            |modes| &mut modes.naming,
-            naming,
-            |typer| typer.expression_use(named, None),
-        );
+        let child = self.with_position(Modes::NAMING, naming, |typer| {
+            typer.expression_use(named, None)
+        });
         let has_child = self.child_of(&child).is_some()
             || (borrow_pack_entry
                 && matches!(
@@ -974,7 +941,7 @@ impl Typer<'_> {
     /// `start` (TIME-5: `start` "gives none to an endpoint operation":
     /// it runs before any input has a value).
     pub(super) fn child_in_start(&mut self, at: Location, child: &Expr) {
-        if self.modes.hook == Some(Hook::Start)
+        if self.modes.hook() == Some(Hook::Start)
             && let Some(input) = self
                 .input_of(child)
                 .or_else(|| self.deferred_pack_selection(child).map(|entry| entry.pack))
@@ -1077,4 +1044,102 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
         entry: None,
         steps: Vec::new(),
     })
+}
+
+/// A constant as the stages after the analyser hold a `switch` label's
+/// value (`hir::Case::value`) and a key a child is read by: of the
+/// types a label may be (CTRL-12), and a float. A member of an enum is
+/// by its position among the members of `ty`, the selector's enum.
+/// `None` for one of another type, or not valued.
+pub(super) fn label(program: &Program, value: &ConstantValue, ty: &Type) -> Option<LabelValue> {
+    Some(match value {
+        ConstantValue::Int(value) => LabelValue::Int(*value),
+        ConstantValue::Bool(value) => LabelValue::Bool(*value),
+        ConstantValue::Str(value) => LabelValue::Str(value.clone()),
+        ConstantValue::Float(value) => return LabelValue::float(*value),
+        ConstantValue::Member(named) => {
+            let Some(Type::Named {
+                module,
+                declaration,
+                ..
+            }) = not_null(Some(ty))
+            else {
+                return None;
+            };
+            let Some(Detail::Enum(read)) = program.modules[*module].details.get(*declaration)
+            else {
+                return None;
+            };
+            LabelValue::Member(
+                read.members
+                    .iter()
+                    .position(|member| member.name == named.name)?,
+            )
+        }
+        _ => return None,
+    })
+}
+
+impl<'a> Typer<'a> {
+    /// FN-19: a direct selection of one of this node's temporal inputs.
+    /// A subsequent field or index is handled by the child endpoint reader.
+    pub(super) fn pack_endpoint_base(&self, node: &SourceUse) -> Option<(LocalId, SourceUse)> {
+        if !node.direct()
+            || !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
+        let pack = self.source_local(&base)?;
+        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
+            .then_some((pack, base))
+    }
+
+    /// The identity of a selected input. A declaration can know a written
+    /// key before it knows the shape of that entry (FN-19, GEN-7).
+    pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
+        match &value.kind {
+            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
+                pack: *pack,
+                key: Some(key.clone()),
+            }),
+            ExprKind::DeferredPackRead => {
+                // A positional argument wrapper can have the same span
+                // as the selection it holds.
+                let written = self
+                    .retained_operand(super::Read::Selection, value.at)?
+                    .retain()
+                    .condition_term();
+                if written.span() != value.at.span {
+                    return None;
+                }
+                let (pack, _) = self.pack_endpoint_base(&written)?;
+                Some(PackEndpointSelection {
+                    pack,
+                    key: self.endpoint_key(written.view()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The constant key in a direct pack selection that awaits its instance.
+    pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
+        match self
+            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
+            .ok()?
+        {
+            ConstantValue::Int(position) => {
+                Some(PackKey::Position(usize::try_from(position).ok()?))
+            }
+            ConstantValue::Str(name) => Some(PackKey::Name(name)),
+            _ => None,
+        }
+    }
 }

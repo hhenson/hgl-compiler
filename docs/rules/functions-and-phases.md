@@ -34,7 +34,7 @@ analyser: partial
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383).
 - A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
-- Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10). Graph iteration over changing membership remains under CTRL-7 and CTRL-15 (#373).
+- Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10).
 
 lowering: partial
 
@@ -189,7 +189,7 @@ lowering: partial
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
 - Building can fail at a wiring-time call, index or constant, null read (ERR-12), raised result (ERR-15), enum made from a number or name (TYPE-7), literal naming a zone (LEX-12), or non-empty set or dictionary whose keys may hold an `any` (TYPE-1, `key.unstable`); `fallible_ordinary_work_in_an_arm_defers_it` (#2070).
 - So can a call or struct construction that leaves out a parameter or field whose default may fail, including an inherited field and a generic struct's (UNIT-7, TYPE-5); `fallible_omitted_field_default_in_an_arm_defers_it`, `omitted_fallible_field_defaults_run_on_selection` (#2125).
-- An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
+- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`. An `inject` of another capability is reported defensively (`WIRE_INJECT`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -284,7 +284,7 @@ analyser: partial
 - A value candidate of an operator may declare one too, and the candidate a call resolves to says which of its arguments are places (GEN-6); one of a temporal function, a temporal candidate or an operator, or of a capability's type or `endpoint<T>`, is `parameter.var`
 - It is not left out though its type is nullable (`argument.missing`)
 - A place is of the parameter's type exactly: one of a type the parameter's only admits, an `i64` place for an `i64?` parameter or a struct's for its abstract parent's, is `type.mismatch`
-- The call is held to what an assignment of the place is: a property of a native value or of a delta is `binding.immutable` (NATIVE-6, TYPE-16), and in a graph a `var` of an ordinary value in a branch selected at runtime is `binding.category` (CTRL-14) and one declared outside a loop that still makes a child for each member local `loop.carried` (CTRL-15, #373)
+- The call is held to what an assignment of the place is: a property of a native value or of a delta is `binding.immutable` (NATIVE-6, TYPE-16), and in a graph a `var` of an ordinary value in a branch selected at runtime is `binding.category` (CTRL-14)
 - A native implementation part's `var` marks match its declaration's (NATIVE-2)
 
 lowering: partial
@@ -383,6 +383,7 @@ analyser: partial
 - When a graph instance completes a call's parameter types, an anonymous callback takes the completed template in its lexical scope. Its synthesized capture inputs are separate from the written arguments (GEN-2).
 - Match a declared function or an operator's selected candidate, infer generic types in either direction, and accept explicit generic arguments on function and operator references. An operator reference uses the public signature, with the written arguments and the template together resolving its generic parameters. Static parameters may be called or passed onward. They hold no runtime value.
 - A named operator call reads a fixed callback against each candidate's function template, including when only the candidate declares the option. The other arguments can resolve its input types, its template sets an anonymous callback's phase, and the supplied function can resolve its result type (GEN-2, GEN-6).
+- An anonymous function given where an operator's function type reflects a pack has the kind of the candidate's parameter, not the operator's: `const fn(...{Ps})` in a value candidate takes one in value code. Where the candidates differ, each reads it as its own kind (FN-17a, GEN-6j, #2714).
 - A function type written with no result accepts only a callback with no result. A result-only generic accepts that callback and binds its result to none (GEN-1).
 - An anonymous callback is read against the result type its template already knows, including one a candidate supplies or a later argument resolves (GEN-2, GEN-6). With an unresolved result-only generic and no written result, its arrow or block body supplies a value type or no result.
 - Applies the proposed plain-parameter restriction to fixed inputs of plain functions and operator candidates. A candidate-only callback takes its template from that candidate's named or positional option. A braced option uses the parameter role in each candidate's signature (EXPR-10). Keeps the remaining callback slots in declared order with their modes, defaults and pack shape.

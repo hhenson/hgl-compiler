@@ -30,12 +30,20 @@
 //! means nothing. It is a connection of the body as any other is, so a
 //! temporal child that holds the call reads it from outside (SVC-40).
 //!
+//! An ordinary value may choose one of several calls of a channel as the
+//! graph is built (CTRL-15). The members read through the channel's name
+//! are those of the call composed (SVC-13 item 2), which only that building
+//! shows. So the body is given the members of each, and reads a local that
+//! the target binds to the right one ([`ChosenMember`]).
+//!
 //! A channel is served as a service is (SVC-9, SVC-49): the body is given
 //! what is sent on it, and binds what it assigns to the channel and to its
 //! `status`.
 //!
-//! No target knowledge is here. An adaptor that serves a `publish` has no
-//! such form yet.
+//! A `publish` gives the body its dictionary as `requests` is given (SVC-52),
+//! and is assigned nothing (SVC-50 item 3).
+//!
+//! No target knowledge is here.
 
 use hgl_analyser::hir::{
     Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
@@ -49,7 +57,6 @@ use hgl_diagnostics::Location;
 
 use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
-use crate::wire::unwritten_interface;
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -59,11 +66,12 @@ pub struct ServiceTypes {
     /// The kind of the interface.
     pub kind: InterfaceKind,
     /// The value type of its parameter: the key of a `subscribe` or the
-    /// request. Of a channel, the type of the connection sent on it.
+    /// request. Of a channel, the type of the connection sent on it, and of a
+    /// `publish` that of the one each client gives.
     /// `None` for a `feed`, and for a channel with no parameter (SVC-14).
     pub value: Option<Type>,
     /// Its result, as declared: the `response` of a `request`. `None` for
-    /// a channel that has none (SVC-14).
+    /// a `publish`, and for a channel that has none (SVC-14).
     pub result: Option<Type>,
     /// The type of a reply to a `request`.
     pub reply: Option<Type>,
@@ -71,7 +79,7 @@ pub struct ServiceTypes {
 
 impl ServiceTypes {
     /// The types of `interface` with its generic arguments in place.
-    /// `None` for a `publish`, and where analysis read no such interface.
+    /// `None` where analysis read no such interface.
     pub(super) fn of(
         program: &Program,
         interface: Id,
@@ -80,8 +88,7 @@ impl ServiceTypes {
     ) -> Option<Self> {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
-            .interface()
-            .filter(|&kind| unwritten_interface(kind).is_none())?;
+            .interface()?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
         let result = signature.result.clone();
         let value = match kind {
@@ -89,6 +96,8 @@ impl ServiceTypes {
                 let given = (generics, type_packs);
                 program.interface_member(interface, given, ServiceMember::Sent)
             }
+            // SVC-51, SVC-54: the parameter's type, an `atomic` one too.
+            InterfaceKind::Publish => signature.parameters.first().map(|sent| sent.ty.clone()),
             _ => interface_value(&signature).cloned(),
         };
         let reply = result
@@ -111,12 +120,13 @@ pub struct ServedBody {
     pub types: ServiceTypes,
     /// The parameter that names the instance served: a `const` `str`.
     pub name: LocalId,
-    /// The parameter that is `keys` or `requests`, or what is sent on a
-    /// channel; `None` for a `feed`, which reads nothing of its clients,
+    /// The parameter that is `keys` or `requests`, what is sent on a
+    /// channel, or a `publish`'s dictionary (SVC-52); `None` for a `feed`, which reads nothing of its clients,
     /// and for a channel with no parameter.
     pub input: Option<LocalId>,
-    /// The binding of what the body assigns. `None` for a channel with no
-    /// result type, which is assigned nothing (SVC-9 item 6).
+    /// The binding of what the body assigns. `None` for a `publish` and for
+    /// a channel with no result type, which are assigned nothing (SVC-50
+    /// item 3, SVC-9 item 6).
     pub output: Option<LocalId>,
     /// The binding of what the body assigns to the status of a channel
     /// (SVC-49); `None` where it assigns none.
@@ -138,6 +148,19 @@ pub struct CalledBody {
     /// How the arrivals are received (SVC-16). A `max_burst` reads the
     /// adaptor's options alone, wherever the call stands.
     pub received: Received,
+}
+
+/// A member that the body reads of a channel it calls at several places,
+/// of which one call is composed (SVC-13 item 2, CTRL-15).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ChosenMember {
+    /// The local that the body reads. It has its value where the body
+    /// begins, as a parameter has, and is none of the signature's.
+    pub local: LocalId,
+    /// The channel's calls, each by its place in [`Sites::channels`], with
+    /// the parameter that is the member of the instance it names.
+    pub of: Vec<(usize, LocalId)>,
 }
 
 /// What the call of a channel in the body of an [`AdaptorBody`] is given
@@ -195,16 +218,26 @@ pub struct AdaptorBody {
     pub serves: Vec<ServedBody>,
     /// Each channel it calls, in the order of [`Sites::channels`].
     pub calls: Vec<CalledBody>,
+    /// Each member it reads of a channel that it calls at several places.
+    pub chosen: Vec<ChosenMember>,
 }
 
 /// A member an adaptor reads, and the parameter that is it.
 type Member = ((Id, ServiceMember), LocalId, Type);
 
+/// A member of a channel that is called at several places: its type, and
+/// the parameter that is it for each call.
+struct Choice {
+    member: (Id, ServiceMember),
+    ty: Type,
+    of: Vec<(usize, LocalId)>,
+}
+
 impl AdaptorBody {
     /// The body `body` of `adaptor`, whose signature is `signature` and
     /// whose calls are `sites`: those of an instance of it where it is
-    /// generic, and `generics` are its arguments then. `None` where it
-    /// serves a `publish`.
+    /// generic, and `generics` are its arguments then. `None` where
+    /// analysis read no such body.
     pub fn of(
         program: &Program,
         adaptor: Id,
@@ -230,9 +263,8 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                InterfaceKind::Channel => Some(ServiceMember::Sent),
-                // `ServiceTypes::of` gives none for a `publish`.
-                InterfaceKind::Feed | InterfaceKind::Publish => None,
+                InterfaceKind::Channel | InterfaceKind::Publish => Some(ServiceMember::Sent),
+                InterfaceKind::Feed => None,
             };
             let input = member.and_then(|member| {
                 let ty = program.interface_member(
@@ -252,7 +284,9 @@ impl AdaptorBody {
             serves.push((served, types, name, input));
         }
         let mut calls = Vec::new();
+        let mut chosen: Vec<Choice> = Vec::new();
         for (place, call) in sites.channels.iter().enumerate() {
+            let several = !sites.alternatives(place).is_empty();
             let channel = &program.modules[call.channel.0].declarations[call.channel.1].name;
             let name = options + given.len();
             for input in ChannelInput::ALL {
@@ -267,8 +301,16 @@ impl AdaptorBody {
                 let ty = member_type(&body.statements, (call.channel, member))?;
                 let local = options + given.len();
                 given.push((format!("{channel}_{}", member.as_str()), ty.clone(), false));
-                members.push(((call.channel, member), local, ty));
                 read.push(member);
+                let member = (call.channel, member);
+                if !several {
+                    members.push((member, local, ty));
+                } else if let Some(choice) = chosen.iter_mut().find(|one| one.member == member) {
+                    choice.of.push((place, local));
+                } else {
+                    let of = vec![(place, local)];
+                    chosen.push(Choice { member, ty, of });
+                }
             }
             calls.push(CalledBody {
                 call: place,
@@ -306,6 +348,23 @@ impl AdaptorBody {
                 },
             );
         }
+        let chosen = chosen
+            .into_iter()
+            .map(|Choice { member, ty, of }| {
+                let local = body.locals.len();
+                let (channel, read) = member;
+                let channel = &program.modules[channel.0].declarations[channel.1].name;
+                body.locals.push(Local {
+                    name: format!("{channel}_{}", read.as_str()),
+                    at,
+                    kind: LocalKind::Parameter,
+                    ty: ty.clone(),
+                    category: ValueCategory::Connection,
+                });
+                members.push((member, local, ty));
+                ChosenMember { local, of }
+            })
+            .collect();
         read_parameters(&mut body.statements, &members);
         for called in &calls {
             let call = &sites.channels[called.call];
@@ -353,6 +412,7 @@ impl AdaptorBody {
             body,
             serves,
             calls,
+            chosen,
         })
     }
 }

@@ -120,10 +120,12 @@ mod services;
 mod signals;
 mod signatures;
 mod store_keys;
+mod substitution;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;
+mod layout_applications;
 mod layout_queries;
-pub use layout_queries::LayoutApplications;
+pub use layout_applications::LayoutApplications;
 mod type_facts;
 mod type_parts;
 mod type_values;
@@ -142,13 +144,13 @@ mod values;
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use channels::{AdaptorChannel, adaptor_channel};
-pub use declared::substitute_within;
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
     INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
     NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use service_instances::ServedInstance;
+pub use substitution::substitute_within;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
@@ -481,6 +483,10 @@ pub mod codes {
     /// A generic type given the wrong number of arguments, or a
     /// type that takes none given some (GEN-2, GEN-13).
     pub const GENERIC_ARGUMENT_COUNT: &str = "generic.argument_count";
+    /// A graph's loop is over a connection of a tuple, or over one whose
+    /// members change while the program runs (CTRL-15). The catalogue row
+    /// is proposed.
+    pub const FOR_SEQUENCE: &str = "for.sequence";
     /// A list's size is not a nonnegative count (TYPE-10).
     pub const LIST_SIZE: &str = "list.size";
     /// A set's element or a dictionary's key is nullable (TYPE-14).
@@ -696,11 +702,6 @@ pub mod codes {
     /// Codes local to this compiler for implementation limits and
     /// rejections without a corresponding catalogue row.
     pub mod local {
-        /// A return or an assignment to an outer `var` in a graph
-        /// loop that still makes a child per member. The pinned CTRL-15
-        /// rejects the dynamic sequence instead. See issue #373.
-        pub const LOOP_CARRIED: &str = "loop.carried";
-
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -793,8 +794,7 @@ pub mod codes {
         pub const BIND_BOUND: &str = "bind.bound";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
-            LOOP_CARRIED,
+        pub const ALL: [&str; 23] = [
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             LENGTH_LIMIT,

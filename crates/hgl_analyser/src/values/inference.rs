@@ -13,7 +13,7 @@ use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::evals::{publications, trace_input_type, trace_pack_type};
-use super::fit::{not_null, open, whole};
+use super::fit::{not_null, open, placed, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
@@ -1572,7 +1572,7 @@ impl<'a> Typer<'a> {
             }
             // GEN-10b, GEN-13: a literal cannot settle its own place
             // ahead of a witness in an unfinished pack.
-            if self.modes.graph
+            if self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && generics
                     .iter()
@@ -1894,8 +1894,8 @@ impl<'a> Typer<'a> {
             // or a wider one for a parameter an argument decided.
             let listed = slots[index].listed;
             let mut learn = |this: &Self, value: &Expr, found: &mut Vec<Option<Argument>>| {
-                let unsettled = this.modes.graph
-                    && this.modes.hook.is_none()
+                let unsettled = this.modes.graph()
+                    && this.modes.hook().is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
@@ -2097,7 +2097,7 @@ impl<'a> Typer<'a> {
         // endpoint mismatch when the value has no fault of its own.
         if let Some((result, place)) = result_fallback
             && (!matches!(place, Type::Nullable(_))
-                || self.modes.designating == Some(Location::new(self.env.file, name.span)))
+                || self.modes.designating() == Some(Location::new(self.env.file, name.span)))
         {
             infer(
                 result,
@@ -2400,7 +2400,7 @@ impl<'a> Typer<'a> {
         // unfinished members. Values are collected after this pass.
         // They can supply a pack to a sibling parameter, but cannot
         // give another entry in the same value pack its type (GEN-8).
-        let generic_body = self.modes.graph && !self.env.signature.generics.is_empty();
+        let generic_body = self.modes.graph() && !self.env.signature.generics.is_empty();
         let program = self.env.program;
         let pack_supplies_context = |pattern: &Type, value_pack: Option<usize>| {
             let Some((module, declaration, _)) = *callable else {
@@ -2480,7 +2480,7 @@ impl<'a> Typer<'a> {
                             i64::try_from(position)
                                 .ok()
                                 .and_then(|position| {
-                                    super::members::tuple_element(program, types, position)
+                                    crate::pack_types::tuple_element(program, types, position)
                                 })
                                 .unwrap_or(Type::Unknown),
                         )
@@ -2690,7 +2690,7 @@ impl<'a> Typer<'a> {
             (&assigned, slots, patterns),
             generics,
         ));
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             // FN-17, CTRL-12: this reading, kept while part checks wait,
             // keeps no callback its packs rejected, so that a kept
             // lambda's replay does not check it, while another reading,
@@ -3742,7 +3742,7 @@ pub(super) fn tuple_pack_cardinality(
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
                         GenericKind::Pack { minimum, maximum } => {
-                            super::requirements::type_pack_bounds(program, generic.at)
+                            crate::pack_types::type_pack_bounds(program, generic.at)
                                 .or(Some((minimum, maximum)))
                         }
                         _ => None,
@@ -4220,17 +4220,6 @@ fn find(
         && (!matches!(argument, Argument::NoResult) || generics[position].result_only)
     {
         found[position] = Some(argument);
-    }
-}
-
-/// A type once generic arguments are put in place of the parameters
-/// declared at `own`: not known when it still names one of them, which
-/// has then been given no argument.
-pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
-    if mentions(&ty, own) {
-        Type::Unknown
-    } else {
-        ty
     }
 }
 

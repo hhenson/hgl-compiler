@@ -5,21 +5,19 @@
 //! named as an endpoint is read in [`super::children`].
 
 use super::SourceUse;
-use crate::body::{
-    Slot, Term, TokenSite,
-    terms::{CoreName, Head},
-};
+use super::modes::Modes;
+use crate::body::{Slot, TokenSite};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
 use super::forwarded_packs::ForwardedInput;
 use super::inference::type_pack;
-use super::node::RefRead;
 use super::operands::ungrouped;
+use super::references::RefRead;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
-    EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, PackEndpointSelection, PackKey, Stmt,
-    ValueCategory, walk_statement_nodes,
+    EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
+    walk_statement_nodes,
 };
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
@@ -94,7 +92,7 @@ impl<'a> Typer<'a> {
             "an anonymous function"
         } else if self.env.testing() {
             "a test"
-        } else if self.modes.graph {
+        } else if self.modes.graph() {
             "a graph"
         } else if matches!(
             self.env.declaration.kind,
@@ -193,7 +191,7 @@ impl<'a> Typer<'a> {
         // (`inject.no_scheduler`), and so do `start` and `stop`
         // (`scheduled.lifecycle`)."
         if operation == EndpointOperation::Scheduled
-            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
+            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook()
         {
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.at();
@@ -278,7 +276,7 @@ if only.sequence() && only.view().entries().next().is_none());
             )
         };
         // TIME-5: `start` "gives none to an endpoint operation".
-        if self.modes.hook == Some(Hook::Start)
+        if self.modes.hook() == Some(Hook::Start)
             && let Some(inputs) = &inputs
         {
             let given: Vec<String> = inputs
@@ -292,7 +290,7 @@ if only.sequence() && only.view().entries().next().is_none());
         }
         // TIME-5: every input is passive in stop; neither operation
         // may change its subscription there.
-        if self.modes.hook == Some(Hook::Stop)
+        if self.modes.hook() == Some(Hook::Stop)
             && matches!(
                 operation,
                 EndpointOperation::Activate | EndpointOperation::Passivate
@@ -329,7 +327,7 @@ if only.sequence() && only.view().entries().next().is_none());
         if let (Some(inputs), Some(out)) = (&inputs, self.flow.out)
             && inputs.contains(&out)
         {
-            match self.modes.hook {
+            match self.modes.hook() {
                 Some(Hook::Start) => self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
@@ -384,7 +382,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a type with children.
                     if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.modes.hook != Some(Hook::Start)
+                        && self.modes.hook() != Some(Hook::Start)
                     {
                         self.delta_read(input, at);
                     }
@@ -400,26 +398,6 @@ if only.sequence() && only.view().entries().next().is_none());
         (ExprKind::Endpoint { operation, inputs }, ty)
     }
 
-    /// FN-19: a direct selection of one of this node's temporal inputs.
-    /// A subsequent field or index is handled by the child endpoint reader.
-    fn pack_endpoint_base(&self, node: &SourceUse) -> Option<(LocalId, SourceUse)> {
-        if !node.direct()
-            || !matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::GetItem),
-                    ..
-                }
-            )
-        {
-            return None;
-        }
-        let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
-        let pack = self.source_local(&base)?;
-        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
-            .then_some((pack, base))
-    }
-
     /// Core's bound activity query names one packed direct input (TIME-9, FN-19).
     pub(super) fn packed_activity(
         &mut self,
@@ -427,7 +405,7 @@ if only.sequence() && only.view().entries().next().is_none());
         argument: &SourceUse,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        self.modes.hook?;
+        self.modes.hook()?;
         let argument = endpoint_argument(argument);
         self.pack_endpoint_base(&argument)?;
         self.modes.take_eval();
@@ -438,48 +416,6 @@ if only.sequence() && only.view().entries().next().is_none());
         );
         self.endpoint_generics(name, given, &kind);
         Some((kind, ty))
-    }
-
-    /// The identity of a selected input. A declaration can know a written
-    /// key before it knows the shape of that entry (FN-19, GEN-7).
-    pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
-        match &value.kind {
-            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
-                pack: *pack,
-                key: Some(key.clone()),
-            }),
-            ExprKind::DeferredPackRead => {
-                // A positional argument wrapper can have the same span
-                // as the selection it holds.
-                let written = self
-                    .retained_operand(super::Read::Selection, value.at)?
-                    .retain()
-                    .condition_term();
-                if written.span() != value.at.span {
-                    return None;
-                }
-                let (pack, _) = self.pack_endpoint_base(&written)?;
-                Some(PackEndpointSelection {
-                    pack,
-                    key: self.endpoint_key(written.view()),
-                })
-            }
-            _ => None,
-        }
-    }
-
-    /// The constant key in a direct pack selection that awaits its instance.
-    pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
-        match self
-            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
-            .ok()?
-        {
-            ConstantValue::Int(position) => {
-                Some(PackKey::Position(usize::try_from(position).ok()?))
-            }
-            ConstantValue::Str(name) => Some(PackKey::Name(name)),
-            _ => None,
-        }
     }
 
     /// Read a named endpoint selection without reading any of its payloads.
@@ -495,11 +431,9 @@ if only.sequence() && only.view().entries().next().is_none());
         for argument in arguments {
             let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
                 let naming = Some(base.at());
-                let mut input = self.with_position(
-                    |modes| &mut modes.naming,
-                    naming,
-                    |typer| typer.expression(argument, None),
-                );
+                let mut input = self.with_position(Modes::NAMING, naming, |typer| {
+                    typer.expression(argument, None)
+                });
                 input.ty = match &input.kind {
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
@@ -534,12 +468,12 @@ if only.sequence() && only.view().entries().next().is_none());
                 continue;
             };
             let written = argument.text().to_string();
-            if self.modes.hook == Some(Hook::Start)
+            if self.modes.hook() == Some(Hook::Start)
                 && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.flow.out)
             {
                 self.input_lifecycle(at, &written);
             }
-            if self.modes.hook == Some(Hook::Stop)
+            if self.modes.hook() == Some(Hook::Stop)
                 && matches!(
                     operation,
                     EndpointOperation::Activate | EndpointOperation::Passivate
@@ -732,7 +666,7 @@ if only.sequence() && only.view().entries().next().is_none());
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
-        if self.modes.hook.is_some()
+        if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {
             if let Some(child) = found {
@@ -761,7 +695,7 @@ if only.sequence() && only.view().entries().next().is_none());
             .then(|| self.source_local(&named))
             .flatten()
             .filter(|&local| {
-                self.modes.hook.is_some()
+                self.modes.hook().is_some()
                     && (self.is_temporal_input(local) || Some(local) == self.flow.out)
             });
         let Some(local) = local else {
@@ -775,7 +709,7 @@ if only.sequence() && only.view().entries().next().is_none());
                         .to_string(),
                     "TIME-9",
                 )
-                .with_note(if self.modes.hook.is_some() {
+                .with_note(if self.modes.hook().is_some() {
                     "a state, a `const` parameter and an expression have no endpoint"
                 } else {
                     "an endpoint is given in a node's hook: a graph and a value function have \
@@ -809,7 +743,7 @@ if only.sequence() && only.view().entries().next().is_none());
         let at = entry.at;
         // TIME-9: only a hook borrows an input's endpoint; a node's
         // `expect` condition is no hook (FN-20), and borrows none.
-        if let Some(input) = input.filter(|_| self.modes.hook.is_some()) {
+        if let Some(input) = input.filter(|_| self.modes.hook().is_some()) {
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
             let entry = Expr {

@@ -1,0 +1,46 @@
+module sheet.not_yet_run
+
+# What `hgl check` takes and the hgraph target does not write. A test that
+# comes to run fails the page's test, and its row is then corrected.
+
+const fn sum(bid: i64?, ask: i64?) -> i64 {
+    if bid != null { return bid }
+    if ask != null { return ask }
+    return 0
+}
+fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
+
+test a_nullable_parameter {
+    assert eval outer(bids: [["a": 1]], asks: [["b": 2]]) == [["a": 1, "b": 2]]
+}
+
+const fn plus(total: i64, item: i64) -> i64 => total + item
+fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
+
+test values_of_a_dictionary {
+    assert eval values_of(book: [["a": 1, "b": 2]]) == [3]
+}
+
+const day: date = @2026-07-24
+
+test a_part_of_a_date {
+    assert day.year == 2026
+}
+
+struct Order { lots: i64 }
+
+export publish noted(order: Order)
+
+fn read(orders: dict<requestor_id, Order>) {
+    when { }
+}
+adaptor notebook serves noted { read(noted.order) }
+fn lots(order: Order) -> i64 {
+    noted(order)
+    return order.lots
+}
+
+test a_publish_of_a_struct {
+    bind notebook
+    assert eval lots(order: [Order(lots: 3)]) == [3]
+}

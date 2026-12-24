@@ -8,9 +8,9 @@ use hgl_analyser::{LocalKind, Program};
 use crate::instances::{CallableLimits, Instances};
 use crate::reasons;
 use crate::selection::{
-    Form, Key, Lowered, Output, Selection, Site, Step, Unwritten, continuation_arms, statement,
-    value,
+    Form, Key, Output, Selection, Site, Step, Unwritten, continuation_arms, value,
 };
+use crate::statement::{Walked, lower};
 
 use super::{body, program, signature};
 
@@ -102,11 +102,11 @@ impl<'p> At<'p> {
     }
 
     /// Statement `index`, lowered where it stands.
-    fn lower(&self, index: usize) -> Lowered {
+    fn lower(&self, index: usize) -> Walked {
         self.lower_with(index, false, true)
     }
 
-    fn lower_with(&self, index: usize, unrolled: bool, result: bool) -> Lowered {
+    fn lower_with(&self, index: usize, unrolled: bool, result: bool) -> Walked {
         let statements = &self.body.statements;
         statement(
             &self.site(unrolled, result),
@@ -116,21 +116,51 @@ impl<'p> At<'p> {
     }
 }
 
-fn selection(lowered: Lowered) -> (Selection, bool) {
-    match lowered {
-        Lowered::Step {
-            step: Step::Selection(selection),
-            ends,
-        } => (selection, ends),
+/// A statement of the graph itself, whose `return` is the graph's.
+fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Walked {
+    lower(site, statement, rest, false)
+}
+
+/// The one step of a statement, and whether what follows is in it.
+fn step(walked: Walked) -> (Step, bool) {
+    let Ok([step]) = <[Step; 1]>::try_from(walked.statement.steps) else {
+        panic!("a statement of one step")
+    };
+    (step, walked.ends)
+}
+
+fn selection(walked: Walked) -> (Selection, bool) {
+    match step(walked) {
+        (Step::Selection(selection), ends) => (selection, ends),
         _ => panic!("a selection"),
     }
 }
 
-fn unwritten(lowered: Lowered) -> (Unwritten, bool) {
-    match lowered {
-        Lowered::Unwritten { unwritten, ends } => (unwritten, ends),
+fn unwritten(walked: Walked) -> (Unwritten, bool) {
+    match step(walked) {
+        (Step::Refused { error, .. }, ends) => (
+            Unwritten {
+                at: error.at,
+                reason: error.reason,
+            },
+            ends,
+        ),
         other => panic!("expected refusal, got {other:?}"),
     }
+}
+
+/// A statement rewritten with what follows it (CTRL-5).
+fn continued(walked: Walked) -> Stmt {
+    match step(walked) {
+        (Step::Hir(statement), true) => statement,
+        other => panic!("expected a rewritten statement, got {other:?}"),
+    }
+}
+
+/// True where the statement is a run of steps that ends in a wire: its
+/// returning `if` stays a value.
+fn wires(walked: &Walked) -> bool {
+    !walked.ends && matches!(walked.statement.steps.last(), Some(Step::Wire(_)))
 }
 
 const SOURCE: &str = r#"module m
@@ -985,9 +1015,7 @@ fn ordinary_branches_continue_in_each_arm() {
     let program = program(&[("m.hgl", SOURCE)]);
     for name in ["continued_if", "continued_switch"] {
         let at = At::new(&program, name, 0);
-        let Lowered::Continued(rewritten) = at.lower(0) else {
-            panic!("continued {name}")
-        };
+        let rewritten = continued(at.lower(0));
         let arms = match &rewritten {
             Stmt::Expr(Expr {
                 kind:
@@ -1019,10 +1047,10 @@ fn ordinary_branches_continue_in_each_arm() {
 fn a_returning_argument_stands_as_a_statement() {
     let program = program(&[("m.hgl", SOURCE)]);
     let at = At::new(&program, "nested_return", 0);
-    let Lowered::Continued(Stmt::Expr(Expr {
+    let Stmt::Expr(Expr {
         kind: ExprKind::Block { statements, .. },
         ..
-    })) = at.lower(0)
+    }) = continued(at.lower(0))
     else {
         panic!("continued block")
     };
@@ -1084,7 +1112,7 @@ fn a_returning_argument_stands_as_a_statement() {
     );
 
     let at = At::new(&program, "acting_first", 0);
-    assert!(matches!(at.lower(0), Lowered::No));
+    assert!(wires(&at.lower(0)));
 }
 
 /// CTRL-5, EXPR-2, FN-15, LEX-12, UNIT-13: the `if` stays a value, and
@@ -1116,14 +1144,14 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
         ("ordinary_value", 0),
     ] {
         let at = At::new(&program, name, index);
-        assert!(matches!(at.lower(index), Lowered::No), "{name}");
+        assert!(wires(&at.lower(index)), "{name}");
         assert!(
             crate::graphs::argument_arms(&program, &at.body.statements[index]).is_none(),
             "{name}"
         );
     } // A later argument that calls a graph with no such literal goes on.
     let at = At::new(&program, "graph_after", 0);
-    assert!(matches!(at.lower(0), Lowered::Continued(_)));
+    continued(at.lower(0));
 }
 
 /// CTRL-5, CTRL-15: a refused returning argument is no return that an
@@ -1142,7 +1170,7 @@ fn a_refused_returning_argument_is_not_budgeted() {
     let arm = crate::graphs::alternative_statements(Some(then));
     assert!(!crate::graphs::nested_return(&program, &arm));
     assert!(continuation_arms(&program, &at.body.statements[0], &|_| false).is_none());
-    assert!(matches!(at.lower(0), Lowered::No));
+    assert!(matches!(step(at.lower(0)), (Step::Hir(_), false)));
 }
 
 /// CTRL-5, UNIT-12: a continuing branch's statements come before the
@@ -1151,10 +1179,10 @@ fn a_refused_returning_argument_is_not_budgeted() {
 fn a_continuing_branch_runs_its_statements_first() {
     let program = program(&[("m.hgl", SOURCE)]);
     let at = At::new(&program, "hoisted", 0);
-    let Lowered::Continued(Stmt::Expr(Expr {
+    let Stmt::Expr(Expr {
         kind: ExprKind::Block { statements, .. },
         ..
-    })) = at.lower(0)
+    }) = continued(at.lower(0))
     else {
         panic!("continued block")
     };
@@ -1329,7 +1357,6 @@ fn folded(open: bool, initial: i64, fixed: list<i64, 2>, const table: dict<str, 
     return total
 }
 fn record(value: i64) {}
-fn changing(items: list<i64>) { for item in items { record(item) } }
 fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
 fn nonlocal(x: i64) { for item in pair(x) { record(item) } }
 fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(item) } }
@@ -1337,11 +1364,7 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
     )]);
     let at = At::new(&program, "folded", 1);
     let each = |index| {
-        let Lowered::Step {
-            step: Step::Each(each),
-            ends: false,
-        } = at.lower(index)
-        else {
+        let (Step::Each(each), false) = step(at.lower(index)) else {
             panic!("expected a composition loop");
         };
         let Stmt::For { at: location, .. } = at.body.statements[index] else {
@@ -1382,16 +1405,9 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
     );
 
     assert!(matches!(
-        At::new(&program, "changing", 0).lower(0),
-        Lowered::Step {
-            step: Step::Hir(Stmt::For { .. }),
-            ends: false
-        }
-    ));
-    assert!(matches!(
-        At::new(&program, "nonlocal", 0).lower(0),
-        Lowered::Step {
-            step: Step::Each(Each {
+        step(At::new(&program, "nonlocal", 0).lower(0)),
+        (
+            Step::Each(Each {
                 over: Over::Positions {
                     list: Expr {
                         kind: ExprKind::Call { .. },
@@ -1401,8 +1417,8 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
                 },
                 ..
             }),
-            ends: false
-        }
+            false
+        )
     ));
     let (refused, ends) = unwritten(At::new(&program, "unresolved", 0).lower(0));
     assert!(!ends);
@@ -1596,4 +1612,107 @@ fn exposed(key: bool, other: bool) -> i64 {
         let expected = declared + source[declared..].find(range).unwrap();
         assert_eq!(refused.at.span.start as usize, expected);
     }
+}
+
+/// FN-3, FN-7, FN-9, CTRL-14: a statement that wires nothing is one step,
+/// and only one that holds statements is left whole (#1657).
+#[test]
+fn a_statement_that_wires_nothing_is_one_step() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn bump(var n: i64) { n = n + 1 }
+fn seen(x: f64) {}
+fn g(p: f64, const n: i64) {
+    inject global_state
+    var sum: f64
+    var k = n + 1
+    k = k + 1
+    bump(k)
+    var xs = [1, 2]
+    xs[0] = k
+    if k > 1 { sum = p } else { sum = p + 1.0 }
+    while k < 1 { k = k + 1 }
+    seen(sum)
+    return
+}
+",
+    )]);
+    let at = At::new(&program, "g", 0);
+    let steps: Vec<_> = (0..at.body.statements.len())
+        .map(|index| {
+            let (step, ends) = step(at.lower(index));
+            assert!(!ends, "statement {index}");
+            match step {
+                Step::Evaluate(_) => "evaluate",
+                Step::Reserve(local) if local == at.local("sum") => "reserve sum",
+                Step::Leave => "leave",
+                Step::Hir(_) => "whole",
+                Step::Wire(_) => "wire",
+                other => panic!("statement {index}: {other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "evaluate",
+            "reserve sum",
+            "evaluate",
+            "evaluate",
+            "evaluate",
+            "evaluate",
+            "evaluate",
+            "whole",
+            "whole",
+            "wire",
+            "leave",
+        ]
+    );
+}
+
+/// FN-3: a connection that nothing takes is refused where it stands. A
+/// `return` in a value gives that value, not the graph's result.
+#[test]
+fn a_connection_nothing_takes_is_refused() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn g(p: f64, const n: i64) -> f64 {
+    p
+    return p
+}
+fn h(p: f64, const n: i64) -> i64 {
+    return n
+}
+",
+    )]);
+    let at = At::new(&program, "g", 0);
+    let (refused, ends) = unwritten(at.lower(0));
+    assert!(!ends);
+    assert_eq!(refused.reason, &reasons::CONNECTION_HERE);
+    assert!(wires(&at.lower(1)));
+    let inside = lower(&at.site(false, true), &at.body.statements[1], &[], true);
+    assert_eq!(unwritten(inside).0.reason, &reasons::CONNECTION_HERE);
+
+    let at = At::new(&program, "h", 0);
+    let inside = lower(&at.site(false, true), &at.body.statements[0], &[], true);
+    assert!(matches!(step(inside), (Step::Evaluate(_), false)));
+}
+
+/// CTRL-6: a refused `switch` still has its labels evaluated first, so
+/// what is wrong with one is reported before it.
+#[test]
+fn a_refused_switch_keeps_its_labels() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "case_local", 0);
+    let (Step::Refused { error, first }, true) = step(at.lower(0)) else {
+        panic!("a refused switch")
+    };
+    assert_eq!(error.reason, &reasons::CASE_BINDING);
+    let Stmt::Switch { cases, .. } = &at.body.statements[0] else {
+        panic!("a switch")
+    };
+    let labels: Vec<_> = cases.iter().map(|case| case.label.clone()).collect();
+    assert_eq!(first, labels);
 }

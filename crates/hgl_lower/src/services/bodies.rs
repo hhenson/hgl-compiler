@@ -23,13 +23,12 @@ use hgl_analyser::hir::{
 use hgl_analyser::monomorphise::Monomorphised;
 use hgl_analyser::{
     Argument as GenericArgument, CHANNEL_RESET, Detail, INTERFACE_PATH, InstanceInputs,
-    InstanceKey, InterfaceKind, Phase, Program, Type,
+    InstanceKey, InterfaceKind, Phase, Program,
 };
 use hgl_diagnostics::Location;
 
 use crate::calls::{keyed_map_call, ordered_list_reduction};
 use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
-use crate::types::fixed_list_size;
 
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
@@ -285,10 +284,8 @@ pub enum ChildKind {
     If,
     /// A `switch` over a connection, all of its cases.
     Switch,
-    /// A `for` or a comprehension over a connection whose members come
-    /// and go (CTRL-7).
-    Each,
-    /// A `map` of a function over such a connection (core's MAP-1).
+    /// A `map` of a function over a connection whose members come and go
+    /// (CTRL-7, core's MAP-1).
     Map,
     /// A `reduce` over one.
     Reduce,
@@ -439,6 +436,18 @@ impl Sites {
     pub fn reads(&self, interface: Id, member: ServiceMember) -> bool {
         let mut inputs = self.inputs.iter();
         inputs.any(|input| input.interface == interface && input.member == member)
+    }
+
+    /// The channel calls that are each one of several of its channel's,
+    /// `call` among them, by their places in [`Sites::channels`]. At most
+    /// one of them is composed (SVC-13 item 2). Empty where `call` is the
+    /// one call of its channel.
+    pub fn alternatives(&self, call: usize) -> Vec<usize> {
+        let channel = self.channels[call].channel;
+        let all: Vec<usize> = (0..self.channels.len())
+            .filter(|&other| self.channels[other].channel == channel)
+            .collect();
+        if all.len() > 1 { all } else { Vec::new() }
     }
 
     /// The outermost child that `child` stands in, itself where it stands
@@ -752,27 +761,13 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 false
             }
-            Node::Statement(Stmt::For {
-                sequence, body, at, ..
-            }) => {
+            // CTRL-7: a loop's passes are composed where the graph is built.
+            Node::Statement(Stmt::For { sequence, body, .. }) => {
                 self.expression(sequence);
-                self.passes(sequence, *at, |walk| walk.block(body, None));
+                self.counted(|walk| walk.block(body, None));
                 false
             }
             Node::Statement(_) => true,
-        }
-    }
-
-    /// Walks the body of a loop over `sequence`.
-    fn passes(&mut self, sequence: &Expr, at: Location, body: impl FnOnce(&mut Self)) {
-        let fixed = matches!(
-            &sequence.ty,
-            Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some()
-        );
-        if sequence.is_connection() && !fixed {
-            self.in_child(ChildKind::Each, at, body);
-        } else {
-            self.counted(body);
         }
     }
 
@@ -811,7 +806,7 @@ impl<'a, 't> Walk<'a, 't> {
                 sequence, entry, ..
             } => {
                 self.expression(sequence);
-                self.passes(sequence, value.at, |walk| walk.expression(entry));
+                self.counted(|walk| walk.expression(entry));
                 false
             }
             ExprKind::Capture(inner) => {

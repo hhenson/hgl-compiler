@@ -638,13 +638,49 @@ pub(super) fn constant_text(node: &SourceUse) -> String {
     node.text().trim().to_owned()
 }
 
+/// The default a declaration writes for its generic value parameter
+/// `generic` (GEN-2).
+pub(super) fn written_generic_default<'p>(
+    program: &'p Program,
+    declaration: &Declaration,
+    generic: &crate::types::GenericParameter,
+) -> Option<Written<'p>> {
+    let owner = declaration.typing_owner();
+    let body = program.body_tree.owner(owner);
+    let used = crate::signatures::generic_default(body, generic)?;
+    Some(program.operand_use(owner, used))
+}
+
+/// UNIT-7: match a parameter to its binder before reading the cold default.
+pub(super) fn written_default_at<'p>(
+    program: &'p Program,
+    declaration: &Declaration,
+    parameter: &crate::types::Parameter,
+) -> Option<Written<'p>> {
+    let owner = declaration.typing_owner();
+    let body = program.body_tree.owner(owner);
+    let binder = body
+        .declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+        .find(|binder| {
+            binder
+                .name
+                .as_ref()
+                .is_some_and(|name| name.span == parameter.at.span)
+        })?;
+    let default = program.operand_use(owner, binder.default?);
+    default.child_use(default.used)
+}
+
 /// GEN-2: keep the default in its own declaration.
 pub(super) fn generic_default(
     program: &Program,
     declaration: &Declaration,
     generic: &crate::types::GenericParameter,
 ) -> Option<SourceUse> {
-    super::constants::generic_default(program, declaration, generic).map(Written::retain)
+    written_generic_default(program, declaration, generic).map(Written::retain)
 }
 
 /// UNIT-7: a parameter's default in the defining owner.
@@ -653,7 +689,7 @@ pub(super) fn default_at(
     declaration: &Declaration,
     parameter: &crate::types::Parameter,
 ) -> Option<SourceUse> {
-    super::constants::default_at(program, declaration, parameter).map(Written::retain)
+    written_default_at(program, declaration, parameter).map(Written::retain)
 }
 
 impl Typer<'_> {
@@ -671,17 +707,26 @@ impl Typer<'_> {
         self.expression(node, expected)
     }
 
-    /// A constant argument is read in its own file.
-    pub(super) fn source_constant(
-        &self,
-        node: &SourceUse,
+    /// Dispatch a borrowed operand with the same expected type.
+    pub(super) fn expression_use(
+        &mut self,
+        value: Written<'_>,
         expected: Option<&crate::Type>,
-    ) -> Result<crate::types::ConstantValue, crate::constant::Fault> {
-        self.read_value(node.view(), expected)
+    ) -> crate::hir::Expr {
+        self.read_source(&value.retain(), expected)
     }
 }
 
 impl SourceUse {
+    /// GEN-15: test an operation beneath transparent constraint groups.
+    pub(super) fn condition_term(&self) -> Self {
+        let term = self.view().own().used.term;
+        self.to(crate::body::Use {
+            term,
+            at: self.body().term_site(term),
+        })
+    }
+
     /// GEN-3: an operation in a requirement.
     pub(super) fn predicate(&self) -> Option<crate::body::terms::Predicate> {
         match self.term() {

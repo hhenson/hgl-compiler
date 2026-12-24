@@ -34,62 +34,219 @@ impl CapturePlace {
 }
 
 /// The modes a reader carries through a body and its nested readings.
+/// Other files read them through accessors, hold one for a time as a
+/// [`Position`], or set what a read begins with by a method named for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
     /// In composition, temporal parameters are connections (FN-3).
-    pub(super) graph: bool,
+    graph: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
-    pub(super) value_code: bool,
+    value_code: bool,
     /// The statements of a source that can yield (SOURCE-1).
-    pub(super) generating: bool,
+    generating: bool,
 
     /// The current node hook or the start context of an application store.
-    pub(super) hook: Option<Hook>,
+    hook: Option<Hook>,
     /// The current node or source initializer.
-    pub(super) initializer: Option<Initializer>,
+    initializer: Option<Initializer>,
     /// The pending call of an `eval`. The call consumes this before reading its arguments (TST-5).
-    pub(super) evaluating: bool,
+    evaluating: bool,
     /// The cold operand of `type(...)` asks for declared types (TYPE-18).
-    pub(super) type_query: bool,
+    type_query: bool,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
-    pub(super) naming: Option<Location>,
+    naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
-    pub(super) designating: Option<Location>,
+    designating: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
-    pub(super) binding_child: Option<Location>,
+    binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
     /// one a `let` or a `var` with no written type holds, or an operand
     /// whose place is not known (FN-7, FN-17).
-    pub(super) holding_function: Option<Location>,
+    holding_function: Option<Location>,
     /// Where a capture may stand whole (ERR-7).
-    pub(super) holding_capture: Option<CapturePlace>,
+    holding_capture: Option<CapturePlace>,
     /// The argument of `capture` that names the callable, omitted from its argument list (ERR-7).
-    pub(super) callable: Option<Site>,
+    callable: Option<Site>,
     /// An `expect` line's condition, which is no hook (FN-20): a `ref`
     /// parameter of a node has no value to read there.
-    pub(super) expecting: bool,
+    expecting: bool,
     /// Depth of blocks and conditionals whose results are used (SOURCE-4).
-    pub(super) valued: u32,
+    valued: u32,
 
     /// Suppresses nested scalar-flow retries during a Boolean category probe (EXPR-6).
-    pub(super) probing_logic: bool,
+    probing_logic: bool,
     /// Reads a parameter or local as a member of its stated membership (GEN-3, GEN-7).
-    pub(super) trying_member: bool,
+    trying_member: bool,
     /// Reads dependencies from both arms of a parameter default (UNIT-8).
-    pub(super) lexical_default_dependencies: bool,
+    lexical_default_dependencies: bool,
     /// Reads the defaults of a declaration's parameters, which are no part
     /// of its body (GEN-7).
-    pub(super) default: bool,
+    default: bool,
     /// Private selection read of a partially known generic default (GEN-7).
-    pub(super) reporting_default_slots: bool,
+    reporting_default_slots: bool,
     /// Reads a named callback whose structural part check waits (OPS-2):
     /// under a candidate's template to rank the candidates (GEN-5), where
     /// the selected candidate's callback is checked; or against a
     /// reflected template before the call's shared packs settle (GEN-17),
     /// where it is checked once they have, if the call reported nothing.
-    pub(super) defer_parts: bool,
+    defer_parts: bool,
 }
 
+/// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
+/// this file can reach the field.
+pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
+
+/// The positions a reader can take for a time.
+impl Modes {
+    /// Composition, or outside it (FN-3).
+    pub(super) const GRAPH: Position<bool> = Position(|modes| &mut modes.graph);
+    /// Value code, or outside it (GEN-5).
+    pub(super) const VALUE_CODE: Position<bool> = Position(|modes| &mut modes.value_code);
+    /// Another hook, or none.
+    pub(super) const HOOK: Position<Option<Hook>> = Position(|modes| &mut modes.hook);
+    /// The initializer of a node's declaration, or none.
+    pub(super) const INITIALIZER: Position<Option<Initializer>> =
+        Position(|modes| &mut modes.initializer);
+    /// The call an `eval` takes (TST-5).
+    pub(super) const EVALUATING: Position<bool> = Position(|modes| &mut modes.evaluating);
+    /// The cold operand of `type(...)` (TYPE-18).
+    const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    /// A child endpoint being named (TIME-9).
+    pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
+    /// A value given to a `ref` result (FN-16).
+    pub(super) const DESIGNATING: Position<Option<Location>> =
+        Position(|modes| &mut modes.designating);
+    /// An initializer that holds a child (ERR-14).
+    pub(super) const BINDING_CHILD: Position<Option<Location>> =
+        Position(|modes| &mut modes.binding_child);
+    /// What may hold an anonymous function (FN-7, FN-17).
+    pub(super) const HOLDING_FUNCTION: Position<Option<Location>> =
+        Position(|modes| &mut modes.holding_function);
+    /// What may hold a capture whole (ERR-7).
+    pub(super) const HOLDING_CAPTURE: Position<Option<CapturePlace>> =
+        Position(|modes| &mut modes.holding_capture);
+    /// The callable a `capture` names (ERR-7).
+    pub(super) const CALLABLE: Position<Option<Site>> = Position(|modes| &mut modes.callable);
+    /// A deeper block whose result is used (SOURCE-4).
+    pub(super) const VALUED: Position<u32> = Position(|modes| &mut modes.valued);
+    /// A Boolean category probe (EXPR-6).
+    pub(super) const PROBING_LOGIC: Position<bool> = Position(|modes| &mut modes.probing_logic);
+    /// A trial of a stated membership's member (GEN-3, GEN-7).
+    pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
+    /// A callback whose part check waits (OPS-2).
+    pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
+}
+
+/// What a reader asks of its modes.
+impl Modes {
+    /// In composition (FN-3).
+    pub(super) fn graph(&self) -> bool {
+        self.graph
+    }
+
+    /// In value code that selects among all candidates (GEN-5).
+    pub(super) fn value_code(&self) -> bool {
+        self.value_code
+    }
+
+    /// In a statement of a source that can yield (SOURCE-1).
+    pub(super) fn generating(&self) -> bool {
+        self.generating
+    }
+
+    /// The current hook.
+    pub(super) fn hook(&self) -> Option<Hook> {
+        self.hook
+    }
+
+    /// The current node or source initializer.
+    pub(super) fn initializer(&self) -> Option<Initializer> {
+        self.initializer
+    }
+
+    /// Whether an `eval` waits for its call (TST-5).
+    pub(super) fn evaluating(&self) -> bool {
+        self.evaluating
+    }
+
+    /// In the cold operand of `type(...)` (TYPE-18).
+    pub(super) fn type_query(&self) -> bool {
+        self.type_query
+    }
+
+    /// The child endpoint being named (TIME-9).
+    pub(super) fn naming(&self) -> Option<Location> {
+        self.naming
+    }
+
+    /// The place given to a `ref` result (FN-16).
+    pub(super) fn designating(&self) -> Option<Location> {
+        self.designating
+    }
+
+    /// The initializer that holds a child (ERR-14).
+    pub(super) fn binding_child(&self) -> Option<Location> {
+        self.binding_child
+    }
+
+    /// The place that may hold an anonymous function (FN-7, FN-17).
+    pub(super) fn holding_function(&self) -> Option<Location> {
+        self.holding_function
+    }
+
+    /// The place that may hold a capture whole (ERR-7).
+    pub(super) fn holding_capture(&self) -> Option<CapturePlace> {
+        self.holding_capture
+    }
+
+    /// The callable a `capture` names (ERR-7).
+    pub(super) fn callable(&self) -> Option<Site> {
+        self.callable
+    }
+
+    /// In an `expect` line's condition (FN-20).
+    pub(super) fn expecting(&self) -> bool {
+        self.expecting
+    }
+
+    /// The depth of blocks whose results are used (SOURCE-4).
+    pub(super) fn valued(&self) -> u32 {
+        self.valued
+    }
+
+    /// In a Boolean category probe (EXPR-6).
+    pub(super) fn probing_logic(&self) -> bool {
+        self.probing_logic
+    }
+
+    /// In a trial of a stated membership's member (GEN-3, GEN-7).
+    pub(super) fn trying_member(&self) -> bool {
+        self.trying_member
+    }
+
+    /// Whether a default's dependencies are read from both arms (UNIT-8).
+    pub(super) fn lexical_default_dependencies(&self) -> bool {
+        self.lexical_default_dependencies
+    }
+
+    /// In a parameter's default (GEN-7).
+    pub(super) fn reading_default(&self) -> bool {
+        self.default
+    }
+
+    /// In the private read of a partly known default (GEN-7).
+    pub(super) fn reporting_default_slots(&self) -> bool {
+        self.reporting_default_slots
+    }
+
+    /// Whether a callback's part check waits (OPS-2).
+    pub(super) fn defer_parts(&self) -> bool {
+        self.defer_parts
+    }
+}
+
+/// What a read sets and leaves, one method for each kind of read, and what
+/// it takes.
 impl Modes {
     /// Takes the pending eval position so only the target call sees it (TST-5).
     pub(super) fn take_eval(&mut self) -> bool {
@@ -101,6 +258,55 @@ impl Modes {
     pub(super) fn enter_value_code(&mut self) {
         self.graph = false;
         self.value_code = true;
+    }
+
+    /// Reads what follows as composition: a graph's body (FN-3).
+    pub(super) fn enter_graph(&mut self) {
+        self.graph = true;
+    }
+
+    /// Reads the conditions of a declaration's `expect` lines (FN-20), a
+    /// graph's where `graph`.
+    pub(super) fn enter_condition(&mut self, graph: bool) {
+        self.graph = graph;
+        self.expecting = true;
+    }
+
+    /// Reads the defaults of a declaration's parameters (GEN-7).
+    pub(super) fn enter_defaults(&mut self) {
+        self.default = true;
+    }
+
+    /// Reads a default for its dependencies, both arms of it (UNIT-8).
+    pub(super) fn enter_lexical_defaults(&mut self) {
+        self.lexical_default_dependencies = true;
+    }
+
+    /// Reads a partly known generic default for its selections (GEN-7).
+    pub(super) fn enter_default_slots(&mut self) {
+        self.reporting_default_slots = true;
+    }
+
+    /// Selects candidates as `composition` does, the temporal ones too, or
+    /// as other code does (GEN-5).
+    pub(super) fn select_in_composition(&mut self, composition: bool) {
+        self.graph = composition;
+    }
+
+    /// Reads a format pattern in the phase its call was read in (FMT-9, TST-3).
+    pub(super) fn enter_pattern(&mut self, graph: bool, value_code: bool) {
+        self.graph = graph;
+        self.value_code = value_code;
+    }
+
+    /// Begins a statement of a source that can yield (SOURCE-1).
+    pub(super) fn enter_pass(&mut self) {
+        self.generating = true;
+    }
+
+    /// Ends what [`Modes::enter_pass`] began.
+    pub(super) fn leave_pass(&mut self) {
+        self.generating = false;
     }
 }
 
@@ -123,7 +329,7 @@ impl Typer<'_> {
     #[inline]
     pub(super) fn with_position<T, R>(
         &mut self,
-        field: fn(&mut Modes) -> &mut T,
+        Position(field): Position<T>,
         position: T,
         read: impl FnOnce(&mut Self) -> R,
     ) -> R {
@@ -139,16 +345,10 @@ impl Typer<'_> {
 
     /// Reads a cold operand outside any hook or initializer (TYPE-18).
     pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_position(
-            |modes| &mut modes.type_query,
-            true,
-            |typer| {
-                typer.with_position(
-                    |modes| &mut modes.hook,
-                    None,
-                    |typer| typer.with_position(|modes| &mut modes.initializer, None, read),
-                )
-            },
-        )
+        self.with_position(Modes::TYPE_QUERY, true, |typer| {
+            typer.with_position(Modes::HOOK, None, |typer| {
+                typer.with_position(Modes::INITIALIZER, None, read)
+            })
+        })
     }
 }

@@ -7,8 +7,8 @@
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use super::constants::default_at;
 use super::operands::SourceUse;
+use super::operands::written_default_at;
 use super::{Selected, Typer, Written};
 use crate::body::terms::{NameKey, Term};
 use crate::body::{Site, Slot, TokenSite};
@@ -697,7 +697,9 @@ impl<'a> Typer<'a> {
             .parameters
             .iter()
             .find(|parameter| parameter.configuration && parameter.name == REQUEST_TIMEOUT)
-            .and_then(|timeout| Some((timeout, default_at(program, declaration, timeout)?)))
+            .and_then(|timeout| {
+                Some((timeout, written_default_at(program, declaration, timeout)?))
+            })
         else {
             return;
         };

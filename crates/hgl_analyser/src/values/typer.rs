@@ -9,31 +9,31 @@
 //! has ([`REREADS`]). The driver that runs typing over a program is
 //! `values.rs`, above it.
 
-use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use super::anonymous::{AnonymousFlow, ImmediateBindings};
 use super::candidates::Selecting;
 use super::env::Env;
 use super::modes::Modes;
-use super::operands::{Read, ReadSources};
+use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
+use super::read_state::{
+    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings,
+};
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
 use super::tables::Tables;
-use super::{calls, children, nullable_ties, readings};
 #[cfg(debug_assertions)]
 use super::{read_results, selection};
-use crate::body::{OwnerId, Site as WrittenSite, Use};
+use crate::body::Site as WrittenSite;
 use crate::hir::{self, Local, LocalId, ValueCategory};
-use crate::pack_types::PackTypes;
+use crate::pack_types::{MemberFault, PackTypes};
 use crate::program::{Declaration, LocalKind, Module, Program};
-use crate::types::{Argument, CallArguments, Scalar, Signature, Type};
+use crate::types::{Argument, Scalar, Signature, Type};
 
 // Typing only runs on analysed programs. A missing store, owner or site
 // for a written construct is a broken builder/reader invariant (#1555).
@@ -61,7 +61,7 @@ pub(super) struct Typer<'a> {
     /// Initialized only for a graph that writes such a call.
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
     /// Candidate lookup and callback phase evidence for the read.
-    pub(super) selection: Selector<'a, calls::PairPhases>,
+    pub(super) selection: Selector<'a, PairPhases>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     pub(super) rereads: u32,
@@ -78,10 +78,10 @@ pub(super) struct Typer<'a> {
     pub(super) solver: Solver,
     /// The requirements found to have no answer for a tie on a nullable
     /// operand (GEN-5, GEN-16).
-    pub(super) nullable_ties: nullable_ties::NullableTies,
+    pub(super) nullable_ties: NullableTies,
     /// The readings of the construct being read, kept to be used again
     /// where their node is read in the same context (#1039).
-    pub(super) readings: readings::Readings<'a>,
+    pub(super) readings: Readings<'a>,
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     pub(super) constants: crate::constant::Constants,
@@ -177,68 +177,64 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
-            nullable_ties: nullable_ties::NullableTies::default(),
-            readings: readings::Readings::default(),
+            nullable_ties: NullableTies::default(),
+            readings: Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
         }
     }
 
-    /// A type annotation or an explicitly typed constructor in a body.
-    pub(super) fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
-        let written = self.env.written_of(owner, used)?;
-        self.check_written_type(owner, used);
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
-            self.check_written_size_expressions_at(owner, used);
-        }
-        if !crate::constant::type_has_deferred_query(written) {
-            return Some(Cow::Borrowed(written));
-        }
-        let at = self.env.program.written_of(owner, used)?.at;
-        let resolved = self.resolve_deferred_in_type(at, written);
-        self.results
-            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
-        Some(Cow::Owned(resolved))
+    /// A name from an enclosing scope is captured (FN-14).
+    pub(super) fn is_capture(&self, local: LocalId) -> bool {
+        self.env
+            .anonymous
+            .as_ref()
+            .is_some_and(|scope| local < scope.first_local)
     }
 
-    /// The explicit generic arguments of a call or callable reference.
-    pub(super) fn call_arguments_at(
-        &mut self,
-        owner: OwnerId,
-        used: Use,
-    ) -> Option<&'a CallArguments> {
-        let call = self.env.call_of(owner, used)?;
-        self.check_written_type(owner, used);
-        let written = self.env.program.operand_use(owner, used);
-        // GEN-8: a provisional projection reads these arguments again.
-        if !call.arguments.is_empty() {
-            self.retain_read(Read::Generics, written.at(), written);
-        }
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
-            // GEN-8, ERR-9: the entries pair with the arguments in order.
-            let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
-            for (_, argument) in &call.arguments {
-                let source = entries.next().map(|entry| written.to(entry).site());
-                if matches!(argument, Argument::Type(_))
-                    && let Some(site) = self.carried_site(source)
-                {
-                    self.check_type_size_at(site);
-                }
-            }
-        }
-        Some(call)
+    /// True when `local` is a capability (TIME-8): one the node
+    /// injects, other than `out`, which is its result; a parameter of a
+    /// capability's type; or a local one of those has been bound to.
+    pub(super) fn is_capability(&self, local: LocalId) -> bool {
+        self.capability(local).is_some()
     }
 
-    /// Check a written use when the body reads it, including in the
-    /// selected branch of a concrete pack condition (GEN-1, CTRL-16).
-    pub(super) fn check_written_type(&mut self, owner: OwnerId, used: Use) {
-        if let Some((at, fault)) = self.env.guarded_fault(owner, used) {
-            self.pack_member_fault(*at, fault);
+    /// The capability `local` is: itself, when the node injects it or it
+    /// is a parameter of a capability's type; and for a local one of
+    /// those has been bound to, that one.
+    pub(super) fn capability(&self, local: LocalId) -> Option<LocalId> {
+        if let Some(capability) = self.flow.aliases.get(&local) {
+            return Some(*capability);
         }
-        if let Some(at) = self.env.absent_type(owner, used) {
-            self.results.diagnostics.emit(absent_type_argument(at));
-        }
+        let own = (matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
+            && Some(local) != self.flow.out)
+            || self
+                .env
+                .program
+                .is_capability_type(&self.flow.locals[local].ty);
+        own.then_some(local)
+    }
+
+    /// Report a failed lookup after resolving a pack member's key (GEN-17).
+    pub(super) fn pack_member_fault(&mut self, at: Location, fault: &MemberFault) {
+        let (code, message) = match fault {
+            MemberFault::Missing { pack, key } => (
+                crate::codes::PACK_NAME,
+                format!("pack `{pack}` has no member under `{key}`"),
+            ),
+            MemberFault::KeyKind { key } => (
+                crate::codes::TYPE_MISMATCH,
+                format!("`{key}` must be a compile-time `str` or `i64` pack key"),
+            ),
+        };
+        self.results.diagnostics.emit(crate::error(
+            hgl_diagnostics::Category::Type,
+            code,
+            at,
+            message,
+            "GEN-17",
+        ));
     }
 
     /// The current function's result, which is the anonymous function's
@@ -476,6 +472,39 @@ impl<'a> Typer<'a> {
             self.construct = outer.at;
         }
     }
+
+    /// OPS-2: keep `statements`, read at `at`, for the part checks that
+    /// wait ([`Modes::defer_parts`]): a direct anonymous call's body, or a
+    /// `type(...)` query's operand, which its type replaces (TYPE-18).
+    /// Each distinct reading is kept once, as a field loop's for each field
+    /// (CTRL-12); a reading with the checks on has made them, so it clears
+    /// the earlier ones. A trial's `take_back` drops what it kept.
+    pub(super) fn keep_deferred_body(&mut self, at: Location, statements: &[hir::Stmt]) {
+        if !self.modes.defer_parts() {
+            self.deferred_bodies.push((at, None));
+        } else if !self
+            .deferred_bodies(at)
+            .iter()
+            .any(|kept| kept.as_slice() == statements)
+        {
+            self.deferred_bodies.push((at, Some(statements.to_vec())));
+        }
+    }
+
+    /// The bodies kept for the direct anonymous call at `at` since its
+    /// journal was last cleared ([`Typer::deferred_bodies`]).
+    pub(super) fn deferred_bodies(&self, at: Location) -> Vec<Vec<hir::Stmt>> {
+        let mut bodies = Vec::new();
+        for (call, body) in &self.deferred_bodies {
+            if *call == at {
+                match body {
+                    Some(body) => bodies.push(body.clone()),
+                    None => bodies.clear(),
+                }
+            }
+        }
+        bodies
+    }
 }
 
 /// GEN-1: a written argument needs a type unless it takes a whole result.
@@ -561,7 +590,7 @@ struct RollbackState {
     modes: Modes,
     flow: Flow,
     solver: Solver,
-    selection: selection::SelectionSnapshot<calls::PairPhases>,
+    selection: selection::SelectionSnapshot<PairPhases>,
     results: read_results::ResultsState,
 }
 
@@ -649,10 +678,10 @@ pub(super) enum Fact {
     Failure(LocalId),
     /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
-    AllValid(children::ChildPath),
+    AllValid(ChildPath),
     /// This child of a type with children is valid: `valid(parts[1])`,
     /// which admits "that one" (TIME-1).
-    ChildValid(children::ChildPath),
+    ChildValid(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
     /// A guard names a child of this entry before its shape is fitted.

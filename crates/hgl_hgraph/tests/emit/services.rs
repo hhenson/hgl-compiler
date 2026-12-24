@@ -95,6 +95,8 @@ fn a_child_that_holds_a_client_is_named() {
     in_order(
         &text,
         &[
+            "const ::hglrt::services::Children children_;",
+            "branches_.push_back(",
             "::hglrt::services::holding(wiring_, ",
             "{\"market::ticks\"})",
         ],
@@ -103,6 +105,18 @@ fn a_child_that_holds_a_client_is_named() {
         "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
     ));
     assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
+    // One composed while the run is under way says what it may hold (FN-9).
+    let text = written(&format!(
+        "fn read(x: bool, const by: i64 = 2) -> i64 {{\n    if x {{ return if 6 / by > 2 {{ market::ticks() }} else {{ 1 }} }}\n    return 1\n}}\n{bind}"
+    ));
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::deferred_composer([",
+            "; }, {\"market::ticks\"})",
+            "::hglrt::services::holding(wiring_, ",
+        ],
+    );
     // A child with none is as it was.
     let text = written(&format!(
         "fn read(x: bool) -> i64 {{\n    let level = market::ticks()\n    if x {{ return level }}\n    return 1\n}}\n{bind}"
@@ -471,49 +485,123 @@ test t {{
     );
 }
 
-/// SVC-50: a program that calls a `publish`, gives one as a function or
-/// binds an adaptor of one is told so (hgl-compiler#2012). A run that
-/// reaches none is written.
+/// SVC-13 item 2, SVC-16, SVC-17, CTRL-15 (hgl-compiler#2729): the calls of
+/// one channel that an ordinary value chooses between are said together, and
+/// each names its place among them, in a child too. A member is chosen from
+/// that of each.
 #[test]
-fn a_publish_is_refused() {
+fn the_calls_an_ordinary_value_chooses_between_are_told_apart() {
+    let text = written(&format!(
+        "{CHANNELS}fn sees(value: i64, status: channel_status) -> i64 {{ when {{ }} }}
+adaptor either{{on: bool}} serves market::heard {{
+    let open = opened()
+    let x = market::ticks()
+    let got = if open {{ if on {{ market::wire{{path: \"a\"}}(x) }} else {{ conflate(market::wire{{path: \"b\"}}(x)) }} }}
+    market::heard = sees(got, market::wire.status)
+}}
+test t {{
+    bind either{{on: true}}
+    bind opens
+    bind market::steady{{level: 1}}
+    bind echo at \"a\"
+    bind echo at \"b\"
+    assert eval read() == []
+}}
+"
+    ));
+    let types = "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>";
+    in_order(
+        &text,
+        &[
+            &format!("Form::plain, {types}, false, false>{{0}}(wiring_, "),
+            &format!("Form::conflate, {types}, false, false>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &[
+            "const ::hglrt::channels::CallSites sites_",
+            "::hglrt::channels::Form::plain}, {",
+            "::hglrt::channels::Form::conflate}};",
+            " = sites_",
+            ".member(wiring_, {",
+            &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
+            &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &["::hglrt::services::holding(wiring_, ", ", 0}, {", ", 1}});"],
+    );
+}
+
+/// SVC-50 to SVC-53: a call of a `publish` is a client that gives nothing. The
+/// run opens the instance, told whether its dictionary crosses a feedback, the
+/// adaptor is given it and assigns nothing for it, and a call or a function
+/// made of it names it the same.
+#[test]
+fn a_publish_is_opened_called_and_closed() {
     const SHARED: &str = "publish audit(event: i64)
 feed seen() -> i64
-fn size(events: dict<requestor_id, i64>) -> i64 { when { } }
+fn size(events: dict<requestor_id, i64>) -> i64 { when { return 1 } }
 adaptor journal serves audit, seen { seen = size(audit.event) }
 adaptor silent serves audit { }
 fn each(f: fn(i64), x: i64) { f(x) }
-fn plain(x: i64) -> i64 => x + 1
 ";
-    let form = hgl_lower::reasons::PUBLISHES.text;
-    for (reaches, at) in [
+    let one = "::hglrt::services::Publish<::hgraph::TS<::hgraph::Int>>{\"m::audit\"}";
+    for (rest, fed_back, call) in [
         (
-            "fn client(x: i64) -> i64 {\n    audit(x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
-            "11:5",
+            "fn client(x: i64) -> i64 {\n    audit(x)\n    return seen()\n}\ntest t {\n    bind journal\n    assert eval client([1]) == [_, 1]\n}\n",
+            "true",
+            format!("{one}(wiring_, x_hgl);"),
         ),
         (
-            "fn client(x: i64) -> i64 {\n    each(audit, x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
-            "",
+            "fn client() {\n    audit(seen())\n}\ntest t {\n    bind journal\n    eval client()\n}\n",
+            "true",
+            format!("{one}(wiring_, "),
         ),
         (
-            "test reaches {\n    bind silent\n    assert eval plain([1]) == [2]\n}\n",
-            "11:5",
-        ),
-        (
-            "test reaches {\n    bind journal\n    assert eval seen() == [1]\n}\n",
-            "11:5",
+            "fn client(x: i64) -> i64 {\n    each(audit, x)\n    return x\n}\ntest t {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
+            "false",
+            one.to_string(),
         ),
     ] {
-        let emitted = emit(&format!(
-            "{SHARED}{reaches}test neither {{ assert eval plain([1]) == [2] }}\n"
-        ));
-        let [told] = &emitted.reported[..] else {
-            panic!("{reaches}: {:?}", emitted.reported);
-        };
-        assert!(told.starts_with(&format!("m.hgl:{at}")), "{told}");
-        assert!(told.contains(form), "{told}");
-        assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
-        assert_eq!(emitted.blocked("neither"), None);
+        let text = written(&format!("{SHARED}{rest}"));
+        assert!(text.contains(&call), "no `{call}` in\n{text}");
+        in_order(
+            &text,
+            &[
+                "::hglrt::services::open_publish<::hgraph::TS<::hgraph::Int>>(wiring_, \"m::audit\", ",
+                &format!("{fed_back});"),
+                "::hglrt::services::close(wiring_, \"m::audit\");",
+            ],
+        );
+        assert!(!text.contains("serve_publish"), "{text}");
     }
+}
+
+/// SVC-53, item 7: a type with a window crosses a feedback as any other does.
+#[test]
+fn a_published_window_crosses_a_feedback() {
+    let text = written(
+        "publish prices(window: rolling_window<i64, 3>)
+feed last() -> i64
+fn newest(events: dict<requestor_id, rolling_window<i64, 3>>) -> i64 { when { return 1 } }
+fn windowed(x: i64) -> rolling_window<i64, 3> { when { return x } }
+adaptor book serves prices, last { last = newest(prices.window) }
+fn client() { prices(windowed(last())) }
+test t {
+    bind book
+    eval client()
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::open_publish<::hgraph::TSW<::hgraph::Int, 3, 3>>(wiring_, \"m::prices\", true);",
+        ],
+    );
 }
 
 /// What the target makes of an application that has `bind` beside [`MARKET`],

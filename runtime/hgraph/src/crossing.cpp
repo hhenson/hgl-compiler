@@ -1,0 +1,402 @@
+// See crossing.h. The rules cited are the language's, but for CSVC and END.
+#include "crossing.h"
+
+#include "map_entries.h"
+
+#include <hglrt/windows.h>
+
+#include <hgraph/types/value/value_builder.h>
+
+#include <algorithm>
+
+namespace hglrt::services::detail {
+namespace {
+
+using hgraph::TSTypeKind;
+using Kind = Crossing::Kind;
+
+/// The far side of a part, or null where the far dictionary has no such part.
+using Far = const hgraph::TSInputView*;
+
+std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool sampled);
+
+/// Whether the far part has a value.
+bool holds(Far far) {
+    return far != nullptr && far->valid();
+}
+
+bool is_dictionary(const hgraph::TSInputView& view) {
+    return view.schema()->kind == TSTypeKind::TSD;
+}
+
+/// The first `count` values of `window`, and when each arrived for the far side.
+hgraph::Value values_of(const hgraph::TSWDataView& window, std::size_t count, std::vector<hgraph::DateTime>& times) {
+    hgraph::ListBuilder values{window.layout().element_binding};
+    for (std::size_t i = 0; i < count; ++i) {
+        values.push_back(window.at(i));
+        times.push_back(window.time_at(i) + hgraph::MIN_TD);
+    }
+    return values.build();
+}
+
+/// SET-1: a part with no value, and the keys that its dictionaries hold, at any
+/// depth.
+Crossing without_value(const hgraph::TSInputView& near) {
+    Crossing crossing{.kind = Kind::withdrawn};
+    if (is_dictionary(near)) {
+        const auto entries = near.as_dict();
+        for (const auto& [key, child] : entries.items()) {
+            crossing.entries.emplace_back(hgraph::Value{key}, without_value(child));
+        }
+    } else if (keyed_detail::holds_dictionary(*near.schema())) {
+        const auto size = near.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            crossing.parts.emplace_back(i, without_value(near.indexed_child_at(i)));
+        }
+    }
+    return crossing;
+}
+
+/// SVC-52, item 5; TYPE-11.
+std::optional<Crossing> capture_window(const hgraph::TSInputView& near, Far far, bool sampled) {
+    const auto window = near.as_window();
+    const auto data = window.data_view();
+    if (!sampled && hglrt::detail::window_has_arrival(window)) {
+        Crossing arrival{.kind = Kind::arrival, .value = hgraph::Value{window.delta_value()}};
+        arrival.restart = data.cleared(near.evaluation_time());
+        // A child that returns can bring what its window held with it (MAP-10).
+        if (!holds(far) && data.size() > 1) {
+            arrival.history = values_of(data, data.size() - 1, arrival.times);
+        }
+        return arrival;
+    }
+    if (sampled || hglrt::detail::window_sampled(window) || !holds(far)) {
+        Crossing sample{.kind = Kind::sample};
+        sample.value = values_of(data, data.size(), sample.times);
+        return sample;
+    }
+    return std::nullopt;
+}
+
+std::optional<Crossing> capture_set(const hgraph::TSInputView& near, Far far, bool sampled) {
+    if (!sampled && !near.modified()) {
+        return std::nullopt;
+    }
+    Crossing change{.kind = Kind::members};
+    const auto members = near.as_set();
+    if (!sampled && holds(far)) {
+        for (const auto& member : members.added()) {
+            change.added.emplace_back(member);
+        }
+        for (const auto& member : members.removed()) {
+            change.removed.emplace_back(member);
+        }
+        return change;
+    }
+    const auto lacks = [](Far view, const hgraph::ValueView& member) {
+        return !holds(view) || !view->as_set().contains(member);
+    };
+    for (const auto& member : members.values()) {
+        if (lacks(far, member)) {
+            change.added.emplace_back(member);
+        }
+    }
+    if (holds(far)) {
+        const auto before = far->as_set();
+        for (const auto& member : before.values()) {
+            if (!members.contains(member)) {
+                change.removed.emplace_back(member);
+            }
+        }
+    }
+    return change;
+}
+
+/// Whether the keys of `near` have changed since the far side was last brought
+/// in step with them. A row can change its keys with no tick (SET-1), so this
+/// cycle's changes do not tell: the far key set changes one step after.
+bool keys_behind(const hgraph::TSInputView& near, Far far) {
+    const auto changed = [](const hgraph::TSInputView& view) {
+        return view.data_view().as_dict().key_set().last_modified_time();
+    };
+    return changed(near) >= changed(*far);
+}
+
+/// [`keys_behind`] of a dictionary in `near`, which has no value, at any depth. A
+/// row's keys change with no change to those of the dictionary around it.
+bool keys_behind_within(const hgraph::TSInputView& near, Far far) {
+    if (far == nullptr) {
+        return true;
+    }
+    if (is_dictionary(near)) {
+        if (keys_behind(near, far)) {
+            return true;
+        }
+        if (!keyed_detail::holds_dictionary(*near.schema()->element_ts())) {
+            return false;
+        }
+        const auto entries = near.as_dict();
+        const auto before = far->as_dict();
+        for (const auto& [key, child] : entries.items()) {
+            if (!before.contains(key)) {
+                return true;
+            }
+            const auto held = before.at(key);
+            if (keys_behind_within(child, &held)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!keyed_detail::holds_dictionary(*near.schema())) {
+        return false;
+    }
+    const auto size = near.data_view().indexed_child_count();
+    if (size != far->data_view().indexed_child_count()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto held = far->indexed_child_at(i);
+        if (keys_behind_within(near.indexed_child_at(i), &held)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// `clients`: this is the whole dictionary. Each of its entries has a value
+/// (CSVC-45), so its keys change with a tick alone.
+std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far far, bool sampled, bool clients) {
+    const bool ticked = sampled || near.modified();
+    const bool rows = keyed_detail::holds_dictionary(*near.schema()->element_ts());
+    const bool behind = !clients && (far == nullptr || keys_behind(near, far));
+    if (!ticked && !behind && !rows) {
+        return std::nullopt;
+    }
+    Crossing change{.kind = Kind::keyed};
+    const auto entries = near.as_dict();
+    bool left_by_age = false;
+    const auto take = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
+        std::optional<Crossing> crossing;
+        if (far != nullptr && far->as_dict().contains(key)) {
+            const auto before = far->as_dict();
+            const auto held = before.at(key);
+            crossing = capture(child, &held, sampled);
+        } else {
+            crossing = capture(child, nullptr, sampled);
+        }
+        if (crossing.has_value()) {
+            change.entries.emplace_back(hgraph::Value{key}, std::move(*crossing));
+        } else {
+            left_by_age = left_by_age || child.modified();
+        }
+    };
+    if (sampled || behind || rows) {
+        // A row can change with no tick of the dictionary around it (SET-1).
+        for (const auto& [key, child] : entries.items()) {
+            take(key, child);
+        }
+    } else {
+        for (const auto& [key, child] : entries.modified_items()) {
+            take(key, child);
+        }
+        // END-5: an entry can lose its value and keep its key, which is no
+        // tick of the entry.
+        const auto data = near.data_view().as_dict();
+        if (data.structural_delta_current(near.evaluation_time())) {
+            for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = data.next_removed_slot(slot)) {
+                if (data.slot_live(slot) && !entries.at_slot(slot).valid()) {
+                    take(data.key_at_slot(slot), entries.at_slot(slot));
+                }
+            }
+        }
+    }
+    if (far != nullptr) {
+        const auto before = far->as_dict();
+        const auto drop = [&](const auto& keys) {
+            for (const auto& key : keys) {
+                if (!entries.contains(key) && before.contains(key)) {
+                    change.removed.emplace_back(key);
+                }
+            }
+        };
+        if (sampled || behind) {
+            drop(before.keys());
+        } else {
+            drop(entries.removed_keys());
+        }
+    }
+    change.ticked = ticked && !left_by_age;
+    const bool nothing = change.entries.empty() && change.removed.empty();
+    // An entry can tick with no change to its dictionary (END-4). The whole
+    // dictionary does so as it becomes valid, which the far one is from the
+    // start.
+    return nothing && (!change.ticked || clients) ? std::nullopt : std::optional{std::move(change)};
+}
+
+/// A struct, a tuple and a list. A part that loses its value does not tick, so
+/// each is looked at (END-5).
+std::optional<Crossing> capture_indexed(const hgraph::TSInputView& near, Far far, bool sampled) {
+    const bool ticked = sampled || near.modified();
+    Crossing change{.kind = Kind::indexed};
+    const auto size = near.data_view().indexed_child_count();
+    const auto before = far == nullptr ? 0 : far->data_view().indexed_child_count();
+    if (near.schema()->is_unbounded_tsl() && (size != before || !holds(far))) {
+        change.size = size;
+    }
+    bool left_by_age = false;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto child = near.indexed_child_at(i);
+        std::optional<Crossing> crossing;
+        if (i < before) {
+            const auto held = far->indexed_child_at(i);
+            crossing = capture(child, &held, sampled);
+        } else {
+            crossing = capture(child, nullptr, sampled);
+        }
+        if (crossing.has_value()) {
+            change.parts.emplace_back(i, std::move(*crossing));
+        } else {
+            left_by_age = left_by_age || (child.valid() && child.modified());
+        }
+    }
+    const bool nothing = change.parts.empty() && !change.size.has_value();
+    return nothing && (left_by_age || !ticked) ? std::nullopt : std::optional{std::move(change)};
+}
+
+/// `sampled`: a part around this one follows another connection from this
+/// cycle on, so each window in it is a sample (SVC-52, item 5). hgraph does
+/// not tell a window inside an entry of that.
+std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool sampled) {
+    if (!near.valid()) {
+        // A key of its own, or one with keys inside, is held with no value.
+        if (far == nullptr || far->valid() || keys_behind_within(near, far)) {
+            return without_value(near);
+        }
+        return std::nullopt;
+    }
+    sampled = sampled || near.delta_is_sampled_rebind();
+    switch (near.schema()->kind) {
+    case TSTypeKind::TSW: return capture_window(near, far, sampled);
+    case TSTypeKind::TSS: return capture_set(near, far, sampled);
+    case TSTypeKind::TSD: return capture_dictionary(near, far, sampled, false);
+    case TSTypeKind::TSB:
+    case TSTypeKind::TSL: return capture_indexed(near, far, sampled);
+    default: break;
+    }
+    if (!sampled && !near.modified()) {
+        return std::nullopt;
+    }
+    return Crossing{.kind = Kind::value, .value = hgraph::Value{near.value()}};
+}
+
+/// Takes the value of `far`, and leaves it with the keys of `crossing` alone.
+void withdraw(const hgraph::TSOutputView& far, const Crossing& crossing) {
+    if (far.schema()->kind != TSTypeKind::TSD) {
+        keyed_detail::withdraw_entry(far);
+        for (const auto& [index, child] : crossing.parts) {
+            // A growing list can have fewer here.
+            if (index < far.data_view().indexed_child_count()) {
+                withdraw(far.indexed_child_at(index), child);
+            }
+        }
+        return;
+    }
+    const auto entries = far.as_dict();
+    std::vector<hgraph::Value> gone;
+    for (const auto& key : entries.keys()) {
+        if (std::ranges::none_of(crossing.entries, [&](const auto& entry) { return entry.first.view() == key; })) {
+            gone.emplace_back(key);
+        }
+    }
+    if (crossing.entries.empty()) {
+        keyed_detail::withdraw_entry(far);
+    }
+    for (const auto& key : gone) {
+        keyed_detail::drop_key(far, key.view());
+    }
+    for (const auto& [key, child] : crossing.entries) {
+        withdraw(keyed_detail::hold_key(far, key.view()), child);
+    }
+    if (!crossing.entries.empty()) {
+        keyed_detail::withdraw_value(far);
+    }
+}
+
+void deliver_window(const hgraph::TSOutputView& far, const Crossing& crossing) {
+    const auto now = far.evaluation_time();
+    if (crossing.kind == Kind::sample) {
+        far.as_window().begin_mutation(now).replace_samples(crossing.value->view(), crossing.times);
+        return;
+    }
+    if (crossing.history.has_value()) {
+        keyed_detail::restore_history(far, hgraph::Value{crossing.history->view()}, crossing.times);
+    }
+    auto mutation = far.as_window().begin_mutation(now);
+    if (crossing.restart) {
+        mutation.clear();
+    }
+    mutation.push(crossing.value->view());
+}
+
+void deliver_entries(const hgraph::TSOutputView& far, const Crossing& crossing) {
+    const auto now = far.evaluation_time();
+    for (const auto& key : crossing.removed) {
+        keyed_detail::drop_key(far, key.view());
+    }
+    for (const auto& [key, child] : crossing.entries) {
+        if (child.kind == Kind::withdrawn) {
+            withdraw(keyed_detail::hold_key(far, key.view()), child);
+        } else {
+            auto mutation = far.as_dict().begin_mutation(now);
+            deliver({far.output(), mutation.at(key.view()), now}, child);
+        }
+    }
+    if (crossing.ticked && !far.data_view().modified(now)) {
+        far.as_dict().begin_mutation(now).touch();
+    }
+}
+
+} // namespace
+
+std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
+    return near.valid() ? capture_dictionary(near, &far, near.delta_is_sampled_rebind(), true) : std::nullopt;
+}
+
+void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
+    const auto now = far.evaluation_time();
+    switch (crossing.kind) {
+    case Kind::withdrawn: withdraw(far, crossing); return;
+    case Kind::sample:
+    case Kind::arrival: deliver_window(far, crossing); return;
+    case Kind::value: static_cast<void>(far.begin_mutation(now).copy_value_from(crossing.value->view())); return;
+    case Kind::members: {
+        auto mutation = far.as_set().begin_mutation(now);
+        for (const auto& member : crossing.removed) {
+            static_cast<void>(mutation.remove(member.view()));
+        }
+        for (const auto& member : crossing.added) {
+            static_cast<void>(mutation.add(member.view()));
+        }
+        if (crossing.removed.empty() && crossing.added.empty()) {
+            mutation.touch();
+        }
+        return;
+    }
+    case Kind::keyed: deliver_entries(far, crossing); return;
+    case Kind::indexed:
+        if (crossing.size.has_value()) {
+            far.as_list().resize(*crossing.size);
+        }
+        for (const auto& [index, child] : crossing.parts) {
+            deliver(far.indexed_child_at(index), child);
+        }
+        if (!far.valid()) {
+            far.data_view().begin_mutation(now).mark_empty_delta();
+        }
+        return;
+    }
+}
+
+} // namespace hglrt::services::detail

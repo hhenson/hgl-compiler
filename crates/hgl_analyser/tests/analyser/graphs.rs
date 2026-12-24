@@ -406,7 +406,7 @@ fn a_place_assigned_in_a_graph_rebinds_its_var() {
         "    live[index] = price\n",
         "    return price\n",
         "}\n",
-        // One child for each member: nothing is carried out of it.
+        // Members that change: the loop rejects, and its body adds nothing.
         "fn each(first: Point, growing: list<f64>) -> Point {\n",
         "    var point = first\n",
         "    for item in growing {\n",
@@ -430,7 +430,7 @@ fn a_place_assigned_in_a_graph_rebinds_its_var() {
             // assignment that reads the place it selects.
             "m.hgl:35:9 type/binding.category CTRL-14",
             "m.hgl:36:5 type/binding.category CTRL-14",
-            "m.hgl:44:9 local:phase/loop.carried CTRL-15",
+            "m.hgl:43:17 type/for.sequence CTRL-15",
         ]
     );
     // The `var` is a connection before and after, and the assignment is
@@ -669,8 +669,7 @@ fn a_loop_in_a_graph_binds_values_or_connections() {
         "    for slot in fixed {\n",
         "        running = running + slot\n",
         "    }\n",
-        // One child for each member: nothing is carried, and nothing
-        // returns.
+        // Members that change, and a tuple: each rejects, once.
         "    for item in growing {\n",
         "        var scaled = item\n",
         "        scaled = scaled * 2.0\n",
@@ -693,14 +692,13 @@ fn a_loop_in_a_graph_binds_values_or_connections() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:25:9 local:phase/loop.carried CTRL-15",
-            "m.hgl:26:9 local:phase/loop.carried CTRL-15",
-            "m.hgl:34:18 type/type.mismatch CTRL-15",
+            "m.hgl:21:17 type/for.sequence CTRL-15",
+            "m.hgl:28:17 type/for.sequence CTRL-15",
+            "m.hgl:31:23 type/for.sequence CTRL-15",
+            "m.hgl:34:18 type/for.sequence CTRL-15",
         ]
     );
-    // A loop nested in another has a boundary of its own: a `var` of
-    // the outer loop's body is outside the inner one. A loop over
-    // ordinary data inside keeps the boundary of the loop it stands in.
+    // Each nested loop is judged by what it loops over.
     let nested = module(concat!(
         "fn nested(rows: list<f64>, columns: list<f64>, const weights: list<f64>) {\n",
         "    for row in rows {\n",
@@ -719,7 +717,10 @@ fn a_loop_in_a_graph_binds_values_or_connections() {
     ));
     assert_eq!(
         nested.summary(),
-        ["m.hgl:11:13 local:phase/loop.carried CTRL-15"]
+        [
+            "m.hgl:3:16 type/for.sequence CTRL-15",
+            "m.hgl:8:23 type/for.sequence CTRL-15",
+        ]
     );
     let bound: Vec<String> = locals(&checked, "loops")
         .into_iter()
@@ -734,10 +735,10 @@ fn a_loop_in_a_graph_binds_values_or_connections() {
         [
             "factor: f64",
             "slot: f64 (connection)",
-            "item: f64 (connection)",
-            "name: str",
-            "key: str",
-            "value: f64 (connection)",
+            "item: f64 (unsettled)",
+            "name: str (unsettled)",
+            "key: str (unsettled)",
+            "value: f64 (unsettled)",
         ]
     );
 }
@@ -891,4 +892,189 @@ fn a_discarded_direct_anonymous_reading_restores_immediate_calls() {
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// CTRL-15: "Over a connection of a tuple a `for` rejects, and so it does
+/// over one of `list<T>`, `set<T>`, or `dict<K, V>`, whose members change
+/// while the program runs (CTRL-7)". Each is `for.sequence` alone, at the
+/// sequence, whatever number of names it has and whatever its body does,
+/// and so is a loop form over the same (EXPR-17).
+#[test]
+fn a_loop_over_a_connection_whose_members_change_rejects() {
+    for (sequence, looped) in [
+        ("dict<str, i64>", "for name, price in xs { seen(price) }"),
+        ("dict<str, i64>", "for name in xs { seen(1) }"),
+        ("list<i64>", "for item in xs { seen(item) }"),
+        ("list<i64>", "for index, item in xs { seen(item) }"),
+        ("list<i64, unbounded>", "for item in xs { seen(item) }"),
+        ("list<i64>?", "for item in xs { seen(item) }"),
+        ("set<i64>", "for member in xs { seen(member) }"),
+        ("set<i64>", "for index, member in xs { seen(member) }"),
+        ("tuple<i64, i64>", "for item in xs { seen(item) }"),
+        ("tuple<i64, i64>", "for index, item in xs { seen(item) }"),
+        ("list<i64>", "for item in xs { last = item }"),
+        ("dict<str, i64>", "for name, price in xs { last = price }"),
+        ("set<i64>", "for member in xs { last = member }"),
+        ("tuple<i64, i64>", "for item in xs { last = item }"),
+        ("list<i64>", "for item in xs { return item }"),
+        ("tuple<i64, i64>", "for item in xs { return item }"),
+        ("list<i64>", "let made = [for item in xs: item]"),
+        ("set<i64>", "let made = [for member in xs: member]"),
+        ("dict<str, i64>", "let made = [for item in xs: item]"),
+        (
+            "dict<str, i64>",
+            "let made = [for name, price in xs: price]",
+        ),
+        ("tuple<i64, i64>", "let made = [for item in xs: item]"),
+        (
+            "list<i64>",
+            "let made: list<i64, 2> = [for item in xs: item]",
+        ),
+    ] {
+        let checked = module(&format!(
+            "fn seen(price: i64) {{ when {{ }} }}\n\
+             fn looped(first: i64, xs: {sequence}) -> i64 {{\n\
+             var last = first\n\
+             {looped}\n\
+             return last\n\
+             }}\n"
+        ));
+        let column = looped.find("xs").unwrap() + 1;
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:5:{column} type/for.sequence CTRL-15")],
+            "{sequence}: {looped}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-15: a loop over a connection of `list<T, N>` is unrolled, and so
+/// is one over an ordinary collection. In a hook a `for` reads the value
+/// an input holds (CTRL-12), of whatever collection.
+#[test]
+fn a_loop_whose_members_are_fixed_or_ordinary_is_accepted() {
+    let checked = module(concat!(
+        "fn fixed(xs: list<f64, 2>, first: f64) -> f64 {\n",
+        "    var last = first\n",
+        "    for item in xs { last = last + item }\n",
+        "    let made = [for item in xs: item]\n",
+        "    return last\n",
+        "}\n",
+        "fn sized<const N: i64>(xs: list<f64, N>, first: f64) -> f64 {\n",
+        "    var last = first\n",
+        "    for item in xs { last = last + item }\n",
+        "    return last\n",
+        "}\n",
+        "fn ordinary(const xs: list<f64>, const ds: dict<str, f64>, first: f64) -> f64 {\n",
+        "    var last = first\n",
+        "    for item in xs { last = last + item }\n",
+        "    for name, price in ds { last = last + price }\n",
+        "    return last\n",
+        "}\n",
+        "fn held(xs: list<f64>, ds: dict<str, f64>) -> f64 {\n",
+        "    when {\n",
+        "        var last = 0.0\n",
+        "        for item in xs { last = last + item }\n",
+        "        for name, price in ds { last = last + price }\n",
+        "        return last\n",
+        "    }\n",
+        "}\n",
+        "fn calls(xs: list<f64, 2>, first: f64) -> f64 => sized(xs, first)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, CTRL-15: a sequence whose candidate only an instance selects is
+/// judged there, at the call, and once: a candidate that is a connection
+/// rejects whatever the number of names, in a statement and in a loop
+/// form, and an ordinary one is counted as before. One that rejects where
+/// it is written is not reported again at a call.
+#[test]
+fn an_instance_judges_a_sequence_it_selects() {
+    let checked = module(concat!(
+        "operator book<T>(input: T) -> dict<str, i64>\n",
+        "impl const fn book<T>(input: T) -> dict<str, i64> => {\"a\": 1}\n",
+        "impl fn book(input: i64) -> dict<str, i64> { when { return {\"a\": input} } }\n",
+        "fn seen(item: i64) { when { } }\n",
+        "fn stated<T>(const input: T, pulse: f64) -> f64 {\n",
+        "    for key, item in book(input) { seen(item) }\n",
+        "    return pulse\n",
+        "}\n",
+        "fn formed<T>(const input: T, pulse: f64) -> f64 {\n",
+        "    let made = [for key, item in book(input): item]\n",
+        "    return pulse\n",
+        "}\n",
+        "fn written<T>(const input: T, xs: list<f64>, pulse: f64) -> f64 {\n",
+        "    for item in xs { let read = item }\n",
+        "    return pulse\n",
+        "}\n",
+        "fn miscounted<T>(const input: T, pulse: f64) -> f64 {\n",
+        "    for item in book(input) { let read = item }\n",
+        "    return pulse\n",
+        "}\n",
+        "fn a(pulse: f64) -> f64 => stated(1, pulse)\n",
+        "fn b(pulse: f64) -> f64 => stated(\"s\", pulse)\n",
+        "fn c(pulse: f64) -> f64 => formed(1, pulse)\n",
+        "fn d(pulse: f64) -> f64 => formed(\"s\", pulse)\n",
+        "fn e(xs: list<f64>, pulse: f64) -> f64 => written(1, xs, pulse)\n",
+        "fn f(pulse: f64) -> f64 => miscounted(1, pulse)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:17 type/for.sequence CTRL-15",
+            "m.hgl:19:17 type/type.mismatch CTRL-15",
+            "m.hgl:22:28 type/for.sequence CTRL-15",
+            "m.hgl:24:28 type/for.sequence CTRL-15",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 and CTRL-15: once the sequence is a connection whose members
+/// change the loop rejects, and what its body assigns or returns adds
+/// nothing.
+#[test]
+fn graph_instances_reject_a_loop_whose_sequence_settles_to_change() {
+    let checked = module(concat!(
+        "operator items<T>(input: T) -> list<i64>\n",
+        "impl const fn items<T>(input: T) -> list<i64> => [1]\n",
+        "impl fn items(input: i64) -> list<i64> { when { return [input] } }\n",
+        "const fn bump(var output: i64) { output = 1 }\n",
+        "fn writes<T>(const input: T) -> i64 {\n",
+        "    var output = 0\n",
+        "    var row = [0]\n",
+        "    for item in items(input) {\n",
+        "        output = 1\n",
+        "        row[0] = 2\n",
+        "        bump(output)\n",
+        "        var inside = 0\n",
+        "        bump(inside)\n",
+        "    }\n",
+        "    return output\n",
+        "}\n",
+        "fn early<T>(const input: T) -> i64 {\n",
+        "    for item in items(input) { return 1 }\n",
+        "    return 0\n",
+        "}\n",
+        "fn ordinary() -> i64 => writes(\"s\") + early(\"s\")\n",
+        "fn bad_write() -> i64 => writes(1)\n",
+        "fn bad_return() -> i64 => early(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:23:26 type/for.sequence CTRL-15",
+            "m.hgl:24:27 type/for.sequence CTRL-15",
+        ],
+        "{}",
+        checked.report
+    );
 }

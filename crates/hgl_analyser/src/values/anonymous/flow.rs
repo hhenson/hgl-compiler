@@ -8,10 +8,11 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::super::Typer;
-use super::super::control::{bound_by_loop, iterates};
+use super::super::forms::iterates;
 use super::super::forms::received_type;
 use super::super::lifting::{ImmediateValues, ReachedLocals};
-use super::ImmediateBindings;
+use super::super::lifting::{bound_by_loop, fixed_list_extent};
+use super::super::read_state::{ImmediateBindings, ImmediateCall};
 use crate::hir::ValueCategory::{Connection, Value as Ordinary};
 use crate::hir::{
     Argument, BinaryOperator, Callee, Case, Expr, ExprKind, LabelValue, Local, LocalId, Node, Stmt,
@@ -27,14 +28,6 @@ const RANGE_PASSES: u64 = 128;
 const RANGE_SPLITS: usize = 128;
 // Deeper calls and later iterations draw from the same replay allowance.
 const NESTED_CALLS: usize = 128;
-
-/// A nested direct call's typed body before its lexical locals are discarded.
-pub(in crate::values) struct ImmediateCall {
-    pub(super) first_local: LocalId,
-    pub(super) locals: Vec<Local>,
-    pub(super) statements: Vec<Stmt>,
-    pub(super) nested_calls: Vec<(Location, Rc<Self>)>,
-}
 
 #[derive(Clone, Copy)]
 struct Fuel {
@@ -241,7 +234,7 @@ impl Flow<'_, '_> {
                             // ordinary, even if typing had considered a live
                             // initializer arm. Connection bindings already
                             // follow the admitted source loop's categories.
-                            let (categories, _) = bound_by_loop(Ordinary, ty, names.len());
+                            let categories = bound_by_loop(Ordinary, ty, names.len());
                             for (&local, category) in names.iter().zip(categories) {
                                 self.reached.set(local, category);
                             }
@@ -572,7 +565,7 @@ impl Flow<'_, '_> {
             }),
             ExprKind::Sequence(entries) => Some(entries.len() as u64),
             ExprKind::Pairs(entries) => Some(entries.len() as u64),
-            _ => super::super::control::fixed_list_extent(&sequence.ty).and_then(|size| {
+            _ => fixed_list_extent(&sequence.ty).and_then(|size| {
                 if let ConstantValue::Int(count) = size.value {
                     u64::try_from(count).ok()
                 } else {

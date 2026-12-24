@@ -696,6 +696,58 @@ TEST_CASE("SVC-12, SVC-30: a graph calls an instance by its name, and values cro
     CHECK(wire.saw.texts("adaptor given") == Texts{"adaptor given 80"});
 }
 
+/// `if open { if composes { wire() } }`: whether an ordinary value leaves the call
+/// in the child.
+template <bool composes>
+struct Maybe {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> wake, Port<TS<i64>>) {
+        if constexpr (composes) {
+            return Named<Form::plain, false>{}(wiring, str{"m::wire"}, wake);
+        } else {
+            return hglrt::never<TS<i64>>(wiring);
+        }
+    }
+};
+
+TEST_CASE("CSVC-39, CTRL-15: an instance whose one call is left out of a child holds no arrival (#2729)") {
+    const auto taken = [](auto child) {
+        Wire wire;
+        wire.saw.last = "end 1";
+        std::vector<bool> accepted;
+        wire_hgl::on_start = [&](auto& out) {
+            for (int offer = 0; offer < 2; ++offer) {
+                accepted.push_back(out.try_send(70));
+            }
+        };
+        const auto entry = [&](hgraph::Wiring& wiring, datetime start, const channels::Opened& opened) {
+            channels::receives("m::wire", Form::plain);
+            const auto closed = plan(wiring, start, {{0us, 0}});
+            const auto given = branch<decltype(child)>(wiring, closed, opened.wake, closed);
+            hglrt::services::holding(wiring, Port<TS<i64>>{wiring, given}, {"m::wire"});
+            see(wiring, "end", plan(wiring, start, {{5us, 1}}));
+        };
+        named_run({.max_pending = 1}, entry);
+        return accepted;
+    };
+    CHECK(taken(Maybe<true>{}) == std::vector{true, false});
+    CHECK(taken(Maybe<false>{}) == std::vector{true, true});
+}
+
+TEST_CASE("SVC-13, item 2: a child that leaves the call out is no second call (CTRL-15, #2729)") {
+    Wire wire;
+    wire.saw.last = "end 1";
+    named_run({}, [](hgraph::Wiring& wiring, datetime start, const channels::Opened& opened) {
+        channels::receives("m::wire", Form::plain);
+        const auto open = plan(wiring, start, {{0us, 1}});
+        const auto hold = [&](const hgraph::WiringPortRef& given) {
+            hglrt::services::holding(wiring, Port<TS<i64>>{wiring, given}, {"m::wire"});
+        };
+        hold(branch<Maybe<true>>(wiring, open, opened.wake, open));
+        hold(branch<Maybe<false>>(wiring, open, opened.wake, open));
+        see(wiring, "end", plan(wiring, start, {{5us, 1}}));
+    });
+}
+
 // A list of deltas that are `bool` holds bits.
 TEST_CASE("SVC-16: a burst of `bool` crosses at the provider") {
     Wire wire;
@@ -740,6 +792,14 @@ TEST_CASE("SVC-16, items 2 and 4: `max_burst` is judged where no call is compose
     };
     CHECK(told(5, 6) == "`max_burst` is 6, above the `max_pending` of 5 that wire is bound with");
     CHECK(told({}, 0) == "`max_burst` is more than zero, and this is 0");
+    // Item 4: a binding that writes no `max_pending` "gives this item nothing to
+    // compare", and the default bound of CSVC-10 is no such writing.
+    Wire wire;
+    hgraph::Wiring wiring;
+    const hglrt::services::Composing composing;
+    (void)channels::serve<wire_hgl, TS<i64>, TS<i64>>(wiring, wire.adaptors, "m::wire", {},
+                                                     {.names = {"wire_client", "wire", ""}});
+    CHECK_NOTHROW(channels::receives("m::wire", Form::burst, channels::default_max_pending + 1));
 }
 
 TEST_CASE("NATIVE-7: what a value holds crosses, an enum by its members") {

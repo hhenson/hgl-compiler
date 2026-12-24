@@ -14,8 +14,9 @@ use super::control::ValueUse;
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
 use super::held::ordinary_place;
-use super::modes::Initializer;
+use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
+use super::read_state::ChildPath;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::RUN_CONFIG;
@@ -151,9 +152,9 @@ impl<'a> Typer<'a> {
                     // Each pass of the source begins here: nothing has
                     // returned.
                     self.flow.returned = false;
-                    self.modes.generating = true;
+                    self.modes.enter_pass();
                     self.append_statement(&statement, &mut statements);
-                    self.modes.generating = false;
+                    self.modes.leave_pass();
                 }
             }
         }
@@ -477,11 +478,9 @@ impl<'a> Typer<'a> {
         statement: &SourceUse,
         initializer: Option<Initializer>,
     ) -> Stmt {
-        self.with_position(
-            |modes| &mut modes.initializer,
-            initializer,
-            |typer| typer.local(statement),
-        )
+        self.with_position(Modes::INITIALIZER, initializer, |typer| {
+            typer.local(statement)
+        })
     }
 
     /// `start { ... }`, `when condition { ... }`, `stop { ... }`: a hook
@@ -500,11 +499,7 @@ impl<'a> Typer<'a> {
         };
         // Each hook is run from its beginning: nothing has returned.
         self.flow.returned = false;
-        self.with_position(
-            |modes| &mut modes.hook,
-            Some(hook),
-            |typer| typer.read_hook(node, hook),
-        )
+        self.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
     }
 
     fn read_hook(&mut self, node: &SourceUse, hook: Hook) -> Stmt {
@@ -858,7 +853,7 @@ impl<'a> Typer<'a> {
     ) {
         let is_packed = packed.is_some();
         let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals[local].name.clone()));
-        if self.modes.initializer == Some(Initializer::State) {
+        if self.modes.initializer() == Some(Initializer::State) {
             self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::STATE_INPUT_READ,
@@ -873,7 +868,7 @@ impl<'a> Typer<'a> {
         }
         // A cache is "initialized on every start" (TIME-6), which is
         // "before any [input] has a value" (TIME-5).
-        if self.modes.initializer == Some(Initializer::Cache) {
+        if self.modes.initializer() == Some(Initializer::Cache) {
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -889,7 +884,7 @@ impl<'a> Typer<'a> {
             );
             return;
         }
-        let (unproved, rule) = match self.modes.hook {
+        let (unproved, rule) = match self.modes.hook() {
             Some(Hook::Start) => {
                 self.input_lifecycle(at, &name);
                 return;
@@ -915,7 +910,7 @@ impl<'a> Typer<'a> {
             // The instance resolves its selector before it checks this read.
             return;
         }
-        let pack_path = key.map(|key| children::ChildPath::pack_entry(local, key));
+        let pack_path = key.map(|key| ChildPath::pack_entry(local, key));
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
@@ -973,22 +968,6 @@ impl<'a> Typer<'a> {
         );
         // One report for one input on a path.
         self.flow.present.push(valid);
-    }
-
-    /// Reports a temporal input used in `start` (TIME-5): "`start`
-    /// reads no temporal input and gives none to an endpoint operation:
-    /// it runs before any has a value."
-    pub(super) fn input_lifecycle(&mut self, at: Location, name: &str) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Phase,
-                codes::INPUT_LIFECYCLE,
-                at,
-                format!("`{name}` is a temporal input, and `start` runs before any has a value"),
-                "TIME-5",
-            )
-            .with_note("a `when` reads it, and `stop` under a guard: `if valid(input) { ... }`"),
-        );
     }
 
     /// Reports a use of the node's output where TIME-7 has none: "`out`
@@ -1228,11 +1207,9 @@ impl<'a> Typer<'a> {
                 .map(|name| name.span)
                 .or_else(|| symbol_span(&source))
                 .map(|span| Location::new(self.env.file, span));
-            let value = self.with_position(
-                |modes| &mut modes.designating,
-                designating,
-                |typer| typer.expression(node, Some(result)),
-            );
+            let value = self.with_position(Modes::DESIGNATING, designating, |typer| {
+                typer.expression(node, Some(result))
+            });
             if self.results.diagnostics.len() == reported {
                 self.results.diagnostics.emit(
                     error(
@@ -1266,19 +1243,9 @@ impl<'a> Typer<'a> {
     /// hook, and reads each input's value as a hook does. A graph's reads
     /// a connection, which it rejects.
     pub(super) fn node_condition(&self) -> bool {
-        self.modes.expecting
-            && !self.modes.graph
+        self.modes.expecting()
+            && !self.modes.graph()
             && self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
-    }
-
-    /// True when `local` is a temporal parameter of the node marked `ref`
-    /// (FN-16): an endpoint, "not a value".
-    pub(super) fn is_reference(&self, local: LocalId) -> bool {
-        self.env
-            .signature
-            .parameters
-            .get(local)
-            .is_some_and(|parameter| !parameter.constant && parameter.reference)
     }
 
     /// True when `local` is an endpoint whose value is not read: a `ref`
@@ -1286,50 +1253,6 @@ impl<'a> Typer<'a> {
     /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
     pub(super) fn designates(&self, local: LocalId) -> bool {
         self.is_reference(local) || (Some(local) == self.flow.out && self.env.signature.reference)
-    }
-
-    /// Reports, at `at`, a read in a hook of `local`, an endpoint whose
-    /// value is not read (`designates`): of its value, its
-    /// `delta_value` or its `removed_value`, as `read` says; `child` is
-    /// the child of it read, as written, where one is. FN-16: "A read of
-    /// the value or of the `delta_value` of one rejects when the program
-    /// is compiled ... That read rejects with the code `ref.read`", and
-    /// "`removed_value` (TYPE-11) of a window that is a child of a `ref`
-    /// parameter ... is set aside as `delta_value` is: a read of it there
-    /// rejects with `ref.read`".
-    pub(super) fn ref_read(
-        &mut self,
-        local: LocalId,
-        child: Option<&str>,
-        read: RefRead,
-        at: Location,
-    ) {
-        let name = &self.flow.locals[local].name;
-        let what = if self.is_reference(local) {
-            format!("the `ref` parameter `{name}`")
-        } else {
-            "`out` of a `ref` result".to_string()
-        };
-        let read = match read {
-            RefRead::Value => "value",
-            RefRead::Delta => "`delta_value`",
-            RefRead::Removed => "`removed_value`",
-        };
-        let message = match child {
-            Some(child) => {
-                format!("`{child}` is a child of {what}, an endpoint whose {read} is not read")
-            }
-            None if self.is_reference(local) => {
-                format!("`{name}` is a `ref` parameter, an endpoint whose {read} is not read")
-            }
-            None => format!("`out` is a `ref` result, an endpoint whose {read} is not read"),
-        };
-        self.results.diagnostics.emit(
-            error(Category::Phase, codes::REF_READ, at, message, "FN-16").with_note(format!(
-                "the endpoint operations take it, `valid({name})`, and a `return` to a `ref` \
-                 result designates it"
-            )),
-        );
     }
 
     /// Reports a read of a `signal` input's payload in a hook. TYPE-12:
@@ -1346,8 +1269,8 @@ impl<'a> Typer<'a> {
     ) {
         let ty = entry.map_or(&self.flow.locals[local].ty, |(ty, _)| ty);
         // FN-20: a node's condition reads its inputs' values, as a hook does.
-        let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop))
-            || self.node_condition() && !self.modes.type_query;
+        let hook = matches!(self.modes.hook(), Some(Hook::When | Hook::Stop))
+            || self.node_condition() && !self.modes.type_query();
         // A `ref` one is reported as a `ref` parameter (`ref_read`).
         if !matches!(ty.omission_removed(), Type::Signal)
             || !self.is_temporal_input(local)
@@ -1376,18 +1299,6 @@ impl<'a> Typer<'a> {
             )),
         });
     }
-}
-
-/// What a read of an endpoint whose value is not read reads (FN-16):
-/// its value, its `delta_value`, or a window's `removed_value`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RefRead {
-    /// Its value.
-    Value,
-    /// Its `delta_value`.
-    Delta,
-    /// A window's `removed_value`.
-    Removed,
 }
 
 impl SourceUse {

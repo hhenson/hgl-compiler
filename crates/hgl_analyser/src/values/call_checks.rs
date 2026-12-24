@@ -9,9 +9,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::Takes;
 use super::evals::holds_trace;
-use super::fit::whole;
-use super::inference::placed;
-use super::places::child_loop_write;
+use super::fit::{placed, whole};
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -107,15 +105,9 @@ impl<'a> Typer<'a> {
         let assigned = self.places_given(&selected);
         // A `var` call assigns ordinary values (FN-15). Its writes in
         // a graph are held to CTRL-14 and CTRL-15, like other assignments.
-        if self.modes.graph {
+        if self.modes.graph() {
             for (local, at, inside) in assigned {
-                if self.flow.dynamic.is_some_and(|outside| local < outside) {
-                    self.results
-                        .diagnostics
-                        .emit(child_loop_write(&self.flow.locals[local], at));
-                } else {
-                    self.assigned_category(local, (ValueCategory::Value, at), inside);
-                }
+                self.assigned_category(local, (ValueCategory::Value, at), inside);
             }
         }
         self.store_call(kind, connected);
@@ -140,7 +132,7 @@ impl<'a> Typer<'a> {
                 sites
             }
             CheckedArguments::Bound(mut sites) => {
-                let deferred = self.modes.graph
+                let deferred = self.modes.graph()
                     && matches!(
                         kind,
                         ExprKind::Call {
@@ -286,7 +278,7 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        if !self.modes.graph || declared.kind.role() != Some(Role::Value) {
+        if !self.modes.graph() || declared.kind.role() != Some(Role::Value) {
             return;
         }
         for argument in selected.arguments {
@@ -382,8 +374,8 @@ impl<'a> Typer<'a> {
             self.defer_value_check(&value, node.view());
             return;
         };
-        let starting = self.modes.hook == Some(Hook::Start);
-        let admitted = micros > 0 || (micros == 0 && (starting || self.modes.hook.is_none()));
+        let starting = self.modes.hook() == Some(Hook::Start);
+        let admitted = micros > 0 || (micros == 0 && (starting || self.modes.hook().is_none()));
         if admitted {
             return;
         }
@@ -413,7 +405,7 @@ impl<'a> Typer<'a> {
     /// has no value. The instance reports only arguments that became
     /// connections there, leaving the source's direct checks in place.
     pub(super) fn store_call(&mut self, kind: &ExprKind, connected: impl Fn(&Self, &Expr) -> bool) {
-        if !self.modes.graph || self.env.testing() {
+        if !self.modes.graph() || self.env.testing() {
             return;
         }
         let ExprKind::Call { arguments, .. } = kind else {
@@ -777,7 +769,7 @@ impl<'a> Typer<'a> {
     /// and an application's statements, is evaluated once, before the
     /// run's graph is built (TST-3, UNIT-14): what it gives is fixed.
     fn fixed_arguments(&mut self, selected: &Selected) {
-        if self.modes.graph || self.modes.value_code {
+        if self.modes.graph() || self.modes.value_code() {
             return;
         }
         let &Selected {

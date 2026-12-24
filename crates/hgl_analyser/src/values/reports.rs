@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::fit::open_slot;
+use super::read_results::{Event, Reports};
 use super::{Typer, Written};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
@@ -17,22 +19,6 @@ use crate::types::Argument as Binding;
 use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
-
-#[derive(Clone)]
-pub(super) enum Event {
-    /// Open a written site even when checking exits before admission (ERR-9).
-    Site(Rc<Call>),
-    /// The decision for the name or symbol at this location.
-    Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
-    /// GEN-7: this default's call depends on an enclosing parameter.
-    PerInstance(Location),
-    /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
-    OpenPlace(Location),
-    /// An implicit result read at a whole expression (ERR-12, ERR-15).
-    Read(Location, Read),
-    /// A comparison called by a default at this operator token (OPS-12).
-    Comparison(Location, Rc<(Identity, bool, Selected)>),
-}
 
 impl TestEqualities {
     pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
@@ -125,14 +111,6 @@ impl ResultOrigins {
     }
 }
 
-/// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.
-pub(super) fn open_slot(ty: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(ty)),
-        Some(Type::Parameter { .. } | Type::PackMember { .. })
-    )
-}
-
 /// EXPR-8/9, EXPR-17, ERR-2: when even the outer shape awaits
 /// specialization, propagate the symbolic parameter to each payload.
 /// These private contexts are only dependency markers, never HIR types
@@ -176,31 +154,7 @@ pub(super) fn open_shape(node: Written<'_>, expected: Option<&Type>) -> Option<T
     }
 }
 
-/// Optional selection output shared by the lexical body readers.
-#[derive(Default)]
-pub(crate) struct Reports(RefCell<Vec<Event>>);
-
 impl Reports {
-    pub(super) fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
-
-    pub(super) fn truncate(&self, len: usize) {
-        self.0.borrow_mut().truncate(len);
-    }
-
-    pub(super) fn since(&self, start: usize) -> Box<[Event]> {
-        self.0.borrow()[start..].into()
-    }
-
-    pub(super) fn replay(&self, reports: &[Event]) {
-        self.0.borrow_mut().extend_from_slice(reports);
-    }
-
-    pub(super) fn push(&self, event: Event) {
-        self.0.borrow_mut().push(event);
-    }
-
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
     pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
@@ -211,7 +165,7 @@ impl Reports {
         let mut implied = HashMap::new();
         let mut pending_places = Vec::new();
         let mut per_instance = std::collections::HashSet::new();
-        for event in self.0.into_inner() {
+        for event in self.into_events() {
             match event {
                 Event::Site(site) => {
                     let site = Rc::unwrap_or_clone(site);
@@ -375,8 +329,7 @@ impl<'a> Typer<'a> {
         // GEN-6, GEN-7: independent defaults are decided once at their
         // declaration. Generic bodies still await their instances.
         if self.env.signature.generics.is_empty() || part == Part::Default {
-            self.results.reports = reports;
-            self.results.part = part;
+            self.results.observe(reports, part);
         }
         self
     }
@@ -393,7 +346,7 @@ impl<'a> Typer<'a> {
     ) -> crate::hir::Expr {
         let Some(reports) = self
             .results
-            .reports
+            .reports()
             .filter(|_| !self.env.signature.generics.is_empty())
         else {
             return self.expression_use(written, Some(expected));
@@ -402,9 +355,10 @@ impl<'a> Typer<'a> {
         {
             return self.expression_use(written, Some(expected));
         }
-        self.results.reports = None;
+        let part = self.results.part();
+        self.results.observe(None, part);
         let value = self.expression_use(written, Some(expected));
-        self.results.reports = Some(reports);
+        self.results.observe(Some(reports), part);
         self.report_default_slots(reports, written, declared);
         value
     }
@@ -416,7 +370,7 @@ impl<'a> Typer<'a> {
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
             .report_calls(Some(reports), Part::Default);
         reader.modes = self.modes.clone();
-        reader.modes.reporting_default_slots = true;
+        reader.modes.enter_default_slots();
         reader.expression_use(written, Some(declared));
     }
 
@@ -454,7 +408,7 @@ impl<'a> Typer<'a> {
             identity: name,
             kind,
             role: callable.then(|| owner.kind.role()).flatten(),
-            part: self.results.part,
+            part: self.results.part(),
             signature: callable.then(|| self.env.signature.clone()),
         }
     }
@@ -462,7 +416,7 @@ impl<'a> Typer<'a> {
     /// GEN-7: a call relying on an enclosing generic parameter or
     /// requirement has no single lexical decision.
     pub(super) fn report_per_instance(&self, at: Location) {
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.push(Event::PerInstance(at));
         }
     }
@@ -475,7 +429,7 @@ impl<'a> Typer<'a> {
         fixed: &[Option<Binding>],
         pack: Option<&TypePackArgument>,
     ) {
-        if self.results.reports.is_none() || self.env.signature.generics.is_empty() {
+        if self.results.reports().is_none() || self.env.signature.generics.is_empty() {
             return;
         }
         let own = self.env.generic_locations();
@@ -501,11 +455,11 @@ impl<'a> Typer<'a> {
         form: Form,
         expected: Option<&Type>,
     ) {
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.push(Event::Site(Rc::new(
                 self.report_header(operator, call, at, form, expected),
             )));
-            if self.modes.reporting_default_slots
+            if self.modes.reporting_default_slots()
                 && expected.is_some_and(|ty| mentions(ty, &self.env.generic_locations()))
             {
                 reports.push(Event::OpenPlace(at));
@@ -567,9 +521,9 @@ impl<'a> Typer<'a> {
             origin: Origin::Written,
             operator: identity(module, declaration),
             exported: declaration.exported,
-            setting: if self.modes.graph {
+            setting: if self.modes.graph() {
                 Setting::Composition
-            } else if self.modes.value_code {
+            } else if self.modes.value_code() {
                 Setting::ValueCode
             } else {
                 Setting::ValueBody

@@ -12,40 +12,37 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
-use super::anonymous::{Anonymous, ImmediateBindings};
 use super::arguments::{Slot, Takes};
-use super::children::ChildOrigin;
-use super::control::ValueUse;
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::env::InstanceArguments;
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
-use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
+use super::fit::{
+    display_sized_type, not_null, open, placed, removes, unsized_at_sized_pattern, whole,
+};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
-    infer_from_place, may_widen, mentions, pack_bounds, placed, revisit_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
+    infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
+    tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
-use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
+use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
+use super::references::RefRead;
 use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
-use super::{CapturedOutput, Fact, Read, Typer};
+use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{
-    Binding, DeclarationKind, InterfaceKind, LocalKind, OperatorRef, Program, Role,
-};
+use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Parameter, Signature, Type,
 };
 use crate::{codes, error, local_error};
 
@@ -58,41 +55,6 @@ pub(super) struct DependentValues {
 
 /// Maximum cached scope variants per pair call site.
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
-
-/// Per call site, each lexical scope and expected type has its own result.
-type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>>;
-
-/// One pair call, including its tentative and committed readings.
-/// Descendant probes can reuse categories in the same lexical scope.
-#[derive(Clone)]
-pub(super) struct PairPhases {
-    scope: Location,
-    call: SourceUse,
-    categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
-    probe_types: PairResults<Type>,
-    /// The value signature's inferred result when checking a callback-dependent
-    /// pair. A discarded reading has no flow or bindings to replay.
-    independent_value_results: PairResults<Option<Type>>,
-    /// #1649: each local's reads by preorder, for membership in a call.
-    local_reads: OnceCell<HashMap<Location, Vec<u32>>>,
-}
-
-// Rollback compares the selection context, not the memoized probe answers.
-impl PartialEq for PairPhases {
-    fn eq(&self, other: &Self) -> bool {
-        self.scope == other.scope && self.call == other.call
-    }
-}
-
-impl std::fmt::Debug for PairPhases {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PairPhases")
-            .field("scope", &self.scope)
-            .field("call", &self.call.span())
-            .finish_non_exhaustive()
-    }
-}
 
 impl PairPhases {
     fn at(list: &SourceUse) -> Self {
@@ -172,57 +134,16 @@ impl PairPhases {
     }
 }
 
-/// The state a phase read starts with. A repeated read can be in a
-/// different block, branch, or candidate trial, with different local
-/// types, assignments or proof of presence.
-#[derive(Clone)]
-struct PairScope {
-    locals: Vec<Local>,
-    assigned: Vec<bool>,
-    facts: Vec<Fact>,
-    aliases: HashMap<LocalId, LocalId>,
-    children: HashMap<LocalId, ChildOrigin>,
-    captures: HashMap<LocalId, CapturedOutput>,
-    anonymous: Option<Anonymous>,
-    immediate_values: Option<ImmediateBindings>,
-    hook: Option<Hook>,
-    callable: Option<crate::body::Site>,
-    naming: Option<Location>,
-    binding_child: Option<Location>,
-    designating: Option<Location>,
-    dynamic: Option<LocalId>,
-    range_bindings: Vec<LocalId>,
-    generic_bindings: Vec<(Location, Argument)>,
-    instance: Option<InstanceArguments>,
-    evaluation: PairEvaluation,
-    returned: bool,
-    projected_locals: bool,
-}
-
-/// Reading a callback, a pack pass, or an eval can change the context of
-/// nested expressions without changing their written location.
-#[derive(Clone, PartialEq, Eq)]
-struct PairEvaluation {
-    graph: bool,
-    testing: bool,
-    value_code: bool,
-    evaluating: bool,
-    integration: bool,
-    generating: bool,
-    valued: u32,
-    under_test: usize,
-}
-
 impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
-            graph: typer.modes.graph,
+            graph: typer.modes.graph(),
             testing: typer.env.testing(),
-            value_code: typer.modes.value_code,
-            evaluating: typer.modes.evaluating,
+            value_code: typer.modes.value_code(),
+            evaluating: typer.modes.evaluating(),
             integration: typer.env.integration(),
-            generating: typer.modes.generating,
-            valued: typer.modes.valued,
+            generating: typer.modes.generating(),
+            valued: typer.modes.valued(),
             under_test: typer.solver.depth(),
         }
     }
@@ -255,12 +176,11 @@ impl PairScope {
                 .anonymous_flow
                 .as_ref()
                 .and_then(|scope| scope.immediate_values.clone()),
-            hook: typer.modes.hook,
-            callable: typer.modes.callable,
-            naming: typer.modes.naming,
-            binding_child: typer.modes.binding_child,
-            designating: typer.modes.designating,
-            dynamic: typer.flow.dynamic,
+            hook: typer.modes.hook(),
+            callable: typer.modes.callable(),
+            naming: typer.modes.naming(),
+            binding_child: typer.modes.binding_child(),
+            designating: typer.modes.designating(),
             range_bindings: typer.flow.unrolled_range_bindings.clone(),
             generic_bindings: typer.flow.bound.clone(),
             instance: typer.env.inputs.arguments.clone(),
@@ -279,7 +199,7 @@ impl PairScope {
             && typer.flow.aliases.is_empty()
             && typer.flow.bound_children.is_empty()
             && typer.flow.captures.is_empty()
-            && typer.modes.hook.is_none()
+            && typer.modes.hook().is_none()
     }
 
     fn matches(
@@ -297,17 +217,6 @@ impl PairScope {
                     .and_then(|local| typer.flow.locals.get(local))
                     .is_some_and(|local| phases.local_unread_in(typer, local, call))
         };
-        let dynamic_matches = self.dynamic == typer.flow.dynamic
-            || (project_locals
-                && [self.dynamic, typer.flow.dynamic]
-                    .into_iter()
-                    .flatten()
-                    .all(|outside| {
-                        typer.flow.locals.iter().take(outside).all(|local| {
-                            local.kind != LocalKind::Var
-                                || phases.local_unread_in(typer, local, call)
-                        })
-                    }));
         let anonymous_matches = match (&self.anonymous, &typer.env.anonymous) {
             (None, None) => true,
             (Some(probed), Some(current)) => {
@@ -358,12 +267,11 @@ impl PairScope {
             && self.children == typer.flow.bound_children
             && self.captures == typer.flow.captures
             && anonymous_matches
-            && self.hook == typer.modes.hook
-            && self.callable == typer.modes.callable
-            && self.naming == typer.modes.naming
-            && self.binding_child == typer.modes.binding_child
-            && self.designating == typer.modes.designating
-            && dynamic_matches
+            && self.hook == typer.modes.hook()
+            && self.callable == typer.modes.callable()
+            && self.naming == typer.modes.naming()
+            && self.binding_child == typer.modes.binding_child()
+            && self.designating == typer.modes.designating()
             && self.range_bindings == typer.flow.unrolled_range_bindings
             && self.generic_bindings == typer.flow.bound
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
@@ -425,7 +333,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let before = self.results.diagnostics.len();
         let (mut kind, ty) = self.call_read(node, expected, used, fit);
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             self.unread_rejected_callbacks(&mut kind, before);
         }
         (kind, ty)
@@ -640,7 +548,7 @@ impl<'a> Typer<'a> {
         // core's own, and what it gives is the same.
         // So is one named through an alias of core, `c::valid(a)`: it is
         // core's `valid` however it is named.
-        if self.modes.hook.is_some()
+        if self.modes.hook().is_some()
             && Some(module) == self.env.program.core()
             && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
         {
@@ -673,7 +581,7 @@ impl<'a> Typer<'a> {
         let (value, temporal) = function_pair(program, module, declarations);
         // FN-4: a composition call takes the direct match before a
         // lifted one. Only the selected definition checks the signature.
-        let function = match (self.modes.graph, value, temporal) {
+        let function = match (self.modes.graph(), value, temporal) {
             (true, Some(value), Some(temporal)) => {
                 let root = self.selection.pair_phases.is_none();
                 if root {
@@ -696,7 +604,7 @@ impl<'a> Typer<'a> {
                 let call = if open_callback_role && self.env.inputs.unsettled_results.is_some() {
                     self.independent_pair(name, list, (module, value, temporal), expected, generics)
                 } else if self.selection.probing_pair_role > 0
-                    && !self.modes.evaluating
+                    && !self.modes.evaluating()
                     && (selected == temporal || all_fn_args_probed)
                 {
                     self.probe_selected_pair(
@@ -717,7 +625,7 @@ impl<'a> Typer<'a> {
             }
             (false, Some(value), Some(_))
                 if self.selection.probing_pair_role > 0
-                    && !self.modes.evaluating
+                    && !self.modes.evaluating()
                     && self.value_pair_probe_shape(list, (module, value)) == Some(false) =>
             {
                 if let Some(ty) = self.cached_probe_type(list, expected) {
@@ -815,11 +723,11 @@ impl<'a> Typer<'a> {
             // proposed as `call.role`.
             let (place, rule) = if self.env.testing() {
                 ("a test, outside an `eval` or a `run`,", "TST-3")
-            } else if self.modes.value_code {
+            } else if self.modes.value_code() {
                 ("an application's statement", "UNIT-14")
-            } else if self.modes.hook.is_some() {
+            } else if self.modes.hook().is_some() {
                 ("a hook", "FN-3")
-            } else if self.modes.generating {
+            } else if self.modes.generating() {
                 ("a source", "FN-3")
             } else {
                 ("a value function", "FN-3")
@@ -882,7 +790,7 @@ impl<'a> Typer<'a> {
         let argument = argument.retain();
         let (value, source) =
             self.expression_with_fit(&argument, None, ValueUse::Required, ExpressionFit::Value);
-        let kind = if self.modes.graph
+        let kind = if self.modes.graph()
             && matches!(value.ty, Type::Unknown)
             && !matches!(value.kind, ExprKind::Unread)
         {
@@ -894,82 +802,6 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// TYPE-7: a deferred constructor already names its enum. Complete
-    /// the ordinary constructor check once its operand has a type.
-    pub(super) fn settle_enum_from(&mut self, ty: &Type, value: &hir::Expr) -> Option<ExprKind> {
-        if !whole(&value.ty) {
-            return None;
-        }
-        let argument = self
-            .retained_operand(Read::EnumInput, value.at)
-            .map(super::Written::retain);
-        Some(self.enum_from_value(ty, value.clone(), argument.as_ref()))
-    }
-
-    fn enum_from_value(
-        &mut self,
-        ty: &Type,
-        value: hir::Expr,
-        argument: Option<&SourceUse>,
-    ) -> ExprKind {
-        let Type::Named {
-            name,
-            module,
-            declaration,
-            kind: NamedKind::Enum,
-            ..
-        } = ty
-        else {
-            return ExprKind::Unread;
-        };
-        let (module, declaration) = (*module, *declaration);
-        if !matches!(value.ty, Type::Scalar(Scalar::I64 | Scalar::Str)) {
-            // What is not known has been reported (ERR-9).
-            if !open(&value.ty) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    value.at,
-                    format!(
-                        "`{}` is constructed from a member's number, an `i64`, or its name, \
-                         a `str`, and this is `{}`",
-                        name, value.ty
-                    ),
-                    "TYPE-7",
-                ));
-            }
-            return ExprKind::Unread;
-        }
-        match argument.and_then(|argument| self.member_constructed(module, declaration, argument)) {
-            // A constant that names a member is that member: `Side(0)`
-            // is `Side.buy`, wherever a member is looked for, a `switch`
-            // label and a `const` argument among them.
-            Some(Ok(member)) => ExprKind::EnumMember {
-                module,
-                declaration,
-                member,
-            },
-            Some(Err(missing)) => {
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::MEMBER_UNKNOWN,
-                        value.at,
-                        format!("`{name}` has {missing}"),
-                        "TYPE-7",
-                    )
-                    .with_note("a member's name is matched exactly"),
-                );
-                ExprKind::Unread
-            }
-            None => ExprKind::EnumFrom {
-                module,
-                declaration,
-                value: Box::new(value),
-            },
-        }
-    }
-
     /// The arguments of the call `list` is the list of. For the call a
     /// `capture` names, they are what follows the callable's name:
     /// `capture(required, value)` gives `required` the argument
@@ -977,7 +809,7 @@ impl<'a> Typer<'a> {
     pub(super) fn call_arguments(&self, list: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
         arguments_of(list)
             .into_iter()
-            .filter(|(_, value)| self.modes.callable != Some(value.site()))
+            .filter(|(_, value)| self.modes.callable() != Some(value.site()))
             .collect()
     }
 
@@ -1619,7 +1451,7 @@ impl<'a> Typer<'a> {
                     "`is_active` takes a direct temporal input of the node".to_string(),
                     "TIME-9",
                 ));
-            } else if self.modes.hook == Some(Hook::Start) {
+            } else if self.modes.hook() == Some(Hook::Start) {
                 let input_name = self.flow.locals[input].name.clone();
                 self.input_lifecycle(Location::new(self.env.file, name.span), &input_name);
             }
@@ -1797,7 +1629,7 @@ impl<'a> Typer<'a> {
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
             let given = given_types(&arguments);
             self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &arguments);
-            if !self.modes.defer_parts {
+            if !self.modes.defer_parts() {
                 self.check_call_parts(at, (module, declaration), (&[], &given), &requirements);
             }
             let callee = Callee::Function {
@@ -1941,7 +1773,7 @@ impl<'a> Typer<'a> {
         // width. Values sharing the pack must wait for that capture.
         let late_tuple = |index| {
             (unknown || !contextual.is_empty())
-                && self.modes.graph
+                && self.modes.graph()
                 && !evaluating
                 && !self.env.signature.generics.is_empty()
                 && !written_pack
@@ -2000,7 +1832,7 @@ impl<'a> Typer<'a> {
                             && matches!(&argument.value.kind, ExprKind::ChildEndpointOf(entry)
                                 if matches!(entry.kind, ExprKind::DeferredPackRead))
                     });
-                    pack.infer_from_arguments = (self.modes.graph || deferred_borrow)
+                    pack.infer_from_arguments = (self.modes.graph() || deferred_borrow)
                         && !self.env.signature.generics.is_empty()
                         && !evaluating
                         && written.is_none()
@@ -2018,7 +1850,7 @@ impl<'a> Typer<'a> {
             // GEN-10: a tuple parameter's pack member that the graph
             // has yet to type is completed from that argument when it
             // settles, and the call is judged then.
-            pack.infer_from_arguments = self.modes.graph
+            pack.infer_from_arguments = self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && !evaluating
                 && pack.forwarded_from.is_none()
@@ -2046,7 +1878,7 @@ impl<'a> Typer<'a> {
         // place of a written value even if all packs are known. Keep
         // that value and the defaults it may preempt for the instance.
         let wait_for_values = unknown
-            && self.modes.graph
+            && self.modes.graph()
             && !self.env.signature.generics.is_empty()
             && !known_packs.is_empty()
             && values.iter().any(|(slot, _)| {
@@ -2289,7 +2121,7 @@ impl<'a> Typer<'a> {
             (&resolved, &type_packs),
             &arguments,
         );
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
         } else if first_pack.is_none() {
             self.check_call_parts(
                 at,
@@ -2317,7 +2149,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
-        if self.modes.graph
+        if self.modes.graph()
             && generics.iter().any(
                 |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
             )
@@ -3776,49 +3608,6 @@ impl<'a> Typer<'a> {
         }
         Some(values)
     }
-
-    /// The member an enum's construction from `argument` names, where
-    /// that is a constant: its place among the members, `Ok`, or what
-    /// the enum has none of, `Err`. `None` for a value that is no
-    /// constant read here. TYPE-7: "`Side(1)` is the member whose
-    /// number is 1, and `Side("buy")` the member of that exact name."
-    ///
-    /// A member whose number is not known says nothing sure of which
-    /// numbers the enum has, and a number is then not looked for.
-    fn member_constructed(
-        &self,
-        module: usize,
-        declaration: usize,
-        argument: &SourceUse,
-    ) -> Option<Result<usize, String>> {
-        let Some(Detail::Enum(read)) = self.env.program.modules[module].details.get(declaration)
-        else {
-            return None;
-        };
-        let members = &read.members;
-        match self.source_constant(argument, None).ok()? {
-            ConstantValue::Int(given) if members.iter().all(|member| member.value.is_some()) => {
-                Some(
-                    members
-                        .iter()
-                        .position(|member| member.value == Some(given))
-                        .ok_or_else(|| format!("no member numbered {given}")),
-                )
-            }
-            ConstantValue::Str(given) => Some(
-                members
-                    .iter()
-                    .position(|member| member.name == given)
-                    .ok_or_else(|| format!("no member named `{given}`")),
-            ),
-            // GEN-7l: the instance knows which member it is, or that it
-            // is none.
-            value => {
-                self.defer_value_check(&value, argument.view());
-                None
-            }
-        }
-    }
 }
 
 /// GEN-13: take each written value once, when its place is known.
@@ -4026,17 +3815,6 @@ fn function_pair(
     (value, temporal)
 }
 
-/// GEN-10, EXPR-9: a named call can still need inference or a
-/// contextual argument's place from a newly collected value pack.
-pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, contextual, .. }, .. }
-        if !contextual.is_empty() && !type_packs.is_empty()
-            || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
-            || generics.iter().enumerate().any(|(index, argument)|
-                matches!(argument, Argument::Type(Type::Unknown))
-                    && !type_packs.iter().any(|pack| pack.parameter == index)))
-}
-
 /// EXPR-2, TYPE-5: parentheses supply arguments and keyed braces supply fields.
 pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
     if call.view().keyed() {
@@ -4060,16 +3838,6 @@ pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUs
         .arguments()
         .map(|(label, value)| (label.cloned(), value.retain()))
         .collect()
-}
-
-/// True where `callee`, a module's position and a declaration's, is
-/// core's `removed_value`, the value that left a window in the cycle
-/// (TIME-9, TYPE-11).
-pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) -> bool {
-    let target = &program.modules[module].declarations[declaration];
-    Some(module) == program.core()
-        && target.kind == DeclarationKind::NativeFunction(Role::Value)
-        && target.name == "removed_value"
 }
 
 /// GEN-29a (proposed), condition 3: where the types a call writes for the

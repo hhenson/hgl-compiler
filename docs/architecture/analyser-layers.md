@@ -14,7 +14,7 @@ passes themselves are in [Analyser](analyser.md).
   `crates/hgl_analyser/src`, or a family root with the files below it, so a
   large file split into children stays one unit. `values.rs` and `body.rs` are
   units alone.
-- `doors`: units allowed to call upward. Empty today.
+- `[[doors]]`: the upward calls that stay, one by one, each with its reason (below).
 - `[counts]`: the numbers held, below.
 - `[layers]`: every unit and its layer, 1 to 17.
 - `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
@@ -27,9 +27,12 @@ down, as `WRITTEN_FORMS` is. Test code is not read.
 
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
-of uses and each held count may not rise. It prints each unit whose layer
-changed, and each door or family added or removed (a door's calls need no row,
-so adding one drops its rows). It compares totals, not rows: moving a thing down turns its own upward
+of uses and each count may not rise. The two largest cycles may rise by as many
+units as the change adds, as a split inside the cycle adds its new file to it;
+the command prints the rise and the new units, and the reviewer confirms that
+each belongs in the cycle. It prints each unit whose layer
+changed, and each door or family added or removed (a new door lowers
+`largest_cycle_without_doors` with no change of the code). It compares totals, not rows: moving a thing down turns its own upward
 uses into rows of its new file, so a rule of "no new row" would refuse the
 clean-up itself.
 
@@ -41,18 +44,18 @@ clean-up itself.
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
 | 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
-| 5 | Constants | The value of a compile-time constant; an operator's laws; written constant operands, type inputs and generic defaults (`constant_terms`) |
-| 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`) |
-| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
-| 8 | Typing: type relations | Whether a value fits a place, a place inside a value (`values/places`), result forms, deltas, sizes, connections |
+| 5 | Constants | The value of a compile-time constant; written constant operands, type inputs and generic defaults (`constant_terms`); putting arguments in the place of parameters, and the bound on what a type then weighs (`substitution`) |
+| 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`); an operator's declared laws (`laws`) |
+| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
+| 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), result forms, deltas, sizes, connections |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; the request for an instance, made once for its key (`values/instance_requests`) |
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
-| 13 | Typing: driver | Runs typing over every declaration |
+| 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`) |
 | 14 | Instances | A generic declaration for the types of one call; const inputs |
 | 15 | Whole-program checks | Constant and time cycles |
-| 16 | Output | What the stages after the analyser read |
+| 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
 | 17 | Entry | The order of the passes |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that
@@ -61,12 +64,29 @@ reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
 
 ## Doors
 
-Three recursions are in the language and cannot be removed: reading an operand
-again for each candidate (R1), settling a value left open in a graph (R2), and
-reading a generic declaration again for each instance (R3). Each may have one
-door: a file in the lower layer whose functions only forward upward. List it
-under `doors`; its calls upward need no row and are not counted. At most three
-are allowed. A stage that makes a door adds it.
+Three recursions are in the language and cannot be removed: reading an
+expression written inside a form, and an operand again for each candidate (R1),
+settling a value left open in a graph (R2), and reading a generic declaration
+again for each instance (R3). The calls upward that they need are plain calls,
+and the table lists each as a door:
+
+```toml
+[[doors]]
+from = "values/instance_requests"      # the unit that calls
+function = "Program::make_instance"    # the function of it that calls
+to = "instance"                        # the unit that defines what is called
+call = "Program::checked_instance"     # `Type::method`, or `function`
+uses = 1                               # exactly
+reason = "R3: ..."
+```
+
+A door's uses keep their row and stay in every total but one:
+`largest_cycle_without_doors` leaves them out, so it shows what moving code can
+still fix. A dependency is left out only when all its uses are doors' calls. The
+guard fails where a door's call is no longer made, is made more often, or does
+not go to a higher layer; the same call from another function is no door. A new
+door, or a new use of one, needs the architect. `check-analyser-layers` also
+prints the rows and uses that are not doors, which the clean-up brings to 0.
 
 ## What the guard sees
 
@@ -93,13 +113,22 @@ defined, and what a macro expands to is not read.
 | `functions_over_150`, `functions_over_400` | Functions longer than 150 and 400 lines, from `fn` to the closing brace, nested ones too |
 | `flow_writers`, `modes_writers`, `results_writers` | Units that assign a field of `Flow`, `Modes`, `Results` (or change it with `push`, `insert`, …) |
 | `program_writers` | The same for `Program` |
-| `largest_cycle` | The most units that reach one another. Recorded, not held down: a split adds a unit |
+| `largest_cycle` | The most units that reach one another |
+| `largest_cycle_without_doors` | The same, with the calls of the listed doors left out |
+
+`Modes` has private fields, and `Results` too but for `diagnostics`, so the
+compiler refuses a write elsewhere and `modes_writers` and `results_writers`
+stay 1 (#2718). A mode held for a time is a `Position` of `values/modes`, which
+`Typer::with_position` puts back. The count of `Results` does not see a
+write through a parameter: inside `values`, a function given a read's
+`diagnostics` may add and look, not take out. The field's comment names the one
+exception, and the reviewer checks it.
 
 ## Lowering a row
 
 1. Move the thing, or its caller, so the user is not below it: a type to the
    layer of its lowest user, a helper down, a caller whose users are all above
-   it up, a re-entry through its door.
+   it up. A call a recursion needs is a door.
 2. Run `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`
    and write the `[counts]` and `[exceptions]` it prints. Add a unit to
    `[layers]`; a file that makes a new unit needs its layer.

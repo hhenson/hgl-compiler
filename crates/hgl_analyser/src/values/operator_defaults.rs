@@ -10,18 +10,21 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
-use super::constants::{default_at, parameter_default_type};
+use super::constants::{field_initializer, parameter_default_type};
 use super::fit::{fixed_list_for_parameter, open, whole};
+use super::operands::written_default_at;
 use super::requirements::{
     IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
     contains_location, default_arguments_settled, dependent_default_call_sites,
     emit_labeled_instance_report, past_the_limit,
 };
-use super::{PackTypes, Tables, Typer, Written, lifting};
+use super::{PackTypes, Tables, Typer, Written, lifting, tables};
 use crate::declared::names_parameter;
-use crate::hir::{self, Body, Callee, ConfigurationRead, Expr, ExprKind, Value};
+use crate::hir::{
+    self, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind, Value, walk_statements_mut,
+};
 use crate::program::{Module, Program};
-use crate::types::{Argument, Detail, Parameter, Type};
+use crate::types::{Argument, Detail, FieldRef, GenericKind, Parameter, Signature, Type};
 use crate::{codes, error};
 
 /// Visit the selected calls once the declaration pass has read every default.
@@ -390,7 +393,7 @@ fn check_declared_defaults<'a>(
             (owner, generics, callee.type_packs()),
             (
                 default,
-                default_at(program, &unit.declarations[owner.1], parameter),
+                written_default_at(program, &unit.declarations[owner.1], parameter),
                 &concrete,
                 at,
                 follows_omitted_default(parameter, default, &own),
@@ -457,7 +460,7 @@ fn check_inherited_defaults<'a>(
         }
         // GEN-6: the expression belongs to the public binder even when
         // the candidate parameter supplies its concrete expected type.
-        let written = default_at(program, &owner.declarations[operator.1], parameter);
+        let written = written_default_at(program, &owner.declarations[operator.1], parameter);
         let carry_path = follows_omitted_default(parameter, default, &own);
         let concrete =
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
@@ -991,4 +994,89 @@ fn with_configuration_typer<T>(
         diagnostics,
     );
     use_typer(&mut typer)
+}
+
+impl Program {
+    /// [`Program::specialize_field_default`], with what the arguments
+    /// make wrong of the default reported into `reports`: the check of a
+    /// construction that leaves the field out (TYPE-5, UNIT-8).
+    pub(crate) fn read_field_default(
+        &self,
+        field: FieldRef,
+        arguments: &[Argument],
+        expected: &Type,
+        reports: &mut Diagnostics,
+    ) -> Option<DefaultExpr> {
+        let owner = self.modules.get(field.module)?;
+        let declared = owner.declarations.get(field.declaration)?;
+        let Detail::Struct(read) = owner.details.get(field.declaration)? else {
+            return None;
+        };
+        let member = read.fields.get(field.field)?;
+        let initialized = field_initializer(self, declared, member)?;
+        let map = read.single_arguments(arguments);
+        let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
+        tables::field_default(owner, initialized, &map, |defaults| {
+            let mut diagnostics = Diagnostics::new();
+            let env = super::Env {
+                inputs: super::InstanceInputs {
+                    arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+                    ..Default::default()
+                },
+                ..super::Env::new(self, owner, declared, &signature, defaults)
+            };
+            let mut typer = Typer::from_env(env, defaults.selecting, &mut diagnostics);
+            // UNIT-8: read as the declaration reads it, as a value of
+            // what the field's type publishes (TYPE-9, TYPE-11).
+            let published = parameter_default_type(expected, member.null_default);
+            let value = typer.expression_use(initialized, Some(published));
+            let place = format!("the field `{}`", member.name);
+            let value = typer.fit_default(value, expected, published, &place);
+            let parameter = |at| {
+                let generic = signature.generics.iter().find(|generic| generic.at == at)?;
+                match &generic.kind {
+                    GenericKind::Value(ty) => Some(ty.clone()),
+                    _ => None,
+                }
+            };
+            // UNIT-8 and ERR-9: an argument can make evaluation of the cold
+            // default fail when the generic declaration alone could not tell.
+            if !typer.results.diagnostics.has_errors()
+                && typer
+                    .typed_in_scope(initialized, Some(published), &parameter, &map)
+                    .is_ok_and(|constant| constant.evaluation_failed())
+            {
+                typer.report_failed_default(value.at, &member.name);
+            }
+            let mut body = typer.take_default(value).into_body();
+            for report in diagnostics.as_slice() {
+                reports.emit(report.clone());
+            }
+            if diagnostics.has_errors() {
+                return None;
+            }
+            record_field_default_lambda_arguments(&mut body, arguments);
+            super::record(self, &mut body, false);
+            Some(DefaultExpr::from_body(body))
+        })
+    }
+}
+
+/// GEN-13 and FN-17: the same lambda in a reread field default can hold
+/// different values and types for different applications of its struct.
+fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]) {
+    walk_statements_mut(&mut body.statements, &mut |expression| {
+        let callee = match &mut expression.kind {
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee.as_mut(),
+            _ => return,
+        };
+        if let Callee::Anonymous(function) = callee {
+            function
+                .specialization
+                .generics
+                .extend_from_slice(arguments);
+            record_field_default_lambda_arguments(&mut function.body, arguments);
+        }
+    });
 }

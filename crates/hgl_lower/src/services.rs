@@ -55,7 +55,7 @@ mod connections;
 pub mod flow;
 mod timing;
 
-pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ServedBody, ServiceTypes};
+pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ChosenMember, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
@@ -108,9 +108,12 @@ pub struct ServicePlan {
     /// What the call of the run's entry composes.
     pub entry: Sites,
     /// The graphs, by their places in [`ServicePlan::graphs`], each after
-    /// those whose `feed` or `subscribe` it calls: what serves is ranked
-    /// before what reads it (SVC-22). A call of a `request` may go against
-    /// it (SVC-39 items 4 and 5).
+    /// those whose `feed`, `subscribe` or `publish` it calls (SVC-22, SVC-39
+    /// item 4). A call of a `request` may go against it (SVC-39 item 5).
+    /// This is the order to compose them in. An adaptor reads what its
+    /// clients send or publish after they do, where [`Served::arrives`] is
+    /// [`Delivery::Direct`], whatever its place here: one may both publish
+    /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
 }
 
@@ -415,7 +418,8 @@ impl Services {
         bodies::called(program, &self.table, &call.callee, call.path.as_deref())
     }
 
-    /// The types of the instance `number`. `None` for a `publish`'s.
+    /// The types of the instance `number`. `None` where analysis read no such
+    /// interface.
     pub fn types(&self, program: &Program, number: usize) -> Option<ServiceTypes> {
         let instance = &self.table.all[number];
         ServiceTypes::of(

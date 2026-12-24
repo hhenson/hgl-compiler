@@ -33,6 +33,8 @@ mod any_values;
 mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
+#[path = "emit/atomic_arguments.rs"]
+mod atomic_arguments;
 #[path = "emit/atomic_constants.rs"]
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
@@ -1491,7 +1493,7 @@ fn a_store_read_that_drives_branch_wiring_is_written() {
 }
 
 /// FN-9, MAP-7: direct, specialized and anonymous children compose on
-/// activation. Include the legacy sink path pending #1290.
+/// activation.
 #[test]
 fn mapping_children_defer_store_and_fallible_composition() {
     let emitted = emit_with(
@@ -1499,43 +1501,17 @@ fn mapping_children_defer_store_and_fallible_composition() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "fn child_sink(item: i64) { inject global_state\n put(global_state, \"visit\", 1) }\n",
-                "fn apply_sink(step: fn(i64), item: i64) { step(item) }\n",
                 "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
                 "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
                 "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
                 "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
                 "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
-                "fn indirect(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(child_sink, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn local_injection(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { inject global_state }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn fallible_sink(item: i64) { let n = 1 // 0 }\n",
-                "fn indirect_failure(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(fallible_sink, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn anonymous_sink(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(fn(x: i64) { inject global_state\n put(global_state, \"visit\", 1) }, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "test empty_indirect { assert eval indirect(items: [[]], pulse: [1]) == [1] }\n",
+                "fn fallible_map(item: i64) -> i64 { let n = 1 // 0\n return item }\n",
+                "fn mapped_failure(items: list<i64>) -> list<i64> => map(fallible_map, items)\n",
                 "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
+                "test empty_map_failure { assert eval mapped_failure(items: [[]]) == [[]] }\n",
                 "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
                 "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
-                "fn stored(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    inject global_state\n",
-                "    for item in items { put(global_state, \"visit\", 1) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn fallible(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {\n",
-                "    for item in items { let n = 1 // divisor }\n",
-                "    return pulse\n",
-                "}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -1551,13 +1527,14 @@ fn mapping_children_defer_store_and_fallible_composition() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    for (call, count) in [("compiled::map_(", 3), ("compiled::map_sink_(", 6)] {
-        let children: Vec<_> = unit.lines().filter(|line| line.contains(call)).collect();
-        assert_eq!(children.len(), count, "{children:?}");
-        for child in children {
-            assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
-            assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
-        }
+    let children: Vec<_> = unit
+        .lines()
+        .filter(|line| line.contains("compiled::map_("))
+        .collect();
+    assert_eq!(children.len(), 4, "{children:?}");
+    for child in children {
+        assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
+        assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
     }
 }
 

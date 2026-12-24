@@ -38,7 +38,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{BodyStore, OwnerId, Site as WrittenSite, Term, TermKey, WrittenForm, walk};
+use crate::body::{BodyStore, OwnerId, TermKey};
 use crate::hir;
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, ReportedPart,
@@ -47,14 +47,15 @@ use crate::program::{
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
-use anonymous::Anonymous;
-use control::label;
 use env::{BodyKind, Env, InstanceInputs};
+use read_results::ResolvedWritten;
+use read_state::Anonymous;
 use selection::Candidate;
+pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
+
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
@@ -90,6 +91,9 @@ mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
 mod constants;
+// Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
+mod defaults;
+pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
 // Blocks, `if`, `while`, `for` and `switch` (CTRL-5, CTRL-10 to CTRL-15).
 mod braces;
 mod callback_evidence;
@@ -173,10 +177,14 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+mod read_state;
+// Temporal inputs and `ref` endpoints a hook names (FN-16, TIME-5).
+mod references;
 // The receiving forms of a channel, and the status of a served one (SVC-16, SVC-49).
 mod receiving;
 mod reports;
-pub(crate) use reports::{Reports, TestEqualities};
+pub(crate) use read_results::Reports;
+pub(crate) use reports::TestEqualities;
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;
@@ -351,12 +359,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -374,12 +384,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(program, declaration) {
                         typer.source()
@@ -406,12 +418,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     let reported = typer.results.diagnostics.len();
                     typer.check_served();
@@ -420,7 +434,7 @@ pub(crate) fn check(
                         callback_phase_bodies.push((index, position));
                         typer.check_open_pair_reports(found, reported);
                     }
-                    if typer.results.unsettled_list_size {
+                    if typer.results.unsettled_list_size() {
                         deferred_list_sizes.push((index, position));
                     }
                     if !typer.sources.is_empty() {
@@ -577,7 +591,7 @@ pub(crate) fn check(
         selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
             if module.has_paired_default_names() {
-                constants::check_default_names(program, module, position, found, diagnostics);
+                defaults::check_default_names(program, module, position, found, diagnostics);
             }
             let read = match module.details.get(position) {
                 Some(Detail::Callable(signature))
@@ -727,10 +741,6 @@ pub(crate) fn check(
     sizes::applied_sizes(program, diagnostics);
     store_keys
 }
-
-/// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, by owner and term.
-type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
 
 /// The body and the evidence from the same GEN-7 reading.
 pub(crate) struct InstanceRead {
@@ -1048,7 +1058,7 @@ fn read_instance_body<'e>(
     let mut typer = Typer::read(env, found.selecting, diagnostics)
         .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
     let selected = RefCell::new(Vec::new());
-    typer.results.selected_pack_branches = Some(&selected);
+    typer.results.collect_pack_branches(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
@@ -1135,37 +1145,6 @@ fn stand_in(
     )
 }
 
-/// CTRL-16: written branch sites of conditionals guarded by pack membership.
-pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<WrittenSite> {
-    let body = store.owner(owner);
-    use crate::body::terms::Match;
-    let mut branches = Vec::new();
-    let extras = walk::extras(body);
-    for node in walk::written(body, walk::roots(body)) {
-        if body.origin(node.site).form == WrittenForm::If
-            && let Term::Select { arms, .. } = body.term(node.term)
-            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-            && walk::form(body, walk::ungrouped(body, *test)) == WrittenForm::PackKeyMembership
-        {
-            for used in arms.iter().map(|arm| arm.body).chain(
-                extras
-                    .get(&node.site)
-                    .into_iter()
-                    .flat_map(|extra| extra.iter().copied()),
-            ) {
-                let origin = walk::own(body, used).at;
-                if body.origin(origin).is_written() {
-                    branches.push(WrittenSite { owner, origin });
-                }
-            }
-        }
-    }
-    for &child in &body.children {
-        branches.extend(pack_key_branches(store, child));
-    }
-    branches
-}
-
 /// The stand-ins an application's store statements are read under, one
 /// for each statement, in order (UNIT-14).
 ///
@@ -1248,14 +1227,14 @@ impl<'a> Typer<'a> {
     /// Records resolved non-generic body written types so `Module::written`
     /// is updated after typing the module.
     fn record_resolved_written(mut self, target: &'a RefCell<ResolvedWritten>) -> Self {
-        self.results.resolved_written = Some(target);
+        self.results.collect_written(Some(target));
         self
     }
 
     /// Keeps the checked bodies of directly invoked anonymous functions
     /// so the cycle check can read their calls (UNIT-8).
     fn record_direct_anonymous(mut self, target: &'a RefCell<Vec<DirectAnonymous>>) -> Self {
-        self.results.direct_anonymous = Some(target);
+        self.results.collect_direct_bodies(target);
         self
     }
 

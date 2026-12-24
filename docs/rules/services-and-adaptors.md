@@ -23,10 +23,9 @@ analyser: done
 - Item 4: a `channel` as SVC-13 to SVC-15 say.
 - Item 7: a test declares an adaptor and no native one.
 
-hgraph: partial
+hgraph: done
 
 - Writes the interfaces a program reaches, and nothing for one that is only declared.
-- Left: a program that calls or serves a `publish` is refused once, at the first (#2012, `PUBLISHES`).
 
 ## SVC-3
 
@@ -93,10 +92,9 @@ lowering: done
 
 - Joins each call site of a `request` to what serves its instance, with the `timeout` it gives (`ServicePlan`).
 
-hgraph: partial
+hgraph: done
 
-- Sends one request for each tick of the argument, a tick of an equal value included.
-- Left: a request that is an atomic struct, whose `response` has no temporal form yet (#2593).
+- Sends one request for each tick of the argument, a tick of an equal value included, a struct sent whole among them (#2593).
 
 ## SVC-7
 
@@ -123,11 +121,11 @@ analyser: done
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
 - Item 8: a `publish`'s member is SVC-52's, and nothing is assigned for one.
 
-hgraph: partial
+hgraph: done
 
 - Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
 - Gives the body what is sent on a channel, and the channel what the body assigns.
-- Left: a `publish`'s dictionary (#2012).
+- Gives the body of one that serves a `publish` its dictionary (SVC-52).
 
 ## SVC-10
 
@@ -142,11 +140,11 @@ analyser: done
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
 
-hgraph: partial
+hgraph: done
 
 - Writes an adaptor's body as a graph given its options, the names of its instances and what it reads of its clients (`AdaptorBody`).
 - One that calls a channel is given its instance too.
-- Left: an adaptor that serves a `publish` (#2012).
+- One that serves a `publish` is given its dictionary, and assigns nothing for it (item 6).
 
 ## SVC-11
 
@@ -202,9 +200,10 @@ lowering: done
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
-hgraph: done
+hgraph: partial
 
-- Item 2: fails the graph's construction on a second call that only building it shows (RUN-4).
+- Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
+- Left: two sites of one instance, or two whose members are read, in a child composed while the run is under way (#2733). Such a run fails its construction and says so.
 - Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14
@@ -297,7 +296,7 @@ lowering: done
 
 lowering: done
 
-- `ServicePlan::order` puts an adaptor after those whose `feed` or `subscribe` it calls.
+- `ServicePlan::order` puts an adaptor after those whose `feed`, `subscribe` or `publish` it calls.
 
 hgraph: partial
 
@@ -312,10 +311,9 @@ lowering: partial
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
 
-hgraph: partial
+hgraph: done
 
 - Opens an instance with what its clients send given at once or through a feedback, as the plan says.
-- Left: a `publish`'s dictionary (#2012).
 
 ## SVC-24
 
@@ -460,6 +458,11 @@ lowering: partial
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
 - Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
+hgraph: partial
+
+- A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
+
 ## SVC-40
 
 analyser: done
@@ -547,13 +550,14 @@ analyser: done
 - Declares a `publish` as a service taking one ticking input with no output, no key and no queue. An adaptor that assigns to one is the local `adaptor.output` (item 3).
 - An adaptor serves one as it does any service (item 3), and reads its clients by SVC-52's member.
 
-lowering: planned
+lowering: done
 
-- Tracks `publish` instances and clients with no queue.
+- Items 2 and 3: numbers each instance of a `publish`, with its generic arguments at its path or at none, takes each call as a client of its own, and joins them all to the one adaptor graph that serves it. One called and not bound, or bound twice, fails admission (SVC-11).
+- Item 5: the plan has no queue for one.
 
-hgraph: planned
+hgraph: done
 
-- Wires each client's stream to the serving adaptor under a `requestor_id`, with no key, no output and no queue.
+- Gives the serving adaptor each client's stream under a `requestor_id`, with no key, no output and no queue (`services.h`, `open_publish`).
 
 ## SVC-51
 
@@ -567,6 +571,11 @@ analyser: done
 - Item 4: a call is a statement of composition, with the option `path` alone and its argument checked as a call's is. One where a value is needed is `type.mismatch` (FN-7), and one in value code or a hook `call.role`.
 - Item 5: a `publish` fits a function type that writes no result, by its name or with its `path`; any other is `type.mismatch`.
 
+hgraph: done
+
+- Writes each call as a client of its own (`Publish`), which gives nothing.
+- Keeps a child that holds a client where nothing reads its result, such as a `map` in an `if` (`services::holding`).
+
 ## SVC-52
 
 analyser: done
@@ -574,18 +583,25 @@ analyser: done
 - A served `publish`'s member has its parameter's name, any name, and is a read-only connection of `dict<requestor_id, T>` in the adaptor's body.
 - Item 3: any other member rejects (local `adaptor.member`), and so does an assignment to the name or to its member (local `adaptor.output`, SVC-50).
 
+hgraph: partial
+
+- Items 1, 2 and 4: the dictionary is valid and empty from the start, and an entry ticks as its client's argument does, with the argument's delta. It is one of references to the arguments. For a type with a set, a list or a dictionary in it, it is a copy of them (`Copied`), as hgraph does not tell in full what is inside such a part of an entry that joins or changes its source. A key with no value that comes or goes in the argument does so in the entry in that cycle, at any depth, with no tick (SET-1, `KeyTicks`).
+- Item 5: a join, a rejoin and an argument that changes its source sample each window, at any depth. A first arrival inside an entry that is there keeps its delta.
+- Left: a `publish` of a struct that is not atomic, or of a list, whose dictionary the target does not write (#2708).
+
 ## SVC-53
 
 lowering: partial
 
 - Items 1 to 3: a `publish`'s dictionary is an input of SVC-23's test, fed back where an output of a service that the adaptor assigns depends on it (`Served::arrives`).
-- Item 5: what a client publishes is a step of a cycle (SVC-39).
-- Left: windows and the order of a `publish`'s adaptor after its clients (#2011).
+- Item 5: what a client publishes is a step of a cycle (SVC-39). A call of a `publish` on a cycle of adaptors fails admission.
+- Item 7: a dictionary of windows takes the same feedback.
+- Left: as SVC-23 (#2592).
 
-hgraph: planned
+hgraph: done
 
-- Delivers a `publish`'s dictionary in the same cycle or through feedback one smallest step later.
-- Across feedback, a window sampled on join (SVC-52) delivers its held values without a delta or removal, even on a coincident arrival. Each ordinary arrival crosses as a delta one smallest step later, including the first in a nested window of a continuing entry (item 7). [hgl_core#636](https://github.com/hhenson/hgl_core/issues/636) tracks Core alignment.
+- Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`). A key with no value crosses at any depth, also where the dictionaries around it have no value (SET-1).
+- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. A value that only left by its age crosses as nothing, and leaves the far window of itself.
 
 ## SVC-54
 
@@ -595,6 +611,6 @@ analyser: done
 
 ## SVC-55
 
-hgraph: planned
+hgraph: done
 
 - Keeps an entry for a `publish`'s client while its argument is valid, joining with what the argument holds and leaving on invalidation or removal with no last value and no tick in the removal cycle.

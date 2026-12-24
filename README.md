@@ -43,6 +43,8 @@ touching the front end. The target, `hgraph`, writes C++ against the
 
 Practical programs, each explained and run by the tests: [examples](examples/README.md).
 
+The language's spelling on two pages: the [cheat sheet](docs/cheat-sheet.md).
+
 Design, crate layout and planned order: [docs/architecture.md](docs/architecture.md).
 Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).
 
@@ -216,8 +218,8 @@ and uses CMake and Ninja. See
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
-This source tree writes for hgraph 0.9.39 (`HGRAPH_TAG`), locked to public
-commit `a7ec4a17eb7aacc05d8939b43bc509db56a177da` (`HGRAPH_COMMIT`), whose
+This source tree writes for hgraph 0.9.41 (`HGRAPH_TAG`), locked to public
+commit `c1fd3d24781cabf96e0528163e1f466497c14ebf` (`HGRAPH_COMMIT`), whose
 files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
 its C++ SDK without Arrow from that commit, and records the tag and commit in
 the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release

@@ -1,45 +1,106 @@
 //! Results of a typing read, including the changes a speculative read can undo.
 
 use std::cell::{Cell, Ref, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 
-use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
+use super::{Selecting, candidates::InstanceResultRead};
+use crate::TestCandidateScope;
 use crate::body::TermKey;
+use crate::instance_set::Decision;
 use crate::program::DirectAnonymous;
+use crate::selections::{Call, Identity, Read, Selected};
 use crate::types::Type;
+
+#[derive(Clone)]
+pub(super) enum Event {
+    /// Open a written site even when checking exits before admission (ERR-9).
+    Site(Rc<Call>),
+    /// The decision for the name or symbol at this location.
+    Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
+    /// GEN-7: this default's call depends on an enclosing parameter.
+    PerInstance(Location),
+    /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
+    OpenPlace(Location),
+    /// An implicit result read at a whole expression (ERR-12, ERR-15).
+    Read(Location, Read),
+    /// A comparison called by a default at this operator token (OPS-12).
+    Comparison(Location, Rc<(Identity, bool, Selected)>),
+}
+
+/// Optional selection output shared by the lexical body readers.
+#[derive(Default)]
+pub(crate) struct Reports(RefCell<Vec<Event>>);
+
+impl Reports {
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    pub(super) fn truncate(&self, len: usize) {
+        self.0.borrow_mut().truncate(len);
+    }
+
+    pub(super) fn since(&self, start: usize) -> Box<[Event]> {
+        self.0.borrow()[start..].into()
+    }
+
+    pub(super) fn replay(&self, reports: &[Event]) {
+        self.0.borrow_mut().extend_from_slice(reports);
+    }
+
+    pub(super) fn push(&self, event: Event) {
+        self.0.borrow_mut().push(event);
+    }
+
+    /// The events in order, for [`Reports::finish`].
+    pub(super) fn into_events(self) -> Vec<Event> {
+        self.0.into_inner()
+    }
+}
+
+/// Non-generic body written types whose deferred `type(...)` arguments
+/// resolved during body typing, by owner and term.
+pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 
 /// The read's results and the driver sinks where they are collected.
 pub(super) struct Results<'a> {
     /// The ordered diagnostics sink shared with the other analyser passes.
+    /// Inside `values`, a function given a read's sink may add to it and
+    /// look at it, not take a report out: that changes what an enclosing
+    /// mark counts, and is a method here ([`Results::drop_diagnostics`],
+    /// [`Results::retract_diagnostics`], [`Results::take_diagnostic`]).
+    /// One exception: `drop_forwarded_repeats` in `requirements.rs`, where
+    /// the instance pass tidies its own reports with no mark open.
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
     /// The committed pack branches a concrete body actually read (CTRL-16).
-    pub(super) selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
+    selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
     /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
-    pub(super) generic_field_loop: Option<&'a Cell<bool>>,
+    generic_field_loop: Option<&'a Cell<bool>>,
     /// Whether a type check needs a concrete Type identity (TYPE-18).
-    pub(super) deferred_type_fit: Option<&'a Cell<bool>>,
+    deferred_type_fit: Option<&'a Cell<bool>>,
     /// Resolved types to write back to the module's written table (TYPE-18).
-    pub(super) resolved_written: Option<&'a RefCell<ResolvedWritten>>,
+    resolved_written: Option<&'a RefCell<ResolvedWritten>>,
     /// Inferred brace keys that need a concrete generic argument.
-    pub(super) inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
+    inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     /// Directly invoked anonymous bodies for cycle checking (UNIT-8).
-    pub(super) direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
+    direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
     /// Names seen during the lexical default audit (UNIT-7).
-    pub(super) default_name_visits: Option<Vec<TermKey>>,
+    default_name_visits: Option<Vec<TermKey>>,
     /// Observed classifications of keys during a capability capture check.
-    pub(super) capture_key_reads: Option<Vec<(Location, bool)>>,
+    capture_key_reads: Option<Vec<(Location, bool)>>,
     /// Whether a list size needs the concrete graph body (TYPE-10).
-    pub(super) unsettled_list_size: bool,
+    unsettled_list_size: bool,
     /// Whether a nested cold operand selected an overload provisionally (TYPE-18).
-    pub(super) nested_query_selects: bool,
+    nested_query_selects: bool,
     /// Optional GEN-5 observations, independent of runtime selections.
-    pub(super) reports: Option<&'a super::Reports>,
+    reports: Option<&'a Reports>,
     /// The source region currently being typed.
-    pub(super) part: crate::selections::Part,
+    part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
     /// The operator of each selection recorded, those a reading took
     /// back among them: a directly invoked anonymous function's are
@@ -128,10 +189,125 @@ impl<'a> Results<'a> {
         }
     }
 
+    /// Collects what a body leaves to its instances: a type check that
+    /// needs a concrete Type identity (TYPE-18), a field loop that needs a
+    /// concrete struct layout (CTRL-12) and, for a generic declaration,
+    /// the inferred brace keys that need a generic argument.
+    pub(super) fn collect_deferrals(
+        &mut self,
+        type_fit: &'a Cell<bool>,
+        field_loop: &'a Cell<bool>,
+        inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
+    ) {
+        self.deferred_type_fit = Some(type_fit);
+        self.generic_field_loop = Some(field_loop);
+        self.inferred_keys = inferred_keys;
+    }
+
+    /// Collects the pack branches a concrete body reads (CTRL-16).
+    pub(super) fn collect_pack_branches(&mut self, target: &'a RefCell<Vec<Location>>) {
+        self.selected_pack_branches = Some(target);
+    }
+
+    /// Collects the pack branches where `outer` does, if it does (CTRL-16).
+    pub(super) fn share_pack_branches(&mut self, outer: &Results<'a>) {
+        self.selected_pack_branches = outer.selected_pack_branches;
+    }
+
+    /// Collects resolved written types in `target`, or nowhere, and gives
+    /// where they went before, for the caller to put back (TYPE-18).
+    pub(super) fn collect_written(
+        &mut self,
+        target: Option<&'a RefCell<ResolvedWritten>>,
+    ) -> Option<&'a RefCell<ResolvedWritten>> {
+        std::mem::replace(&mut self.resolved_written, target)
+    }
+
+    /// Collects the directly invoked anonymous bodies (UNIT-8).
+    pub(super) fn collect_direct_bodies(&mut self, target: &'a RefCell<Vec<DirectAnonymous>>) {
+        self.direct_anonymous = Some(target);
+    }
+
+    /// Starts the lexical audit of the names a default reaches (UNIT-7).
+    pub(super) fn audit_default_names(&mut self) {
+        self.default_name_visits = Some(Vec::new());
+    }
+
+    /// The names the audit has reached, or `None` where none is made.
+    pub(super) fn default_name_visits(&self) -> Option<&[TermKey]> {
+        self.default_name_visits.as_deref()
+    }
+
+    /// Starts the audit of the keys read in an anonymous body, which
+    /// [`Results::finish_capture_keys`] ends.
+    pub(super) fn audit_capture_keys(&mut self) {
+        self.capture_key_reads = Some(Vec::new());
+    }
+
+    /// Each key the audit has read and whether it is a field, or `None`
+    /// where no audit is made.
+    pub(super) fn capture_key_reads(&self) -> Option<&[(Location, bool)]> {
+        self.capture_key_reads.as_deref()
+    }
+
+    /// Sends the GEN-5 observations of the source region `part` to
+    /// `reports`, or nowhere.
+    pub(super) fn observe(&mut self, reports: Option<&'a Reports>, part: crate::selections::Part) {
+        self.reports = reports;
+        self.part = part;
+    }
+
+    /// Where the GEN-5 observations go, if they are collected.
+    pub(super) fn reports(&self) -> Option<&'a Reports> {
+        self.reports
+    }
+
+    /// The source region being typed.
+    pub(super) fn part(&self) -> crate::selections::Part {
+        self.part
+    }
+
+    /// Whether a list size needs the concrete graph body (TYPE-10).
+    pub(super) fn unsettled_list_size(&self) -> bool {
+        self.unsettled_list_size
+    }
+
+    /// Whether a nested cold operand selected an overload provisionally (TYPE-18).
+    pub(super) fn nested_query_selects(&self) -> bool {
+        self.nested_query_selects
+    }
+
+    /// Drops each diagnostic from the `from`th on.
+    pub(super) fn drop_diagnostics(&mut self, from: usize) {
+        self.diagnostics.truncate(from);
+    }
+
+    /// Takes back each diagnostic from the `from`th on that `retracts`
+    /// holds for, the last first. It is given the diagnostic and all
+    /// those before it.
+    pub(super) fn retract_diagnostics(
+        &mut self,
+        from: usize,
+        retracts: impl Fn(&Diagnostic, &[Diagnostic]) -> bool,
+    ) {
+        for index in (from..self.diagnostics.len()).rev() {
+            let (earlier, rest) = self.diagnostics.as_slice().split_at(index);
+            if retracts(&rest[0], earlier) {
+                self.diagnostics.remove(index);
+            }
+        }
+    }
+
+    /// Takes out the diagnostic at `index`, for a caller that reports it
+    /// again after a rollback.
+    pub(super) fn take_diagnostic(&mut self, index: usize) -> Diagnostic {
+        self.diagnostics.remove(index)
+    }
+
     /// Saves one position in the results journal and the diagnostic sink.
     pub(super) fn mark(&self) -> ResultsMark {
         ResultsMark {
-            reports: self.reports.map_or(0, super::Reports::len),
+            reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
             warnings: self.diagnostics.warning_mark(),
@@ -443,7 +619,7 @@ impl Results<'_> {
     /// Captures the journal and its typed views for the rollback assertion.
     pub(super) fn snapshot(&self) -> ResultsState {
         ResultsState {
-            reports: self.reports.map_or(0, super::Reports::len),
+            reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             selected_pack_branches: self
                 .selected_pack_branches
@@ -518,7 +694,7 @@ impl ResultsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hgl_diagnostics::{Category, Diagnostic};
+    use hgl_diagnostics::Category;
     use hgl_source::{SourceMap, Span};
 
     #[test]

@@ -10,15 +10,19 @@ use crate::body::{
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::expressions::ExpressionFit;
-use super::fit::{is_integer_literal, not_null, nullable, open};
+use super::fit::{not_null, nullable, open, widen_tail};
+use super::forms::{iterates, received_type};
 use super::held::held_type;
-use super::modes::CapturePlace;
+use super::lifting::{
+    bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
+    while_connection,
+};
+use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
 
 use super::operands::ungrouped;
-use super::{BOOL, Fact, Typer};
+use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
-use crate::declared::agree;
 use crate::hir::{
     self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
     ValueCategory,
@@ -26,34 +30,6 @@ use crate::hir::{
 use crate::program::{LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
-
-/// CTRL-13: a graph's no-else `if` has its branch's type where it is a
-/// connection and a nullable branch type where it is an ordinary value.
-/// A deferred category leaves the type open until instance selection.
-pub(super) fn no_else_type(ty: Type, condition: ValueCategory, branch: ValueCategory) -> Type {
-    use ValueCategory::{Connection, Unsettled, Value};
-    match (condition, branch) {
-        (Connection, _) | (_, Connection) => ty,
-        (Value, Value) => nullable(ty),
-        (Unsettled, _) | (_, Unsettled) => Type::Unknown,
-    }
-}
-
-/// CTRL-15 and FN-3: a graph tests its `while` condition when it is
-/// built, so the condition cannot be a connection.
-pub(super) fn while_connection(condition: &Expr, category: ValueCategory) -> Option<Diagnostic> {
-    (category == ValueCategory::Connection).then(|| {
-        error(
-            Category::Phase,
-            codes::CONNECTION_AS_CONSTANT,
-            condition.at,
-            "the condition of a `while` is tested while the graph is built, and this is \
-             a connection"
-                .to_string(),
-            "FN-3",
-        )
-    })
-}
 
 pub(super) const RANGE_LOWER: &str = "the lower bound of this range";
 pub(super) const RANGE_UPPER: &str = "the upper bound of this range";
@@ -85,47 +61,6 @@ pub(super) fn comprehension_extent_error(at: Location) -> Diagnostic {
     )
 }
 
-/// The number of iterations of a fixed-size list (EXPR-17).
-pub(super) fn fixed_list_extent(ty: &Type) -> Option<&Constant> {
-    let Type::List {
-        size: Some(size), ..
-    } = ty
-    else {
-        return None;
-    };
-    (!matches!(size.value, ConstantValue::Unbounded)).then_some(size)
-}
-
-/// EXPR-17: a graph instance may recover a fixed list type, or use
-/// the count proved by the constant reader. A connection can only use
-/// its type. An arbitrary sequence's written length is no such proof.
-pub(super) fn composed_extent<'a>(
-    ty: &'a Type,
-    over: ValueCategory,
-    collection_size: Option<&'a Constant>,
-) -> Option<&'a Constant> {
-    fixed_list_extent(ty)
-        .filter(|extent| crate::constant::worked_out(&extent.value))
-        .or_else(|| collection_size.filter(|_| over == ValueCategory::Value))
-}
-
-/// EXPR-17: "Any other ordinary iterable has a count known only when the
-/// graph is built, a `const` parameter of `list<T>`, `set<T>`, or
-/// `dict<K, V>` and a call of a value function that gives one among them".
-/// A constant (UNIT-13) or a generic value parameter is a compile-time
-/// constant (GEN-8c): a count the constant reader cannot prove for one
-/// stays `list.size`. A range is not among those listed and keeps it too,
-/// as does a connection, whose members change (#1290). A nullable or
-/// result iterable is read as the collection it gives (ERR-12, ERR-15).
-pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
-    over == ValueCategory::Value
-        && iterates(super::forms::received_type(&sequence.ty, iterates))
-        && !matches!(
-            sequence.kind,
-            ExprKind::Range { .. } | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
-        )
-}
-
 /// Show a symbolic range extent as an expression instead of a range type.
 fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
     if let ConstantValue::RangeLength(lower, _) = value
@@ -141,68 +76,40 @@ fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
     node.text().to_string()
 }
 
-/// What a `for` binds, and whether it makes one child for each member,
-/// by what it loops over (CTRL-15).
-///
-/// "`for item in items` over an ordinary list, set, or dictionary
-/// composes its body once for each element, with ordinary values bound
-/// ... Over a connection of `list<T, N>` it composes its body `N` times,
-/// `item` a connection of `T` ... Over a connection of `list<T>`,
-/// `set<T>`, or `dict<K, V>` it makes one child for each member
-/// (CTRL-7): `item` is a connection of `T` for a list and an ordinary
-/// `T`, the member itself, for a set; `key` is an ordinary `K` and
-/// `value` a connection of `V` for a dictionary."
-pub(super) fn bound_by_loop(
-    over: ValueCategory,
-    ty: &Type,
-    names: usize,
-) -> (Vec<ValueCategory>, bool) {
-    use ValueCategory::{Connection, Unsettled, Value};
-    match (over, ty) {
-        (Connection, Type::List { size, .. }) => {
-            // `list<T, unbounded>` grows as `list<T>` does.
-            let fixed = size
-                .as_ref()
-                .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded));
-            (vec![Connection; names], !fixed)
-        }
-        (Connection, Type::Set(_)) => (vec![Value; names], true),
-        (Connection, Type::Dict { .. }) if names == 2 => (vec![Value, Connection], true),
-        // What is looped over is not settled: neither is what is bound.
-        (Unsettled, _) => (vec![Unsettled; names], false),
-        _ => (vec![Value; names], false),
-    }
+/// CTRL-15: "Over a connection of a tuple a `for` rejects, and so it does
+/// over one of `list<T>`, `set<T>`, or `dict<K, V>`, whose members change
+/// while the program runs (CTRL-7)." `list<T, unbounded>` grows as
+/// `list<T>` does, and a nullable or result connection is read as the
+/// collection it gives (ERR-12, ERR-15). A loop form iterates what a
+/// `for` does (EXPR-17). `over` is the category of `sequence`.
+pub(super) fn changing_sequence(sequence: &Expr, over: ValueCategory) -> bool {
+    let ty = received_type(&sequence.ty, iterates);
+    over == ValueCategory::Connection
+        && (matches!(ty, Type::Tuple(_)) || iterates(ty) && fixed_list_extent(ty).is_none())
 }
 
-/// CTRL-12 and CTRL-15: a `for` reads these collection types.
-pub(super) fn iterates(ty: &Type) -> bool {
-    matches!(ty, Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+/// The report of a [`changing_sequence`], at the sequence. The catalogue
+/// row is proposed.
+pub(super) fn changing_sequence_error(sequence: &Expr) -> Diagnostic {
+    let ty = received_type(&sequence.ty, iterates);
+    let message = if matches!(ty, Type::Tuple(_)) {
+        format!("this is a connection of `{ty}`, and a graph does not loop over a tuple")
+    } else {
+        format!(
+            "this is a connection of `{ty}`, whose members are not fixed where the graph is \
+             built, and a graph's loop is unrolled there"
+        )
+    };
+    error(
+        Category::Type,
+        codes::FOR_SEQUENCE,
+        sequence.at,
+        message,
+        "CTRL-15",
+    )
 }
 
-/// The types of the loop bindings in order, for the supported shape.
-pub(super) fn iteration_types(ty: &Type, names: usize) -> Option<Vec<&Type>> {
-    match (ty, names) {
-        (Type::List { element, .. } | Type::Set(element), 1) => Some(vec![element]),
-        (Type::Dict { key, value }, 2) => Some(vec![key, value]),
-        _ => None,
-    }
-}
-
-/// How a flow expression's result is used.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ValueUse {
-    /// A statement or the tail of a function with no result (FN-7).
-    Discarded,
-    Required,
-    /// The inferred tail of a callback can give no result (FN-17).
-    Inferred,
-}
-
-impl ValueUse {
-    pub(super) fn is_used(self) -> bool {
-        self != Self::Discarded
-    }
-}
+pub(super) use super::read_state::ValueUse;
 
 /// What a block or an `if` comes to.
 ///
@@ -288,15 +195,14 @@ impl<'a> Typer<'a> {
             _ => {
                 // ERR-7: a statement that drops a capture uses it nowhere.
                 let holding = if value_use.is_used() {
-                    typer.modes.holding_capture
+                    typer.modes.holding_capture()
                 } else {
                     Some(CapturePlace::Call(node.at()))
                 };
-                let (value, source) = typer.with_position(
-                    |modes| &mut modes.holding_capture,
-                    holding,
-                    |typer| typer.expression_with_fit(node, expected, value_use, fit),
-                );
+                let (value, source) =
+                    typer.with_position(Modes::HOLDING_CAPTURE, holding, |typer| {
+                        typer.expression_with_fit(node, expected, value_use, fit)
+                    });
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
@@ -310,7 +216,7 @@ impl<'a> Typer<'a> {
             }
         };
         let (value, outcome, source) = if valued {
-            self.with_position(|modes| &mut modes.valued, self.modes.valued + 1, read)
+            self.with_position(Modes::VALUED, self.modes.valued() + 1, read)
         } else {
             read(self)
         };
@@ -437,21 +343,11 @@ impl<'a> Typer<'a> {
         value
     }
 
-    /// The rule that says what an `if` is where this one stands:
-    /// CTRL-13 in a graph, CTRL-10 in a value function and a hook.
-    fn conditional_rule(&self) -> &'static str {
-        if self.modes.graph {
-            "CTRL-13"
-        } else {
-            "CTRL-10"
-        }
-    }
-
     /// The rule that says what a loop and a `switch` are where this one
     /// stands: CTRL-15 in a graph, CTRL-12 in a value function and a
     /// hook.
     fn loop_rule(&self) -> &'static str {
-        if self.modes.graph {
+        if self.modes.graph() {
             "CTRL-15"
         } else {
             "CTRL-12"
@@ -522,7 +418,7 @@ impl<'a> Typer<'a> {
         let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
-        let selected = if self.modes.lexical_default_dependencies {
+        let selected = if self.modes.lexical_default_dependencies() {
             None
         } else if guard.predicate() == Some(Predicate::Membership) {
             let (kind, _) = self.pack_key_membership(&guard);
@@ -609,7 +505,7 @@ impl<'a> Typer<'a> {
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
-        let selects = if self.modes.graph {
+        let selects = if self.modes.graph() {
             self.category(&condition)
         } else {
             ValueCategory::Value
@@ -707,7 +603,7 @@ impl<'a> Typer<'a> {
         // CTRL-14: a final conditional can supply a continuation only
         // through both arms. Reuse each arm's ordinary flow result;
         // any arm still waiting for a switch must prove its coverage.
-        if self.modes.graph {
+        if self.modes.graph() {
             self.flow.returning_tails.remove(&at);
             if !self.flow.returned
                 && let Some(other) = &other
@@ -754,7 +650,7 @@ impl<'a> Typer<'a> {
             // connection gives a connection of `T` whatever the
             // condition is. Otherwise, where the condition or the
             // branch is not settled, neither is the type.
-            (Outcome::Value(ty), None) if self.modes.graph => {
+            (Outcome::Value(ty), None) if self.modes.graph() => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
             // "With no `else` it is as if its `else` were null: its
@@ -817,57 +713,6 @@ impl<'a> Typer<'a> {
         )
     }
 
-    /// The one type the values of two branches have, with nothing
-    /// expected of them: the type of both; the wider of a `T` and a
-    /// `T?`; an `f64` for an integer literal and an `f64`, the literal
-    /// widened (EXPR-5). Two types are reported at the second branch.
-    pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
-        let (first, second) = (then.ty.clone(), other.ty.clone());
-        // TYPE-14: `any?` is the wider of `any` and `any?`, though what
-        // else an `any` is beside is open (TYPE-8).
-        let any = Type::Scalar(Scalar::Any);
-        if first == any && second == nullable(any.clone()) {
-            widen_tail(then, &second);
-            return second;
-        }
-        if second == any && first == nullable(any) {
-            widen_tail(other, &first);
-            return first;
-        }
-        if open(&first) || open(&second) {
-            return Type::Unknown;
-        }
-        if agree(&first, &second) || self.admits(&first, &second) {
-            widen_tail(other, &first);
-            return first;
-        }
-        if self.admits(&second, &first) {
-            widen_tail(then, &second);
-            return second;
-        }
-        let float = Type::Scalar(Scalar::F64);
-        if second == float
-            && let Some(widened) = widened_block(then)
-        {
-            *then = widened;
-            return float;
-        }
-        if first == float
-            && let Some(widened) = widened_block(other)
-        {
-            *other = widened;
-            return float;
-        }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            other.at,
-            format!("this branch is `{second}`, and the other is `{first}`"),
-            self.conditional_rule(),
-        ));
-        first
-    }
-
     /// The body of a loop. CTRL-11: a `var` is "never [assigned] by a
     /// loop's body, which may run no times"; nor does a `return` in it
     /// end every path.
@@ -899,7 +744,7 @@ impl<'a> Typer<'a> {
             // CTRL-12: "the form with no condition is a source's". An
             // anonymous function has its own body (FN-14), even in a
             // source, so the form rejects there.
-            None if self.modes.generating && self.env.anonymous.is_none() => None,
+            None if self.modes.generating() && self.env.anonymous.is_none() => None,
             None => {
                 let keyword = node
                     .tokens()
@@ -912,7 +757,7 @@ impl<'a> Typer<'a> {
                     format!(
                         "a `while` with no condition is for a source that yields: in a {} it \
                          has one",
-                        if self.modes.graph {
+                        if self.modes.graph() {
                             "graph"
                         } else {
                             "value function"
@@ -926,7 +771,7 @@ impl<'a> Typer<'a> {
         // CTRL-15: "The condition of a `while` is an ordinary `bool`,
         // tested while the graph is built: a connection there rejects
         // (FN-3)".
-        if self.modes.graph
+        if self.modes.graph()
             && let Some(condition) = &condition
             && let Some(report) = while_connection(condition, self.category(condition))
         {
@@ -964,7 +809,7 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&sequence);
-        if !self.modes.graph
+        if !self.modes.graph()
             && matches!(names.len(), 1 | 2)
             && let Type::Named {
                 module,
@@ -980,7 +825,7 @@ impl<'a> Typer<'a> {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let generic_fields = !self.modes.graph
+        let generic_fields = !self.modes.graph()
             && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
@@ -1006,15 +851,13 @@ impl<'a> Typer<'a> {
         } else {
             self.loop_bindings(&sequence, names.len())
         };
-        // CTRL-15: what the loop binds, and whether it makes one child
-        // for each member.
-        let over = if self.modes.graph {
+        // CTRL-15: what the loop binds.
+        let over = if self.modes.graph() {
             self.category(&sequence)
         } else {
             ValueCategory::Value
         };
-        let (categories, children) = bound_by_loop(over, &sequence.ty, names.len());
-        let outside = self.flow.locals.len();
+        let categories = bound_by_loop(over, &sequence.ty, names.len());
         let names: Vec<LocalId> = names
             .iter()
             .zip(types)
@@ -1025,14 +868,6 @@ impl<'a> Typer<'a> {
             .collect();
         for (local, category) in names.iter().zip(categories) {
             self.flow.locals[*local].category = category;
-        }
-        // Each such loop says which `var`s are outside it: one declared
-        // in an enclosing loop's body is outside the loop nested there.
-        // A loop that makes no children keeps the boundary of the one
-        // it stands in.
-        let outer = self.flow.dynamic;
-        if children {
-            self.flow.dynamic = Some(outside);
         }
         let range_scope = self.enter_range_bindings(&sequence, &names);
         // GEN-10: a positive `each` over the struct's field types makes
@@ -1053,7 +888,6 @@ impl<'a> Typer<'a> {
         self.flow.field_names.truncate(field_names);
         self.flow.field_items.truncate(field_items);
         self.flow.unrolled_range_bindings.truncate(range_scope);
-        self.flow.dynamic = outer;
         Stmt::For {
             names,
             sequence,
@@ -1173,7 +1007,7 @@ impl<'a> Typer<'a> {
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
-        let outer_written = self.results.resolved_written.take();
+        let outer_written = self.results.collect_written(None);
         for field in members {
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
@@ -1228,7 +1062,7 @@ impl<'a> Typer<'a> {
             self.restore_type_queries(type_queries);
             statements.push(pass_block(pass, at));
         }
-        self.results.resolved_written = outer_written;
+        self.results.collect_written(outer_written);
         pass_block(statements, at)
     }
 
@@ -1320,7 +1154,7 @@ impl<'a> Typer<'a> {
     /// constant name. Track it only while reading that pass's body.
     fn enter_range_bindings(&mut self, sequence: &Expr, names: &[LocalId]) -> usize {
         let scope = self.flow.unrolled_range_bindings.len();
-        if self.modes.graph
+        if self.modes.graph()
             && let ExprKind::Range { lower, upper } = &sequence.kind
             && self.is_fixed(lower, &self.flow.unrolled_range_bindings)
             && self.is_fixed(upper, &self.flow.unrolled_range_bindings)
@@ -1363,7 +1197,7 @@ impl<'a> Typer<'a> {
             let expected = Type::Scalar(Scalar::I64);
             let value = self.expression(node, Some(&expected));
             let value = self.fit(value, &expected, name);
-            if self.modes.graph
+            if self.modes.graph()
                 && let Some(report) = range_connection(&value, name, self.category(&value))
             {
                 self.results.diagnostics.emit(report);
@@ -1404,12 +1238,12 @@ impl<'a> Typer<'a> {
         // EXPR-17: the names bind as a `for` statement's do (CTRL-12).
         let binding_types = self.loop_bindings(&sequence, names.len());
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
-        let over = if self.modes.graph {
+        let over = if self.modes.graph() {
             self.category(&sequence)
         } else {
             ValueCategory::Value
         };
-        let (item_categories, _) = bound_by_loop(over, &sequence.ty, names.len());
+        let item_categories = bound_by_loop(over, &sequence.ty, names.len());
         let bindings: Vec<LocalId> = names
             .iter()
             .zip(binding_types)
@@ -1450,7 +1284,7 @@ impl<'a> Typer<'a> {
         self.flow.returned = returned;
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
-        let collection_size = if self.modes.graph
+        let collection_size = if self.modes.graph()
             && !sequence_reported
             && over != ValueCategory::Connection
             && fixed_list_extent(&sequence.ty).is_none()
@@ -1463,14 +1297,14 @@ impl<'a> Typer<'a> {
             fixed.cloned()
         } else if let Some(size) = &collection_size {
             Some(size.clone())
-        } else if self.modes.graph || fixed.is_some() {
+        } else if self.modes.graph() || fixed.is_some() {
             self.comprehension_size(&sequence_node, &sequence, fixed, over)
         } else {
             None
         };
         // EXPR-17: ordinary entries over an ordinary iterable make the
         // list they would make written out. A connection keeps the count.
-        let category = (self.modes.graph && fixed.is_none())
+        let category = (self.modes.graph() && fixed.is_none())
             .then(|| super::lifting::join_categories(over, self.category(&value)));
         // GEN-7 I3: a collection that awaits selection decides the size,
         // even where a connected entry already decides the category.
@@ -1488,7 +1322,7 @@ impl<'a> Typer<'a> {
             *extent = size.clone();
         }
         let ty = if pending
-            || self.modes.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
+            || self.modes.graph() && !sequence_reported && size.is_none() && open(&sequence.ty)
         {
             // The fixed list's size and the type of the binding can
             // still depend on instance selection.
@@ -1505,7 +1339,7 @@ impl<'a> Typer<'a> {
         };
         (
             ExprKind::ListComprehension {
-                composition: self.modes.graph,
+                composition: self.modes.graph(),
                 names: bindings,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
@@ -1549,12 +1383,12 @@ impl<'a> Typer<'a> {
                 });
             }
             None
-        } else if !self.modes.graph
+        } else if !self.modes.graph()
             && let ExprKind::Sequence(entries) = &sequence.kind
             && matches!(sequence.ty, Type::List { .. })
         {
             i64::try_from(entries.len()).ok().map(ConstantValue::Int)
-        } else if !self.modes.graph
+        } else if !self.modes.graph()
             && matches!(sequence.kind, ExprKind::Pairs(_))
             && let Type::Dict { key, .. } = &sequence.ty
             && let Some(count) = self.written_entry_count(node, key)
@@ -1569,7 +1403,7 @@ impl<'a> Typer<'a> {
             // A literal's elements may be open, but its use of a
             // runtime parameter already rules out a constant count.
             if open(&sequence.ty)
-                && (!self.modes.graph
+                && (!self.modes.graph()
                     || !matches!(sequence.kind, ExprKind::Sequence(_) | ExprKind::Pairs(_)))
             {
                 return expected.cloned();
@@ -1578,10 +1412,10 @@ impl<'a> Typer<'a> {
             // place that takes `list<T, N>` rejects (TYPE-10). Where the
             // iterable awaits selection, the instance decides both the
             // count and the fit, and the expected size stands in (GEN-7 I3).
-            if self.modes.graph && over == ValueCategory::Unsettled {
+            if self.modes.graph() && over == ValueCategory::Unsettled {
                 return expected.cloned();
             }
-            if self.modes.graph && !counted_when_built(sequence, over) {
+            if self.modes.graph() && !counted_when_built(sequence, over) {
                 self.results
                     .diagnostics
                     .emit(comprehension_extent_error(sequence.at));
@@ -1768,12 +1602,20 @@ impl<'a> Typer<'a> {
     /// The source check for a `for` sequence and its binding types.
     pub(super) fn loop_bindings(&mut self, sequence: &Expr, count: usize) -> Vec<Type> {
         let ty = &sequence.ty;
+        // CTRL-15: no number of names repairs a sequence that rejects, so
+        // it is asked before they are counted.
+        let changing = self.modes.graph() && changing_sequence(sequence, self.category(sequence));
+        if changing {
+            self.results
+                .diagnostics
+                .emit(changing_sequence_error(sequence));
+        }
         if let Some(types) = iteration_types(ty, count) {
             // TIME-1, TYPE-9, TYPE-11: a hook, and a node's condition, read
             // the collection's value, whose items are values: an atomic
             // child's payload, and the list a window holds, as `orders[key]`
             // reads them. A graph's loop binds the connections.
-            let reads = self.modes.hook.is_some() || self.node_condition();
+            let reads = self.modes.hook().is_some() || self.node_condition();
             return types
                 .into_iter()
                 .map(|ty| {
@@ -1785,7 +1627,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
         }
-        if !open(ty) {
+        if !open(ty) && !changing {
             let message = if matches!(sequence.kind, ExprKind::Range { .. }) {
                 "a range gives one iteration binding".to_string()
             } else if count == 1 {
@@ -1874,7 +1716,7 @@ impl<'a> Typer<'a> {
         // graph selected at runtime ... a case's assignments and returns
         // follow CTRL-14."
         let outer = self.flow.temporal;
-        if self.modes.graph && self.category(&selector) == ValueCategory::Connection {
+        if self.modes.graph() && self.category(&selector) == ValueCategory::Connection {
             self.flow.temporal = Some(self.flow.locals.len());
         }
         let (of, members) = self.switch_type(&selector);
@@ -1925,7 +1767,7 @@ impl<'a> Typer<'a> {
                     let read = self.source_constant(&written, Some(&of));
                     // FN-3: "Where a constant is required, a `switch`
                     // label ... a connection rejects."
-                    if self.modes.graph && self.category(&label) == ValueCategory::Connection {
+                    if self.modes.graph() && self.category(&label) == ValueCategory::Connection {
                         self.results.diagnostics.emit(error(
                             Category::Phase,
                             codes::CONNECTION_AS_CONSTANT,
@@ -1982,9 +1824,9 @@ impl<'a> Typer<'a> {
                     }
                     let constant = read.ok();
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
-                    let value = constant
-                        .as_ref()
-                        .and_then(|constant| self::label(self.env.program, constant, case_type));
+                    let value = constant.as_ref().and_then(|constant| {
+                        children::label(self.env.program, constant, case_type)
+                    });
                     if let Some(constant) = constant {
                         match seen
                             .iter()
@@ -2051,7 +1893,7 @@ impl<'a> Typer<'a> {
             .count();
         let exhaustive = default.is_some() || members.is_some_and(|count| covered == count);
         let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
-        if self.modes.graph {
+        if self.modes.graph() {
             if open(&selector.ty) && default.is_none() && cases_return {
                 self.flow.returning_tails.insert(at, vec![at]);
             } else {
@@ -2222,54 +2064,6 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     }
 }
 
-/// TYPE-14: marks the value a branch ends in as widened to `ty`, looking
-/// through the blocks that hold it.
-///
-/// Each block on the way is marked too: a selection reads a branch
-/// through one block less than the branch is written in.
-pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
-    super::fit::mark_widened(branch, ty);
-    if let ExprKind::Block {
-        value: Some(tail), ..
-    } = &mut branch.kind
-    {
-        widen_tail(tail, ty);
-    }
-}
-
-/// The block `branch` with its value, an integer literal, widened to an
-/// `f64` (EXPR-5); `None` when its value is no integer literal.
-fn widened_block(branch: &Expr) -> Option<Expr> {
-    let ExprKind::Block {
-        statements,
-        value: Some(value),
-    } = &branch.kind
-    else {
-        return None;
-    };
-    if !is_integer_literal(value) {
-        return None;
-    }
-    let float = Type::Scalar(Scalar::F64);
-    let widened = Expr {
-        kind: ExprKind::Widen(value.clone()),
-        ty: float.clone(),
-        at: value.at,
-        category: ValueCategory::Unsettled,
-        widened: false,
-    };
-    Some(Expr {
-        kind: ExprKind::Block {
-            statements: statements.clone(),
-            value: Some(Box::new(widened)),
-        },
-        ty: float,
-        at: branch.at,
-        category: ValueCategory::Unsettled,
-        widened: false,
-    })
-}
-
 /// CTRL-6: a later switch label repeats the first label's resolved value.
 pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagnostic {
     error(
@@ -2332,7 +2126,7 @@ pub(crate) fn check_instance_switch_labels(
 /// (CTRL-6, "compared by resolved value").
 fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
     placed_label_constant(program, label, 0)
-        .and_then(|constant| self::label(program, &constant, &label.ty))
+        .and_then(|constant| children::label(program, &constant, &label.ty))
 }
 
 /// How many module constants one placed label's value is followed
@@ -2437,40 +2231,6 @@ fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
             )
         },
     )
-}
-
-/// A constant as the stages after the analyser hold a `switch` label's
-/// value (`hir::Case::value`) and a key a child is read by: of the
-/// types a label may be (CTRL-12), and a float. A member of an enum is
-/// by its position among the members of `ty`, the selector's enum.
-/// `None` for one of another type, or not valued.
-pub(super) fn label(program: &Program, value: &ConstantValue, ty: &Type) -> Option<Label> {
-    Some(match value {
-        ConstantValue::Int(value) => Label::Int(*value),
-        ConstantValue::Bool(value) => Label::Bool(*value),
-        ConstantValue::Str(value) => Label::Str(value.clone()),
-        ConstantValue::Float(value) => return Label::float(*value),
-        ConstantValue::Member(named) => {
-            let Some(Type::Named {
-                module,
-                declaration,
-                ..
-            }) = not_null(Some(ty))
-            else {
-                return None;
-            };
-            let Some(Detail::Enum(read)) = program.modules[*module].details.get(*declaration)
-            else {
-                return None;
-            };
-            Label::Member(
-                read.members
-                    .iter()
-                    .position(|member| member.name == named.name)?,
-            )
-        }
-        _ => return None,
-    })
 }
 
 /// True where `node` holds a `type(...)` query (TYPE-18).

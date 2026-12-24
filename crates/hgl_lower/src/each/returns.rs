@@ -245,8 +245,8 @@ impl Written<'_> {
             };
             return item.then(self.run(body)).repeated(count);
         }
-        // The writer goes on past a direct `return` (`Lowered::No`), so what
-        // follows one is written and counted too.
+        // The writer goes on past a direct `return` (`Walked::ends` is
+        // false), so what follows one is written and counted too.
         Affine {
             fixed: self.within(statement),
             per: 1,
@@ -337,7 +337,7 @@ impl Expansion<'_> {
             } = &statement
                 && let [item] = names.as_slice()
                 && temporal_return(body)
-                && let Ok(Some(over)) = classify(names, sequence, *at)
+                && let Ok(over) = classify(names, sequence, *at)
                 && self.passes(*item, over, body, &mut expanded)
             {
                 continue;

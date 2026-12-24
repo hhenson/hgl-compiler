@@ -111,6 +111,19 @@ fn the_timing_of_each_form_runs_on_the_sdk() {
     );
 }
 
+/// CTRL-15, SVC-4 to SVC-9, SVC-39, SVC-50 (hgl-compiler#2729): of several
+/// calls of a service that an ordinary value chooses between, the one composed
+/// counts alone, in a child too, which is not ranked by the others.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_call_an_ordinary_value_chooses_runs_on_the_sdk() {
+    runs(
+        "service-choice",
+        include_str!("../fixtures/demo.service_choice.hgl"),
+        14,
+    );
+}
+
 /// The chapter's `examples.services.wire` and its test `stubbed` (SVC-12).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -131,7 +144,7 @@ fn channels_run_on_the_sdk() {
     runs(
         "channels",
         include_str!("../fixtures/demo.channels.hgl"),
-        36,
+        48,
     );
 }
 
@@ -195,6 +208,43 @@ fn an_application_binds_an_adaptor_on_the_sdk() {
 1970-01-01T00:00:00.002003Z  \"4\"
 ran demo.service_runs.simulated on hgraph: 2 publications
 "
+    );
+}
+
+/// SVC-50 to SVC-53, SVC-55, CSVC-43 to CSVC-47: the clients of a `publish`
+/// join, tick and leave, in each kind of child, at once and through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_publish_runs_on_the_sdk() {
+    runs(
+        "demo.publishes",
+        include_str!("../fixtures/demo.publishes.hgl"),
+        15,
+    );
+}
+
+/// SVC-52, SVC-54, CSVC-44, CSVC-46: an entry of each kind of type, one whose
+/// argument changes its source among them, tells one thing at once and through
+/// a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn what_a_publish_takes_runs_on_the_sdk() {
+    runs(
+        "demo.publish_types",
+        include_str!("../fixtures/demo.publish_types.hgl"),
+        12,
+    );
+}
+
+/// SVC-52 item 5, SVC-53 item 7, TYPE-11, END-9: a window that is published,
+/// alone and inside an entry, at once and through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_published_window_runs_on_the_sdk() {
+    runs(
+        "demo.publish_windows",
+        include_str!("../fixtures/demo.publish_windows.hgl"),
+        14,
     );
 }
 

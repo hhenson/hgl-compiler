@@ -20,9 +20,11 @@ use hgl_analyser::hir::{
     Body, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{LocalKind, Program, Type};
+use hgl_diagnostics::Location;
 use hgl_lower::copies::Copies;
 use hgl_lower::graphs::{alternative_statements, always_returns, switch_cases_cover};
 use hgl_lower::optimise::Optimisations;
+use hgl_lower::statement::statement_at;
 
 use super::Emitter;
 use super::calls::changes;
@@ -177,7 +179,8 @@ impl Emitter<'_> {
         self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
             emitter.statement_text(scope, statement, depth, written)
         });
-        self.push_stamped(scope, statement, &whole, text);
+        let at = statement_at(statement, &scope.body.locals);
+        self.push_stamped(scope, at, &whole, text);
     }
 
     /// Collect work that must run before a statement, including the
@@ -236,19 +239,19 @@ impl Emitter<'_> {
         )
     }
 
-    /// Pushes `written`, the code of `statement`, onto `text`, each of its
-    /// lines given the statement's HGL file and line (`stamped`).
+    /// Pushes `written`, the code of the statement at `at`, onto `text`, each
+    /// of its lines given the statement's HGL file and line (`stamped`).
     pub(super) fn push_stamped(
         &mut self,
         scope: &Scope,
-        statement: &Stmt,
+        at: Location,
         written: &str,
         text: &mut String,
     ) {
         let directive = if scope.testing && !self.debugger {
             None
         } else {
-            self.line_directive(statement_at(statement, &scope.body.locals))
+            self.line_directive(at)
         };
         match directive {
             Some(directive) => text.push_str(&super::stamped(&directive, written)),
@@ -258,7 +261,7 @@ impl Emitter<'_> {
 
     /// The text of `statement`, `depth` levels in, without what it needs
     /// run before it.
-    fn statement_text(
+    pub(super) fn statement_text(
         &mut self,
         scope: &mut Scope,
         statement: &Stmt,
@@ -600,15 +603,11 @@ impl Emitter<'_> {
                             > mentions(std::slice::from_ref(statement), *local)
                 });
                 for local in &outliving {
-                    self.statement(
-                        scope,
-                        &Stmt::Declare {
-                            local: *local,
-                            value: None,
-                        },
-                        depth,
-                        text,
-                    );
+                    let declared = Stmt::Declare {
+                        local: *local,
+                        value: None,
+                    };
+                    self.statements(scope, &[declared], depth, text);
                 }
                 let Some(ty) = self.written_type(&selector.ty, *at) else {
                     return;
@@ -928,31 +927,4 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         _ => {}
     });
     found
-}
-
-/// Where `statement` is written: a declaration where the name it
-/// declares is, `locals` being the body's.
-pub(super) fn statement_at(
-    statement: &Stmt,
-    locals: &[hgl_analyser::hir::Local],
-) -> hgl_diagnostics::Location {
-    match statement {
-        Stmt::Declare { local, .. } => locals[*local].at,
-        Stmt::Assign { at, .. }
-        | Stmt::AssignPlace { at, .. }
-        | Stmt::Inject { at, .. }
-        | Stmt::Hook { at, .. }
-        | Stmt::Return { at, .. }
-        | Stmt::Assert { at, .. }
-        | Stmt::AssertRaises { at, .. }
-        | Stmt::Yield { at, .. }
-        | Stmt::For { at, .. }
-        | Stmt::While { at, .. }
-        | Stmt::Switch { at, .. }
-        | Stmt::Output { at, .. }
-        | Stmt::ChannelStatus { at, .. }
-        | Stmt::Unread { at } => *at,
-        Stmt::Bind(bind) => bind.at,
-        Stmt::Expr(value) => value.at,
-    }
 }

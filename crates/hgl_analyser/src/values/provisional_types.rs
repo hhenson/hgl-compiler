@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{Typer, candidates::Selecting, inference::infer, members::index_result};
+use super::{Typer, candidates::Selecting, forms::index_result, inference::infer};
 use crate::hir::{self, Expr, ExprKind};
 use crate::{Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type};
 
@@ -63,11 +63,11 @@ impl Typer<'_> {
             .collect();
         let before = self.results.diagnostics.len();
         let told = self.requires_told_with_packs(callee, &masked, &[], None);
-        self.results.diagnostics.truncate(before);
+        self.results.drop_diagnostics(before);
         if matches!(told, Some((_, Some(false), _))) {
             return false;
         }
-        self.results.diagnostics.truncate(from);
+        self.results.drop_diagnostics(from);
         self.leave_result_use(source, at);
         true
     }
@@ -108,7 +108,7 @@ impl Typer<'_> {
         let map: Vec<(Location, &Argument)> = combination.iter().map(|(at, a)| (*at, a)).collect();
         let own: Vec<Location> = combination.iter().map(|(at, _)| *at).collect();
         let in_place = |ty: &Type| {
-            super::inference::placed(no_packs.project(ty, &map).unwrap_or(Type::Unknown), &own)
+            super::fit::placed(no_packs.project(ty, &map).unwrap_or(Type::Unknown), &own)
         };
         let mut selected = false;
         let mut values = Vec::with_capacity(selecting.given().len());

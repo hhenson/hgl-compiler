@@ -76,8 +76,9 @@ class LinkBook {
         std::optional<error> failure{};
     };
 
-    /// `called` is whether a call names the instance (CSVC-39).
-    explicit LinkBook(bool called) : called_(called) {}
+    /// `named` is whether a call written in the graph that calls names the
+    /// instance (CSVC-39).
+    explicit LinkBook(bool named) : named_(named) {}
     LinkBook(const LinkBook&) = delete;
     LinkBook& operator=(const LinkBook&) = delete;
     virtual ~LinkBook() = default;
@@ -92,6 +93,12 @@ class LinkBook {
     /// A call of the instance receives as `form` (SVC-16), which is said as the
     /// run is composed, wherever the call stands.
     void receives(Form form);
+    /// The run composes a call of the instance, or may compose one in a child
+    /// under way. Until this is said, no arrival is held (CSVC-39): an ordinary
+    /// value may leave out a call that is written (CTRL-15).
+    void called() noexcept { called_ = true; }
+    /// None is after all, and what was said of its form is of no call.
+    void uncalled() noexcept;
 
     /// The call is live from `now` (CSVC-19), and `take` takes for it, where the
     /// channel has a result. Gives what `stopped` takes.
@@ -115,7 +122,8 @@ class LinkBook {
     [[nodiscard]] const Setting* delivered(datetime now) const;
 
   protected:
-    [[nodiscard]] bool called() const noexcept { return called_; }
+    /// Whether what the adaptor assigns is an arrival (CSVC-39).
+    [[nodiscard]] bool holds() const noexcept { return named_ && called_; }
     /// Whether every call said how it receives, and each as `conflate`.
     [[nodiscard]] bool conflated() const noexcept { return form_ == Form::conflate; }
     /// Has `close` run in this cycle.
@@ -129,7 +137,8 @@ class LinkBook {
         datetime since;
     };
 
-    const bool called_;
+    const bool named_;
+    bool called_ = false;
     /// `conflate` where that is the form of every call, `uncalled` until one
     /// says its form.
     Form form_ = Form::uncalled;
@@ -184,12 +193,12 @@ class ChannelBook final : public LinkBook {
     /// What this cycle sends, once.
     [[nodiscard]] std::optional<value> sending() { return std::exchange(sending_, std::nullopt); }
 
-    /// What the adaptor assigns ticks with `change`. An instance that no call
-    /// names holds nothing (CSVC-39). Where `conflate` alone reads it and a later
-    /// arrival replaces an earlier, it holds the last of the earlier cycles, which
-    /// this cycle may take yet, and this one (CSVC-11, item 1).
+    /// What the adaptor assigns ticks with `change`. An instance that no composed
+    /// call names holds nothing (CSVC-39). Where `conflate` alone reads it and a
+    /// later arrival replaces an earlier, it holds the last of the earlier cycles,
+    /// which this cycle may take yet, and this one (CSVC-11, item 1).
     void arrive(delta change, datetime now) {
-        if (called()) {
+        if (holds()) {
             if constexpr (replaces<R>::value) {
                 while (conflated() && arrivals_.size() > 1) {
                     arrivals_.pop_front();
@@ -339,12 +348,18 @@ template <class S, class R>
 struct GiveBeside {
     static constexpr auto name = "hgl.service.give_beside";
 
-    static void start(InstanceOf<ChannelBook<S, R>> instance, hgraph::NodeView node) {
-        instance.value().book->beside_started(Wake{node});
+    using Site = hgraph::Scalar<"site", Shared<Chosen>>;
+
+    static void start(InstanceOf<ChannelBook<S, R>> instance, Site site, hgraph::NodeView node) {
+        if (site.value().book->call) {
+            instance.value().book->beside_started(Wake{node});
+        }
     }
-    static void eval(InstanceOf<ChannelBook<S, R>> instance,
+    static void eval(InstanceOf<ChannelBook<S, R>> instance, Site site,
                      hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument, hgraph::DateTime now) {
-        Give<S, R>::send(*instance.value().book, argument, now);
+        if (site.value().book->call) {
+            Give<S, R>::send(*instance.value().book, argument, now);
+        }
     }
 };
 
@@ -544,18 +559,21 @@ void set_status(hgraph::Wiring& wiring, std::string_view name,
 }
 
 /// Sends `argument` for the call of the channel `name`, which stands in a child
-/// that `wiring` is to compose, and does not read it.
+/// that `wiring` is to compose, and does not read it. The call is that of the
+/// site `site` where the graph has several.
 template <class S, class R>
-void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument) {
+void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument,
+                 std::size_t site = 0) {
     detail::Instance& instance = detail::found_channel<S, R>(name);
-    instance.beside.push_back(
-        detail::add<detail::GiveBeside<S, R>>(wiring, detail::channel_of<S, R>(instance), argument).peered_node());
+    const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
+        wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
+    instance.beside.push_back(node.peered_node());
 }
 
 /// The call of the channel `name` in the form `F`, as what the compiler calls a
 /// graph with: given the argument where it `sends` one, as not where the channel
 /// has no parameter or `send_beside` sends it. `max_burst` is that of a `burst`,
-/// or none.
+/// or none, and `site` the call's place among those of its graph.
 ///
 /// An adaptor of HGL is started again by nothing (SVC-47), so a `reset` that the
 /// call is given last does nothing.
@@ -565,6 +583,7 @@ struct Channel {
 
     std::string_view name;
     std::optional<i64> max_burst{};
+    std::size_t site = 0;
 
     auto operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& argument, const auto&...) const
         requires sends
@@ -585,7 +604,9 @@ struct Channel {
 
   private:
     auto received(hgraph::Wiring& wiring, detail::Instance& instance) const {
-        detail::count_call(wiring, name);
+        detail::composed_site(name, site);
+        instance.link->called();
+        detail::count_call(wiring, name, site);
         const bool in_child = detail::in_child(wiring, name, instance);
         const auto note = [&](const hgraph::WiringPortRef& node) {
             if (!in_child) {

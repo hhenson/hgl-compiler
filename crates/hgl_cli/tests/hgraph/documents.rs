@@ -11,14 +11,16 @@
 use std::process::Command;
 
 use super::common::checked::{
-    Document, checked_document, checked_documents, run_commands, unregistered,
+    Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
+    unregistered,
 };
 use super::{scratch, sdk_named};
 
 /// Runs the commands of the checked document named `document`, a path
 /// relative to the workspace, in a copy of its sources, and fails with
 /// each that does not exit or print as the document shows. The sources
-/// are those of the pair the document is found with.
+/// are those of the pair the document is found with. The cheat sheet
+/// shows no command: the tests of its sources run instead.
 fn commands_hold(document: &str) {
     let checked = checked_document(document)
         .unwrap_or_else(|| panic!("{document} is not a checked document"));
@@ -26,7 +28,11 @@ fn commands_hold(document: &str) {
         return;
     }
     let copy = scratch(&format!("documents/{}", document.replace('/', "-")));
-    let problems = run_commands(&Document::read(&checked), &copy);
+    let problems = if checked.name() == cheat_sheet().name() {
+        run_sources(&checked, &copy)
+    } else {
+        run_commands(&Document::read(&checked), &copy)
+    };
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
@@ -71,6 +77,8 @@ sdk_tests! {
     the_2026_12_8_release_note_runs_as_shown: "docs/releases/2026.12.8.md";
     the_2026_12_9_release_note_runs_as_shown: "docs/releases/2026.12.9.md";
     the_2026_12_10_release_note_runs_as_shown: "docs/releases/2026.12.10.md";
+    the_2026_12_11_release_note_runs_as_shown: "docs/releases/2026.12.11.md";
+    the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
 /// The tests `gate.txt` names that are compiled on Unix alone. The gate

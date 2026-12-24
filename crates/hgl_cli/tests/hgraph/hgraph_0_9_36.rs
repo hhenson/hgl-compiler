@@ -1205,14 +1205,12 @@ fn map_switches_run_on_the_sdk() {
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 29 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
 
-/// FN-9, MAP-7, CRUN-7: exercise both DeferredSubGraph overloads. The
-/// legacy map_sink_ path still takes a changing-membership loop pending
-/// CTRL-7/CTRL-15 rejection in #1290.
+/// FN-9, MAP-7: a mapping's child composes at entry, against the live store.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn live_map_composition_runs_on_the_sdk() {
@@ -1260,48 +1258,17 @@ test visits_at_entry {
     ]
 }
 
-fn read_now(pulse: i64) -> i64 {
-    inject global_state
-    when { return get<i64>(global_state, "visits") }
-}
-
-fn sink(items: list<i64>, pulse: i64, const step: i64) -> i64 {
-    inject global_state
-    put(global_state, "visits", 10)
-    let store = global_state
-    for item in items {
-        let previous: i64 = get(store, "visits")
-        put(global_state, "visits", previous + step)
-    }
-    return read_now(pulse)
-}
-
-# CRUN-7: sample on later cycles to avoid ordering sibling nodes.
-test sink_writes_the_same_store {
-    assert eval sink(items: [[], _, [1], _, [2], _, [], _, [3], _],
-        pulse: [_, 1, _, 2, _, 3, _, 4, _, 5], step: 5) ==
-        [_, 10, _, 15, _, 15, _, 15, _, 20]
-}
-
 fn fail(item: i64) -> i64 {
     let n = 1 // 0
     return item
 }
 fn fallible(items: list<i64>) -> list<i64> => map(fail, items)
-fn fallible_sink(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {
-    for item in items { let n = 1 // divisor }
-    return pulse
-}
 
 # FN-9, ERR-5: no child is built for the empty collection.
 test failure_waits_for_membership {
     assert eval fallible(items: [[], _]) == [[], _]
     assert raises("numeric.division_by_zero") {
         eval fallible(items: [[], [1]])
-    }
-    assert eval fallible_sink(items: [[], _], pulse: [1, 2], divisor: 0) == [1, 2]
-    assert raises("numeric.division_by_zero") {
-        eval fallible_sink(items: [[], [1]], pulse: [1, 2], divisor: 0)
     }
 }
 
@@ -1404,7 +1371,7 @@ fn invalid_visit(member: i64) -> i64? {
     assert!(
         stdout.ends_with(concat!(
             "rejection cases: 1 passed, 0 failed\n",
-            "executable cases: 11 passed, 0 failed, 0 not run\n",
+            "executable cases: 10 passed, 0 failed, 0 not run\n",
         )),
         "{stdout}"
     );
@@ -1412,9 +1379,9 @@ fn invalid_visit(member: i64) -> i64? {
 
 /// RUN-4, CRUN-6, FN-9, CTRL-2: uncaught failures while building a deferred
 /// child preserve graph identity, `construction` phase, selection time, code,
-/// raise site, and no successful output across all three `composer` callers
-/// (`selection`, `keyed_map`, legacy `each`), while moving the failure into
-/// `when` still reports `evaluate` and unselected/valid controls succeed.
+/// raise site, and no successful output across both `composer` callers
+/// (`selection` and `keyed_map`), while moving the failure into `when` still
+/// reports `evaluate` and unselected/valid controls succeed.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn deferred_child_construction_reports_phase_on_the_sdk() {
@@ -1448,7 +1415,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         "{stdout}"
     );
 
-    // 2. All three composer callers plus the evaluate control as applications:
+    // 2. Both composer callers plus the evaluate control as applications:
     // verify exit 1, empty stdout (no published output), phase, identity, time,
     // code, and HGL raise site.
     let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
@@ -1535,36 +1502,6 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
     assert!(
         mapped.contains(", construction, at 1970-01-01T00:00:00.000003)"),
         "{mapped}"
-    );
-
-    let looped = run_case(
-        "app_for",
-        "audit.looped.hgl",
-        concat!(
-            "application audit.looped\n",
-            "\n",
-            "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
-            "const fn factor(d: i64) -> i64 => 6 // d\n",
-            "fn sink(xs: list<i64>, pulse: i64, const d: i64) -> i64 {\n",
-            "    for x in xs { let n = factor(d) }\n",
-            "    return pulse\n",
-            "}\n",
-            "fn items() -> list<i64> {\n",
-            "    yield 1us: []\n",
-            "    yield 1us: [1]\n",
-            "}\n",
-            "fn pulses() -> i64 {\n",
-            "    yield 1us: 1\n",
-            "    yield 1us: 2\n",
-            "}\n",
-            "fn entry() -> i64 => sink(items(), pulses(), 0)\n",
-            "eval entry()\n",
-        ),
-        Some(4),
-    );
-    assert!(
-        looped.contains("audit.looped:for on line 6, construction, at 1970-01-01T00:00:00.000003)"),
-        "{looped}"
     );
 
     let evaluated = run_case(

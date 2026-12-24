@@ -4,8 +4,10 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use super::modes::Modes;
 use std::borrow::Cow;
 
+use super::lifting::sequence_element;
 use super::{SourceUse, Written};
 use crate::body::{
     Term, Use,
@@ -21,8 +23,8 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::references::RefRead;
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -34,11 +36,7 @@ use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExpressionFit {
-    Value,
-    InputPattern,
-}
+pub(super) use super::read_state::ExpressionFit;
 
 impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
@@ -50,10 +48,6 @@ impl ExpressionFit {
 }
 
 impl<'a> Typer<'a> {
-    /// Dispatch a borrowed operand with the same expected type.
-    pub(super) fn expression_use(&mut self, value: Written<'_>, expected: Option<&Type>) -> Expr {
-        self.expression(&value.retain(), expected)
-    }
     // ---- Expressions ----
 
     /// The expression `node`, typed. `expected` is the type its place
@@ -91,7 +85,7 @@ impl<'a> Typer<'a> {
         // TYPE-9: outside a graph a place takes an ordinary value, and a
         // literal written there is one.
         let ordinary = expected.map(|expected| {
-            if self.modes.graph {
+            if self.modes.graph() {
                 Cow::Borrowed(expected)
             } else {
                 ordinary_place(self.env.program, expected)
@@ -101,8 +95,8 @@ impl<'a> Typer<'a> {
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039). Reject other shapes at
         // dispatch before looking up or retaining a trial operand.
-        if !self.modes.graph
-            && !self.modes.type_query
+        if !self.modes.graph()
+            && !self.modes.type_query()
             && node.direct()
             && (matches!(
                 node.term(),
@@ -127,7 +121,7 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
-        let shape = if self.modes.reporting_default_slots {
+        let shape = if self.modes.reporting_default_slots() {
             super::reports::open_shape(node.view(), expected)
         } else {
             None
@@ -137,9 +131,9 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         // ERR-7: the position is this node's alone. What is read inside it
         // is the same reading wherever the node stands.
-        let holding = self.modes.holding_capture;
+        let holding = self.modes.holding_capture();
         let (mut value, source) = self.with_position(
-            |modes| &mut modes.holding_capture,
+            Modes::HOLDING_CAPTURE,
             holding.filter(|place| place.at() != node.at()),
             |typer| typer.expression_read(node, expected, value_use, fit),
         );
@@ -369,9 +363,9 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(callee),
                 ..
             } => match node.body().term(callee.term) {
-                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => {
-                    self.delta_constructor(node.view())
-                }
+                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => self
+                    .delta_constructor(node.view())
+                    .unwrap_or_else(|| self.unread_call(node)),
                 Term::Ref(NameKey::Builtin(_)) => {
                     self.type_call(self.env.program.operand_use(node.owner, node.used))
                 }
@@ -403,7 +397,7 @@ impl<'a> Typer<'a> {
                 let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
                 self.anonymous_body(node, parameters, &result);
                 // FN-10: the parser has reported a bare operand.
-                if self.modes.holding_function != Some(at) && !node.bare_operand() {
+                if self.modes.holding_function() != Some(at) && !node.bare_operand() {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::FUNCTION_VALUE,
@@ -478,7 +472,7 @@ impl<'a> Typer<'a> {
         if matches!(kind, ExprKind::Unread) && !node.lambda() {
             self.forget();
         }
-        if self.modes.graph {
+        if self.modes.graph() {
             self.constants_of(&kind);
         }
         let value = Expr {
@@ -493,113 +487,6 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
-    }
-
-    /// TYPE-18: check a cold `type(e)` operand without runtime effects,
-    /// preserving operand diagnostics while discarding local mutations.
-    pub(super) fn type_query_operand(
-        &mut self,
-        query: &SourceUse,
-    ) -> (Type, crate::constant::QueryType) {
-        let at = query.at();
-        if let Some(known) = self.constants.remembered_type(at) {
-            let ty = match &known {
-                crate::constant::QueryType::Resolved(resolved) => resolved.clone(),
-                crate::constant::QueryType::Reported
-                | crate::constant::QueryType::InstanceDependent(_)
-                | crate::constant::QueryType::Unresolved => Type::Unknown,
-            };
-            return (ty, known);
-        }
-        let mut mark = self.mark();
-        // A cold block may assign an existing local or its capability alias (TYPE-18).
-        let querying = self.modes.type_query;
-        let enclosing_selection = self.results.set_nested_query_selects(false);
-        let selections_before = self.results.selections().len();
-        let (ty, new_errors, selects, operand) = self.in_type_query(|typer| {
-            let operand = query
-                .operand(Operand::Sole)
-                .map(|node| typer.expression(&node, None));
-            let provisional_result = operand
-                .as_ref()
-                .and_then(|value| typer.provisional_type(value, selections_before))
-                .is_some();
-            let ty = operand
-                .as_ref()
-                .map_or(Type::Unknown, |value| value.ty.clone());
-            let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
-                .iter()
-                .any(|report| report.severity == hgl_diagnostics::Severity::Error);
-            // The outer descriptor can contain this query as a nominal argument.
-            // Retain its need for selection without adding its calls to runtime HIR.
-            let selects = provisional_result || typer.results.nested_query_selects;
-            typer
-                .results
-                .set_nested_query_selects(enclosing_selection || (querying && selects));
-            typer.results.discard_selections(&mark.results);
-            // TYPE-18 evaluates nothing of the operand. Its local
-            // effects and deferred calls do not belong to the body.
-            typer.restore_read(&mut mark, false);
-            (ty, new_errors, selects, operand)
-        });
-        // OPS-2: the operand's callbacks are checked by its reading, or,
-        // where those checks wait, kept for them, as the query becomes
-        // its type (FN-17).
-        if let Some(operand) = operand {
-            self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
-        }
-        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
-        let result = if new_errors {
-            crate::constant::QueryType::Reported
-        } else if !querying
-            && selects
-            && self.env.instance().is_empty()
-            && self.env.inputs.pack_inputs.is_none()
-            && !self.env.signature.generics.is_empty()
-        {
-            // GEN-7, TYPE-18: an open generic body's provisional operator
-            // result cannot settle a Type-valued argument or its requirements.
-            // Reread the cold operand with the concrete body and its locals.
-            crate::constant::QueryType::InstanceDependent(self.query_bindings(query))
-        } else if has_unknown {
-            if self.results.diagnostics.has_errors() {
-                crate::constant::QueryType::Reported
-            } else if !self.env.signature.generics.is_empty()
-                && self.env.instance().is_empty()
-                && self.env.inputs.pack_inputs.is_none()
-            {
-                // TYPE-18, GEN-8: the operand of a cold query in a generic
-                // body may select its result only in the concrete instance.
-                // It still supplies a Type-valued constant here. Preserve the
-                // partial operand type; the instance rereads the lexical query.
-                crate::constant::QueryType::Resolved(ty.clone())
-            } else {
-                crate::constant::QueryType::Unresolved
-            }
-        } else if crate::constant::type_has_deferred_query(&ty) {
-            crate::constant::QueryType::Unresolved
-        } else {
-            crate::constant::QueryType::Resolved(ty.clone())
-        };
-        let previous = self.constants.remember_type(at, result.clone());
-        self.type_query_locations.push((at, previous));
-        let value_ty = match &result {
-            crate::constant::QueryType::Resolved(resolved) => resolved.clone(),
-            crate::constant::QueryType::Reported
-            | crate::constant::QueryType::InstanceDependent(_)
-            | crate::constant::QueryType::Unresolved => Type::Unknown,
-        };
-        (value_ty, result)
-    }
-
-    /// Pre-evaluates every outermost `type(...)` query inside `node` in the
-    /// current lexical scope so `read_constant` reads their checked types.
-    pub(super) fn remember_type_queries_in(&mut self, node: &super::SourceUse) {
-        let mut queries = Vec::new();
-        super::type_queries::outermost_type_queries(node, &mut queries);
-        for query in &queries {
-            self.type_query_operand(query);
-        }
     }
 
     /// What a form this pass does not read assigns is not followed, so
@@ -854,8 +741,8 @@ impl<'a> Typer<'a> {
                     // reads it as a value of a type of its own, which is
                     // no other, as `a` of `a: T` is of `T`. A default is
                     // no body: the call that takes it judges it.
-                    let default =
-                        self.modes.default || self.env.declaration.kind == DeclarationKind::Struct;
+                    let default = self.modes.reading_default()
+                        || self.env.declaration.kind == DeclarationKind::Struct;
                     if given.is_none() && !default && self.nothing_types(generic) {
                         Type::Parameter {
                             name: generic.name.clone(),
@@ -934,7 +821,7 @@ impl<'a> Typer<'a> {
             };
         }
         self.with_position(
-            |modes| &mut modes.holding_function,
+            Modes::HOLDING_FUNCTION,
             Some(node.ungrouped().at()),
             |typer| typer.expression(node, Some(&Type::Unknown)),
         )
@@ -1033,7 +920,7 @@ impl<'a> Typer<'a> {
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
-        if !self.modes.type_query && !self.flow.assigned[local] {
+        if !self.modes.type_query() && !self.flow.assigned[local] {
             self.results.diagnostics.emit(
                 error(
                     Category::Name,
@@ -1065,8 +952,8 @@ impl<'a> Typer<'a> {
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
-            if self.modes.naming != Some(at)
-                && self.modes.binding_child != Some(at)
+            if self.modes.naming() != Some(at)
+                && self.modes.binding_child() != Some(at)
                 && self.flow.present.contains(&Fact::Present(local))
                 && let Type::Nullable(inner) = &value.ty
             {
@@ -1081,14 +968,14 @@ impl<'a> Typer<'a> {
             return value;
         }
         if self.is_temporal_input(local)
-            && (self.modes.hook.is_some() || self.modes.initializer.is_some())
+            && (self.modes.hook().is_some() || self.modes.initializer().is_some())
         {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
             let child = self.reads_children()
                 && self.continues_chain(node.view(), &self.flow.locals[local].ty);
-            if !child && self.modes.naming != Some(at) {
+            if !child && self.modes.naming() != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
                 // it is read (`child_read`).
@@ -1104,10 +991,10 @@ impl<'a> Typer<'a> {
         // rejects where it is declared (`ref.read`)". Given to an
         // endpoint operation it is named, and not read.
         // A cold `type(low)` reads nothing of it (TYPE-18).
-        if self.modes.expecting
+        if self.modes.expecting()
             && self.is_reference(local)
-            && self.modes.naming != Some(at)
-            && !self.modes.type_query
+            && self.modes.naming() != Some(at)
+            && !self.modes.type_query()
         {
             self.ref_read(local, None, RefRead::Value, at);
         }
@@ -1116,7 +1003,7 @@ impl<'a> Typer<'a> {
         if Some(local) == self.flow.out
             && self.env.signature.reference
             && self.reads_children()
-            && self.modes.naming != Some(at)
+            && self.modes.naming() != Some(at)
         {
             self.ref_read(local, None, RefRead::Value, at);
         }
@@ -1126,12 +1013,12 @@ impl<'a> Typer<'a> {
         // `cache`'s initializer, which gives it its first value on
         // every start (TIME-6), before the node has published.
         if Some(local) == self.flow.out {
-            if self.modes.hook == Some(Hook::Start) {
+            if self.modes.hook() == Some(Hook::Start) {
                 self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
                 );
-            } else if self.modes.initializer.is_some() {
+            } else if self.modes.initializer().is_some() {
                 self.out_lifecycle(
                     at,
                     "`out` is read in a `when` and in `stop`, and a `state` or a `cache` is \
@@ -1144,7 +1031,7 @@ impl<'a> Typer<'a> {
         // may wake a handler that subscribes to no input. "Any use in
         // `start` counts; what a function given the capability does
         // with it is not followed."
-        if self.modes.hook == Some(Hook::Start)
+        if self.modes.hook() == Some(Hook::Start)
             && self.capability(local).is_some_and(|capability| {
                 matches!(
                     self.flow.locals[capability].kind,
@@ -1220,11 +1107,11 @@ impl<'a> Typer<'a> {
         let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out;
         // FN-20: a node's condition reads an input as a lifted function's
         // argument, its payload, as a hook does (FN-12, TYPE-11).
-        let payload = self.modes.hook.is_some() || self.node_condition();
+        let payload = self.modes.hook().is_some() || self.node_condition();
         let ty = if payload && endpoint {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
-            if self.modes.naming == Some(at) || self.continues_chain(node.view(), &ty) {
+            if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(&ty)
             } else {
                 held_type(self.env.program, ty.omission_removed())
@@ -1244,7 +1131,7 @@ impl<'a> Typer<'a> {
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     fn deferred_presence(&self, local: LocalId) -> bool {
-        self.modes.graph && self.flow.locals[local].category != ValueCategory::Connection
+        self.modes.graph() && self.flow.locals[local].category != ValueCategory::Connection
     }
 
     /// The bindings the condition `condition` proves are not null: those
@@ -1318,17 +1205,6 @@ impl<'a> Typer<'a> {
         (0..self.env.signature.parameters.len())
             .filter(|&local| self.is_temporal_input(local))
             .collect()
-    }
-
-    /// True when `local` is a temporal input of a temporal function.
-    pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
-        self.env
-            .signature
-            .parameters
-            .get(local)
-            .is_some_and(|parameter| {
-                !parameter.constant && !matches!(parameter.ty, Type::Function(_))
-            })
     }
 
     fn keyed_literal(
@@ -1773,7 +1649,7 @@ impl<'a> Typer<'a> {
         // types of this list and of every place that infers from it. One
         // that waits for nothing, `(1, [])`, changes no type. Pairs wait
         // for the place that reads them as a dictionary.
-        let pending = self.modes.graph
+        let pending = self.modes.graph()
             && !misplaced
             && read.iter().flatten().any(|entry| {
                 !whole(&entry.ty) && (pairs || super::shared_packs::waiting_for_input(self, entry))
@@ -1902,25 +1778,6 @@ impl<'a> Typer<'a> {
             self.signal_position(at, &what, "TYPE-5");
         }
     }
-}
-
-/// EXPR-9: the first entry that supplies a type fixes the element type,
-/// with numeric widening and the nullable form for a literal null.
-pub(super) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
-    let first = *known.first()?;
-    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-    let ty = if known.iter().all(|ty| numbers(ty))
-        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
-    {
-        Type::Scalar(Scalar::F64)
-    } else {
-        first.clone()
-    };
-    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
-        Type::Nullable(Box::new(ty))
-    } else {
-        ty
-    })
 }
 
 /// What [`null_tests`] asks of the function a condition is read in.

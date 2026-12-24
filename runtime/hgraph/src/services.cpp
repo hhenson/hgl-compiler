@@ -1,6 +1,13 @@
 // The objects of a run's service instances, and the ranks that tie their
 // nodes to their clients (services.h).
+#include <hglrt/channels.h>
+#include <hglrt/service_channels.h>
 #include <hglrt/services.h>
+
+#include "crossing.h"
+#include "map_entries.h"
+
+#include <hglrt/key_sets.h>
 
 #include <hgraph/runtime/node_scheduler.h>
 
@@ -292,6 +299,114 @@ void RequestBook::close(datetime now) {
     }
 }
 
+// ---- A `publish` -------------------------------------------------------------------
+
+void PublishBook::hold(requestor_id client, const std::optional<hgraph::TimeSeriesReference>& argument,
+                       datetime now) {
+    const auto held = held_.find(client.number);
+    if (argument.has_value()) {
+        if (held != held_.end() && held->second == *argument) {
+            return;
+        }
+        held_.insert_or_assign(client.number, *argument);
+    } else if (held != held_.end()) {
+        held_.erase(held);
+    } else {
+        return;
+    }
+    touched_.insert(client.number);
+    entries_.at(now);
+}
+
+PublishBook::Change PublishBook::entries() {
+    Change change;
+    for (const std::uint64_t number : std::exchange(touched_, {})) {
+        const auto held = held_.find(number);
+        if (held != held_.end()) {
+            given_.insert(number);
+            change.held.emplace_back(requestor_id{number}, held->second);
+        } else if (given_.erase(number) != 0) {
+            change.left.push_back(requestor_id{number});
+        }
+    }
+    return change;
+}
+
+void PublishBook::rekey(requestor_id client, datetime now) {
+    if (held_.contains(client.number)) {
+        rekeyed_.insert(client.number);
+        copied_.at(now);
+        cross_.at(now);
+    }
+}
+
+std::vector<requestor_id> PublishBook::rekeyed() {
+    std::vector<requestor_id> clients;
+    for (const std::uint64_t number : std::exchange(rekeyed_, {})) {
+        clients.push_back(requestor_id{number});
+    }
+    return clients;
+}
+
+void PublishBook::cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
+    if (std::optional<Crossing> crossing = captured(near, far)) {
+        crossing_ = std::make_shared<const Crossing>(std::move(*crossing));
+        crossed_.at(near.evaluation_time() + hgraph::MIN_TD);
+    }
+}
+
+void PublishBook::deliver(const hgraph::TSOutputView& far) {
+    if (const auto crossing = std::exchange(crossing_, nullptr)) {
+        detail::deliver(far, *crossing);
+    } else if (!far.valid()) {
+        far.as_dict().begin_mutation(far.evaluation_time()).touch();
+    }
+}
+
+bool holds_collection(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSS:
+    case hgraph::TSTypeKind::TSL:
+    case hgraph::TSTypeKind::TSD: return true;
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return holds_collection(*field.type); });
+    default: return false;
+    }
+}
+
+void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
+                  const std::vector<requestor_id>& rekeyed) {
+    const auto now = own.evaluation_time();
+    const auto from = entries.as_dict();
+    auto mutation = own.as_dict().begin_mutation(now);
+    for (const auto& key : from.removed_keys()) {
+        if (!from.contains(key)) {
+            static_cast<void>(mutation.erase(key));
+        }
+    }
+    for (const auto& [key, argument] : from.modified_items()) {
+        const bool joins = !own.as_dict().contains(key);
+        const hgraph::TSOutputView entry{own.output(), mutation.at(key), now};
+        if (joins) {
+            // Each window in it is a sample (SVC-52, item 5), and each part is
+            // there though it does not tick (CSVC-45, item 1).
+            keyed_detail::sample_map_entry(entry, argument);
+        } else {
+            keyed_detail::forward_map_entry(entry, argument);
+        }
+    }
+    for (const requestor_id& client : rekeyed) {
+        const hgraph::Value key{client};
+        if (from.contains(key.view()) && own.as_dict().contains(key.view())) {
+            keyed_detail::forward_silent_keys(own.as_dict().at(key.view()), from.at(key.view()));
+        }
+    }
+    if (!own.valid()) {
+        mutation.touch();
+    }
+}
+
 // ---- A `feed` and a `subscribe` ----------------------------------------------------
 
 void OutputBook::designate(hgraph::TimeSeriesReference output, datetime now) {
@@ -319,17 +434,134 @@ Within::Within(std::shared_ptr<Set> set) noexcept
     : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
     if (current) {
         ++current->compositions;
+        noted_before_ = std::exchange(current->in_children, {});
     }
 }
 
 Within::~Within() {
+    if (current) {
+        current->in_children = std::move(noted_before_);
+    }
     current = std::move(before_);
     current_counts = counts_before_;
 }
 
-void count_call(const hgraph::Wiring& wiring, std::string_view name) {
-    if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}}] > 1) {
-        fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+namespace {
+
+/// Fails the construction of a graph that calls the instance `name`, or its
+/// channel, a second time (SVC-13, item 2; RUN-4).
+[[noreturn]] void second_call(std::string_view name) {
+    fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+}
+
+/// Has the instance that `site` names receive as `form`, before the run.
+void receives_at(const CallSite& site, channels::Form form, std::optional<i64> max_burst) {
+    if (const auto native = current->channels.find(site.name); native != current->channels.end()) {
+        native->second.instance->receives(form, max_burst);
+        return;
+    }
+    LinkBook& link = *current->instances.find(site.name)->second.link;
+    if (form == channels::Form::uncalled) {
+        link.uncalled();
+    } else {
+        link.receives(form);
+    }
+}
+
+/// Makes `site` the call of its graph: how it receives is the instance's.
+void choose(CallSite& site) {
+    if (!std::exchange(site.chosen->call, true)) {
+        receives_at(site, site.form, site.max_burst);
+    }
+}
+
+/// Makes `site`, which a child composed later holds, the call of its graph,
+/// where no other is. What the instance does until then depends on which site it
+/// is, so two of one instance are not told apart, nor two whose members are read.
+void expect(CallSites& sites, CallSite& site) {
+    for (const CallSite& other : sites.all) {
+        if (&other != &site && other.chosen->call && (sites.members || other.name == site.name)) {
+            fail_uncoded(std::format("a part of the graph that is composed while the run is under way has "
+                                     "two calls of the channel {}, and which of them it composes is not "
+                                     "known before, which is not written yet (hgl-compiler#2733)",
+                                     site.name));
+        }
+    }
+    choose(site);
+}
+
+/// The sites that `name` and `site` are of; null where the graph has one.
+CallSites* sites_of(std::string_view name, std::size_t site) {
+    if (!current) {
+        return nullptr;
+    }
+    const auto at = current->sites.find({std::string{name}, site});
+    return at == current->sites.end() ? nullptr : at->second.get();
+}
+
+/// Whether some site of `sites` is composed.
+bool one_composed(const CallSites& sites) {
+    return std::ranges::any_of(sites.all, &CallSite::composed);
+}
+
+} // namespace
+
+void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t site) {
+    if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}, site}] > 1) {
+        second_call(name);
+    }
+}
+
+CallSite* site_of(std::string_view name, std::size_t site) {
+    CallSites* sites = sites_of(name, site);
+    return sites == nullptr ? nullptr : &sites->all.at(site);
+}
+
+CallSite* composed_site(std::string_view name, std::size_t site) {
+    CallSites* sites = sites_of(name, site);
+    if (sites == nullptr) {
+        return nullptr;
+    }
+    CallSite& here = sites->all.at(site);
+    // The first composition is the run's, and each other is of a child under way.
+    const bool before = current->compositions == 1;
+    for (CallSite& other : sites->all) {
+        if (&other == &here) {
+            continue;
+        }
+        if (other.composed) {
+            second_call(name);
+        }
+        // One expected of a child composed later is not the call after all.
+        if (before && std::exchange(other.chosen->call, false)) {
+            receives_at(other, channels::Form::uncalled, {});
+            if (const auto native = current->channels.find(other.name); native != current->channels.end()) {
+                native->second.child = nullptr;
+            }
+        }
+    }
+    here.composed = true;
+    choose(here);
+    return &here;
+}
+
+Shared<Chosen> the_one_site() {
+    return {std::make_shared<Chosen>(Chosen{.call = true})};
+}
+
+Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
+    const CallSite* const at = site_of(name, site);
+    return at == nullptr ? the_one_site() : Shared<Chosen>{at->chosen};
+}
+
+void composed_later(std::initializer_list<Held> held) {
+    for (const Held& call : held) {
+        if (current) {
+            note_in_child(call.name);
+        }
+        if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
+            site->later = true;
+        }
     }
 }
 
@@ -341,7 +573,7 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types) {
     if (!added) {
         misused(name, "is opened twice");
     }
-    if (kind != Kind::request) {
+    if (kind == Kind::feed || kind == Kind::subscribe) {
         at->second.output = std::make_shared<OutputBook>(current->ids);
     }
     return at->second;
@@ -360,10 +592,15 @@ Instance& found(std::string_view name, Kind kind, std::type_index types) {
     misused(name, "is not open in the run being composed");
 }
 
+void note_in_child(std::string_view name) {
+    current->in_children.emplace(name);
+}
+
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
     const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
     if (child) {
         instance.client_in_child = true;
+        note_in_child(name);
     }
     if (instance.closed && (!child || !instance.child_named)) {
         misused(name, "is closed, and names no child that holds this client");
@@ -392,37 +629,76 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
-void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names) {
+Children::Children() : set_(detail::composing()) {
+    if (set_) {
+        before_ = std::exchange(set_->in_children, {});
+    }
+}
+
+Children::~Children() {
+    if (set_) {
+        set_->in_children.merge(before_);
+    }
+}
+
+void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     const auto set = detail::composing();
-    for (const std::string_view name : names) {
+    for (const auto& [name, place] : names) {
+        if (set && !set->in_children.contains(name)) {
+            continue;
+        }
+        const detail::CallSite* site = detail::site_of(name, place);
+        if (site != nullptr && !site->composed && !site->later) {
+            continue;
+        }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (set && at != set->instances.end() && at->second.kind == detail::Kind::channel) {
-            detail::count_call(wiring, name);
+            detail::count_call(wiring, name, place);
         }
     }
 }
 
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
-           std::initializer_list<std::string_view> names) {
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
     const auto set = detail::composing();
-    for (const std::string_view name : names) {
+    const auto held = set ? std::exchange(set->in_children, {}) : decltype(set->in_children){};
+    for (const auto& [name, place] : names) {
+        const bool open = set && (set->instances.contains(name) || set->channels.contains(name));
+        if (open && !held.contains(name)) {
+            continue;
+        }
+        detail::CallSites* sites = detail::sites_of(name, place);
+        if (sites != nullptr && !sites->all.at(place).composed) {
+            // The branch that has it is not selected, or another is the call.
+            if (!sites->all.at(place).later || detail::one_composed(*sites)) {
+                continue;
+            }
+            detail::expect(*sites, sites->all.at(place));
+        }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
             detail::ChannelSite& site = channel->second;
             if (std::exchange(site.child, child) != nullptr) {
-                fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+                detail::second_call(name);
             }
-            site.called();
+            if (sites == nullptr) {
+                if (!site.called) {
+                    detail::misused(name, "is called before its graph says how it receives");
+                }
+                site.called();
+            }
             // The child does not read what is sent beside it, and says
             // whether the call is live.
-            if (site.beside != nullptr) {
-                wiring.add_rank_dependency(site.beside, child);
+            for (const auto* beside : site.beside) {
+                wiring.add_rank_dependency(beside, child);
             }
             continue;
         }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (!set || at == set->instances.end() || child == nullptr) {
             detail::misused(name, "is not open where a child is said to hold a client of it");
+        }
+        if (at->second.link) {
+            at->second.link->called();
         }
         at->second.children.push_back(child);
         at->second.child_named = true;
@@ -436,8 +712,10 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
         detail::misused(name, "is closed where it is not open");
     }
     detail::Instance& instance = at->second;
-    // A channel with no result type is assigned nothing (SVC-9, item 6).
-    if (!instance.served.has_value() && instance.kind != detail::Kind::channel) {
+    // A channel with no result type is assigned nothing (SVC-9, item 6), and
+    // nor is a `publish` (SVC-50, item 3).
+    if (!instance.served.has_value() && instance.kind != detail::Kind::channel &&
+        instance.kind != detail::Kind::publish) {
         detail::misused(name, "is closed and not served");
     }
     if (instance.client_in_child && !instance.child_named) {

@@ -17,29 +17,6 @@ use crate::program::{DeclarationKind, LocalKind};
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
-    /// True when `local` is a capability (TIME-8): one the node
-    /// injects, other than `out`, which is its result; a parameter of a
-    /// capability's type; or a local one of those has been bound to.
-    pub(super) fn is_capability(&self, local: LocalId) -> bool {
-        self.capability(local).is_some()
-    }
-
-    /// The capability `local` is: itself, when the node injects it or it
-    /// is a parameter of a capability's type; and for a local one of
-    /// those has been bound to, that one.
-    pub(super) fn capability(&self, local: LocalId) -> Option<LocalId> {
-        if let Some(capability) = self.flow.aliases.get(&local) {
-            return Some(*capability);
-        }
-        let own = (matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
-            && Some(local) != self.flow.out)
-            || self
-                .env
-                .program
-                .is_capability_type(&self.flow.locals[local].ty);
-        own.then_some(local)
-    }
-
     /// The capability the value of `value` is: of a read of one, that
     /// one; of a block or an `if`, the one its value is.
     pub(super) fn capability_of(&self, value: &Expr) -> Option<LocalId> {
@@ -92,7 +69,7 @@ impl<'a> Typer<'a> {
             let literal = name.parent().and_then(|pair| pair.parent()).unwrap();
             let at = literal.at();
             let role = |typer: &Self| {
-                let mut roles = typer.results.capture_key_reads.as_deref()?[start..]
+                let mut roles = typer.results.capture_key_reads()?[start..]
                     .iter()
                     .filter_map(|(read, field)| (*read == at).then_some(*field));
                 let first = roles.next()?;
@@ -121,7 +98,7 @@ impl<'a> Typer<'a> {
                         .collect();
                 contexts.iter().rev().find_map(|context| {
                     let mark = self.mark();
-                    self.expression(context, None);
+                    self.read_source(context, None);
                     let field = role(self);
                     self.take_back(mark, false);
                     field

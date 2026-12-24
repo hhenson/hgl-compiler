@@ -3,12 +3,10 @@
 //! the typing pass ([`super`]). A statement assigns one, and a call gives
 //! one to a `var` parameter (FN-15).
 
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-
 use super::Typer;
-use crate::hir::{ErrorPart, Expr, ExprKind, Local};
+use crate::codes;
+use crate::hir::{ErrorPart, Expr, ExprKind};
 use crate::types::{NamedKind, Type};
-use crate::{codes, local_error};
 
 impl Typer<'_> {
     /// What a place reaches into that takes no assignment, and the rule
@@ -112,42 +110,15 @@ impl Typer<'_> {
         if payloads.is_empty() {
             return;
         }
-        retract(self.results.diagnostics, &payloads);
-    }
-}
-
-/// Takes back each report of an unproven payload that ends where one of
-/// `payloads` does.
-fn retract(diagnostics: &mut Diagnostics, payloads: &[Location]) {
-    let mut index = diagnostics.len();
-    while index > 0 {
-        index -= 1;
-        let report = &diagnostics.as_slice()[index];
-        let along_the_place = payloads.iter().any(|payload| {
-            report.primary.file == payload.file
-                && report.primary.span.start >= payload.span.start
-                && report.primary.span.end == payload.span.end
+        // Each report of an unproven payload that ends where one of
+        // `payloads` does.
+        self.results.retract_diagnostics(0, |report, _| {
+            report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
+                && payloads.iter().any(|payload| {
+                    report.primary.file == payload.file
+                        && report.primary.span.start >= payload.span.start
+                        && report.primary.span.end == payload.span.end
+                })
         });
-        if along_the_place
-            && report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
-        {
-            diagnostics.remove(index);
-        }
     }
-}
-
-/// The existing CTRL-15 restriction on writing an outer binding from a child.
-pub(super) fn child_loop_write(binding: &Local, at: Location) -> Diagnostic {
-    local_error(
-        Category::Phase,
-        codes::local::LOOP_CARRIED,
-        at,
-        format!(
-            "`{}` is declared outside this loop, which makes one child for each member: \
-             nothing is carried from one child to the next",
-            binding.name
-        ),
-        "CTRL-15",
-    )
-    .with_related(binding.at, "declared here")
 }
