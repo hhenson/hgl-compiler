@@ -1363,6 +1363,8 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
         }
 }
 
+/// True for a parameter a template's input can stand for: no `var`, `const`
+/// or `ref`, and no pack (FN-17).
 pub(super) fn plain_parameter(parameter: &Parameter) -> bool {
     !parameter.var && !parameter.constant && !parameter.reference && parameter.pack.is_none()
 }
@@ -1373,6 +1375,8 @@ pub(super) fn takes_input_count(template: &FunctionType, count: usize) -> bool {
     count == fixed || (template.named_pack.is_some() && count > fixed)
 }
 
+/// The type of a function with this signature, its parameters as declared
+/// (FN-17).
 pub(super) fn function_type(signature: &Signature, value: bool) -> FunctionType {
     FunctionType {
         value,
@@ -1413,6 +1417,8 @@ pub(super) fn operator_callback_type(
 }
 
 impl<'a> Typer<'a> {
+    /// Reports a function that does not fit the template it is given to
+    /// (FN-17).
     pub(super) fn template_mismatch(
         &mut self,
         at: Location,

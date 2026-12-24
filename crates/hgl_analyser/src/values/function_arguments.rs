@@ -37,6 +37,9 @@ use crate::types::{
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
+    /// The function a call gives to a parameter that takes `template`, with
+    /// its type: a lambda, a name or a reference (FN-17). Callers below this
+    /// layer pass `Typer::function_argument_with_inputs`, the door (R1).
     pub(super) fn function_target(
         &mut self,
         node: &SourceUse,

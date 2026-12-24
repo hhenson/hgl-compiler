@@ -1240,7 +1240,7 @@ impl<'a> Typer<'a> {
         self.with_position(
             Modes::HOLDING_FUNCTION,
             Some(node.ungrouped().at()),
-            |typer| typer.expression(node, Some(&Type::Unknown)),
+            |typer| typer.read_source(node, Some(&Type::Unknown)),
         )
     }
 
