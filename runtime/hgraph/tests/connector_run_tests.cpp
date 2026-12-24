@@ -209,9 +209,10 @@ TEST_CASE("CSVC-3, CSVC-20: an arrival of a delta publishes that change alone") 
     using Change = hglrt::dict_delta<str, i64>;
     Seen saw;
     seen = &saw;
-    saw.last = "price delta<dict<str, i64>>(updated: [], removed: [\"a\"])";
+    saw.last = "price delta<dict<str, i64>>(updated: [], removed: [\"b\"])";
     static std::vector<Change> offers;
-    offers = {{{{"a", 1}, {"b", 2}}, {}}, {{{"b", 3}}, {}}, {{}, {"a"}}};
+    // Each names `b`, so none joins the one before it (CSVC-20, item 5).
+    offers = {{{{"a", 1}, {"b", 2}}, {}}, {{{"b", 3}}, {}}, {{}, {"b"}}};
     struct Quotes {
         struct options {};
         using connector = hglrt::connector<Change>;
@@ -228,14 +229,14 @@ TEST_CASE("CSVC-3, CSVC-20: an arrival of a delta publishes that change alone") 
         connector& out;
     };
     Adaptors adaptors;
-    auto& quotes = adaptors.bind<Quotes>({}, {.names = {"quotes", "prices"}});
+    auto& quotes = adaptors.bind<Quotes, void, Prices>({}, {.names = {"quotes", "prices"}});
     run([&](hgraph::Wiring& wiring, datetime) {
         const auto taken = channels::take<Form::plain, Prices>(wiring, adaptors.wake(wiring, quotes), quotes);
         hgraph::wire<SeeDelta<Prices>>(wiring, taken, str{"price"});
     });
     CHECK(saw.texts("price") == Texts{"price delta<dict<str, i64>>(updated: [\"a\": 1, \"b\": 2], removed: [])",
                                       "price delta<dict<str, i64>>(updated: [\"b\": 3], removed: [])",
-                                      "price delta<dict<str, i64>>(updated: [], removed: [\"a\"])"});
+                                      "price delta<dict<str, i64>>(updated: [], removed: [\"b\"])"});
 }
 
 TEST_CASE("CSVC-18: adaptors start after every node and stop before any, in a run with no cycle too") {
