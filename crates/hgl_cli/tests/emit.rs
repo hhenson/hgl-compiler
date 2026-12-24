@@ -153,7 +153,7 @@ fn nothing_is_written_for_what_cannot_be() {
         "unwritten.hgl",
         concat!(
             "module unwritten\n",
-            "fn pass(value: set<list<bool>>) -> set<list<bool>> {\n",
+            "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
             "    when { return value }\n",
             "}\n",
         ),
@@ -166,7 +166,7 @@ fn nothing_is_written_for_what_cannot_be() {
     );
     assert!(
         text(&output.stderr).contains(
-            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<list<bool>>` yet"
+            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<set<bool>>` yet"
         ),
         "{}",
         text(&output.stderr)

@@ -58,3 +58,4 @@ test t_listed { assert eval f_listed(v: [1, 2, 3, 4]) == [[1], [1, 2], [1, 2, 3]
 test t_looped { assert eval f_looped(v: [1, 2]) == [111, 313] }
 test t_second { assert eval f_second(v: [1, 2]) == [1, 3] }
 test t_field { assert eval f_field(v: [1, 2]) == [1, 3] }
+# eval-run: compiler, 7 tests: Hgraph reads of an atomic or a window inside a value read whole #2402

@@ -158,3 +158,4 @@ test window_samples_whole {
     # expect-error(type, "type.mismatch")
     assert eval echo(b: [Beside(xs: [[7]], tag: 1)]) == [Beside(xs: [], tag: 1)]
 }
+# eval-run: compiler, 7 tests: Runtime Publisher<T> of a whole struct cell keeping window field state, nested, timed, published and mapped #2139

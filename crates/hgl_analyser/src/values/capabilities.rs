@@ -45,7 +45,7 @@ impl<'a> Typer<'a> {
             // A capture of the enclosing anonymous function has already
             // been checked. The resolver reports injected names (FN-14).
             if self.is_capture(local)
-                || matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
+                || matches!(self.flow.locals()[local].kind, LocalKind::Inject(_))
                 || !self.is_capability(local)
             {
                 continue;
@@ -119,7 +119,7 @@ impl<'a> Typer<'a> {
                 format!(
                     "`{}` is a capability, and is not retained: this is a capture of an \
                          anonymous function",
-                    self.flow.locals[local].name
+                    self.flow.locals()[local].name
                 ),
                 "TIME-8",
             )
@@ -228,10 +228,10 @@ impl<'a> Typer<'a> {
                     .is_name()
                     .then(|| self.source_local(&place))
                     .flatten()?;
-                if Some(target) == self.flow.out {
+                if Some(target) == self.flow.out() {
                     return Some("what the node publishes");
                 }
-                match self.flow.locals[target].kind {
+                match self.flow.locals()[target].kind {
                     LocalKind::State => Some("the value of a `state`"),
                     LocalKind::Cache => Some("the value of a `cache`"),
                     _ => None,

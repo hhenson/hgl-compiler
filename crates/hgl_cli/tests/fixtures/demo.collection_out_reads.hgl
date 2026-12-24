@@ -83,3 +83,4 @@ test a_scalar_out { assert eval total(value: [1, 2]) == [1, 3] }
 test an_unguarded_read {
     assert eval unguarded(key: ["a"], quantity: [1]) == [["a": 1]]
 }
+# eval-run: compiler, 7 tests: Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223

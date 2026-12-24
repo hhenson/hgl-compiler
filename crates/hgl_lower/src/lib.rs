@@ -62,6 +62,7 @@
 pub mod calls;
 pub mod canonical;
 pub mod check;
+pub mod choice;
 pub mod codes;
 pub mod copies;
 pub mod each;

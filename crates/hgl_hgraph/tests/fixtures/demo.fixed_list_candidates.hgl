@@ -201,3 +201,4 @@ test temporal_const_candidates_take_fixed_lists {
 test forwarded_temporal_const_candidate_takes_a_fixed_list {
     assert eval forwarded_graph(values: [11, 12]) == [11]
 }
+# eval-run: compiler, 10 tests: baseline 2026-12-06

@@ -329,3 +329,4 @@ test a_run_configuration_is_given_in_braces {
     assert eval{start: opening, length: if shortened(opening) { 3us } else { 1s }} time_before_each_delay() ==
         [_, _, opening]
 }
+# eval-run: compiler, 17 tests: baseline 2026-12-06

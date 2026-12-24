@@ -4,8 +4,8 @@ module m
 fn entries(const xs: list<i64>, x: i64) -> list<i64> =>
     [for item in xs: item + x]
 
-# CTRL-1, CTRL-10: a choice over an ordinary condition and a block with
-# statements still reach the graph walk. The block remains unsupported.
+# CTRL-1, CTRL-10: a choice over an ordinary condition is composed in
+# place. A block with statements is lowered, and its target refuses it.
 fn choose(x: i64, y: i64, const flag: bool) -> i64 => if flag { x } else { y }
 fn copy(x: i64) -> i64 => x
 fn wrapped(x: i64) -> i64 => copy({

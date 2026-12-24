@@ -1,0 +1,245 @@
+# What a child graph takes of the graph around it, where that is bound
+# inside an arm, by a loop's header or by an operand before it (#1657).
+module demo.bound_in_place
+
+fn seen(x: f64) {}
+
+# CTRL-7, CTRL-15: the list of a loop over positions takes what the arm, the
+# case, the block or the continuation around the loop has bound.
+fn in_arm(xs: list<f64, 2>, c: bool, const n: i64) {
+    if n > 0 {
+        let ys = xs
+        for z in (if c { ys } else { xs }) { seen(z) }
+    }
+}
+
+fn in_else(xs: list<f64, 2>, c: bool, const n: i64) {
+    if n > 0 {
+        for z in xs { seen(z) }
+    } else {
+        let ys = xs
+        for z in (if c { ys } else { xs }) { seen(z) }
+    }
+}
+
+fn rebinding_in_arm(xs: list<f64, 2>, p: f64, q: f64, c: bool, const n: i64) {
+    if n > 0 {
+        var x = p
+        for z in (if c {
+            x = q
+            xs
+        } else { xs }) { seen(z) }
+        seen(x)
+    }
+}
+
+fn in_value_arm(xs: list<f64, 2>, c: bool, const n: i64) -> f64 {
+    return if n > 0 {
+        let ys = xs
+        for z in (if c { ys } else { xs }) { seen(z) }
+        ys[0]
+    } else { xs[1] }
+}
+
+fn in_case(xs: list<f64, 2>, c: bool, const n: i64) {
+    switch n {
+        case 1:
+            let ys = xs
+            for z in (if c { ys } else { xs }) { seen(z) }
+        default:
+            for z in xs { seen(z) }
+    }
+}
+
+fn in_block(xs: list<f64, 2>, c: bool) {
+    {
+        let ys = xs
+        for z in (if c { ys } else { xs }) { seen(z) }
+    }
+}
+
+fn in_continuation(xs: list<f64, 2>, c: bool, d: bool, const a: bool) -> f64 {
+    if a { if d { return xs[0] } }
+    let ys = xs
+    for z in (if c { ys } else { xs }) { seen(z) }
+    return ys[1]
+}
+
+fn in_branch(xs: list<f64, 2>, c: bool, d: bool) -> f64 {
+    if d {
+        return xs[0]
+    }
+    let ys = xs
+    for z in (if c { ys } else { xs }) { seen(z) }
+    return ys[1]
+}
+
+fn in_pass(xs: list<f64, 2>, c: bool, const n: i64) {
+    for i in 0..<n {
+        let ys = xs
+        for z in (if c { ys } else { xs }) { seen(z) }
+    }
+}
+
+# EXPR-2, CTRL-12, CTRL-15, EXPR-17: a pass takes what the header of its loop
+# binds.
+fn from_lower(p: f64, q: f64, c: bool, const n: i64) {
+    var x: f64
+    for i in (if n > 0 {
+        x = p
+        2
+    } else {
+        x = q
+        3
+    })..<5 { if c { seen(x) } }
+}
+
+fn from_upper(p: f64, q: f64, c: bool, const n: i64) {
+    var x: f64
+    for i in 0..<(if n > 0 {
+        x = p
+        2
+    } else {
+        x = q
+        3
+    }) { if c { seen(x) } }
+}
+
+fn ordinary_from_upper(p: f64, c: bool, const n: i64) {
+    var k: i64
+    for i in 0..<(if n > 0 {
+        k = 1
+        2
+    } else {
+        k = 2
+        3
+    }) { if c { if k > 1 { seen(p) } } }
+}
+
+fn from_values(p: f64, q: f64, c: bool, const n: i64) {
+    var x: f64
+    for i in (if n > 0 {
+        x = p
+        [1, 2]
+    } else {
+        x = q
+        [3]
+    }) { if c { seen(x) } }
+}
+
+fn from_positions(xs: list<f64, 2>, p: f64, q: f64, c: bool, const n: i64) {
+    var x: f64
+    for z in (if n > 0 {
+        x = p
+        xs
+    } else {
+        x = q
+        xs
+    }) { if c { seen(x) } }
+}
+
+fn from_selected_positions(xs: list<f64, 2>, p: f64, q: f64, b: bool, c: bool) {
+    var x: f64
+    for z in (if b {
+        x = p
+        xs
+    } else {
+        x = q
+        xs
+    }) { if c { seen(x) } }
+}
+
+fn from_condition(p: f64, q: f64, c: bool, const n: i64) {
+    var x: f64
+    while (if n > 0 {
+        x = p
+        false
+    } else {
+        x = q
+        true
+    }) { if c { seen(x) } }
+}
+
+fn from_entry_values(p: f64, q: f64, c: bool, const n: i64, const a: list<i64, 2>) -> list<f64, 2> {
+    var x: f64
+    return [for i in (if n > 0 {
+        x = p
+        a
+    } else {
+        x = q
+        a
+    }): {
+        if c { seen(x) }
+        x
+    }]
+}
+
+fn from_entry_positions(xs: list<f64, 2>, p: f64, q: f64, b: bool, c: bool) -> list<f64, 2> {
+    var x: f64
+    return [for z in (if b {
+        x = p
+        xs
+    } else {
+        x = q
+        xs
+    }): {
+        if c { seen(x) }
+        z
+    }]
+}
+
+# EXPR-2, TYPE-14: the right operand takes what the left one binds.
+fn equal(flag: bool, first: i64?, other: i64?, const gate: bool = true) -> bool {
+    var current: i64?
+    return (if gate {
+        current = first
+        first
+    } else {
+        current = other
+        other
+    }) == (if gate { if flag { current } else { other } } else { first })
+}
+
+fn unequal(flag: bool, first: i64?, other: i64?, const gate: bool = true) -> bool {
+    var current: i64?
+    return (if gate {
+        current = first
+        first
+    } else {
+        current = other
+        other
+    }) != (if gate { if flag { current } else { other } } else { first })
+}
+
+# EXPR-18: the place of a compound assignment wires once.
+fn compound(p: f64, const n: i64) {
+    var row = [1, 2]
+    row[if n > 0 {
+        seen(p)
+        0
+    } else { 1 }] += 2
+    for i in 0..<row[0] { seen(p) }
+}
+
+fn compound_entry(p: f64, const n: i64) {
+    var row = [1, 2]
+    row[[for i in 0..<2: if n > i {
+        seen(p)
+        0
+    } else { 1 }][0]] += 2
+    for i in 0..<row[0] { seen(p) }
+}
+
+fn compound_binding(p: f64, q: f64, c: bool, const n: i64) {
+    var row = [1, 2]
+    var x: f64
+    row[if n > 0 {
+        seen(p)
+        x = p
+        0
+    } else {
+        x = q
+        1
+    }] += 2
+    for i in 0..<row[0] { if c { seen(x) } }
+}

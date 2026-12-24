@@ -317,3 +317,4 @@ test the_subscription_chosen_in_a_member {
     assert eval each_near(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 30}, _, _, {"b": 40}]
     assert eval each_far(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 300}, _, _, {"b": 400}]
 }
+# eval-run: compiler, 14 tests: The one of several emitted calls of a service that is composed, and the rank of the child that leaves the others out (CTRL-15, SVC-39, #2729)

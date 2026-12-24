@@ -70,3 +70,4 @@ integration_test timed_out {
     let seen = run{length: 200ms} asked(values: [1, 2])
     assert texts(seen) == ["request.timeout", "request.timeout"]
 }
+# eval-run: compiler, 0 tests: The module of the emitted applications of services (#1999)

@@ -561,7 +561,7 @@ impl<'a> Typer<'a> {
             && let Some(name) = node.name()
         {
             if let Some(local) = self.source_local(node)
-                && let Type::Function(actual) = &self.flow.locals[local].ty
+                && let Type::Function(actual) = &self.flow.locals()[local].ty
             {
                 if node.configuration().next().is_some() {
                     self.options_of_no_service(node, &name);
@@ -1590,7 +1590,7 @@ impl<'a> Typer<'a> {
         let captured = function
             .captures
             .iter()
-            .map(|&local| self.flow.locals[local].category)
+            .map(|&local| self.flow.locals()[local].category)
             .fold(ValueCategory::Value, super::lifting::join_categories);
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
@@ -1810,7 +1810,7 @@ impl<'a> Typer<'a> {
             specialization: AnonymousSpecialization {
                 pack_pass_keys: self
                     .flow
-                    .pack_passes
+                    .pack_passes()
                     .iter()
                     .map(|(_, key)| key.clone())
                     .collect(),
@@ -2123,7 +2123,7 @@ impl<'a> Typer<'a> {
         at: Location,
         deferred: Option<&SourceUse>,
     ) -> bool {
-        if !matches!(self.flow.locals[local].ty, Type::Function(_))
+        if !matches!(self.flow.locals()[local].ty, Type::Function(_))
             || deferred.is_some_and(|node| self.is_call_operand(node))
         {
             return false;

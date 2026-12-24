@@ -48,3 +48,4 @@ test pair_role_kinds {
     assert eval config_first_flow(v: [7]) == [11]
     assert eval config_last_flow(v: [7]) == [11]
 }
+# eval-run: compiler, 3 tests: baseline 2026-12-06

@@ -33,6 +33,7 @@ use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::reasons::{self, Reason};
 use crate::selection::Site;
+use crate::statement::Ordinary;
 use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
 
 /// The plan of one eval, by the place of its `eval` expression.
@@ -62,6 +63,8 @@ impl Runs {
                     program,
                     instances,
                     locals: &body.locals,
+                    statements: &body.statements,
+                    hoisted: &[],
                     // A test's statements are value code: an eval's entry
                     // binds no connection of the test's (CEVAL-1).
                     bound: &[],
@@ -97,6 +100,8 @@ impl Runs {
                     program,
                     instances,
                     locals: &run.locals,
+                    statements: &[],
+                    hoisted: &[],
                     bound: &[],
                     is_connection: &|_| false,
                     readers,
@@ -513,7 +518,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             if sequenced && constant {
                 given.push(Given::Held {
                     value: Operand::Value {
-                        value: Box::new(argument.value.clone()),
+                        value: held(&argument.value),
                     },
                     ty: argument.value.ty.clone(),
                 });
@@ -528,7 +533,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         let trace = match &argument.value.kind {
             ExprKind::Trace(cells) => Trace::Cells(cells.clone()),
             _ => Trace::Value(Operand::Value {
-                value: Box::new(argument.value.clone()),
+                value: held(&argument.value),
             }),
         };
         given.push(Given::Replayed(Replayed {
@@ -600,6 +605,14 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     })
 }
 
+/// `value`, value code of a test or an application, where no statement wires.
+fn held(value: &Expr) -> Box<Ordinary> {
+    Box::new(Ordinary {
+        value: value.clone(),
+        inside: Vec::new(),
+    })
+}
+
 /// The bounds `config`, an eval's entries, give its run, with each
 /// field none names read from `inherited` (RUN-6).
 fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, Unwritten> {
@@ -614,7 +627,7 @@ fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, 
         given.push((
             field,
             Operand::Value {
-                value: Box::new(entry.value.clone()),
+                value: held(&entry.value),
             },
         ));
     }

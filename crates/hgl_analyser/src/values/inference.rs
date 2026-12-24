@@ -147,18 +147,18 @@ impl<'a> Typer<'a> {
     /// its replay in the instance (GEN-7).
     fn argument_facts(&self) -> Vec<hir::ArgumentFact> {
         self.flow
-            .present
+            .present()
             .iter()
             .filter_map(|fact| match fact {
                 Fact::Present(local) => {
-                    Some(hir::ArgumentFact::Present(self.flow.locals[*local].at))
+                    Some(hir::ArgumentFact::Present(self.flow.locals()[*local].at))
                 }
-                Fact::Valid(local) => Some(hir::ArgumentFact::Valid(self.flow.locals[*local].at)),
+                Fact::Valid(local) => Some(hir::ArgumentFact::Valid(self.flow.locals()[*local].at)),
                 Fact::Success(local) => {
-                    Some(hir::ArgumentFact::Success(self.flow.locals[*local].at))
+                    Some(hir::ArgumentFact::Success(self.flow.locals()[*local].at))
                 }
                 Fact::Failure(local) => {
-                    Some(hir::ArgumentFact::Failure(self.flow.locals[*local].at))
+                    Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.

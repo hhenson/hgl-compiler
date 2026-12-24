@@ -248,3 +248,4 @@ test equal_calls_are_two_clients {
     assert eval both(value: [4]) == [_, _, "1:1:true 1:1:true"]
     assert eval one(value: [4, 4]) == [_, _, "1:0:true", "1:0:true"]
 }
+# eval-run: compiler, 10 tests: Emitted clients in children, as functions, generic and at two paths (SVC-3 to SVC-6, SVC-9, #1999)

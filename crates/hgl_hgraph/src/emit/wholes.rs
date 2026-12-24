@@ -1,4 +1,4 @@
-//! The atomics of collections (TYPE-9): `atomic<list<i64>>`,
+//! The atomics of collections, of tuples and of nullable composites (TYPE-9): `atomic<list<i64>>`,
 //! `atomic<set<str>>` and `atomic<dict<str, i64>>`, which hold and publish
 //! one whole collection, as an atomic struct ([`super::structs`]) does its
 //! struct. `burst` gives one, an `atomic<list<delta<R>>>` (SVC-16).
@@ -11,13 +11,18 @@
 //! | `delta_value(x)` (TYPE-16) | `hglrt::fn_delta_value(x)`: the whole collection |
 //! | A trace of it (TST-5) | cells of `hglrt::atomic_trace<::hglrt::list<Int>>` |
 //!
-//! One inside another temporal type, `list<atomic<list<i64>>>`, is not
-//! written yet (hgl-compiler#1396): the families of the outer types say
-//! which parts they take, and none of them takes this one. Nor is one of a
-//! nullable collection, `atomic<list<i64>?>` (hgl-compiler#2562).
+//! An atomic of a nullable composite, `atomic<Quote?>` or
+//! `atomic<list<i64>?>`, is `TS<std::optional<V>>`, one endpoint of the V or
+//! the null, whose delta holds the same (TYPE-16: "an optional, with the
+//! property `value`, a `W?`"). It is no `TS<Optional<V>>`, the form of
+//! `Quote?`, whose delta is by parts.
+//!
+//! Each is a part of a list or a dictionary too, published whole there. A
+//! trace of a list or a dictionary that holds an atomic is not written
+//! ([`holds_atomic`], hgl-compiler#1429).
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, Publication};
+use hgl_analyser::{NamedKind, Type};
 
 use super::Emitter;
 use super::forms::Family;
@@ -25,31 +30,68 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
+use super::structs::bundled;
 use crate::runtime;
 
 /// The family of the atomics of collections.
 pub(super) struct Wholes;
 
-/// The C++ type of the collection that `ty` holds, where it is one of this
-/// family's.
-fn collection(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+/// The C++ type of the value that `ty` holds whole, where it is one of this
+/// family's: a collection or a tuple, or a `std::optional` of one or of a
+/// struct hgraph holds as a bundle.
+fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Atomic(payload) = ty else {
         return None;
     };
     match &**payload {
-        Type::List { .. } | Type::Set(_) | Type::Dict { .. } => emitter.named_type(payload),
+        Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) => {
+            emitter.named_type(payload)
+        }
+        Type::Nullable(inner) => match &**inner {
+            Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) => {
+                emitter.named_type(payload)
+            }
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                bundled(emitter.program, inner)?;
+                emitter.named_type(payload)
+            }
+            _ => None,
+        },
         _ => None,
+    }
+}
+
+/// True where `ty` is an atomic of a nullable composite.
+fn optional(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
+}
+
+/// True where `ty` is a list or a dictionary whose element or value is an
+/// atomic, or another such at any depth. Its C++ value is the payload's
+/// (`composites`), so a trace of it, which is of the C++ type, would take
+/// the payload's own delta, part by part, for an entry's, which is the whole
+/// payload (TYPE-16: "`atomic<V>`: V"); the endpoint's delta says so
+/// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
+pub(super) fn holds_atomic(ty: &Type) -> bool {
+    match ty {
+        Type::Dict { value: part, .. } | Type::List { element: part, .. } => {
+            matches!(**part, Type::Atomic(_)) || holds_atomic(part)
+        }
+        _ => false,
     }
 }
 
 impl Family for Wholes {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
-        let written = collection(emitter, ty)?;
+        let written = held(emitter, ty)?;
         Some(format!("::hgraph::TS<{written}>"))
     }
 
     fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        collection(emitter, ty)?;
+        held(emitter, ty)?;
         Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
     }
 
@@ -60,8 +102,16 @@ impl Family for Wholes {
         view: &str,
         value: &str,
     ) -> Option<String> {
-        collection(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
+        held(emitter, ty)?;
+        // TIME-7: a V, a null, the optional or its delta.
+        Some(if optional(ty) {
+            format!(
+                "::{}::publish_nullable({view}, {value});",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("{view}.set({value});")
+        })
     }
 
     fn delta(
@@ -71,7 +121,7 @@ impl Family for Wholes {
         view: &str,
         checked: bool,
     ) -> Option<String> {
-        collection(emitter, ty)?;
+        held(emitter, ty)?;
         let native = if checked {
             "fn_delta_value_checked"
         } else {
@@ -81,7 +131,7 @@ impl Family for Wholes {
     }
 
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
-        let written = collection(emitter, ty)?;
+        let written = held(emitter, ty)?;
         Some(format!(
             "::{}::constant<{written}, ::hgraph::TS<{written}>>({WIRING}, {value})",
             runtime::NAMESPACE
@@ -92,7 +142,7 @@ impl Family for Wholes {
     // which the collection's own C++ type, whose delta is part by part, does
     // not say.
     fn payload(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
-        let written = collection(emitter, ty)?;
+        let written = held(emitter, ty)?;
         Some(format!("::{}::atomic_trace<{written}>", runtime::NAMESPACE))
     }
 
@@ -102,12 +152,19 @@ impl Family for Wholes {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
-        _publication: Publication,
+        publication: Publication,
     ) -> Option<String> {
-        let written = collection(emitter, ty)?;
+        let written = held(emitter, ty)?;
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
-        let made = emitter.expression(scope, value);
+        let mut made = emitter.expression(scope, value);
+        // TYPE-16: the delta that a V or a null written whole publishes.
+        if optional(ty) && !publication.is_delta() {
+            made = format!(
+                "::{}::delta_t<::{0}::atomic_trace<{written}>>::of({written}{{{made}}})",
+                runtime::NAMESPACE
+            );
+        }
         Some(format!(
             "{testing}::Cell<::{}::atomic_trace<{written}>>{{{made}}}",
             runtime::NAMESPACE
@@ -129,13 +186,23 @@ impl Family for Wholes {
             return None;
         }
         let declared = scope.body.locals[local].ty.clone();
-        collection(emitter, &declared)?;
-        if !matches!(&declared, Type::Atomic(payload) if **payload == value.ty) {
+        held(emitter, &declared)?;
+        let Type::Atomic(payload) = &declared else {
+            return None;
+        };
+        // ERR-12: "a binding a test has proved is not null is read as its
+        // payload's type there".
+        let proved = matches!(&**payload, Type::Nullable(inner) if **inner == value.ty);
+        if **payload != value.ty && !proved {
             return None;
         }
         let view = scope.local(local);
         scope.read = true;
         scope.acted = true;
-        Some(emitter.temporal_read(&declared, &view, value.at))
+        Some(if proved {
+            format!("::{}::nullable_payload({view})", runtime::NAMESPACE)
+        } else {
+            emitter.temporal_read(&declared, &view, value.at)
+        })
     }
 }

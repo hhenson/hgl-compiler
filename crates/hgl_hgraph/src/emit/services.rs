@@ -325,7 +325,9 @@ impl<'a> Emitter<'a> {
                     instance.interface,
                     (&instance.generics, &instance.type_packs),
                 )?;
-                let (entry, _) = self.selected_entry(at, &output, at)?;
+                // SVC-42: a key with parts is given as an atomic.
+                let key = super::keyed::key_connection(program, &output)?;
+                let (entry, _) = self.selected_entry(at, &output, (&key, at))?;
                 ("Subscribe", format!("{}, {entry}", written.called))
             }
         };
@@ -395,6 +397,11 @@ impl<'a> Emitter<'a> {
             }
             return Some(RunServices::default());
         };
+        // SVC-3b item 5: a generic binding that nothing uses makes no graph,
+        // and a run with none has no services to compose.
+        if plan.graphs.is_empty() {
+            return Some(RunServices::default());
+        }
         let program = self.program;
         let services = self.services;
         let mut run = RunServices::default();

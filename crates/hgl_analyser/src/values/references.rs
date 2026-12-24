@@ -61,7 +61,7 @@ impl<'a> Typer<'a> {
         read: RefRead,
         at: Location,
     ) {
-        let name = &self.flow.locals[local].name;
+        let name = &self.flow.locals()[local].name;
         let what = if self.is_reference(local) {
             format!("the `ref` parameter `{name}`")
         } else {

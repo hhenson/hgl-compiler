@@ -303,7 +303,7 @@ struct Emitter<'a> {
     /// function it lifts (`lifting`), which a test, a function, cannot
     /// hold with its name.
     ahead: Vec<String>,
-    /// What the control family keeps while it writes a graph: what has a
+    /// What `control` keeps while it writes a graph: what has a
     /// value where a child graph is written (`control`).
     control: control::State,
 }

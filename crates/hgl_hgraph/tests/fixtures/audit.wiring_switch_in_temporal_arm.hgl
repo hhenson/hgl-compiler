@@ -36,3 +36,4 @@ test selected_default {
 test deferred_work_inside_mapping_child {
     assert eval mapped(items: [[true]], choice: 1) == [[10]]
 }
+# eval-run: compiler, 4 tests: Selection-time switch failures and enclosing mapping composition #1501

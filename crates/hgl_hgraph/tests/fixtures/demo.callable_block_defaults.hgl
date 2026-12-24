@@ -29,3 +29,4 @@ test graph_defaults {
     assert eval lifted(value: [2]) == [9]
     assert eval plus_default(value: [3]) == [10]
 }
+# eval-run: compiler, 2 tests: baseline 2026-12-06

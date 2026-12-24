@@ -10,6 +10,7 @@ use super::calls::Order;
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::reasons;
 use crate::selection::bind_expression;
+use crate::statement::{self, Ordinary};
 use crate::types::fixed_list_size;
 
 /// EXPR-7, TIME-9: how a child is identified in its parent.
@@ -26,7 +27,7 @@ pub enum Selector {
         ty: Type,
     },
     /// An ordinary list index evaluated when the graph is composed.
-    At(Box<Expr>),
+    At(Box<Ordinary>),
     /// TIME-10: readers follow the child as its designation changes.
     Followed {
         /// What can change the designation.
@@ -219,7 +220,7 @@ impl Builder<'_, '_> {
                     key: self.connection(index, &index.ty),
                     at: index.at,
                 },
-                None => Selector::At(index.clone()),
+                None => Selector::At(Box::new(statement::ordinary(&self.here(), index))),
             };
             (&**base, of, by)
         };

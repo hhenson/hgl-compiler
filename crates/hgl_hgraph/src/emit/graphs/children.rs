@@ -47,11 +47,11 @@ impl Printer<'_> {
                 let port = self.projection_parent(emitter, scope, of);
                 if wire.sequenced {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
-                    let index = emitter.expression(scope, index);
+                    let index = emitter.ordinary(scope, index);
                     let at = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
                     return format!("::{ns}::element_port({held}, {at})");
                 }
-                let index = emitter.expression(scope, index);
+                let index = emitter.ordinary(scope, index);
                 return format!("::{ns}::element_port({port}, {index})");
             }
             Selector::Followed {
@@ -75,7 +75,13 @@ impl Printer<'_> {
                     (key, Some(node), "list")
                 }
                 Follow::Key => {
-                    let Some(node) = emitter.selected_entry(at, parent, *key_at) else {
+                    let node = match parent {
+                        Type::Dict { key: named, .. } => {
+                            emitter.selected_entry(at, parent, (&**named, *key_at))
+                        }
+                        _ => None,
+                    };
+                    let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
                     (key, Some(node), "dictionary")
@@ -84,7 +90,7 @@ impl Printer<'_> {
         };
         // EXPR-2: hold the parent before evaluating a dependent selector.
         let port = self.projection_parent(emitter, scope, of);
-        let port = if wire.sequenced && !matches!(of, Ok(Operand::Temp { .. })) {
+        let port = if wire.sequenced && !self.holds(of) {
             Self::hold(emitter, scope, label, "auto", port)
         } else {
             port
@@ -130,7 +136,7 @@ impl Printer<'_> {
             Parts::Replaced { place, part } => {
                 // GEN-21e.2: even an ordinary choice can rebind the root.
                 let written = self.supply(emitter, scope, part);
-                let part = if matches!(part, Ok(Operand::Hir { .. })) {
+                let part = if matches!(part, Ok(Operand::Temp { .. })) && !self.holds(part) {
                     Self::hold(emitter, scope, "part", "auto", written)
                 } else {
                     written

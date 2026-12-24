@@ -1,0 +1,436 @@
+//! What is composed in place where a graph is built: one arm of an `if` or
+//! a `switch` over an ordinary value (CTRL-1, CTRL-11, CTRL-15), and a
+//! block (CTRL-10). Part of lowering, beside `selection`, whose branches
+//! are graphs of their own.
+//!
+//! ```text
+//! ordinary `if`, `switch`, block --[statement]--> Choice, Block --> (target prints)
+//! the same, giving a connection --[Builder]----> Choice, Block in a run
+//! ```
+//!
+//! An arm and a block share the graph's locals: what they hold is lowered
+//! here, statement by statement, each with what is bound where it stands.
+
+use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
+use hgl_diagnostics::Location;
+
+use crate::graphs::{alternative_statements, may_return, parts, returning, switch_cases_cover};
+use crate::reasons;
+use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
+use crate::statement::{self, Ordinary, Statement};
+use crate::wire::{Builder, Operand, Temp, Unwritten, Wired};
+
+/// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
+/// (CTRL-1, CTRL-11, CTRL-15).
+#[derive(Debug, Clone)]
+pub struct Choice {
+    /// Where it is.
+    pub at: Location,
+    /// Which statement it is.
+    pub form: Form,
+    /// The value, evaluated once, before any arm.
+    pub on: Ordinary,
+    /// The arms, in source order: the first that matches is composed, and
+    /// no other. One is absent where the source has none: an `if` with no
+    /// `else`, or a `switch` whose cases name every value (CTRL-6).
+    pub arms: Vec<Arm>,
+    /// The connection of an `if` whose value is used (CTRL-13).
+    pub gives: Option<Output>,
+    /// True for an `if` written as the `else if` of the choice around it,
+    /// whose arm of `false` holds it alone.
+    pub else_if: bool,
+    /// The locals a `switch`'s cases bind that are read after it. They are
+    /// declared before it, and a case that binds one assigns it (UNIT-12: "A
+    /// `switch` case has no scope of its own").
+    pub binds: Vec<LocalId>,
+}
+
+/// What is composed for one value of a [`Choice`]. It shares the graph's
+/// locals (CTRL-11).
+#[derive(Debug, Clone)]
+pub struct Arm {
+    /// The value it is for.
+    pub key: Key,
+    /// Its statements.
+    pub body: Vec<Statement>,
+    /// What it gives, taken in its last statement, already of the type
+    /// [`Choice::gives`] has.
+    pub gives: Option<Operand>,
+}
+
+/// `{ .. }` as a statement, or one that gives a connection (CTRL-10).
+#[derive(Debug, Clone)]
+pub struct Block {
+    /// Where it is.
+    pub at: Location,
+    /// Its statements.
+    pub body: Vec<Statement>,
+    /// What it gives, taken in its last statement.
+    pub from: Option<Operand>,
+    /// The connection it gives.
+    pub gives: Option<Output>,
+}
+
+/// `statement`, an `if`, a `switch` or a block over ordinary values, as the
+/// step it is. `None` for any other.
+pub(crate) fn statement(site: &Site, statement: &Stmt, in_value: bool) -> Option<Step> {
+    match statement {
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            at,
+        } => Some(Step::Choice(switch(
+            site,
+            (statement, selector, *at),
+            (cases, default.as_deref()),
+            in_value,
+        ))),
+        Stmt::Expr(
+            value @ Expr {
+                kind:
+                    ExprKind::If {
+                        condition,
+                        then,
+                        otherwise,
+                        ..
+                    },
+                ..
+            },
+        ) => {
+            let on = statement::ordinary(site, condition);
+            let bound = bound_after(site, condition);
+            let site = Site {
+                bound: &bound,
+                ..*site
+            };
+            let arm = |key, statements: &[Stmt]| Arm {
+                key: Key::Condition(key),
+                body: statement::run(&site, statements, in_value).0,
+                gives: None,
+            };
+            let mut arms = vec![arm(true, &alternative_statements(Some(then)))];
+            if let Some(otherwise) = otherwise.as_deref() {
+                let mut other = arm(false, &alternative_statements(Some(otherwise)));
+                if matches!(otherwise.kind, ExprKind::If { .. })
+                    && let [Statement { steps, .. }] = other.body.as_mut_slice()
+                    && let [Step::Choice(next)] = steps.as_mut_slice()
+                {
+                    next.else_if = true;
+                }
+                arms.push(other);
+            }
+            Some(Step::Choice(Choice {
+                at: value.at,
+                form: Form::If,
+                on,
+                arms,
+                gives: None,
+                else_if: false,
+                binds: Vec::new(),
+            }))
+        }
+        Stmt::Expr(
+            block @ Expr {
+                kind: ExprKind::Block { .. },
+                ..
+            },
+        ) => Some(Step::Block(Block {
+            at: block.at,
+            body: statement::run(site, &alternative_statements(Some(block)), in_value).0,
+            from: None,
+            gives: None,
+        })),
+        _ => None,
+    }
+}
+
+/// CTRL-6, CTRL-15: "over a connection each case is a child graph", and over
+/// an ordinary value the graph composes the one case selected.
+fn switch(
+    site: &Site,
+    (statement, selector, at): (&Stmt, &Expr, Location),
+    (cases, default): (&[Case], Option<&[Stmt]>),
+    in_value: bool,
+) -> Choice {
+    let on = statement::ordinary(site, selector);
+    let bound = bound_after(site, selector);
+    let binds = outliving(statement, site.statements, site.hoisted);
+    let hoisted = [site.hoisted, &binds].concat();
+    let site = Site {
+        bound: &bound,
+        hoisted: &hoisted,
+        ..*site
+    };
+    let arm = |key, statements: &[Stmt]| {
+        let statements = hoisted_body(statements, &hoisted, site.locals);
+        Arm {
+            key,
+            body: statement::run(&site, &statements, in_value).0,
+            gives: None,
+        }
+    };
+    let mut arms: Vec<_> = cases
+        .iter()
+        .map(|case| arm(Key::Label(Box::new(case.label.clone())), &case.body))
+        .collect();
+    match default {
+        Some(default) => arms.push(arm(Key::Default, default)),
+        // CTRL-6: "An unmatched selector uses default or fails".
+        None if !switch_cases_cover(site.program, &selector.ty, cases) => {
+            arms.push(arm(Key::Unmatched, &[]));
+        }
+        None => {}
+    }
+    Choice {
+        at,
+        form: Form::Switch,
+        on,
+        arms,
+        gives: None,
+        else_if: false,
+        binds,
+    }
+}
+
+/// What is bound once the ordinary value `on` is evaluated at `site`.
+pub(crate) fn bound_after(site: &Site, on: &Expr) -> Vec<LocalId> {
+    let mut bound = site.bound.into();
+    bind_expression(&mut bound, on);
+    bound.into_owned()
+}
+
+impl Builder<'_, '_> {
+    /// CTRL-1, CTRL-13: the `if` `value` over the ordinary value `condition`,
+    /// whose value is a connection. With no `else`, it never ticks where its
+    /// branch is not composed.
+    pub(crate) fn chosen(
+        &mut self,
+        value: &Expr,
+        condition: &Expr,
+        branches: [Option<&Expr>; 2],
+    ) -> Operand {
+        let arms = branches.map(|branch| branch.map_or((&[][..], None), parts));
+        if arms
+            .iter()
+            .any(|(statements, value)| may_return(statements) || returning(*value))
+        {
+            return self.refused(value, Unwritten::new(value.at, &reasons::CHOICE_RETURN));
+        }
+        let site = self.here();
+        let on = statement::ordinary(&site, condition);
+        let bound = bound_after(&site, condition);
+        let site = Site {
+            bound: &bound,
+            ..site
+        };
+        let [then, other] = arms.map(|(statements, given)| gives(&site, value, statements, given));
+        let arm = |key, (body, from)| Arm {
+            key: Key::Condition(key),
+            body,
+            gives: Some(from),
+        };
+        let arms = vec![arm(true, then), arm(false, other)];
+        self.composed(
+            |gives| {
+                Step::Choice(Choice {
+                    at: value.at,
+                    form: Form::If,
+                    on,
+                    arms,
+                    gives: Some(gives),
+                    else_if: false,
+                    binds: Vec::new(),
+                })
+            },
+            value,
+        )
+    }
+
+    /// CTRL-10: a block with statements, whose value is a connection.
+    pub(crate) fn block(&mut self, value: &Expr, statements: &[Stmt], tail: &Expr) -> Operand {
+        let (body, from) = gives(&self.here(), value, statements, Some(tail));
+        self.composed(
+            |gives| {
+                Step::Block(Block {
+                    at: value.at,
+                    body,
+                    from: Some(from),
+                    gives: Some(gives),
+                })
+            },
+            value,
+        )
+    }
+
+    /// Pushes the step `made` of `value`, given the output it has.
+    fn composed(&mut self, made: impl FnOnce(Output) -> Step, value: &Expr) -> Operand {
+        let name = self.next();
+        self.steps.push(made(Output::Value {
+            name,
+            ty: value.ty.clone(),
+        }));
+        Operand::Temp { name }
+    }
+}
+
+/// `statements` and then `given`, as a connection of the type of `value`
+/// (FN-3), in a last statement of its own. One that gives nothing never
+/// ticks (CTRL-13).
+fn gives(
+    site: &Site,
+    value: &Expr,
+    statements: &[Stmt],
+    given: Option<&Expr>,
+) -> (Vec<Statement>, Operand) {
+    let (mut body, bound) = statement::run(site, statements, false);
+    let site = Site {
+        bound: &bound,
+        ..*site
+    };
+    let mut last = Builder::new(&site);
+    let (at, from) = match given {
+        Some(given) => (
+            given.at,
+            last.connection(given, &value.ty)
+                .unwrap_or_else(|error| last.refused(given, error)),
+        ),
+        None => {
+            let silent = Wired::Silent {
+                ty: value.ty.clone(),
+            };
+            (value.at, last.push(value.at, silent, &value.ty, false))
+        }
+    };
+    body.push(Statement {
+        at,
+        steps: last.steps,
+        ends: false,
+    });
+    (body, from)
+}
+
+impl Arm {
+    /// Its statements before the last, and the last with what it gives.
+    /// `None` where the arm gives nothing.
+    pub fn given(&self) -> Option<(&[Statement], &Statement, &Operand)> {
+        let (last, before) = self.body.split_last()?;
+        Some((before, last, self.gives.as_ref()?))
+    }
+
+    /// CTRL-13: true where it gives a connection that never ticks, for an
+    /// `if` with no `else`.
+    pub fn silent(&self) -> bool {
+        self.given_as(|what| matches!(what, Wired::Silent { .. }))
+    }
+
+    /// FN-3: true where it gives an ordinary value, as a constant.
+    pub fn constant(&self) -> bool {
+        self.given_as(|what| matches!(what, Wired::Constant { .. }))
+    }
+
+    /// Whether `test` holds of the wire it gives, or of what that views.
+    fn given_as(&self, test: impl Fn(&Wired) -> bool) -> bool {
+        let Some((_, last, mut from)) = self.given() else {
+            return false;
+        };
+        while let Operand::Temp {
+            name: Temp(name), ..
+        } = from
+            && let Some(Step::Wire(wire)) = last.steps.get(*name as usize)
+        {
+            match &wire.what {
+                Wired::View { of: Ok(of), .. } => from = of,
+                what => return test(what),
+            }
+        }
+        false
+    }
+}
+
+/// UNIT-12: "A `switch` case has no scope of its own: its statements bind
+/// in the block around the `switch`". The locals the cases of `statement`,
+/// a `switch`, bind that `statements`, the whole body, name outside it,
+/// less those a `switch` around it has declared, `hoisted`.
+pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> Vec<LocalId> {
+    let mut bound = Vec::new();
+    case_bindings(std::slice::from_ref(statement), &mut bound);
+    bound.retain(|local| {
+        !hoisted.contains(local)
+            && mentions(statements, *local) > mentions(std::slice::from_ref(statement), *local)
+    });
+    bound
+}
+
+/// The locals `statements` declare, each once: a case's own bindings,
+/// and those of the cases of an ordinary `switch` nested in it, which
+/// bind in the block around the outer `switch` too (UNIT-12: a case has
+/// no scope of its own). A `switch` over a connection is a child graph
+/// of its own (CTRL-15), whose bindings are `selection`'s.
+fn case_bindings(statements: &[Stmt], out: &mut Vec<LocalId>) {
+    for statement in statements {
+        match statement {
+            Stmt::Declare { local, .. } => out.push(*local),
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } if !selector.is_connection() => {
+                for case in cases {
+                    case_bindings(&case.body, out);
+                }
+                if let Some(default) = default {
+                    case_bindings(default, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The statements of a case or a `switch`'s default, with each binding
+/// of a `hoisted` local given as the assignment that is its value
+/// (UNIT-12): the declaration is written once around the `switch`, and
+/// each case gives the local its value where it binds it. One bound
+/// with no value is dropped, for the declaration is all there is.
+pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) -> Vec<Stmt> {
+    if hoisted.is_empty() {
+        return statements.to_vec();
+    }
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::Declare { local, value: None } if hoisted.contains(local) => None,
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if hoisted.contains(local) => Some(Stmt::Assign {
+                local: *local,
+                operator: None,
+                value: value.clone(),
+                at: locals[*local].at,
+            }),
+            _ => Some(statement.clone()),
+        })
+        .collect()
+}
+
+/// How many times `statements` name `local`, at any depth: each read of
+/// it, and each assignment to it.
+fn mentions(statements: &[Stmt], local: LocalId) -> usize {
+    let mut found = 0;
+    walk_statement_nodes(statements, &mut |node| match node {
+        Node::Expression(Expr {
+            kind: ExprKind::Local(read) | ExprKind::Narrowed(read),
+            ..
+        })
+        | Node::Statement(Stmt::Assign { local: read, .. })
+            if *read == local =>
+        {
+            found += 1
+        }
+        _ => {}
+    });
+    found
+}

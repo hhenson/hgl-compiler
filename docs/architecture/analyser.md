@@ -261,7 +261,9 @@ the interface's (SVC-35), and `check` judges shapes, keys, `serves` and
 where each output is assigned. `values::services` types what a body reads
 (`ExprKind::ServiceMember`) and assigns (`Stmt::Output`), and holds a
 call's options, and those of a service given as a function, to their
-rules.
+rules. `values::member_captures` binds each member that an anonymous
+function reads to a `let` of the body, which the function captures: an
+instance given the function takes it as an input (FN-17).
 
 A channel is an interface that an adaptor calls. `channels` judges its
 shape, the types it carries, a native adaptor and its implementation, and

@@ -17,3 +17,4 @@ test unpublished_and_retained {
     assert eval node_error(main: [_, _, 3, 4, 5], other: [1, null, _, null, 2]) ==
         [_, failure, _, failure, _]
 }
+# eval-run: compiler, 1 test: CONF-4 wording case from hgl_core#511 ruling, comment 59448

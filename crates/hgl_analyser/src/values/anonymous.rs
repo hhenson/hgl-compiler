@@ -52,7 +52,7 @@ impl Typer<'_> {
     pub(super) fn remember_immediate_local(&mut self, local: LocalId, value: &Expr) {
         if !self.modes.graph()
             || self.modes.type_query()
-            || self.flow.locals[local].category == ValueCategory::Connection
+            || self.flow.locals()[local].category == ValueCategory::Connection
         {
             return;
         }
@@ -210,7 +210,7 @@ impl Typer<'_> {
         let mut mark = self.mark();
         let selections_before = self.results.selections().len();
         let capture_keys_before = self.results.capture_key_reads().map_or(0, <[_]>::len);
-        let first_local = mark.flow.locals.len();
+        let first_local = mark.flow.locals().len();
         let immediate_values = direct_call
             .filter(|_| self.modes.graph() && !self.modes.type_query())
             .map(|(_, arguments)| {
@@ -242,7 +242,7 @@ impl Typer<'_> {
         };
         // TIME-1: a direct call in a hook is given the children it reads.
         let lift = (direct_call.is_some() && closes && self.reads_children()).then(|| ChildLift {
-            facts: self.flow.present.clone(),
+            facts: self.flow.present().to_vec(),
             reads: Vec::new(),
         });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
@@ -253,13 +253,10 @@ impl Typer<'_> {
         let outer_knows_values = outer_flow
             .as_ref()
             .is_some_and(|scope| scope.immediate_values.is_some());
-        self.flow.temporal = None;
         // FN-20: a graph's condition's own reports start here.
         let reported = self.results.diagnostics.len();
         let (checked, nested_call) = self.with_env(env, |typer| {
-            typer.flow.must_return = false;
-            typer.flow.returned = false;
-            typer.flow.unsure = false;
+            typer.flow.enter_function();
             let count = parameters.len();
             for (name, ty) in parameters {
                 let at = Location::new(typer.env.file, name.span);
@@ -271,7 +268,7 @@ impl Typer<'_> {
                     true,
                 );
                 if specialization == Some(true) {
-                    typer.flow.locals[local].category = ValueCategory::Connection;
+                    typer.flow.settle_category(local, ValueCategory::Connection);
                 }
             }
             let checked = match function.term() {
@@ -332,7 +329,7 @@ impl Typer<'_> {
                 .and_then(|(at, _)| {
                     let body = ImmediateCall {
                         first_local,
-                        locals: typer.flow.locals.clone(),
+                        locals: typer.flow.locals().to_vec(),
                         statements: statements.take()?,
                         nested_calls: std::mem::take(
                             &mut typer.anonymous_flow.as_mut()?.immediate_calls,
@@ -354,9 +351,9 @@ impl Typer<'_> {
                     // the first reading, before close renumbers them.
                     typer
                         .results
-                        .record_selection_scope(selections_before, &typer.flow.locals);
+                        .record_selection_scope(selections_before, typer.flow.locals());
                     let body = Body {
-                        locals: typer.flow.locals.clone(),
+                        locals: typer.flow.locals().to_vec(),
                         statements,
                     };
                     close(
@@ -518,7 +515,7 @@ impl Typer<'_> {
                 specialization: AnonymousSpecialization {
                     pack_pass_keys: self
                         .flow
-                        .pack_passes
+                        .pack_passes()
                         .iter()
                         .map(|(_, key)| key.clone())
                         .collect(),

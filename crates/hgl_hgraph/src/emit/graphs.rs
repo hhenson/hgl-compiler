@@ -18,7 +18,8 @@
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
-//! Only ordinary choices and blocks with statements await the graph walk.
+//! What lowering gives a graph's `if` over an ordinary value is composed
+//! where it is read (`control`); a block that gives a connection is reported.
 
 mod children;
 
@@ -26,6 +27,7 @@ use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCat
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
@@ -438,7 +440,7 @@ impl Emitter<'_> {
             scope.demands.clone_from(&routes.uses);
         }
         self.in_context(&mut context, |emitter| {
-            emitter.statements(&mut scope, &body.statements, 2, &mut statements);
+            emitter.graph_body(&mut scope, &body.statements, 2, &mut statements);
         });
         self.called = outer;
         for line in served {
@@ -613,29 +615,26 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         steps: Vec<Step>,
-        wire: Wire,
+        wire: &Wire,
         depth: usize,
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
-        // EXPR-7, FN-16: a form returning both routes needs the value and the
-        // designation of what it returns, so a call it returns keeps both.
-        let demand = if matches!(wire.gives, Some(Output::Returned(_)))
-            && self
-                .temporal
-                .as_ref()
-                .is_some_and(|context| context.routes_return)
-        {
-            Demand::Projected
-        } else {
-            scope.demands.for_wire(&wire)
+        let demand = match wire.gives {
+            Some(Output::Returned(_)) => self.returned_demand(),
+            _ => scope.demands.for_wire(wire),
         };
+        let ports = printer
+            .wire_with_demand(self, scope, wire, demand)
+            .unwrap_or_else(|| Ports::single("0".into()));
+        if let Some(Output::Returned(_)) = wire.gives {
+            self.returned(ports, depth, text);
+            return;
+        }
         let Ports {
             value: port,
             reference,
-        } = printer
-            .wire_with_demand(self, scope, &wire, demand)
-            .unwrap_or_else(|| Ports::single("0".into()));
+        } = ports;
         let indent = INDENT.repeat(depth);
         match wire.gives {
             Some(Output::Var(local)) => {
@@ -682,56 +681,99 @@ impl Emitter<'_> {
                     }
                 }
             }
-            Some(Output::Returned(_)) => {
-                // FN-9: a deferred child must own its terminal, including
-                // when forwarding a boundary port. TYPE-14, CTRL-2: so does a
-                // branch whose result is a `T?` connection, as hgraph 0.9.36
-                // checked a switch branch's physical terminal against the
-                // switch's output, not a widened view of a `T` producer
-                // (hgraph#2189). The view may be in a called graph, so every
-                // such branch owns its terminal, not only one that widens.
-                let port = if self.temporal.as_ref().is_some_and(|context| {
-                    context.owns_result
-                        || (context.selection_branch
-                            && context.result.as_ref().is_some_and(|result| {
-                                matches!(result.omission_removed(), Type::Nullable(_))
-                            }))
-                }) {
-                    format!("::hglrt::selected_child_result({WIRING}, {port})")
-                } else if self.temporal.as_ref().is_some_and(|context| {
-                    context.selection_branch && matches!(context.result, Some(Type::Dict { .. }))
-                }) {
-                    // SET-1, CTRL-2: the branch before it may have left keys.
-                    format!("::hglrt::selected_dictionary({WIRING}, {port})")
-                } else {
-                    port
-                };
-                let port = self.branch_result(port);
-                if self
-                    .temporal
-                    .as_ref()
-                    .is_some_and(|context| context.routes_return)
-                {
-                    // FN-16: the value and the designation it forwards.
-                    let returned = match reference {
-                        Some(reference) => format!("{{{port}, {reference}}}"),
-                        None => same_routes(&port),
-                    };
-                    text.push_str(&format!("{indent}return {returned};\n"));
-                } else {
-                    text.push_str(&format!("{indent}return {port};\n"));
-                }
-            }
             None if wire.discarded => {
                 text.push_str(&format!("{indent}static_cast<void>({port});\n"))
             }
             None => text.push_str(&format!("{indent}{port};\n")),
+            Some(Output::Returned(_)) => unreachable!("written above"),
             Some(Output::Value { .. }) => unreachable!("a temp is consumed inside its run"),
         }
     }
 }
 
 impl Emitter<'_> {
+    /// What a `return` in the graph being written asks of what it returns.
+    /// EXPR-7, FN-16: a form returning both routes needs the value and the
+    /// designation, so a call it returns keeps both.
+    fn returned_demand(&self) -> Demand {
+        match &self.temporal {
+            Some(context) if context.routes_return => Demand::Projected,
+            _ => Demand::Ordinary,
+        }
+    }
+
+    /// Writes the `return` of `from`, which the run `steps` gives.
+    pub(super) fn returned_from(
+        &mut self,
+        scope: &mut Scope,
+        steps: &[Step],
+        from: &Operand,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let demand = self.returned_demand();
+        let ports = match (steps.split_last(), from) {
+            // The last producer is returned as it is made.
+            (Some((Step::Wire(wire), steps)), Operand::Temp { name, .. })
+                if name.0 as usize == steps.len() =>
+            {
+                Printer::run(self, scope, steps.to_vec(), HeldInputs::default())
+                    .wire_with_demand(self, scope, wire, demand)
+            }
+            _ => Printer::run(self, scope, steps.to_vec(), HeldInputs::default())
+                .operand_with_demand(self, scope, from, demand),
+        };
+        let ports = ports.unwrap_or_else(|| Ports::single("0".into()));
+        self.returned(ports, depth, text);
+    }
+
+    /// Writes the `return` of `ports` from the graph being written.
+    fn returned(&mut self, ports: Ports, depth: usize, text: &mut String) {
+        let Ports {
+            value: port,
+            reference,
+        } = ports;
+        let indent = INDENT.repeat(depth);
+        // FN-9: a deferred child must own its terminal, including
+        // when forwarding a boundary port. TYPE-14, CTRL-2: so does a
+        // branch whose result is a `T?` connection, as hgraph 0.9.36
+        // checked a switch branch's physical terminal against the
+        // switch's output, not a widened view of a `T` producer
+        // (hgraph#2189). The view may be in a called graph, so every
+        // such branch owns its terminal, not only one that widens.
+        let port = if self.temporal.as_ref().is_some_and(|context| {
+            context.owns_result
+                || (context.selection_branch
+                    && context.result.as_ref().is_some_and(|result| {
+                        matches!(result.omission_removed(), Type::Nullable(_))
+                    }))
+        }) {
+            format!("::hglrt::selected_child_result({WIRING}, {port})")
+        } else if self.temporal.as_ref().is_some_and(|context| {
+            context.selection_branch && matches!(context.result, Some(Type::Dict { .. }))
+        }) {
+            // SET-1, CTRL-2: the branch before it may have left keys.
+            format!("::hglrt::selected_dictionary({WIRING}, {port})")
+        } else {
+            port
+        };
+        let port = self.branch_result(port);
+        if self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.routes_return)
+        {
+            // FN-16: the value and the designation it forwards.
+            let returned = match reference {
+                Some(reference) => format!("{{{port}, {reference}}}"),
+                None => same_routes(&port),
+            };
+            text.push_str(&format!("{indent}return {returned};\n"));
+        } else {
+            text.push_str(&format!("{indent}return {port};\n"));
+        }
+    }
+
     /// CTRL-13: `port`, the result of the graph being written, given on to the
     /// selection around where that graph is a branch. The `if` it may be the
     /// value of has its samples pass there. A deferred branch's result is a
@@ -779,6 +821,9 @@ impl Ports {
 /// asks for it, so a refused call also skips its operands' diagnostics.
 pub(super) struct Printer<'a> {
     steps: Vec<Option<Step>>,
+    /// For each step, whether its text stands where its reader is, under no
+    /// name of its own: a choice composed there (CTRL-1).
+    inline: Vec<bool>,
     // GEN-21e.3: the left operand of a compound assignment supplies
     // both the leaf and the original parents for writeback in this run.
     pub(super) saved: wire::SavedParents<String>,
@@ -792,20 +837,26 @@ impl<'a> Printer<'a> {
         steps: Vec<Step>,
         held: HeldInputs<'a>,
     ) -> Self {
+        let inline = steps
+            .iter()
+            .map(|step| matches!(step, Step::Choice(_) | Step::Block(_)))
+            .collect();
         let mut steps: Vec<_> = steps.into_iter().map(Some).collect();
         // EXPR-17: keep the leading statements' slots in the numbering
         // of a comprehension pass even after writing them.
         if matches!(steps.first(), Some(Some(Step::Hir(_)))) {
-            let statements = steps
+            let statements: Vec<_> = steps
                 .iter_mut()
                 .take_while(|slot| matches!(slot, Some(Step::Hir(_))))
-                .filter_map(Option::take);
+                .filter_map(Option::take)
+                .collect();
             let mut body = String::new();
-            emitter.write_steps(scope, statements, 0, &mut body);
+            emitter.write_steps(scope, &statements, 0, &mut body);
             scope.before.push(body);
         }
         Self {
             steps,
+            inline,
             saved: wire::SavedParents::default(),
             held,
         }
@@ -826,6 +877,12 @@ impl<'a> Printer<'a> {
             Step::Wire(wire) => self.wire_with_demand(emitter, scope, &wire, demand)?,
             Step::Selection(selection) => Ports::single(emitter.selection(scope, selection)?),
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
+            Step::Choice(choice) => return emitter.composed_if(scope, &choice, demand),
+            Step::Block(block) => {
+                return Some(Ports::single(
+                    emitter.missing_reason(block.at, &lowering::WIRE_BLOCK),
+                ));
+            }
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, *map)),
             Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, *fold)),
             Step::Evaluate(_)
@@ -841,6 +898,12 @@ impl<'a> Printer<'a> {
             ports.value = Self::hold(emitter, scope, "port", "auto", ports.value);
         }
         Some(ports)
+    }
+
+    /// EXPR-2: whether `from` is a producer already held under a name, which
+    /// a later operand cannot change.
+    pub(super) fn holds(&self, from: &Result<Operand, wire::Unwritten>) -> bool {
+        matches!(from, Ok(Operand::Temp { name, .. }) if !self.inline[name.0 as usize])
     }
 
     // EXPR-2: snapshot the designation before later operands can rebind it.
@@ -909,12 +972,9 @@ impl<'a> Printer<'a> {
                             .map(|(_, port)| port.clone()),
                     });
             }
-            Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
+            Operand::Value { value, .. } => Some(emitter.ordinary(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => {
-                return Some(emitter.composed_value_with_ref(scope, value, demand));
-            }
             Operand::Temp { name, .. } => {
                 return self.producer(emitter, scope, name.0 as usize, demand);
             }
@@ -1172,7 +1232,7 @@ impl<'a> Printer<'a> {
             let is_split = routes.split_params.contains(&input.parameter);
             let is_forwarded = routes.forwarded.contains(&input.parameter);
             let mut split_ref = None;
-            let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
+            let snapshot = sequenced && !self.holds(&input.from);
             let argument = routes.arguments.get(input.parameter);
             let Ports { value, reference } =
                 self.supply_with_demand(emitter, scope, &input.from, argument);
@@ -1253,10 +1313,8 @@ impl<'a> Printer<'a> {
                         // EXPR-2, FN-9: hold any non-trivial expression once
                         // before reusing it in the extra split-ref slot.
                         if !sequenced
-                            && !matches!(
-                                input.from,
-                                Ok(Operand::Temp { .. } | Operand::Local { .. })
-                            )
+                            && !self.holds(&input.from)
+                            && !matches!(input.from, Ok(Operand::Local { .. }))
                         {
                             text = Self::hold(emitter, scope, "argument", "auto", text);
                         }
