@@ -19,6 +19,7 @@
 //! The table keeps the instances in the order they were first asked
 //! for, so the output is the same from run to run.
 
+use crate::{Program, TestCandidateScope, hir};
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -33,7 +34,6 @@ use crate::hir::{
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, Detail, GenericKind, Signature, Type};
-use crate::{Program, TestCandidateScope};
 
 /// How long, written out, an instance's generic arguments may grow: `S +
 /// S` in `doubled<const S: str>` doubles a string at each instance. One
@@ -1325,5 +1325,33 @@ pub(crate) fn by_value(ty: &Type) -> Type {
             error: part(error),
         },
         other => other.clone(),
+    }
+}
+
+/// Walk calls and constructions in a body, including static references
+/// and the independently scoped bodies of anonymous functions.
+pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr)) {
+    walk_nested_calls(&body.statements, &mut |value| {
+        if called_or_referenced(value).is_some()
+            || matches!(value.kind, hir::ExprKind::Construct { .. })
+        {
+            visit(value);
+        }
+    });
+}
+
+/// The callable reached by a call or a function reference.
+pub(crate) fn called_or_referenced(expression: &Expr) -> Option<&Callee> {
+    match &expression.kind {
+        ExprKind::Call { callee, .. } => Some(callee),
+        ExprKind::StaticCallable(callee) => Some(callee),
+        _ => None,
+    }
+}
+
+impl CheckedInstance {
+    /// Visit calls and references in the final body, including nested functions.
+    pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        walk_body_calls(&self.body, visit);
     }
 }

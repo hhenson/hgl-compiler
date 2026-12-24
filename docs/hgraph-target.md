@@ -258,10 +258,13 @@ struct file_reader_hgl
 - The author derives from the class in the source, keeps the link's state
   there, and makes one in `make`.
 - `options` has a field for each option, in declared order.
-- `connector` takes the delta of the channel's result type. A channel with no
-  result has `::hglrt::link`.
+- `connector` takes the delta of the channel's result type ("A delta", below). A
+  channel with no result has `::hglrt::link`.
 - A channel with a parameter adds `virtual void on_input(const S& value) = 0;`,
-  where S is the parameter's type, or V where that is `atomic<V>`.
+  where S is the parameter's type, or V where that is `atomic<V>`. It is given
+  the whole value, valid during the call alone, and never a delta: a channel
+  that sends commands or pieces has an `atomic<S>` as its parameter, or each tick
+  of one part sends the others again (CSVC-20).
 - A struct or an enum these name is declared before the class that first names
   it, as a plain struct with every field in order or an `enum class`. One of
   another module is in `m_::` and that module's path inside the namespace.
@@ -271,15 +274,61 @@ struct file_reader_hgl
   application or an integration test that binds the adaptor runs it
   ([example](../examples/venue-link/README.md)).
 
+**A delta** (TYPE-16, CSVC-20) that is a type of its own is one of
+`<hglrt/collections.h>`, which the header then includes:
+
+| R | `connector<D>` |
+| --- | --- |
+| `T?`, `atomic<T?>` | `::hglrt::nullable_delta<T>`: `try_send(7)` publishes 7, `try_send({})` a null |
+| `set<K>` | `::hglrt::set_delta<K>`: `added`, `removed` |
+| `dict<K, V>` | `::hglrt::dict_delta<K, V, DV>`: `updated`, `removed` |
+| `list<V>`, `list<V, N>` | `::hglrt::list_delta<L, DV>`: `updated`, `removed`, `size_modified` |
+| A struct `S` | `S_hgl::delta`, declared in the struct |
+
+DV is the type of `delta<V>`, written where the library would take another.
+
+```cpp
+struct Output_hgl
+{
+    ::hglrt::list<::hgraph::Int> sizes_hgl;
+    ::hgraph::Str note_hgl;
+
+    struct delta
+    {
+        ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>> sizes_hgl{};
+        ::std::optional<::hgraph::Str> note_hgl{};
+        ::hglrt::set<::hgraph::Str> removed{};
+    };
+};
+```
+
+- An author names what changes: `out.try_send({.sizes_hgl = {{.updated = {{5, size}}}}})`.
+  An empty optional is no change of that field. A null published for a field is
+  `::hglrt::nullable_delta<T>{}`.
+- `removed` has the HGL names of the fields that lost their value, with no
+  `_hgl`. It cannot be applied yet (#2024): an offer that fills it, at any
+  depth, throws `std::invalid_argument`.
+- An offer is made the program's type before it is queued, on the thread that
+  offers. So what has no such value, as an enum's that is none of its members,
+  throws there too. A closed channel does nothing with an offer, whatever is in
+  it.
+- A position no list can hold fails the run where the arrival is published.
+
 **The format number.** The same declarations give the same bytes in every
 release and on every platform. A change to what is written for an unchanged
 declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
-committed, and its users cannot repair it. So the headers format 1 includes,
-`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`
-and `hglrt/connector.h`, stay where they are. Native adaptors are of format 1:
-each release that wrote it without them rejects a module that declares one,
-and a module with none keeps its bytes.
+committed, and its users cannot repair it. So the headers they include,
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
+`hglrt/connector.h` and `hglrt/collections.h`, stay where they are. Native
+adaptors are of format 1: each release that wrote it without them rejects a
+module that declares one, and a module with none keeps its bytes.
+
+A header has the first format that writes all its module declares. Format 2 is
+that of a module with a native adaptor of the types marked 2 below. A committed
+header of format 1 that leaves such an adaptor out is accepted, as is no header
+where format 1 would have none for the module: the adaptor is then reported
+where a run binds it, until `hgl prepare` writes the header again.
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
@@ -291,14 +340,21 @@ function with no result, one declared for tests, and any other type (#2106).
 Written for a native adaptor that is not generic, where a scalar is one of
 those above:
 
-| Place | Types |
-| --- | --- |
-| An option | A scalar or a nullable of one |
-| The parameter | A scalar, an enum, a nullable of either, a `list` of either with no fixed size, a struct of those, and an `atomic` of any |
-| The result | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter may be, V not nullable |
+| Place | Format | Types |
+| --- | --- | --- |
+| An option | 1 | A scalar or a nullable of one |
+| The parameter | 1 | A scalar, an enum, a nullable of either, a `list` of either with no fixed size, a struct of those, and an `atomic` of any |
+| | 2 | Those, a `list` with or without a size, a `set`, a `dict`, a tuple, a `result<T, error>`, a struct, and a nullable or an `atomic` of any, at any depth |
+| The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
+| | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
 
-A generic or abstract struct, a struct in a struct, and a result whose delta is
-a type of its own are reported (#2483).
+A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
+as a key, the delta of a tuple, a native type, `any` and a window are reported
+(#2483).
+
+A run that calls a channel whose result has a delta of its own is reported at
+the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
+offered.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the

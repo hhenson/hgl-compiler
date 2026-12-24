@@ -1820,7 +1820,7 @@ hgraph: partial
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: a native adaptor's delta that is not its value, which its header and the compiler do not write yet (#2483).
+- Left: a call of a native adaptor with a delta that is not its value (#2483).
 
 ## CSVC-4
 
@@ -1876,7 +1876,8 @@ hgraph: partial
 - Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
 - The runtime library's part: one adaptor for each instance, its input entry and its offers.
 - `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
-- Left: a generic native adaptor, and an offer of a delta that is not its value (#2483).
+- An offer is a delta of the result type, made the program's before it is queued. A closed channel makes nothing of one.
+- Left: a generic native adaptor, and a call of a channel whose result has a delta of its own: a run that has one is reported at the `bind` (#2483).
 
 ## CSVC-10
 
@@ -2044,7 +2045,7 @@ hgraph: done
 hgraph: partial
 
 - Retains a separate last-sent connection per instance of a channel with a parameter.
-- The runtime library's part: a send equal to the last one given is not given again.
+- The runtime library's part: a send is given where publishing it over the last one given is a tick. A scalar and an atomic are given each time, equal or not, and the last is kept only for a type that may not tick.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: one connection of what is sent, which a value that changes nothing does not tick.
 

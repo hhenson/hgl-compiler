@@ -32,6 +32,7 @@
 //! not known is reported once, where
 //! it was found, and never again where it is used (ERR-9).
 
+use crate::instance_set::walk_body_calls;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -54,7 +55,8 @@ use selection::Candidate;
 pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
-pub(crate) use candidates::{Selecting, select_in_instance};
+pub(crate) use candidates::Selecting;
+pub(crate) use selected_calls::select_in_instance;
 
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
@@ -146,8 +148,12 @@ mod member_captures;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
+// The entries of a pack that a call passes on, read one by one (FN-19).
+mod pack_entries;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
+// The call an operator gives once its candidate is known (GEN-5, GEN-7).
+mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
@@ -231,18 +237,6 @@ use {
     requirement_solver::Solver,
     typer::{Mark, REREADS},
 };
-
-/// Walk calls and constructions in a body, including static references
-/// and the independently scoped bodies of anonymous functions.
-pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr)) {
-    forwarded_packs::walk_nested_calls(&body.statements, &mut |value| {
-        if requirements::called_or_referenced(value).is_some()
-            || matches!(value.kind, hir::ExprKind::Construct { .. })
-        {
-            visit(value);
-        }
-    });
-}
 
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(

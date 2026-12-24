@@ -5,6 +5,7 @@
 //! the programs do when they run is tested with `hgl_cli`.
 
 use super::{Emitted, analysed, emit_with};
+use hgl_hgraph::provider::{Committed, FORMAT, ProviderFiles, ProviderRoot};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -606,11 +607,24 @@ test t {
 
 /// What the target makes of an application that has `bind` beside [`MARKET`],
 /// whose providers are where `root` says.
-fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<String>, String) {
+fn application(bind: &str, root: ProviderRoot) -> (Vec<String>, String) {
     let live = format!(
         "application live\nuse market as market\nfn strategy() -> i64 => market::heard()\nbind market::linked\n{bind}\nrun strategy()\n"
     );
-    let (_, program, mut diagnostics) = analysed(&[("market.hgl", MARKET), ("m.hgl", &live)]);
+    let files = [("market.hgl", MARKET), ("m.hgl", live.as_str())];
+    let (told, output) = with_providers(&files, root);
+    assert_eq!(output.applications[0].blocked.is_some(), !told.is_empty());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    (told, files.join("\n"))
+}
+
+/// What the target says and makes of `files`, whose providers are where `root`
+/// says.
+pub(super) fn with_providers(
+    files: &[(&str, &str)],
+    root: ProviderRoot,
+) -> (Vec<String>, hgl_hgraph::Output) {
+    let (_, program, mut diagnostics) = analysed(files);
     let before = diagnostics.len();
     let lowered = hgl_lower::lower(
         &program,
@@ -619,12 +633,13 @@ fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<Str
         &mut diagnostics,
     );
     let name = |_: hgl_diagnostics::Location| String::new();
-    let output = hgl_hgraph::transpile(&lowered, &name, root, &mut diagnostics);
+    let files = ProviderFiles {
+        root,
+        header: &|_| Committed::Format(FORMAT),
+    };
+    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
     let told = diagnostics.as_slice()[before..].iter();
-    let told: Vec<String> = told.map(|one| one.message.clone()).collect();
-    assert_eq!(output.applications[0].blocked.is_some(), !told.is_empty());
-    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
-    (told, files.join("\n"))
+    (told.map(|one| one.message.clone()).collect(), output)
 }
 
 /// SVC-11, NATIVE-7: an application that binds a native adaptor is not run
@@ -667,6 +682,38 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
             ".wake)",
+        ],
+    );
+}
+
+/// SVC-30, UNIT-14: a run that binds an adaptor whose channel nothing calls
+/// converts what would be sent. Its unit includes the module that declares the
+/// struct, which only the conversion names.
+#[test]
+fn an_uncalled_channel_brings_the_types_it_sends() {
+    let wire = "module wire\n\
+                struct Row {\n    x: i64\n}\n\
+                export channel outcomes(send: result<Row, error>)\n\
+                export native adaptor sink serves outcomes\n";
+    let app = "application live\n\
+               use wire as wire\n\
+               fn one() -> i64 => 1\n\
+               bind wire::sink\n\
+               run one()\n";
+    let files = [("wire.hgl", wire), ("app.hgl", app)];
+    let (told, output) = with_providers(&files, &|_| Ok("native/hgraph".to_string()));
+    assert_eq!(told, [""; 0]);
+    let mut units = output.files.iter();
+    let unit = units
+        .find(|file| file.text.contains("::hglrt::channels::serve<"))
+        .expect("a unit serves the channel");
+    in_order(
+        &unit.text,
+        &[
+            "wire.h\"",
+            "static constexpr auto crossing_",
+            "return ::hgl_native::wire_hgl::n_::Row_hgl{value_00_.x_hgl};",
+            "::hglrt::channels::within(value_00_, crossing_",
         ],
     );
 }

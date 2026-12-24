@@ -20,10 +20,9 @@ use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
-use super::callback_evidence::CallbackEvidence;
+use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{fitted_input_pattern, open, placed, whole};
-use super::function_arguments::CallbackInputs;
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
 use super::operands::ungrouped;
@@ -1040,7 +1039,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let callable = if deferred.captured {
-            Some(super::calls::arguments_of(&list).into_iter().next()?.1)
+            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
         } else {
             None
         };
@@ -1857,7 +1856,7 @@ impl<'a> Typer<'a> {
     /// The type the call writes at `index` of an operator's type pack
     /// (GEN-8), where it writes one there.
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
-        if super::calls::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
+        if super::shared_packs::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
             crate::pack_types::tuple_element(self.env.program, &pack.types, index)
         } else {
@@ -2245,42 +2244,6 @@ impl<'a> Typer<'a> {
             self.committed_expression(given.source(), ty)
         } else {
             given.value
-        }
-    }
-
-    /// The call of an operator for which no candidate is selected: its
-    /// arguments as they were read, and no callee. One whose first
-    /// reading was taken back is read where it stands.
-    pub(super) fn unselected(&mut self, given: Vec<Given>, form: Form) -> ExprKind {
-        let arguments = given
-            .into_iter()
-            .map(|given| hir::Argument {
-                parameter: None,
-                pack: None,
-                value: if given.retried && !given.by_function {
-                    if let Some(schema) = &given.explicit
-                        && super::braces::contains_braced_literal(given.source().view())
-                    {
-                        self.read_source_with_fit(
-                            given.source(),
-                            Some(schema),
-                            super::expressions::ExpressionFit::InputPattern,
-                        )
-                    } else {
-                        self.read_source(given.source(), Some(&Type::Unknown))
-                    }
-                } else {
-                    given.value
-                },
-            })
-            .collect();
-        ExprKind::Call {
-            callee: Callee::Unread,
-            arguments,
-            form,
-            text: None,
-            braced: Vec::new(),
-            lifted: false,
         }
     }
 }

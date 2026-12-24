@@ -190,6 +190,7 @@ pub(super) fn from_place(
     }
 }
 
+/// The type given to each public parameter, where the call gives it one.
 pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<Option<&'a Type>> {
     let mut inputs = vec![None; public.parameters.len()];
     for argument in given {
@@ -249,6 +250,9 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Builds the request from the generic arguments known so far and the types
+    /// of the inputs. A default that cannot stand is the request's `unfit`
+    /// (GEN-5, GEN-8, GEN-13).
     pub(super) fn request_output(
         &self,
         operator: OperatorRef,
@@ -523,6 +527,10 @@ impl<'a> Typer<'a> {
         Some(sets)
     }
 
+    /// Binds the packs that the functions given to the operator reflect, and the
+    /// result they project (FN-8, GEN-17). `Err` holds the positions of
+    /// the functions that still fit, where a pack a function reflects is at
+    /// fault; it is empty for any other reason.
     pub(super) fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),

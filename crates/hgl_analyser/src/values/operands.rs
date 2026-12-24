@@ -799,3 +799,81 @@ impl SourceUse {
         })
     }
 }
+
+/// EXPR-2, TYPE-5: parentheses supply arguments and keyed braces supply fields.
+pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
+    if call.view().keyed() {
+        return call
+            .view()
+            .entries()
+            .filter_map(|pair| {
+                let mut parts = pair.entries();
+                let key = parts.next()?.retain();
+                let name = key.field_name();
+                let value = if name.is_some() {
+                    parts.next()?.retain()
+                } else {
+                    key
+                };
+                Some((name, value))
+            })
+            .collect();
+    }
+    call.view()
+        .arguments()
+        .map(|(label, value)| (label.cloned(), value.retain()))
+        .collect()
+}
+
+impl<'a> Typer<'a> {
+    /// The arguments of the call `list` is the list of. For the call a
+    /// `capture` names, they are what follows the callable's name:
+    /// `capture(required, value)` gives `required` the argument
+    /// `value` (ERR-7).
+    pub(super) fn call_arguments(&self, list: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
+        arguments_of(list)
+            .into_iter()
+            .filter(|(_, value)| self.modes.callable() != Some(value.site()))
+            .collect()
+    }
+
+    /// Entries of a call, in written order (EXPR-2, EXPR-10). The flag
+    /// says whether the name is in the braces.
+    pub(super) fn call_entries(
+        &self,
+        list: &SourceUse,
+    ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
+        list.configuration()
+            .map(|(name, value)| (true, Some(name), value))
+            .chain(
+                self.call_arguments(list)
+                    .into_iter()
+                    .map(|(name, value)| (false, name, value)),
+            )
+            .collect()
+    }
+}
+
+impl Declaration {
+    /// GEN-3: an incomplete requires clause has an insertion site,
+    /// but no condition for the solver to test.
+    pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
+        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
+        self.owner?;
+        self.requirement(program)
+            .filter(|node| node.store.origin(node.site()).is_written())
+    }
+}
+
+impl SourceUse {
+    /// GEN-3: a generic option can occupy a written type name. A lexical
+    /// reference alone also represents an expression or a Boolean condition.
+    pub(super) fn named_type(&self) -> bool {
+        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
+    }
+
+    /// GEN-3: a written set of alternatives for membership.
+    pub(super) fn constraint_set(&self) -> bool {
+        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
+    }
+}

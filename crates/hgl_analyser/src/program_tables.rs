@@ -5,6 +5,8 @@
 //! is stored, so the model names no pass (hgl-compiler#2016, stage 3 of
 //! #1951).
 
+use crate::Program;
+use crate::instance_set::ConstInput;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -641,4 +643,35 @@ pub(crate) enum GraphReturnCheck {
     Fallthrough,
     /// The tail returns if all these switches cover their enums.
     TailSwitches(Vec<Location>),
+}
+
+/// Why a call's compile-time inputs could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstInputFault {
+    /// The compiler cannot evaluate a required value here.
+    Unread,
+    /// Reading a required value exceeded the reader's traversal budget.
+    ReaderLimit,
+    /// A required value's text exceeded the instance argument budget.
+    TextLimit,
+}
+
+/// The values analysis can use, and whether reading another hit its budget.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReadInputs {
+    pub(crate) values: Vec<ConstInput>,
+    pub(crate) limit: Option<ConstInputFault>,
+    /// A text the instance reads passed the budget, a conditional one
+    /// included: a walk that makes the instance ends there (GEN-13).
+    /// Lowering, which needs only `limit`, still writes the call.
+    pub(crate) outgrown: bool,
+}
+
+impl Program {
+    /// Whether a compile-time check in this declaration needs const inputs.
+    pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {
+        self.const_demands
+            .get(&declaration)
+            .is_some_and(|slots| slots.values().any(|demand| *demand != Demand::StoreKey))
+    }
 }

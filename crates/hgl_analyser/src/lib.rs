@@ -98,7 +98,8 @@ mod imports;
 mod instance;
 pub mod instance_set;
 mod key_types;
-pub use const_inputs::{ConstInput, ConstInputFault};
+pub use crate::program_tables::ConstInputFault;
+pub use const_inputs::ConstInput;
 pub use instance::InstanceInputs;
 pub use instance_set::{Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
@@ -143,13 +144,12 @@ mod values;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
-pub use channels::{AdaptorChannel, adaptor_channel};
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
     INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
     NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
-pub use service_instances::ServedInstance;
+pub use service_instances::{AdaptorChannel, ServedInstance, adaptor_channel};
 pub use substitution::substitute_within;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,

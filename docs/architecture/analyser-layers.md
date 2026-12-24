@@ -42,14 +42,14 @@ clean-up itself.
 | --- | --- | --- |
 | 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
-| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds (`instance_set`). Data and questions about data |
+| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds, with the walk over the calls of a body (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
 | 5 | Constants | The value of a compile-time constant; written constant operands, type inputs and generic defaults (`constant_terms`); putting arguments in the place of parameters, and the bound on what a type then weighs (`substitution`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`); an operator's declared laws (`laws`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
 | 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), matching a type against a pattern (`values/unification`), the terms of a call (`values/call_terms`) |
-| 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; what a call asks of an operator (`values/requests`); the request for an instance, made once for its key (`values/instance_requests`) |
-| 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
+| 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; what a call asks of an operator (`values/requests`); the entries of a pack passed on (`values/pack_entries`); what a function given to a call is read with (`values/callback_evidence`); the readings kept to be used again (`values/readings`); the request for an instance, made once for its key (`values/instance_requests`) |
+| 10 | Typing: calls | A call: by name, by operator, by symbol; the call that comes out of a selection (`values/selected_calls`); functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
 | 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`) |
@@ -65,9 +65,9 @@ reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
 ## Doors
 
 Three recursions are in the language and cannot be removed: reading an
-expression written inside a form, and an operand again for each candidate (R1),
-settling a value left open in a graph (R2), and reading a generic declaration
-again for each instance (R3). The calls upward that they need are plain calls,
+expression written inside a form, and an operand or a function given to a call
+again for each candidate (R1), settling a value left open in a graph (R2), and
+reading a generic declaration again for each instance (R3). The calls upward that they need are plain calls,
 and the table lists each as a door:
 
 ```toml
