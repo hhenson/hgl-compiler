@@ -3386,3 +3386,17 @@ fn gives_null(value: &Expr) -> bool {
         None => matches!(value.kind, ExprKind::Literal(Value::Null)),
     }
 }
+
+/// GEN-29a (proposed): whether the types a call writes for a pack expand a
+/// type pack of `enclosing`, the declaration the call is written in.
+pub(super) fn forwards_caller_pack(
+    types: &[Type],
+    enclosing: &[crate::types::GenericParameter],
+) -> bool {
+    types.iter().any(|ty| {
+        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+            if enclosing.iter().any(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        }))
+    })
+}

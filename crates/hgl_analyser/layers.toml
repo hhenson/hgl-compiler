@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 90
 functions_over_400 = 7
-largest_cycle = 89
-largest_cycle_without_doors = 62
+largest_cycle = 90
+largest_cycle_without_doors = 63
 modes_writers = 1
 program_writers = 23
 results_writers = 1
@@ -217,6 +217,7 @@ results_writers = 1
 "values/requests" = 9
 "values/braces" = 9
 "values/readings" = 9
+"values/pack_entries" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10
@@ -294,11 +295,9 @@ results_writers = 1
 "values/statements" = 1
 
 [exceptions."values/arguments"]
-"values/call_checks" = 2
-"values/calls" = 5
-"values/endpoints" = 6
-"values/evals" = 3
-"values/forwarded_packs" = 5
+"values/calls" = 4
+"values/endpoints" = 5
+"values/forwarded_packs" = 1
 "values/results" = 1
 
 [exceptions."values/attribute_reads"]
@@ -306,7 +305,6 @@ results_writers = 1
 
 [exceptions."values/call_checks"]
 "const_inputs" = 1
-"values/evals" = 1
 
 [exceptions."values/callback_evidence"]
 "values/function_arguments" = 1
@@ -318,22 +316,17 @@ results_writers = 1
 [exceptions."values/calls"]
 "values/anonymous" = 1
 "values/endpoints" = 4
-"values/evals" = 2
 "values/expressions" = 1
 "values/node" = 1
 "values/results" = 2
 
 [exceptions."values/candidates"]
-"values/call_checks" = 4
+"values/call_checks" = 1
 "values/candidate_contracts" = 1
-"values/forwarded_packs" = 1
 "values/operators" = 1
 
 [exceptions."values/constants"]
 "values/requirements" = 1
-
-[exceptions."values/dependent_packs"]
-"values/forwarded_packs" = 1
 
 [exceptions."values/endpoints"]
 "values/control" = 1
@@ -343,7 +336,7 @@ results_writers = 1
 "instance" = 2
 "values/control" = 10
 "values/evals" = 6
-"values/node" = 5
+"values/node" = 3
 "values/statements" = 1
 
 [exceptions."values/fit"]
@@ -358,19 +351,10 @@ results_writers = 1
 "instance" = 2
 "store_keys" = 2
 "values" = 2
-"values/node" = 6
+"values/node" = 1
 
 [exceptions."values/function_arguments"]
-"values/anonymous" = 4
-
-[exceptions."values/inference"]
-"values/anonymous" = 2
-"values/call_checks" = 2
-"values/calls" = 2
-"values/endpoints" = 1
-"values/evals" = 6
-"values/expressions" = 1
-"values/forwarded_packs" = 2
+"values/anonymous" = 3
 
 [exceptions."values/instance_requests"]
 "instance" = 1
@@ -382,9 +366,6 @@ results_writers = 1
 "values/members" = 1
 "values/operators" = 1
 "values/symbols" = 1
-
-[exceptions."values/members"]
-"values/node" = 3
 
 [exceptions."values/nullable_ties"]
 "values/candidate_contracts" = 1

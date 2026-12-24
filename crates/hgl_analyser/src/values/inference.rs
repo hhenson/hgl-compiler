@@ -9,17 +9,17 @@ use crate::body::terms::{CollectionMode, Predicate, Term};
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
 
-use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
-use super::evals::{publications, trace_input_type, trace_pack_type};
 use super::fit::{not_null, open, placed, whole};
 use super::forms::Taken;
+use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
-    PartialGiven, Reflections, SharedPack, adopt_decided_packs, may_supply, open_callback_inputs,
-    open_pack, partial_packs, reopen, without_later_parts, without_partial_packs,
+    PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
+    open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
+    without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes};
 use super::{Fact, Typer, Written};
@@ -2436,7 +2436,7 @@ impl<'a> Typer<'a> {
         let mut contextual = Vec::new();
         let mut missing_pack_context = Vec::new();
         let mut checked = callable.map_or_else(Default::default, |(module, declaration, _)| {
-            super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
+            super::arguments::CheckedArguments::new(self.env.program, module, declaration)
         });
         let mut arguments: Vec<hir::Argument> = assigned
             .iter()
@@ -3320,7 +3320,7 @@ pub(super) struct Places<'s> {
 /// What [`Typer::infer_arguments`] read.
 pub(super) struct Inferred {
     /// The written operands needed for Core checks.
-    pub(super) checked: super::call_checks::CheckedArguments,
+    pub(super) checked: super::arguments::CheckedArguments,
     /// Every argument, each fitted to its place.
     pub(super) arguments: Vec<hir::Argument>,
     /// What is known of each generic parameter.
