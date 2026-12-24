@@ -1,0 +1,103 @@
+# TIME-7, TYPE-16: a list drops a position and gives it again in one
+# evaluation. The position is a new one: nothing of what the old one held
+# shows in its value or in the delta.
+module demo.resized_lists
+
+fn sets(step: i64) -> list<set<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1], [5]] }
+        if step == 1 { out = delta<list<set<i64>>>(size_modified: 0) }
+        if step == 2 { out = [] }
+        if step > 0 {
+            out = delta<list<set<i64>>>(updated: [0: delta<set<i64>>(added: [9])], size_modified: 1)
+        }
+    }
+}
+fn set_told(xs: list<set<i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn sets_told(step: i64) -> str => set_told(sets(step), step)
+test a_set {
+    let told = "[{9,}] delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {9,}, removed: {1,})}, removed: {1,}, size_modified: 1)"
+    assert eval sets_told(step: [0, 1]) == [_, told]
+    assert eval sets_told(step: [0, 2]) == [_, told]
+}
+
+fn dicts(step: i64) -> list<dict<str, i64>> {
+    inject out
+    when {
+        if step == 0 { out = [["a": 1]] }
+        if step == 1 {
+            out = []
+            out = delta<list<dict<str, i64>>>(updated: [0: delta<dict<str, i64>>(updated: ["b": 9])], size_modified: 1)
+        }
+    }
+}
+fn dict_told(xs: list<dict<str, i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn dicts_told(step: i64) -> str => dict_told(dicts(step), step)
+test a_dictionary {
+    assert eval dicts_told(step: [0, 1]) == [
+        _,
+        "[{\"b\": 9}] delta<list<dict<str, i64>>>(updated: {0: delta<dict<str, i64>>(updated: {\"b\": 9}, removed: {\"a\",})})",
+    ]
+}
+
+fn lists(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1, 2], [5]] }
+        if step == 1 {
+            out = []
+            out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(updated: [0: 9])], size_modified: 1)
+        }
+        if step == 2 {
+            out = []
+            out = [[9]]
+        }
+    }
+}
+fn list_told(xs: list<list<i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn lists_told(step: i64) -> str => list_told(lists(step), step)
+test a_list {
+    let told = "[[9]] delta<list<list<i64>>>(updated: {0: delta<list<i64>>(updated: {0: 9}, removed: {1,}, size_modified: 1)}, removed: {1,}, size_modified: 1)"
+    assert eval lists_told(step: [0, 1]) == [_, told]
+    assert eval lists_told(step: [0, 2]) == [_, told]
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+fn pairs(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { out = [Pair(a: 1, b: 2)] }
+        if step == 1 {
+            out = []
+            out = delta<list<Pair>>(updated: [0: delta<Pair>(a: 9)], size_modified: 1)
+        }
+    }
+}
+fn pair_told(xs: list<Pair>, step: i64) -> bool {
+    when modified(step) { return valid(xs[0].a) && valid(xs[0].b) }
+}
+fn pairs_told(step: i64) -> bool => pair_told(pairs(step), step)
+test a_struct { assert eval pairs_told(step: [0, 1]) == [true, false] }
+
+fn windows(step: i64) -> list<rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        if step == 9 { out = [] }
+        out = delta<list<rolling_window<i64, 3, 1>>>(updated: [0: step])
+    }
+}
+fn window_told(xs: list<rolling_window<i64, 3, 1>>) -> str { when { return format("{}", xs) } }
+fn windows_told(step: i64) -> str => window_told(windows(step))
+test a_window { assert eval windows_told(step: [1, 2, 9]) == ["[[1]]", "[[1, 2]]", "[[9]]"] }
+
+# eval-run: compiler, 5 tests: Hgraph keeps a dropped list position until the cycle ends and gives the same child back (#2744)

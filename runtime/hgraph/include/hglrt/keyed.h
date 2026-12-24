@@ -546,8 +546,8 @@ struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
 /// where the delta leaves a part out. `replaced`: the form's delta is its
 /// whole value, so there is nothing to clear; `needed`: a delta of the form
 /// can add a key whose child must be cleared. An entry published by its parts
-/// is cleared where it is added (`added_entry`), and holds no keyed part
-/// (`emit/keyed.rs`).
+/// is cleared whole where it is added (`added_entry`), with any set or
+/// dictionary it holds.
 template <class S>
 struct ClearRestoredEntries {
     static constexpr bool replaced = false;

@@ -19,6 +19,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -194,6 +195,52 @@ TEST_CASE("a growing list's delta extends, leaves gaps, shrinks and ignores a ga
               {start + 3us, true, false, list_delta<list<i64>>{.removed = {3}, .size_modified = 3}},
               {start + 4us, true, true, list_delta<list<i64>>{.removed = {1, 2}, .size_modified = 1}},
           });
+}
+
+using Groups = hgraph::TSL<hgraph::TSS<i64>>;
+using GroupsDelta = list_delta<list<hglrt::set<i64>>>;
+std::vector<std::pair<list<hglrt::set<i64>>, GroupsDelta>> groups_seen;
+
+/// `[{1}, {5}]` published whole; then, in one evaluation, the list emptied by
+/// a delta (step 1) or whole, and position 0 given again with 9.
+struct RegivenPosition {
+    static constexpr auto name = "test::regiven_position";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Groups> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::set<i64>>{{1}, {5}});
+            return;
+        }
+        if (step.value() == 1) {
+            hglrt::publish(out_, GroupsDelta{.size_modified = 0});
+        } else {
+            hglrt::publish(out_, list<hglrt::set<i64>>{});
+        }
+        hglrt::publish(out_, GroupsDelta{.updated = {{0, {.added = {9}}}}, .size_modified = 1});
+    }
+};
+
+struct GroupsSeen {
+    static constexpr auto name = "test::groups_seen";
+
+    static void eval(hgraph::In<"groups", Groups> groups) {
+        groups_seen.emplace_back(hglrt::checked_whole(groups), hglrt::fn_delta_value(groups));
+    }
+};
+
+TEST_CASE("a list position dropped and given again in one evaluation is a new one (TIME-7, TYPE-16)") {
+    for (const i64 step : {i64{1}, i64{2}}) {
+        groups_seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<GroupsSeen>(
+                wiring, hgraph::wire<RegivenPosition>(wiring, replayed(wiring, Dense<i64>{0, step})));
+        });
+        REQUIRE(groups_seen.size() == 2);
+        CHECK(groups_seen[1].first == list<hglrt::set<i64>>{{9}});
+        CHECK(groups_seen[1].second == GroupsDelta{.updated = {{0, {.added = {9}, .removed = {1}}}},
+                                                   .removed = {1},
+                                                   .size_modified = 1});
+    }
 }
 
 std::vector<std::optional<list<i64>>> totals_read;

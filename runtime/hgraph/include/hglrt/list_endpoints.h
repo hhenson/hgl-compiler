@@ -496,6 +496,32 @@ void invalidated(const O& child) {
     }
 }
 
+/// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
+/// position that a smaller size drops until the cycle ends, and gives the same
+/// child back, with what it held, where the list grows over it again. TIME-7:
+/// the position is a new one, so what it held is cleared. A child that is
+/// valid and empty holds nothing to clear, and stays as it is: an empty value
+/// given again changes nothing (END-5).
+template <class O>
+void resized(const O& out, std::size_t size) {
+    const std::size_t held = out.size();
+    out.resize(size);
+    for (std::size_t index = held; index < size; ++index) {
+        const auto child = out[index];
+        if constexpr (window_view<decltype(child)>) {
+            invalidated(child);
+        } else {
+            bool holds = child.valid();
+            if constexpr (requires { child.empty(); }) {
+                holds = holds && !child.empty();
+            }
+            if (holds) {
+                invalidated(child);
+            }
+        }
+    }
+}
+
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
 /// The catalogue assigns no code to this size change.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
@@ -518,7 +544,7 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class O>
     static void whole(const O& out, const L& value, std::source_location where) {
         if constexpr (Shape::growing) {
-            out.resize(value.size());
+            detail::resized(out, value.size());
         } else if constexpr (Shape::size == 0) {
             publish_empty(out);
         }
@@ -574,7 +600,7 @@ struct publisher<hgraph::TSL<C, N>> {
                                  delta.updated.rbegin()->first, size),
                      where);
             }
-            out.resize(size);
+            detail::resized(out, size);
         } else {
             size = Shape::size;
             for (const auto& [index, element] : delta.updated) {
