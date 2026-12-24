@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
+mod exact;
 mod report;
 mod sequence_readings;
 mod success;
@@ -2105,177 +2106,6 @@ impl<'a> Typer<'a> {
             self.leave_default(chosen, true);
         }
         (selected, untold)
-    }
-
-    /// GEN-5: the exact match wins where it takes an argument as it is
-    /// and the other candidate widens it. Opposite preferences across
-    /// arguments leave the candidates incomparable.
-    fn exact_match(
-        &self,
-        left: &Chosen,
-        right: &Chosen,
-        given: &[Given],
-        widening: bool,
-    ) -> Specific {
-        given.iter().zip(&left.bound).zip(&right.bound).fold(
-            Specific::Same,
-            |order, ((argument, &left_place), &right_place)| {
-                let left_type = parameter_type(&left.taken, &left.type_packs, left_place);
-                let right_type = parameter_type(&right.taken, &right.type_packs, right_place);
-                let preference = if argument.by_function {
-                    let left = (left, left_place, left_type);
-                    let right = (right, right_place, right_type);
-                    callback_match(left, right, given)
-                } else if let (Some(left), Some(right)) = (left_type, right_type) {
-                    // TYPE-14: a parameter's `?` that marks omission is
-                    // no part of what it takes.
-                    let (left, right) = (left.omission_removed(), right.omission_removed());
-                    // FN-3: a candidate that takes an ordinary value as it
-                    // is outranks one that has it wired into an atomic; two
-                    // that wire it rank by what their atomics hold.
-                    let wired = |expected| self.wired_atomic(expected, &argument.value);
-                    let widens = |expected| self.argument_widening(argument, expected, widening);
-                    let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
-                    match (wired(left), wired(right)) {
-                        (None, Some(_)) => Specific::More,
-                        (Some(_), None) => Specific::Less,
-                        (held_left, held_right) => match (
-                            widens(held_left.as_ref().unwrap_or(left)),
-                            widens(held_right.as_ref().unwrap_or(right)),
-                        ) {
-                            (Some(false), Some(true)) => Specific::More,
-                            (Some(true), Some(false)) => Specific::Less,
-                            _ if lifted(left, right) => Specific::More,
-                            _ if lifted(right, left) => Specific::Less,
-                            _ => Specific::Same,
-                        },
-                    }
-                } else {
-                    Specific::Same
-                };
-                order.and(preference)
-            },
-        )
-    }
-
-    /// True where `exact` takes an `atomic<S>` as its S, lifted, and
-    /// `parent` takes it as an atomic of a struct S inherits from. The
-    /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
-    fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
-    }
-
-    /// GEN-5 distinguishes exact types from nullable, parent, and `any`
-    /// widenings. Literal precision is settled before admission. A `?`
-    /// that marks omission, on the argument or the parameter, is no part
-    /// of either type (TYPE-14), so what is under it is compared. `None`
-    /// where the argument is read, or its type is not known.
-    pub(super) fn argument_widening(
-        &self,
-        argument: &Given,
-        expected: &Type,
-        widening: bool,
-    ) -> Option<bool> {
-        let expected = expected.omission_removed();
-        if !whole(expected) {
-            return None;
-        }
-        if argument.by_place {
-            // GEN-5l, condition 6: a `.member` is of the type it is given
-            // to, and a `?` on that type widens it (TYPE-7).
-            let member = || argument.node.as_ref().is_some_and(writes_member);
-            return self
-                .written_widening(&argument.value, expected, widening)
-                .or_else(|| member().then_some(matches!(expected, Type::Nullable(_))));
-        }
-        // GEN-5d: lifting passes an atomic as its payload and a window as
-        // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
-        let window;
-        let actual = match argument.ty().omission_removed() {
-            Type::Atomic(payload)
-                if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters) =>
-            {
-                payload
-            }
-            held if self.lifted_window(expected, true, &argument.value, Takes::Parameters) => {
-                window = window_value(held);
-                &window
-            }
-            _ => argument.ty(),
-        };
-        let literal =
-            widening && argument.explicit.is_none() && is_integer_literal(&argument.value);
-        self.type_widening(actual, expected, literal)
-    }
-
-    /// GEN-5l (R5): the same for an argument its place gives a type.
-    /// Admission has already checked it in each candidate's reading.
-    fn written_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
-        match &value.kind {
-            // EXPR-8, EXPR-9: only the outer value can widen here. Both
-            // list extents are exact until R6.
-            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => Some(
-                matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
-                    || nullable_delta(expected),
-            ),
-            // CTRL-10: an `if` has the one type of its branches' values,
-            // and a null among them makes it a `T?`.
-            ExprKind::Block { .. } | ExprKind::If { .. } => match (&value.ty, expected) {
-                (Type::Nullable(_), Type::Nullable(expected)) => {
-                    self.branch_widening(value, expected, widening)
-                }
-                (Type::Nullable(_), _) => self.type_widening(&value.ty, expected, false),
-                _ => self.branch_widening(value, expected, widening),
-            },
-            // TYPE-7, TYPE-14: `null` and `.member` have no type to compare.
-            _ => None,
-        }
-    }
-
-    /// How the branches' values, a null left out, are taken as `expected`.
-    fn branch_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
-        if let Some(values) = value.kind.branch_values() {
-            return (values.into_iter())
-                .filter_map(|value| self.branch_widening(value, expected, widening))
-                .reduce(|left, right| left || right);
-        }
-        self.written_widening(value, expected, widening)
-            .or_else(|| {
-                let actual = not_null(Some(&value.ty))?;
-                self.type_widening(actual, expected, widening && is_integer_literal(value))
-            })
-    }
-
-    /// Whether a value of type `actual` is widened as `expected`, by one
-    /// of the five widenings of GEN-5d; `literal` for an integer literal
-    /// that may be an `f64`. Nullable widening includes `delta<V>` to
-    /// `delta<V?>` (TYPE-16).
-    fn type_widening(&self, actual: &Type, expected: &Type, literal: bool) -> Option<bool> {
-        let floated = Type::Scalar(Scalar::F64);
-        let actual = if literal && accepts_float(expected) {
-            &floated
-        } else {
-            actual.omission_removed()
-        };
-        if !whole(actual) {
-            return None;
-        }
-        // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
-        // exact match, not a widening; specificity then ranks `list<T, N>`
-        // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
-            return Some(false);
-        }
-        (matches!(expected, Type::Scalar(Scalar::Any))
-            || (matches!(expected, Type::Nullable(_)) || nullable_delta(expected))
-                && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
-            || self.widens(actual, expected))
-        .then_some(true)
     }
 
     /// GEN-5: "Among candidates that tie and differ only in which
@@ -5197,15 +5027,6 @@ fn infer_payload<'t>(
     }
 }
 
-/// TYPE-16: a `delta<V?>`, or its atomic twin `delta<atomic<W?>>`.
-fn nullable_delta(ty: &Type) -> bool {
-    matches!(ty, Type::Delta(of) if match of.as_ref() {
-        Type::Nullable(_) => true,
-        Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
-        _ => false,
-    })
-}
-
 /// GEN-5 and FN-17: a candidate can take an inferred callback's inputs
 /// without widening and keep the value of its unwritten result.
 fn callback_match(
@@ -5375,20 +5196,6 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
             .filter_map(|yes| node.branch(yes))
             .any(|branch| typed_by_place(&branch)),
         _ => takes_its_type(node),
-    }
-}
-
-/// True where `node` is an enum member written `.member` (TYPE-7), or a
-/// block or an `if` that comes to one (CTRL-10).
-fn writes_member(node: &SourceUse) -> bool {
-    let node = &node.ungrouped();
-    match node.term() {
-        Term::Region { .. } => node.tail().is_some_and(|value| writes_member(&value)),
-        Term::Select { .. } if node.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| node.branch(yes))
-            .any(|branch| writes_member(&branch)),
-        _ => node.implied(),
     }
 }
 
