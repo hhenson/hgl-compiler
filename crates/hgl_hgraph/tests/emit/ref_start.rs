@@ -187,7 +187,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         .expect("the reading instance of `watched`");
     let watched_guard = reader
         .find(
-            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_)) || ",
+            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_))))",
         )
         .expect("watched wake guard keeps the initial designation");
     let watched_expect = reader.find("// expect,").expect("expect guard emitted");

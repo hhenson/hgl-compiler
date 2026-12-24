@@ -410,7 +410,8 @@ if(BUILD_TESTING)
         tests/arrivals_merge_tests.cpp
         tests/connector_dict_run_tests.cpp
         tests/connector_run_tests.cpp
-        tests/services_integration_tests.cpp)
+        tests/services_integration_tests.cpp
+        tests/timing_run_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)
     target_compile_options(hglrt_integration_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
