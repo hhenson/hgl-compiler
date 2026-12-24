@@ -50,6 +50,46 @@ fn a_general_candidate_admits_a_use_a_narrower_one_may_take() {
     }
 }
 
+/// GEN-7b, GEN-7e, GEN-16: a candidate that takes all the body admits meets
+/// a callee's operator requirement, though the `requires` of a narrower one
+/// asks an operator of an open type. The instance answers it with its own
+/// candidate (#2771). Under a `!` it is not met.
+#[test]
+fn a_general_candidate_meets_a_requirement_a_narrower_one_may_take() {
+    let checked = module(concat!(
+        "operator kind<T>(v: T) -> i64\n",
+        "impl const fn kind<T>(v: T) -> i64 => 1\n",
+        "impl const fn kind<T>(v: list<T>) -> i64 requires add_(T, T) -> T => 2\n",
+        "const fn need<T>(v: T) -> i64 requires kind(T) -> i64 => kind(v)\n",
+        "const fn relay<U>(v: list<U>) -> i64 => need(v)\n",
+        "const fn through<U>(v: list<U>) -> i64 => relay(v)\n",
+        "const fn narrow() -> i64 => relay([1])\n",
+        "const fn general() -> i64 => relay([true])\n",
+        "const fn deep() -> i64 => through([1])\n",
+        // Line 11: `kind` takes every type.
+        "const fn lacks<T>(v: T) -> i64 requires !(kind(T) -> i64) => 1\n",
+        "const fn negated<U>(v: list<U>) -> i64 => lacks(v)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:43 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report
+    );
+    for (caller, selected) in [
+        ("narrow", "kind(list<T>) <i64>"),
+        ("general", "kind(T) <list<bool>>"),
+    ] {
+        let relay = instance_called_by(&checked, body(&checked, caller));
+        let need = instance_called_by(&checked, &relay);
+        assert_eq!(called(&checked, &need), [selected]);
+    }
+    let through = instance_called_by(&checked, body(&checked, "deep"));
+    let relay = instance_called_by(&checked, &through);
+    let need = instance_called_by(&checked, &relay);
+    assert_eq!(called(&checked, &need), ["kind(list<T>) <i64>"]);
+}
+
 /// GEN-7b, GEN-7e, FN-17: an operator given as a function under a
 /// membership, an equality or a stated requirement is admitted where the
 /// declaration is, and the instance selects its candidate (#2317). A

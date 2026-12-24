@@ -3487,6 +3487,46 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
     );
 }
 
+/// GEN-16, OPS-9: a candidate that gives a `T?` answers no requirement for
+/// a type built from the body's parameter, which is never a `?`. So a body
+/// that states `add_` of it adds with `.identity` (hgl_core#819, #2771).
+#[test]
+fn identity_arithmetic_takes_a_type_built_from_the_bodys_parameter() {
+    let checked = module(concat!(
+        "struct Box<T> { v: T }\n",
+        "fn bare<T>(a: T, b: T) -> T\n",
+        "    requires add_(T, T) -> T => a +{invalid: .identity} b\n",
+        "fn total<T>(a: list<T>, b: list<T>) -> list<T>\n",
+        "    requires add_(list<T>, list<T>) -> list<T> => a +{invalid: .identity} b\n",
+        "fn boxed<T>(a: Box<T>, b: Box<T>) -> Box<T>\n",
+        "    requires add_(Box<T>, Box<T>) -> Box<T> => a +{invalid: .identity} b\n",
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-4, GEN-7b, GEN-16: an operator whose own `requires` is false of the
+/// types asked has no candidate for them, whatever the body's parameter
+/// stands for, so the negated requirement holds (#2771).
+#[test]
+fn an_operators_false_requires_refuses_every_candidate_of_an_open_type() {
+    let checked = module(concat!(
+        "operator mark<A, T>(a: A, v: T) -> i64 requires A in {i64, str}\n",
+        "impl const fn mark<A, T>(a: A, v: T) -> i64 => 1\n",
+        "const fn need<A, T>(a: A, v: T) -> i64 requires !(mark(A, T) -> i64) => 1\n",
+        "const fn relay<U>(v: U) -> i64 => need(true, v)\n",
+        "const fn lists<U>(v: list<U>) -> i64 => need(true, v)\n",
+        "const fn used() -> i64 => relay(1) + lists([1])\n",
+        // Line 8: the operator takes an `i64`, and its candidate every type.
+        "const fn taken<U>(v: U) -> i64 => need(1, v)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:35 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, GEN-16: a struct's operator requirement that waits for a
 /// candidate's own `requires` is told for each instance, and is not
 /// refused where the struct is applied with the body's parameter.

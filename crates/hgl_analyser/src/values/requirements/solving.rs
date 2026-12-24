@@ -1575,7 +1575,16 @@ impl<'a> Typer<'a> {
         if for_some {
             self.solver.note_open_type();
         }
-        let untold = untold || for_some;
+        // GEN-7b: one candidate known to take every type the body admits
+        // meets the requirement, though a narrower one is not told. Each
+        // instance selects between them. FMT-5's conversion is a call, and a
+        // `!` asks that no candidate takes any: neither is settled so.
+        let provisional =
+            untold && generic && testing_requirement && !negated && selected.len() == 1;
+        if provisional {
+            self.solver.note_provisional();
+        }
+        let untold = (untold || for_some) && !provisional;
         self.solver.end_admission(admission);
         // GEN-3: a requirement not told for a condition this compiler cannot
         // judge leaves the condition that names it so.
@@ -1634,8 +1643,9 @@ impl<'a> Typer<'a> {
         };
         // The answer stands for this call's other candidates that ask
         // the same requirement; it is not read elsewhere. One that met a
-        // cycle is told for none of them (GEN-16e).
-        if self.solver.cycles() == cycles_before {
+        // cycle is told for none of them (GEN-16e). A provisional one is
+        // noted by each test that rests on it.
+        if self.solver.cycles() == cycles_before && !provisional {
             self.solver.cache_answer(key, &answered);
         }
         Some(answered)
@@ -1698,12 +1708,14 @@ pub(in crate::values) fn unjudged_candidate(
 /// some type each open generic parameter in them stands for. The forms
 /// alone are compared: its `requires` and a parameter it repeats are not.
 ///
-/// A candidate that gives a `T?` takes nothing where the bare parameter is
-/// `asked`: it could only for a type that is itself nullable, which the body
-/// says nothing of. Core's OPS-9 asks `!nullable_operand(T) -> T` so, and a
-/// body that states `add_(T, T) -> T` adds with `{invalid: .identity}`.
+/// A candidate that gives a `T?` takes nothing where the type `asked` is no
+/// `?`: a `list<T>` is never one, and a bare parameter only for a type that is
+/// itself nullable, which the body says nothing of. Core's OPS-9 asks
+/// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
+/// adds with `{invalid: .identity}`.
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
-    if matches!(asked, Some(Type::Parameter { .. }))
+    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
+    if asked.is_some_and(|asked| !nullable(asked))
         && matches!(signature.result, Some(Type::Nullable(_)))
     {
         return false;

@@ -1086,6 +1086,11 @@ impl<'a> Typer<'a> {
                         typer.public_types_refuse(operator, public, (&taken, places), wanted, given)
                     });
                     if refuses {
+                        // GEN-7b, GEN-16: the operator's own condition
+                        // refuses this candidate for every type.
+                        if let Some(refused) = options.refused {
+                            refused.borrow_mut().insert((module, declaration));
+                        }
                         continue;
                     }
                 }
@@ -1398,7 +1403,7 @@ impl<'a> Typer<'a> {
 
     /// True when `part` of the `requires` of `callee` is false whatever
     /// its quantifiers come to, each being left untold (GEN-15).
-    fn condition_refuses(
+    pub(super) fn condition_refuses(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
