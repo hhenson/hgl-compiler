@@ -8,19 +8,17 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// What selects the checks of the lists that follow the pins: the pins, the
-/// hand-kept lists that those checks read, and the front end, whose findings
-/// on the pinned sources they compare (#2764). `tests.toml` names the same
-/// paths.
+/// What selects the checks of the lists that follow the pins: the pins and
+/// the hand-kept lists that those checks read (#2764). `tests.toml` names the
+/// same paths. The compiler's sources are left out: the checks take minutes,
+/// and most changes touch them. A change of them that leaves a pending entry
+/// of the examples stale is found at night.
 pub(crate) const PIN_PATHS: &[&str] = &[
     "spec",
-    "crates/hgl_analyser/src",
     "crates/hgl_analyser/tests/analyser/corpus.rs",
     "crates/hgl_analyser/tests/conformance_warnings.toml",
     "crates/hgl_cli/tests/check.rs",
     "crates/hgl_hgraph/ci/unsupported_cases.toml",
-    "crates/hgl_lexer/src",
-    "crates/hgl_parser/src",
 ];
 
 /// What `git ARGUMENTS` prints in `root`, if it runs and succeeds.

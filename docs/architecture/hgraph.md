@@ -842,9 +842,11 @@ change left `origin/main`: its totals may only fall.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/`, a list those checks read or the source of the lexer, parser
-or analyser, or with `--pins`. `--pins` and `--no-pins` compare no layer
-table: the recipe has its own step for that.
+touches `spec/` or a list those checks read, or with `--pins`. The analyser's
+two checks of Core's conformance packs take seconds and run every time, so a
+change that adds or removes a warning there fails at once; one that leaves a
+pending example stale is found at night. `--pins` and `--no-pins` compare no
+layer table: the recipe has its own step for that.
 
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes
