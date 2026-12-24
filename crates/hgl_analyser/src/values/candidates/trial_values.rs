@@ -12,13 +12,14 @@ impl Typer<'_> {
     /// the generic arguments `combination` reads them, where one is the
     /// call of an operator each instance selects for: of the result the
     /// candidate selected with those arguments gives, a literal among its
-    /// own arguments read as that candidate's parameter. `None` where no
-    /// argument is such a call, or one selects no candidate: the trial
-    /// then reads each argument's type with the combination in place.
+    /// own arguments read as that candidate's parameter. An argument that
+    /// is no such call, or that selects no candidate, keeps its type with
+    /// the combination in place. `None` where none selects one: the trial
+    /// then reads every argument so.
     /// A membership trial so judges `n1(items, n1(items, 1))` under
     /// `V in {i64, f64}` with the `f64` the inner call gives for `f64`
     /// (hgl-compiler#734). `depth` bounds the nesting it follows.
-    pub(super) fn trial_values(
+    pub(in crate::values) fn trial_values(
         &mut self,
         selecting: &Selecting,
         combination: &[(Location, Argument)],

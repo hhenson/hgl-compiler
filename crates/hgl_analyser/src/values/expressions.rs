@@ -8,6 +8,7 @@ use super::deltas::listed;
 use super::modes::Modes;
 use super::read_state::{self, Expected};
 use super::readings::plain;
+use crate::RESULT_FORMS;
 use crate::hir;
 use crate::program::OperatorRef;
 use std::borrow::Cow;
@@ -2195,5 +2196,103 @@ impl<'a> Typer<'a> {
         self.delta_overlap(&ty, &written);
         self.delta_bounds(node, &ty, &written);
         Some((ExprKind::Delta { arguments }, ty))
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// `Name<arguments>(fields)`: the construction of a generic struct
+    /// with its arguments written.
+    pub(super) fn typed_constructor(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let (Some(name), Some(_)) = (node.name(), node.list_site()) else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        let (owner, used) = (node.owner, node.used);
+        let list = node.construction();
+        // ERR-2: `ok` and `err` each take "no generic argument", and
+        // no other result form has one to take. The form is read as it
+        // would be without them.
+        if !node.qualified() && RESULT_FORMS.contains(&name.text.as_ref()) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_COUNT,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` takes no generic argument", name.text.as_ref()),
+                    "ERR-2",
+                )
+                .with_note("a result's types come from the `result<T, E>` its place expects"),
+            );
+            if let Some(form) = self.result_form(
+                &name,
+                self.env.program.operand_use(list.owner, list.used),
+                expected,
+                ExpressionFit::Value,
+            ) {
+                return form;
+            }
+        }
+        // The type the `read` pass gave `Name<arguments>`.
+        let written = self.written_type_at(owner, used);
+        match written.as_deref() {
+            Some(Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            }) if self.env.program.modules[*module].declarations[*declaration].kind
+                == DeclarationKind::Struct =>
+            {
+                self.construct(
+                    &name,
+                    &list,
+                    *module,
+                    *declaration,
+                    Some(arguments.clone()),
+                    true,
+                )
+            }
+            // GEN-8: "A call may supply its generic arguments as a
+            // generic constructor does, `count<i64>(3)`." The `read`
+            // pass kept them, the name being a function or an operator.
+            _ => {
+                let generics = self.call_arguments_at(owner, used);
+                // TIME-9: an endpoint operation written with its generic
+                // argument, `delta_value<i64>(out)`, is the form it is
+                // without one, and is held to the same rules; so is one
+                // named through an alias of core, `c::valid<i64>(a)`.
+                if let Some(operation) = self.hook_operation(name.text.as_ref())
+                    && self.language_name(node)
+                {
+                    let read = self.endpoint(operation, &name, &list);
+                    if operation == EndpointOperation::Scheduled {
+                        self.scheduled_generics(node, &name);
+                    } else {
+                        self.endpoint_generics(&name, generics, &read.0);
+                    }
+                    return read;
+                }
+                // So is `scheduled<T>()` where no hook stands: it is
+                // judged as `scheduled()` is there (`call_read`), and
+                // takes no generic argument.
+                if EndpointOperation::language_form(name.text.as_ref())
+                    == Some(EndpointOperation::Scheduled)
+                    && self.language_name(node)
+                {
+                    self.scheduled_outside_hooks(node.at());
+                    self.scheduled_generics(node, &name);
+                    return self.unread_call(&list);
+                }
+                match (generics, self.named_declarations(node)) {
+                    (Some(generics), Some(found)) => {
+                        self.call_named(&name, &list, found, expected, Some(generics))
+                    }
+                    _ => self.unread_call(&list),
+                }
+            }
+        }
     }
 }

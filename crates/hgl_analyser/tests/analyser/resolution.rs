@@ -1915,6 +1915,47 @@ fn a_default_reads_no_field_inherited_through_a_parent_chain() {
     );
 }
 
+/// UNIT-7: through a long chain a default reads no field of any struct
+/// above it, and the report points at the nearest that declares the name.
+#[test]
+fn a_default_at_the_end_of_a_long_chain_names_the_nearest_field() {
+    const LINKS: usize = 200;
+    let mut text = String::from("const f0: i64 = 1\nconst f9: i64 = 1\n");
+    text.push_str("abstract struct S0 { f0: i64 }\n");
+    for link in 1..LINKS {
+        // S9 writes `f0` again.
+        let again = if link == 9 { "f0: i64 = 3\n" } else { "" };
+        text.push_str(&format!(
+            "abstract struct S{link} : S{} {{ {again}f{link}: i64 }}\n",
+            link - 1
+        ));
+    }
+    text.push_str(&format!(
+        "struct Leaf : S{} {{\na: i64 = f0\nb: i64 = f9 }}\n",
+        LINKS - 1
+    ));
+    let checked = module(&text);
+    // After `module m`, the constants, a line for each link and S9's second.
+    let leaf = 3 + LINKS + 1 + 1;
+    let findings: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|finding| finding.contains("default.formal_argument"))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            format!("m.hgl:{}:10 name/default.formal_argument UNIT-7", leaf + 1),
+            format!("m.hgl:{}:10 name/default.formal_argument UNIT-7", leaf + 2),
+        ],
+        "{}",
+        checked.report
+    );
+    // S9's own `f0`, and not S0's, is where the first report points.
+    assert!(checked.report.contains("13 │ abstract struct S9 : S8 { f0"));
+    assert!(!checked.report.contains("abstract struct S0 "));
+}
+
 /// UNIT-7 leaves ordinary names in signature types, earlier generic
 /// bindings, a default's local bindings, and GEN-18's callback visible.
 #[test]

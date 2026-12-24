@@ -1537,7 +1537,9 @@ pub(in crate::values) fn rejected_instance(
 /// The types of each pack in `type_packs`, by the pack's generic
 /// position: what tells two calls' packs apart for
 /// [`rejected_instance`].
-pub(super) fn pack_types(type_packs: &[hir::TypePackArgument]) -> Vec<(usize, Vec<Type>)> {
+pub(in crate::values) fn pack_types(
+    type_packs: &[hir::TypePackArgument],
+) -> Vec<(usize, Vec<Type>)> {
     type_packs
         .iter()
         .map(|pack| (pack.parameter, pack.types.clone()))

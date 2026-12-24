@@ -477,15 +477,10 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
     module.prelude_names.extend(prelude);
 }
 
-/// UNIT-3: "Import cycles are rejected."
-///
-/// Each group of modules that import one another is reported once, at
-/// an import that the order of the files cannot change: the first import
-/// into the group in the group's first module by path.
-fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
-    // A graph with a node for each module and an edge for each import.
-    // `petgraph` numbers nodes in the order they are added, so node `n`
-    // is module `n`.
+/// The imports of `program`: a node for each module and an edge for each
+/// module another imports. `petgraph` numbers nodes in the order they are
+/// added, so node `n` is module `n`.
+pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
     let mut graph: DiGraph<(), ()> = DiGraph::new();
     for _ in &program.modules {
         graph.add_node(());
@@ -499,7 +494,16 @@ fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
             }
         }
     }
+    graph
+}
 
+/// UNIT-3: "Import cycles are rejected."
+///
+/// Each group of modules that import one another is reported once, at
+/// an import that the order of the files cannot change: the first import
+/// into the group in the group's first module by path.
+fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
+    let graph = import_graph(program);
     // A strongly connected component is a largest set of nodes that all
     // reach one another: here, modules in a cycle of imports. A module
     // in no cycle is a component of its own, unless it imports itself.
