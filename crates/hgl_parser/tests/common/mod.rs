@@ -164,10 +164,9 @@ pub fn entry_for(text: &str) -> Entry {
         ) => Entry::Declarations,
         // `const` and `native` are names; they start a declaration when
         // `fn`, `const`, `type` or the constant's own name follows.
-        (
-            Some((TokenKind::Ident, "const")),
-            Some((TokenKind::KwFn | TokenKind::Ident, _)),
-        ) => Entry::Declarations,
+        (Some((TokenKind::Ident, "const")), Some((TokenKind::KwFn | TokenKind::Ident, _))) => {
+            Entry::Declarations
+        }
         (
             Some((TokenKind::Ident, "native")),
             Some((TokenKind::KwFn | TokenKind::KwImpl | TokenKind::Ident, _)),

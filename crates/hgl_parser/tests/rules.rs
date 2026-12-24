@@ -2560,14 +2560,20 @@ fn a_constraint_call_names_its_options_in_braces() {
         ),
         "{tree}"
     );
-    assert!(tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"), "{tree}");
+    assert!(
+        tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"),
+        "{tree}"
+    );
 }
 
 #[test]
 fn a_brace_after_a_requires_opens_options_only_before_a_call() {
     // The grammar's note: a `{` opens `constraint_options` only where a
     // `(` directly follows its `}`. Any other opens the body.
-    for body in ["{ return 1 }", "{\n    let x = {a: 1}\n    return g{b: 2}(x)\n}"] {
+    for body in [
+        "{ return 1 }",
+        "{\n    let x = {a: 1}\n    return g{b: 2}(x)\n}",
+    ] {
         let tree = declarations(&format!("fn f() requires stable {body}\n"));
         assert!(
             tree.contains("RequiresClause[\"requires\" ConstraintValue[\"stable\"]] Block["),
@@ -2583,7 +2589,10 @@ fn a_brace_after_a_requires_opens_options_only_before_a_call() {
         "fn f() requires add_{abs: {f64}}(T, T) {}",
         "fn f() requires add_{abs: }(T, T) {}",
     ] {
-        assert!(!rejected(Entry::Declarations, source).is_empty(), "{source}");
+        assert!(
+            !rejected(Entry::Declarations, source).is_empty(),
+            "{source}"
+        );
     }
 }
 
