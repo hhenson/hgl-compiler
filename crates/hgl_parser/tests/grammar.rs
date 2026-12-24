@@ -237,6 +237,9 @@ operator add<T>(left: T, right: T) -> T
 operator pass<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == dict<K, strip_null(Ps[arg])> }
 
+# GEN-16h: a requirement names options in braces before its types.
+const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b
+
 instantiate add<i64>, convert<_, f64>
 
 export native type Handle

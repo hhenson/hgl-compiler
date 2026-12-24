@@ -315,3 +315,9 @@ runner: planned
 runner: planned
 
 - A file-owned rejection case is declaration-owned and identified by its file and module line (#1594).
+
+## TST-22
+
+analyser: planned
+
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).

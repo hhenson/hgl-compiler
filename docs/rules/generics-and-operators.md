@@ -358,7 +358,7 @@ parser: partial
 
 parser: partial
 
-- One form for constraint calls, with an optional result arrow
+- One form for constraint calls, with optional options in braces and an optional result arrow (GEN-16h). A `{` after a name opens options only where a `(` directly follows its `}`
 - Left: a `var` or `const` modifier before a requirement's argument, which the spec proposes (#1052)
 
 analyser: partial

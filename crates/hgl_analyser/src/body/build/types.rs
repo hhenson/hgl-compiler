@@ -542,8 +542,8 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `comparable(T)` or `converts(A, B) -> C`: a predicate call, its
-    /// result an input to the callability check (GEN-10, GEN-16).
+    /// `comparable(T)`, `converts(A, B) -> C` or `eq_{abs: f64}(T, T)`: a
+    /// predicate call, its options configuration inputs and its result an input to the callability check (GEN-10, GEN-16).
     fn constraint_call(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
@@ -566,6 +566,11 @@ impl Lower<'_> {
             }
         };
         let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
+        // GEN-16h: options in braces, as a call's configuration is.
+        if let Some(options) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
+            inputs.extend(self.configuration(&options));
+        }
         let arguments = kids.all(|kid| kid.kind() != SyntaxKind::ReturnType);
         for argument in arguments {
             let mode = mode_of(&argument);

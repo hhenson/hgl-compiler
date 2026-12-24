@@ -307,6 +307,71 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
     ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.field_loops",
+        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.result_paths",
+        "CTRL-8, CTRL-14: a path that ends in an endless `while` or a full `switch` gives a result (hgl_spec#574)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.child_reads",
+        "ERR-14, TIME-9: an optional child given where a `result<T, error>` is expected (#2648)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.held_endpoints",
+        "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.proof_paths",
+        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.is_test",
+        "EXPR-34, CTRL-16: `is` in an expression (#2779)",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.loop_forms",
+        "EXPR-16, EXPR-17: a loop form in a graph over a range with a `const` bound (#2605)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_requires_in_pass",
+        "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.requires_parent",
+        "GEN-3e: `requires T is Shape` (#2773)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_fits",
+        "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_output",
+        "GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.nullable_rows",
+        "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.shape_held",
+        "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
+    ),
 ];
 
 /// The rejection cases of core the compiler does not yet reject, each as

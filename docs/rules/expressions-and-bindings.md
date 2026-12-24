@@ -462,3 +462,9 @@ analyser: planned
 hgraph: planned
 
 - Emits lifted set and dictionary construction through `make_set_` and `make_dict_` (#1597).
+
+## EXPR-34
+
+analyser: planned
+
+- `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
