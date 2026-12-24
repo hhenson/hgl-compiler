@@ -546,8 +546,9 @@ struct held_whole {
 };
 
 /// Of a nullable `T?`, D the delta of T: whether it was null, and what was set
-/// since. `AtEndpoint` where it is the endpoint's, of which a tuple given in
-/// every position replaces the one held.
+/// since. A delta that sets no part of T changes nothing (TIME-7), a null
+/// before it included. `AtEndpoint` where it is the endpoint's, of which a
+/// tuple given in every position replaces the one held.
 template <class T, class D, bool AtEndpoint>
 class MergedNullable {
   public:
@@ -560,6 +561,9 @@ class MergedNullable {
         if (!change.value.has_value()) {
             null_ = true;
             set_.reset();
+            return;
+        }
+        if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
         }
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
@@ -584,7 +588,13 @@ class MergedNullable {
         }
         return std::nullopt;
     }
-    [[nodiscard]] Delta after() { return set_.has_value() ? Delta{set_->after()} : Delta{}; }
+    /// Of deltas that all set nothing, one that sets nothing.
+    [[nodiscard]] Delta after() {
+        if (set_.has_value()) {
+            return Delta{set_->after()};
+        }
+        return null_ ? Delta{} : Delta{D{}};
+    }
 
   private:
     bool null_ = false;

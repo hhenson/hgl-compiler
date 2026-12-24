@@ -584,9 +584,14 @@ void apply_tuple_delta(T& value, const delta_t<T>& delta);
 template <class T>
 concept nullable_whole = native_struct<T> || is_tuple<T>::value;
 
+template <class F, class P>
+bool sets_part(const P& property);
+
 /// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
 /// nullable struct: scalars, enums and atomics assign directly; optionals
 /// reset on null or apply to their payload; nested structs apply recursively.
+/// A payload's delta that sets no part of it leaves a null null (TIME-7), as
+/// it does at an endpoint (`publisher`).
 template <class F, class P>
 void apply_part(F& field, const P& property) {
     if constexpr (std::is_same_v<F, P>) {
@@ -601,6 +606,9 @@ void apply_part(F& field, const P& property) {
         } else if constexpr (std::is_same_v<Payload, Delta>) {
             field = *property.value;
         } else {
+            if (!sets_part<Payload>(*property.value)) {
+                return;
+            }
             if (!field.has_value()) {
                 field.emplace();
             }
