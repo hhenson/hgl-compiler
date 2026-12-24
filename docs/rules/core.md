@@ -2108,10 +2108,9 @@ hgraph: done
 
 ## CSVC-44
 
-hgraph: partial
+hgraph: done
 
 - Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments. A join samples each window in the argument (TYPE-11).
-- Left: as SVC-52 (#2708).
 
 ## CSVC-45
 

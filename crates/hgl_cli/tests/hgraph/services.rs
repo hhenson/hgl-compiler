@@ -236,6 +236,19 @@ fn what_a_publish_takes_runs_on_the_sdk() {
     );
 }
 
+/// SVC-51 to SVC-54, CSVC-44 to CSVC-46, #2708: a struct and a list are
+/// published as they tick, a window inside either included, at once and
+/// through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_published_struct_or_list_runs_on_the_sdk() {
+    runs(
+        "demo.publish_composites",
+        include_str!("../fixtures/demo.publish_composites.hgl"),
+        6,
+    );
+}
+
 /// SVC-52 item 5, SVC-53 item 7, TYPE-11, END-9: a window that is published,
 /// alone and inside an entry, at once and through a feedback.
 #[test]

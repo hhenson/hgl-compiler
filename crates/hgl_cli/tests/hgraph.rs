@@ -36,6 +36,8 @@ mod channels;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
+#[path = "hgraph/composite_entries.rs"]
+mod composite_entries;
 #[path = "hgraph/constant_parts.rs"]
 mod constant_parts;
 #[path = "hgraph/debug_tests.rs"]

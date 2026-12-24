@@ -256,6 +256,10 @@ hgraph: partial
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
   entry's struct whole (TYPE-16), and its writes in one evaluation are one change
   (TIME-7) (#1224). A field of an atomic struct value is the struct's.
+- Writes a dictionary of structs and of lists, `dict<K, S>` and `dict<K, list<V>>`,
+  nested in a dictionary too, as hgraph's `TSD` of each entry's own form. Each entry
+  is published through that form, whole or by its delta, a window inside it by its
+  arrivals (TIME-7, TYPE-11, TYPE-16) (#2708).
 - Holds a struct's tuple field, of a concrete struct or a pack's (GEN-10), in its
   nominal bundle as hgraph's structural bundle of its positions
   (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a

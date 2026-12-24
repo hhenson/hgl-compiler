@@ -482,7 +482,9 @@ struct whole<S> {
 };
 
 /// A struct or a tuple published as a part of another form, as `publish`
-/// publishes one (TIME-7).
+/// publishes one (TIME-7). Its delta is the endpoint's: a tuple's position
+/// that is a window has its arrival there (TYPE-11), and not the delta of the
+/// samples that the tuple's value holds.
 template <class S>
     requires detail::bundle<S>
 struct publisher<S> {

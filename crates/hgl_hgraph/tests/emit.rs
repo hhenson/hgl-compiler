@@ -39,6 +39,8 @@ mod atomic_arguments;
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
 mod atomic_fields;
+#[path = "emit/composite_entries.rs"]
+mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
 #[path = "emit/expectations.rs"]
@@ -57,6 +59,8 @@ mod ref_start;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/whole_windows.rs"]
+mod whole_windows;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -3369,8 +3373,8 @@ fn nested_forms_are_written() {
 
 /// A form made of others that the library does not read or publish as a
 /// part yet is reported by name, and nothing is miswritten: a list of
-/// sets, a dictionary of lists, a dictionary of structs and a tuple of
-/// a set. A tuple child of a list is now read in a hook (TIME-1).
+/// sets, a dictionary of lists of sets and a tuple of a set. A tuple child
+/// of a list is now read in a hook (TIME-1).
 #[test]
 fn nested_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3383,10 +3387,7 @@ fn nested_forms_not_written_yet_are_reported() {
             "fn sets(values: list<set<i64>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
-            "fn lists(book: dict<str, list<i64>>) -> i64 {\n",
-            "    when { return 1 }\n",
-            "}\n",
-            "fn quotes(book: dict<str, Quote>) -> i64 {\n",
+            "fn lists(book: dict<str, list<set<i64>>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
             "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
@@ -3401,9 +3402,8 @@ fn nested_forms_not_written_yet_are_reported() {
         emitted.reported,
         [
             "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<i64>>` yet",
-            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<i64>>` yet",
-            "m.hgl:11:11 the hgraph target does not write a temporal value of `dict<str, Quote>` yet",
-            "m.hgl:14:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
+            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>>>` yet",
+            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
         ]
     );
 }
