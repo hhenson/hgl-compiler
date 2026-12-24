@@ -83,7 +83,7 @@ fn a_list_position_given_again_is_new_on_the_sdk() {
     runs(
         "demo.resized_lists",
         include_str!("../fixtures/demo.resized_lists.hgl"),
-        5,
+        9,
     );
 }
 

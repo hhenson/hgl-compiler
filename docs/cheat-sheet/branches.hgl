@@ -37,3 +37,14 @@ test in_a_graph {
     assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]
     assert eval routed(side: [Side.buy, Side.sell], a: [1, _], b: [7, _]) == [1, 7]
 }
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn bid_or_none(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
+
+test of_a_nullable {
+    assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
+}
