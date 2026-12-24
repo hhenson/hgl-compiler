@@ -127,6 +127,8 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+// A write after an `invalidate` that the program shows (TIME-7, END-4).
+mod invalidated;
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).

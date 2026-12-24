@@ -186,6 +186,7 @@ results_writers = 1
 "values/type_queries" = 8
 "values/constants" = 8
 "values/places" = 8
+"values/invalidated" = 8
 "values/references" = 8
 # 9 Typing: generic selection
 "values/inference" = 9

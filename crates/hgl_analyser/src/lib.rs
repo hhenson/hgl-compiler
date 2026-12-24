@@ -380,6 +380,9 @@ pub mod codes {
     /// `out` used in `start` or written in `stop`, or a `return` with a
     /// value in either (TIME-7).
     pub const OUT_LIFECYCLE: &str = "out.lifecycle";
+    /// A write that gives `out` a value after `invalidate(out)` on every
+    /// path to it (TIME-7).
+    pub const OUT_WRITE_AFTER_INVALIDATE: &str = "out.write_after_invalidate";
     /// A temporal input read, or given to an endpoint operation, in
     /// `start`, or activated/passivated in `stop` (TIME-5).
     pub const INPUT_LIFECYCLE: &str = "input.lifecycle";

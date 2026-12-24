@@ -18,7 +18,7 @@ use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
 use super::read_state::ChildPath;
 use super::symbols::symbol_span;
-use super::{Fact, Typer, children};
+use super::{Fact, Typer, children, invalidated};
 use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
@@ -99,6 +99,19 @@ impl<'a> Typer<'a> {
             }
         }
         self.plain_cycle_reads(&statements);
+        // TIME-7, END-4: a write after an `invalidate` that the program shows.
+        if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
+            let node = invalidated::Node {
+                program: self.env.program,
+                out,
+                result,
+                reference: self.env.signature.reference,
+                inputs: self.temporal_inputs(),
+            };
+            for report in invalidated::writes_after_invalidate(node, &statements) {
+                self.results.diagnostics.emit(report);
+            }
+        }
         Some(Body {
             locals: self.flow.take_locals(),
             statements,
