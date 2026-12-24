@@ -6,6 +6,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/active_losses.rs"]
+mod active_losses;
 #[path = "hgraph/any_values.rs"]
 mod any_values;
 #[path = "hgraph/application_candidates.rs"]
@@ -81,6 +83,8 @@ mod instance_obligations;
 mod jobs;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
+#[path = "hgraph/lifted_admission.rs"]
+mod lifted_admission;
 #[path = "hgraph/lifted_functions.rs"]
 mod lifted_functions;
 #[path = "hgraph/list_branch_entry.rs"]

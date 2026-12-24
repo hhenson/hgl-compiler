@@ -679,7 +679,7 @@ impl<'a> Printer<'a> {
         if let Some(fallback) = &admits.fallback {
             let _ = write!(text, " or {}", self.operand(line, fallback));
         }
-        if admits.all_valid {
+        if admits.holds_back {
             text.push_str(" all_valid");
         }
         if let Some(entries) = &admits.entries {

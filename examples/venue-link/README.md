@@ -1,8 +1,8 @@
 # Venue link
 
-Prices that come from outside the program: a venue is asked for a symbol
-and sends quotes when it likes, and a desk reads their midpoint and the
-state of the link.
+Prices that come from outside the program: a venue is asked for some
+symbols and sends quotes when it likes, and a desk reads their midpoint and
+the state of the link.
 
 ## Problem
 
@@ -24,10 +24,10 @@ thread, the queue or the socket.
 
 ## How it works
 
-The channel is sent a symbol and gives quotes:
+The channel is sent the symbols wanted and gives their quotes:
 
 ```hgl
-channel venue(symbol: str) -> atomic<Quote>
+channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
 ```
 
 What serves it is not HGL. The declaration has options and no body:
@@ -38,30 +38,31 @@ export native adaptor simulated_venue{first: f64, quotes: i64 = 3} serves venue
 
 `hgl prepare` writes its class, `simulated_venue_hgl`, into the
 [header](native/hgraph/examples/venue_link.hpp), with a `Quote_hgl` like
-the struct above. The [source](native/hgraph/examples/venue_link.cpp) is
-the author's: a class that derives from it, with a thread that offers each
-quote with `send_blocking`. This one makes its quotes up. One for a real
-venue would read a socket there.
+the struct above. Its `on_input` is given the symbols as a
+`::hglrt::set`. The [source](native/hgraph/examples/venue_link.cpp) is the
+author's: a class that derives from it, with a thread that offers each quote
+with `send_blocking`. This one makes its quotes up. One for a real venue
+would read a socket there.
 
 An adaptor of HGL is the one caller of the channel. To every other graph
 its prices are a `feed`:
 
 ```hgl
-export adaptor quoted{symbol: str} serves mid, link {
-    mid = midpoint(venue(symbol))
+export adaptor quoted{symbols: set<str>} serves mid, link {
+    mid = midpoint(venue(symbols))
     link = described(venue.status)
 }
 ```
 
 Each quote is taken in a cycle of its own, in the order sent
-([SVC-16][services]). `burst(venue(symbol))` would take all that wait at
-once, and `conflate(venue(symbol))` the latest alone.
+([SVC-16][services]). `burst(venue(symbols))` would take all that wait at
+once, and `conflate(venue(symbols))` the latest alone.
 
 A run binds both. The options in braces after `bind` are the queue's, and
 those after the name the adaptor's own:
 
 ```hgl
-bind venue::quoted{symbol: "VOD.L"}
+bind venue::quoted{symbols: {"VOD.L",}}
 bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
 ```
 

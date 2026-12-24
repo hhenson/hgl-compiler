@@ -42,7 +42,8 @@ pub mod runtime;
 /// The header and the first source of a module's provider (NATIVE-7).
 pub mod provider {
     pub use crate::emit::provider::{
-        FORMAT, Function, Provider, ProviderRoot, marked, no_provider, providers,
+        Committed, FORMAT, Function, Provider, ProviderFiles, ProviderRoot, marked, no_provider,
+        providers,
     };
 }
 
@@ -51,7 +52,7 @@ use std::time::Duration;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::CallableLimits;
-use provider::{Provider, ProviderRoot, no_provider};
+use provider::{Committed, Provider, ProviderFiles, no_provider};
 
 /// First line of each generated C++ source and header, also used to identify older build outputs.
 pub const GENERATED_HEADER: &str =
@@ -352,15 +353,15 @@ pub fn application_path(path: &str) -> String {
 /// files are then no whole program; each test says whether it can still
 /// be run. Core is written as any module is; what core holds that the
 /// target does not write is reported only where the program reaches it.
-/// `root` says where the providers of the program's own natives are.
+/// `providers` are the files of the providers of the program's own natives.
 pub fn transpile(
     lowered: &Lowered,
     file_name: FileName,
-    root: ProviderRoot,
+    providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     let position = |at, line| Some((file_name(at), line));
-    transpile_with_positions(lowered, &position, root, diagnostics)
+    transpile_with_positions(lowered, &position, providers, diagnostics)
 }
 
 /// The name of the file a place of the program is in, as the driver
@@ -378,13 +379,13 @@ pub type SourcePosition<'a> = &'a dyn Fn(Location, usize) -> Option<(String, usi
 pub fn transpile_with_positions(
     lowered: &Lowered,
     position: SourcePosition,
-    root: ProviderRoot,
+    providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
-        root,
+        providers,
         Positions {
             source: Some(position),
             debugger: false,
@@ -399,13 +400,13 @@ pub fn transpile_with_positions(
 pub fn transpile_for_debugger(
     lowered: &Lowered,
     position: SourcePosition,
-    root: ProviderRoot,
+    providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
-        root,
+        providers,
         Positions {
             source: Some(position),
             debugger: true,
@@ -421,13 +422,13 @@ pub fn transpile_production(
     lowered: &Lowered,
     position: SourcePosition,
     debugger: bool,
-    root: ProviderRoot,
+    providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
-        root,
+        providers,
         Positions {
             source: Some(position),
             debugger,
@@ -457,7 +458,10 @@ pub fn transpile_for(
     transpile_with(
         lowered,
         provides,
-        &no_provider,
+        ProviderFiles {
+            root: &no_provider,
+            header: &|_| Committed::Missing,
+        },
         Positions {
             source: file_name.map(|_| &position as SourcePosition),
             debugger: false,
@@ -476,7 +480,7 @@ struct Positions<'a> {
 fn transpile_with(
     lowered: &Lowered,
     provides: &dyn Fn(&str) -> bool,
-    root: ProviderRoot,
+    providers: ProviderFiles,
     positions: Positions<'_>,
     include_tests: bool,
     diagnostics: &mut Diagnostics,
@@ -484,7 +488,7 @@ fn transpile_with(
     let program = lowered.program;
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
-    let natives = emit::provider::Natives::of(program, root);
+    let natives = emit::provider::Natives::of(program, providers);
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {

@@ -30,12 +30,19 @@ use super::reasons;
 use super::types::cpp_type;
 use super::values::parameter_type;
 
-/// The number of the header's format, which its first line gives. What is
-/// written for an unchanged declaration changes only with a new number,
-/// and a later compiler still accepts a header of an earlier one. Native
-/// adaptors are of format 1 too: every release that wrote it without them
-/// rejects a module that declares one, so no header there changes.
-pub const FORMAT: u32 = 1;
+/// The number of the latest format of a header, which its first line gives.
+/// What is written for an unchanged declaration changes only with a new
+/// number, and a later compiler still accepts a header of an earlier one.
+///
+/// A header has the first format that writes all it declares. Format 2 is of a
+/// module with a native adaptor whose types format 1 has no C++ for: each
+/// release that wrote format 1 left such an adaptor out of the header.
+pub const FORMAT: u32 = 2;
+
+/// The first format. Native adaptors are of it too: every release that wrote
+/// it without them rejects a module that declares one, so no header there
+/// changes.
+const FIRST_FORMAT: u32 = 1;
 
 /// How the first line of every header starts, whatever its format.
 const MARK: &str = "// Written by hgl prepare, format ";
@@ -127,6 +134,10 @@ struct Written {
     declared: Vec<String>,
     /// The headers its types need.
     needed: BTreeSet<&'static str>,
+    /// The first format that has it.
+    format: u32,
+    /// The structs that the header has to declare with their deltas for it.
+    deltas: BTreeSet<(usize, usize)>,
 }
 
 /// Where the provider of a native function declared at a place is kept: the
@@ -139,6 +150,27 @@ pub fn no_provider(_: Location) -> Result<String, &'static str> {
     Err("a source root given has no hgl.toml to keep its provider beside")
 }
 
+/// What stands where a provider's header is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Committed {
+    /// Nothing.
+    Missing,
+    /// A header of this format ([`marked`]).
+    Format(u32),
+    /// Anything else, which a build then refuses.
+    Other,
+}
+
+/// The files of a program's providers, as the driver finds them: this stage
+/// opens none.
+#[derive(Clone, Copy)]
+pub struct ProviderFiles<'a> {
+    /// Where each provider is kept.
+    pub root: ProviderRoot<'a>,
+    /// What stands at the path of a header.
+    pub header: &'a dyn Fn(&str) -> Committed,
+}
+
 /// The native declarations of one module.
 struct Found {
     /// The module's position in the program.
@@ -147,6 +179,8 @@ struct Found {
     root: String,
     /// The provider, where it declares a function.
     provider: Option<Provider>,
+    /// The first format that writes all of the provider.
+    format: u32,
     /// Each declaration by its position: whether the provider declares it,
     /// or why it does not.
     declared: Vec<(usize, Result<(), String>)>,
@@ -154,58 +188,117 @@ struct Found {
 
 /// The native declarations of each module but core, whose natives are the
 /// runtime library's.
-fn find(program: &Program, root: ProviderRoot) -> Vec<Found> {
+///
+/// A committed header of format 1 is held to that format: a library released
+/// with one is not its user's to repair. What only a later format declares is
+/// then refused where it is used. So it is where there is no header, and format
+/// 1 would have none for the module.
+fn find(program: &Program, files: ProviderFiles) -> Vec<Found> {
     let core = program.core();
-    let mut found = Vec::new();
-    for (index, module) in program.modules.iter().enumerate() {
-        if Some(index) == core {
-            continue;
-        }
-        let mut includes = BTreeSet::new();
-        let mut functions = Vec::new();
-        let mut declared = Vec::new();
-        let mut kept: Option<String> = None;
-        for (position, (declaration, detail)) in
-            module.declarations.iter().zip(&module.details).enumerate()
-        {
-            let Some(kind) = native(declaration.kind) else {
-                continue;
-            };
-            let place = (index, position);
-            let written = written(program, place, declaration, detail).and_then(|written| {
-                let root = root(declaration.at)?;
-                // A provider is one tree's: `hgl prepare` refuses the rest.
-                if *kept.get_or_insert_with(|| root.clone()) != root {
-                    return Err("declared in another tree than the module's first one".into());
+    let modules = (0..program.modules.len()).filter(|index| Some(*index) != core);
+    modules
+        .filter_map(|index| {
+            let latest = found(program, index, files.root, FORMAT)?;
+            if latest.format == FIRST_FORMAT {
+                return Some(latest);
+            }
+            let committed = latest
+                .provider
+                .as_ref()
+                .map(|provider| (files.header)(&format!("{}/{}", latest.root, provider.header)));
+            let first = found(program, index, files.root, FIRST_FORMAT)?;
+            let why = match committed {
+                Some(Committed::Format(FIRST_FORMAT)) => {
+                    "its header has format 1, which leaves it out: `hgl prepare` writes it again"
                 }
-                includes.extend(written.needed);
-                let identifier = identifier(&declaration.name);
-                let parts: Vec<&str> = [&*identifier].into_iter().chain(written.member).collect();
-                functions.push(Function {
-                    kind,
-                    name: declaration.name.clone(),
-                    at: declaration.at,
-                    prototype: written.prototype,
-                    declared: written.declared,
-                    symbol: symbol(&module.path, &parts),
-                    defined: parts.join("::"),
-                    identifier,
-                });
-                Ok(())
+                Some(Committed::Missing) if first.provider.is_none() => {
+                    "it has no header: `hgl prepare` writes one"
+                }
+                _ => return Some(latest),
+            };
+            let declared = first.declared.into_iter().zip(&latest.declared);
+            let declared = declared.map(|((position, first), (_, latest))| {
+                let later = first.is_err() && latest.is_ok();
+                (position, if later { Err(why.into()) } else { first })
             });
-            declared.push((position, written));
-        }
-        if !declared.is_empty() {
-            found.push(Found {
-                module: index,
-                root: kept.unwrap_or_default(),
-                provider: (!functions.is_empty())
-                    .then(|| provider(&module.path, &includes, functions)),
-                declared,
-            });
+            Some(Found {
+                declared: declared.collect(),
+                ..first
+            })
+        })
+        .collect()
+}
+
+/// The native declarations of module `index`, as formats up to `format` write
+/// them, where it has any.
+fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Option<Found> {
+    let module = &program.modules[index];
+    // A header declares a struct once, so first what each adaptor needs of the
+    // structs it may share with another.
+    let mut deltas = BTreeSet::new();
+    for (position, (declaration, detail)) in
+        module.declarations.iter().zip(&module.details).enumerate()
+    {
+        if native(declaration.kind).is_some()
+            && let Ok(written) = written(
+                program,
+                (index, position),
+                declaration,
+                detail,
+                &BTreeSet::new(),
+            )
+            && written.format <= format
+        {
+            deltas.extend(written.deltas);
         }
     }
-    found
+    let mut includes = BTreeSet::new();
+    let mut functions = Vec::new();
+    let mut declared = Vec::new();
+    let mut kept: Option<String> = None;
+    let mut needed = FIRST_FORMAT;
+    for (position, (declaration, detail)) in
+        module.declarations.iter().zip(&module.details).enumerate()
+    {
+        let Some(kind) = native(declaration.kind) else {
+            continue;
+        };
+        let place = (index, position);
+        let written = written(program, place, declaration, detail, &deltas).and_then(|written| {
+            if written.format > format {
+                return Err(format!("of format {}", written.format));
+            }
+            let root = root(declaration.at)?;
+            // A provider is one tree's: `hgl prepare` refuses the rest.
+            if *kept.get_or_insert_with(|| root.clone()) != root {
+                return Err("declared in another tree than the module's first one".into());
+            }
+            needed = needed.max(written.format);
+            includes.extend(written.needed);
+            let identifier = identifier(&declaration.name);
+            let parts: Vec<&str> = [&*identifier].into_iter().chain(written.member).collect();
+            functions.push(Function {
+                kind,
+                name: declaration.name.clone(),
+                at: declaration.at,
+                prototype: written.prototype,
+                declared: written.declared,
+                symbol: symbol(&module.path, &parts),
+                defined: parts.join("::"),
+                identifier,
+            });
+            Ok(())
+        });
+        declared.push((position, written));
+    }
+    (!declared.is_empty()).then(|| Found {
+        module: index,
+        root: kept.unwrap_or_default(),
+        provider: (!functions.is_empty())
+            .then(|| provider(&module.path, needed, &includes, functions)),
+        format: needed,
+        declared,
+    })
 }
 
 /// The start of the object-file name of the function `name`, by its parts,
@@ -224,7 +317,12 @@ fn symbol(path: &str, name: &[&str]) -> String {
 /// declaration that is not written yet is reported to `diagnostics`.
 pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provider> {
     let mut providers = Vec::new();
-    for found in find(program, &|_| Ok(String::new())) {
+    // What is committed is replaced, so all is written, in the latest format.
+    let files = ProviderFiles {
+        root: &|_| Ok(String::new()),
+        header: &|_| Committed::Format(FORMAT),
+    };
+    for found in find(program, files) {
         for (position, written) in &found.declared {
             let declaration = &program.modules[found.module].declarations[*position];
             if let (Err(why), Some(what)) = (written, native(declaration.kind)) {
@@ -269,10 +367,10 @@ pub(crate) struct Natives {
 }
 
 impl Natives {
-    /// The native functions of `program`, whose providers `root` places.
-    pub(crate) fn of(program: &Program, root: ProviderRoot) -> Self {
+    /// The native functions of `program`, whose providers are `files`.
+    pub(crate) fn of(program: &Program, files: ProviderFiles) -> Self {
         let mut natives = Self::default();
-        for found in find(program, root) {
+        for found in find(program, files) {
             for (position, written) in found.declared {
                 if let Err(why) = written {
                     natives
@@ -327,12 +425,14 @@ fn native(kind: DeclarationKind) -> Option<&'static str> {
 }
 
 /// What the header has for `declaration`, which `place` finds, or why it is
-/// not written yet.
+/// not written yet. `deltas` has the structs the header declares with their
+/// deltas.
 fn written(
     program: &Program,
     place: (usize, usize),
     declaration: &Declaration,
     detail: &Detail,
+    deltas: &BTreeSet<(usize, usize)>,
 ) -> Result<Written, String> {
     let signature = match (declaration.kind, detail) {
         (
@@ -348,7 +448,7 @@ fn written(
         return Err("declared for tests".into());
     }
     if declaration.kind == DeclarationKind::NativeAdaptor {
-        return adaptors::adaptor(program, place, signature);
+        return adaptors::adaptor(program, place, signature, deltas);
     }
     check_form(signature)?;
     let mut needed = BTreeSet::new();
@@ -376,6 +476,8 @@ fn written(
         prototype,
         member: None,
         needed,
+        format: FIRST_FORMAT,
+        deltas: BTreeSet::new(),
     })
 }
 
@@ -450,14 +552,19 @@ fn declarations(functions: &[Function]) -> String {
     text
 }
 
-/// The files of module `path`'s provider.
-fn provider(path: &str, includes: &BTreeSet<&str>, functions: Vec<Function>) -> Provider {
+/// The files of module `path`'s provider, whose header has the format `format`.
+fn provider(
+    path: &str,
+    format: u32,
+    includes: &BTreeSet<&str>,
+    functions: Vec<Function>,
+) -> Provider {
     let target = crate::TARGET;
     let stem = path.replace('.', "/");
     let header = format!("{stem}.hpp");
     let name = header.rsplit('/').next().unwrap_or(&header);
     let namespace = provider_namespace(path);
-    let mut text = format!("{}\n#pragma once\n\n", first_line(FORMAT, path));
+    let mut text = format!("{}\n#pragma once\n\n", first_line(format, path));
     for include in includes {
         text.push_str(&format!("#include <{include}>\n"));
     }

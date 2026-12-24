@@ -385,6 +385,19 @@ pub(super) fn input_held(local: usize) -> String {
     format!("input_held_{local}_")
 }
 
+/// The state's member that keeps whether `local` was valid while active as
+/// the node's last evaluation ended (TIME-3, END-4). It ends in `_` and
+/// contains `_v`, which [`identifier`] never does in a name ending in `_`.
+pub(super) fn input_was_valid(local: usize) -> String {
+    format!("input_valid_{local}_")
+}
+
+/// The local of an evaluation that says whether `local` lost its value since
+/// the last (TIME-3, END-4).
+pub(super) fn input_loss(local: usize) -> String {
+    format!("input_loss_{local}_")
+}
+
 /// The suffix that distinguishes a physical reader variant (ERR-15).
 /// The final `_` cannot occur in a name from [`identifier`]. When
 /// `after_underscore` is true (such as a candidate ending in `_d0_`),

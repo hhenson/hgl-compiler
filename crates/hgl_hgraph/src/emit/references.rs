@@ -44,7 +44,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::lists::fixed_list;
 use super::names;
-use super::nodes::{Kind, OUT, STATE};
+use super::nodes::{Context, Kind, OUT, STATE};
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -459,7 +459,7 @@ impl Emitter<'_> {
         &self,
         designated: &Designations,
         body: &Body,
-        local_names: &names::LocalNames,
+        context: &Context,
         inputs: &[usize],
         active: &[usize],
         also_woken: &[String],
@@ -523,11 +523,10 @@ impl Emitter<'_> {
             .iter()
             .filter(|local| changes || active.contains(local))
             .map(|&local| {
-                let input = local_names.local(&body.locals, local);
                 if changes {
-                    format!("(({input}.modified() || {input}.invalidated()) && {input}.active())")
+                    context.input_woke(body, local)
                 } else {
-                    format!("{input}.modified() || {input}.invalidated()")
+                    context.input_ticked(body, local)
                 }
             })
             .collect();

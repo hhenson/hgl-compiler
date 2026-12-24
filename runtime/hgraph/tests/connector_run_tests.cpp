@@ -25,6 +25,20 @@ using hglrt::channels::Form;
 
 using Texts = std::vector<std::string>;
 
+/// `See` for a connection of a form with a delta of its own, which it writes.
+template <class Schema>
+struct SeeDelta {
+    static constexpr auto name = "test::see_delta";
+
+    static void eval(hgraph::In<"value", Schema> value, hgraph::Scalar<"name", str> name, hgraph::DateTime now,
+                     hgraph::EngineControlView engine) {
+        seen->entries.push_back({now, name.value() + " " + hglrt::text_of(hglrt::fn_delta_value(value))});
+        if (seen->entries.back().text == seen->last) {
+            engine.request_stop();
+        }
+    }
+};
+
 // ---- A provider in the shape `hgl prepare` writes ----------------------------
 
 using Line = hglrt::result<std::optional<str>>;
@@ -188,6 +202,41 @@ TEST_CASE("CSVC-3: burst publishes one list, and conflate the latest") {
             channels::take<Form::conflate, TS<i64>>(wiring, latest.wake(wiring), latest.channel));
     });
     CHECK(latest.saw.texts("received") == Texts{"received 3"});
+}
+
+TEST_CASE("CSVC-3, CSVC-20: an arrival of a delta publishes that change alone") {
+    using Prices = hgraph::TSD<str, TS<i64>>;
+    using Change = hglrt::dict_delta<str, i64>;
+    Seen saw;
+    seen = &saw;
+    saw.last = "price delta<dict<str, i64>>(updated: [], removed: [\"b\"])";
+    static std::vector<Change> offers;
+    // Each names `b`, so none joins the one before it (CSVC-20, item 5).
+    offers = {{{{"a", 1}, {"b", 2}}, {}}, {{{"b", 3}}, {}}, {{}, {"b"}}};
+    struct Quotes {
+        struct options {};
+        using connector = hglrt::connector<Change>;
+        static std::unique_ptr<Quotes> make(const options&, connector& out) {
+            return std::make_unique<Quotes>(out);
+        }
+        explicit Quotes(connector& given) : out(given) {}
+        void start() {
+            for (const Change& offer : offers) {
+                CHECK(out.try_send(offer));
+            }
+        }
+        void stop() {}
+        connector& out;
+    };
+    Adaptors adaptors;
+    auto& quotes = adaptors.bind<Quotes, void, Prices>({}, {.names = {"quotes", "prices"}});
+    run([&](hgraph::Wiring& wiring, datetime) {
+        const auto taken = channels::take<Form::plain, Prices>(wiring, adaptors.wake(wiring, quotes), quotes);
+        hgraph::wire<SeeDelta<Prices>>(wiring, taken, str{"price"});
+    });
+    CHECK(saw.texts("price") == Texts{"price delta<dict<str, i64>>(updated: [\"a\": 1, \"b\": 2], removed: [])",
+                                      "price delta<dict<str, i64>>(updated: [\"b\": 3], removed: [])",
+                                      "price delta<dict<str, i64>>(updated: [], removed: [\"b\"])"});
 }
 
 TEST_CASE("CSVC-18: adaptors start after every node and stop before any, in a run with no cycle too") {

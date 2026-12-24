@@ -427,7 +427,7 @@ struct impl_
         static constexpr auto name = "demo.windows:total";
         static void eval([[maybe_unused]] ::hgraph::In<"readings", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            if (!::hglrt::fn_all_valid(readings_hgl))
+            if (!::hglrt::fn_admitted(readings_hgl))
             {
                 return;
             }
