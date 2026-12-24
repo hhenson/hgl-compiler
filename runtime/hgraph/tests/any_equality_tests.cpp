@@ -1,0 +1,564 @@
+// Unit tests of what the types in a boxed `any` need (any.h): the names its text
+// asks for, and the equality and the hash of each part of a value (TYPE-1, TYPE-3, TYPE-6,
+// TYPE-8, ERR-2).
+#include "any_types.h"
+
+#include <array>
+#include <expected>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+using namespace hglrt_any_test;
+
+namespace {
+
+using hglrt::str;
+
+struct Pair {
+    i64 a;
+    i64 b;
+
+    friend bool operator==(const Pair&, const Pair&) = default;
+};
+
+struct MaybePrice {
+    std::optional<f64> price;
+
+    friend bool operator==(const MaybePrice&, const MaybePrice&) = default;
+};
+
+struct Link {
+    hglrt::recursive<Link> next;
+    BoxedField payload;
+
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+template <class T>
+struct Label {
+    i64 id;
+
+    friend bool operator==(const Label&, const Label&) = default;
+};
+
+struct NoHash {
+    i64 value;
+
+    friend bool operator==(const NoHash&, const NoHash&) = default;
+};
+
+struct NoEqual {
+    i64 value;
+};
+
+struct ReflectedNoEqual {
+    i64 value;
+};
+
+struct RecursiveNoEqual {
+    hglrt::recursive<RecursiveNoEqual> next;
+};
+
+template <class T>
+struct Checked {
+    T value;
+
+    friend bool operator==(const Checked& a, const Checked& b) noexcept(noexcept(a.value == b.value)) {
+        return a.value == b.value;
+    }
+};
+
+struct CheckedField {
+    Checked<ReflectedNoEqual> field;
+
+    // TYPE-8: `any` must reject this type without calling the operator, so
+    // nothing uses it; clang warns about that without the attribute.
+    [[maybe_unused]] friend bool operator==(const CheckedField&, const CheckedField&) = default;
+};
+
+template <class T>
+struct IndirectChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndirectChecked& a, const IndirectChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T, int N>
+struct IndexedChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndexedChecked& a, const IndexedChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct DerefChecked {
+    T value;
+
+    friend bool operator==(const DerefChecked& a, const DerefChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct Edge {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const Edge&, const Edge&) = default;
+};
+
+struct Node {
+    std::optional<Edge<Node>> next;
+
+    friend bool operator==(const Node&, const Node&) = default;
+};
+
+struct ParameterAncestor {
+    hglrt::recursive<IndexedChecked<ParameterAncestor, 1>> indexed;
+    hglrt::recursive<DerefChecked<hglrt::recursive<ParameterAncestor>>> indirect;
+};
+
+struct MissingAncestor {
+    hglrt::recursive<IndirectChecked<MissingAncestor>> next;
+};
+
+struct DeletedAncestor {
+    hglrt::recursive<IndirectChecked<DeletedAncestor>> next;
+
+    friend bool operator==(const DeletedAncestor&, const DeletedAncestor&) = delete;
+};
+
+struct ComparableAncestor {
+    hglrt::recursive<IndirectChecked<ComparableAncestor>> next;
+
+    friend bool operator==(const ComparableAncestor&, const ComparableAncestor&) = default;
+};
+
+class Shape {
+  public:
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual const i64& id() const = 0;
+    };
+    template <class S>
+    struct as_ final : hglrt::held_as<of_, S> {
+        using hglrt::held_as<of_, S>::held_as;
+        [[nodiscard]] const i64& id() const override { return this->held_.id; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
+    };
+
+    Shape() = default;
+    template <class S>
+        requires hglrt::inherits<S, Shape>
+    Shape(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {}
+
+    friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
+
+    std::shared_ptr<const of_> held_;
+};
+
+struct Round {
+    i64 id;
+    f64 radius;
+
+    friend bool operator==(const Round&, const Round&) = default;
+};
+
+struct Flat {
+    i64 id;
+
+    friend bool operator==(const Flat&, const Flat&) = default;
+};
+
+struct BoxedShape {
+    i64 id;
+    any value;
+
+    friend bool operator==(const BoxedShape&, const BoxedShape&) = default;
+};
+
+template <class T>
+struct Wrap {
+    T inner;
+
+    friend bool operator==(const Wrap&, const Wrap&) = default;
+};
+
+} // namespace
+
+template <class T>
+struct hglrt::fields<Wrap<T>> {
+    static constexpr auto members = std::tuple{&Wrap<T>::inner};
+};
+
+template <class T>
+struct hglrt::type_named<Wrap<T>> {
+    using type_arguments = std::tuple<T>;
+    static std::string name() { return "Wrap<" + hglrt::type_name<T>() + ">"; }
+    static constexpr std::array<std::string_view, 1> fields{"inner"};
+    static constexpr bool delta = false;
+};
+
+template <class T>
+struct std::hash<Wrap<T>> {
+    std::size_t operator()(const Wrap<T>& value) const { return ::hglrt::hash_of(value.inner); }
+};
+
+template <>
+struct hglrt::fields<ReflectedNoEqual> {
+    static constexpr auto members = std::tuple{&ReflectedNoEqual::value};
+};
+
+template <>
+struct hglrt::fields<RecursiveNoEqual> {
+    static constexpr auto members = std::tuple{&RecursiveNoEqual::next};
+};
+
+template <class T>
+struct hglrt::fields<Checked<T>> {
+    static constexpr auto members = std::tuple{&Checked<T>::value};
+};
+
+template <>
+struct hglrt::fields<CheckedField> {
+    static constexpr auto members = std::tuple{&CheckedField::field};
+};
+
+template <class T>
+struct hglrt::fields<IndirectChecked<T>> {
+    static constexpr auto members = std::tuple{&IndirectChecked<T>::value};
+};
+
+template <class T, int N>
+struct hglrt::fields<IndexedChecked<T, N>> {
+    static constexpr auto members = std::tuple{&IndexedChecked<T, N>::value};
+};
+
+template <class T>
+struct hglrt::fields<DerefChecked<T>> {
+    static constexpr auto members = std::tuple{&DerefChecked<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<Edge<T>> {
+    static constexpr auto members = std::tuple{&Edge<T>::value};
+};
+
+template <>
+struct hglrt::fields<Node> {
+    static constexpr auto members = std::tuple{&Node::next};
+};
+
+template <>
+struct hglrt::fields<ParameterAncestor> {
+    static constexpr auto members = std::tuple{&ParameterAncestor::indexed, &ParameterAncestor::indirect};
+};
+
+template <>
+struct hglrt::fields<MissingAncestor> {
+    static constexpr auto members = std::tuple{&MissingAncestor::next};
+};
+
+template <>
+struct hglrt::fields<DeletedAncestor> {
+    static constexpr auto members = std::tuple{&DeletedAncestor::next};
+};
+
+template <>
+struct hglrt::fields<ComparableAncestor> {
+    static constexpr auto members = std::tuple{&ComparableAncestor::next};
+};
+
+template <>
+struct hglrt::fields<Pair> {
+    static constexpr auto members = std::tuple{&Pair::a, &Pair::b};
+};
+
+template <>
+struct hglrt::fields<MaybePrice> {
+    static constexpr auto members = std::tuple{&MaybePrice::price};
+};
+
+template <>
+struct hglrt::fields<Link> {
+    static constexpr auto members = std::tuple{&Link::next, &Link::payload};
+};
+
+template <>
+struct hglrt::type_named<Link> {
+    static constexpr std::string_view name = "Link";
+    static constexpr std::array<std::string_view, 2> fields{"next", "payload"};
+    static constexpr bool delta = false;
+};
+
+template <class T>
+struct hglrt::fields<Label<T>> {
+    static constexpr auto members = std::tuple{&Label<T>::id};
+};
+
+template <class T>
+struct hglrt::type_named<Label<T>> {
+    using type_arguments = std::tuple<T>;
+    static std::string name() { return "Label<" + hglrt::type_name<T>() + ">"; }
+    static constexpr std::array<std::string_view, 1> fields{"id"};
+    static constexpr bool delta = false;
+};
+
+template <>
+struct hglrt::parents<Round> {
+    using type = std::tuple<Shape>;
+};
+
+template <>
+struct hglrt::parents<Flat> {
+    using type = std::tuple<Shape>;
+};
+
+template <>
+struct hglrt::parents<BoxedShape> {
+    using type = std::tuple<Shape>;
+};
+
+template <>
+struct hglrt::fields<Round> {
+    static constexpr auto members = std::tuple{&Round::id, &Round::radius};
+};
+
+template <>
+struct hglrt::fields<Flat> {
+    static constexpr auto members = std::tuple{&Flat::id};
+};
+
+template <>
+struct hglrt::fields<BoxedShape> {
+    static constexpr auto members = std::tuple{&BoxedShape::id, &BoxedShape::value};
+};
+
+TEST_CASE("TYPE-1, TYPE-8: key_hash rejects unstable any keys and accepts stable ones") {
+    hglrt::set<any> members;
+    members.insert(1);
+    members.insert(str{"1"});
+    members.insert(true);
+    members.insert(any{});
+    members.insert(hglrt::list<i64>{1, 2});
+    members.insert(Pair{1, 2});
+    members.insert(Shape{Flat{3}});
+    CHECK(members.size() == 7);
+    CHECK(members.contains(i64{1}));
+    CHECK(members.contains(any{}));
+    CHECK_FALSE(members.contains(i64{2}));
+
+    const auto check_unstable = [](const auto& key) {
+        try {
+            hglrt::set<std::remove_cvref_t<decltype(key)>> bad;
+            bad.insert(key);
+            FAIL("expected key.unstable");
+        } catch (const hglrt::Failure& failure) {
+            CHECK(failure.error().code == hglrt::codes::key_unstable);
+        }
+    };
+
+    // TYPE-1, TYPE-8, TYPE-16: check both the declared types of empty
+    // deltas and changes stored inside them, including a nested box.
+    const f64 nan = std::numeric_limits<f64>::quiet_NaN();
+    check_unstable(any{hglrt::dict_delta<str, f64>{{{"x", nan}}, {}}});
+    check_unstable(any{hglrt::set_delta<f64>{{1.0}, {}}});
+    check_unstable(any{hglrt::set_delta<f64>{{}, {2.0}}});
+    check_unstable(any{hglrt::dict_delta<str, f64>{}});
+    check_unstable(any{hglrt::set_delta<f64>{}});
+    const hglrt::dict_delta<str, any> nested{{{"x", any{nan}}}, {}};
+    check_unstable(any{nested});
+    check_unstable(nested);
+    static_assert(hglrt::detail::type_holds_f64<hglrt::dict_delta<str, MaybePrice, i64>>::value);
+    static_assert(!hglrt::detail::can_hash<hglrt::set_delta<NoHash>>::value);
+    static_assert(!hglrt::detail::can_equal<hglrt::dict_delta<str, NoEqual>>::value);
+
+    members.insert(hglrt::dict_delta<str, any>{{{"x", any{1}}}, {}});
+    members.insert(hglrt::set_delta<i64>{{1}, {2}});
+    CHECK(members.size() == 9);
+
+    check_unstable(any{1.0});
+    check_unstable(any{hglrt::list<f64>{}});
+    check_unstable(any{MaybePrice{std::nullopt}});
+    check_unstable(any{std::tuple<i64, f64>{1, 1.0}});
+    check_unstable(any{BoxedField{1.0}});
+    check_unstable(any{Shape{Round{1, 2.0}}});
+    check_unstable(std::tuple<i64, any>{1, 1.0});
+    check_unstable(BoxedField{1.0});
+    check_unstable(Shape{BoxedShape{1, 1.0}});
+}
+
+TEST_CASE("TYPE-3, TYPE-6, TYPE-8: a generic name does not render its arguments' fields") {
+    static_assert(hglrt::detail::has_hgl_name<Link>::value);
+    static_assert(!hglrt::detail::can_text<Link>::value);
+    const any link = Link{std::nullopt, BoxedField{1}};
+    CHECK(link.text().starts_with("a value of "));
+    const any label = Label<Link>{7};
+    CHECK(label.text() == "Label<Link>(id: 7)");
+    const any nested = Label<hglrt::recursive<Link>>{7};
+    CHECK(nested.text() == "Label<Link?>(id: 7)");
+}
+
+TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through rendered fields") {
+    static_assert(!hglrt::detail::has_hgl_name<Wrap<BoxedField>>::value);
+    const any unnamed = Wrap<BoxedField>{BoxedField{1}};
+    CHECK(unnamed.text().starts_with("a value of "));
+    const any named = Wrap<i64>{1};
+    CHECK(named.text() == "Wrap<i64>(inner: 1)");
+
+    // TYPE-6: the name walk terminates even when all types in a cycle are named.
+    const any cycle = StableCyclicA{StableCyclicB{}};
+    CHECK(cycle.text() == "A(b: B(a: null, n: 0))");
+    const any nullable = Wrap<hglrt::recursive<StableCyclicA>>{std::nullopt};
+    CHECK(nullable.text() == "Wrap<A?>(inner: null)");
+}
+
+TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argument names") {
+    using void_result = std::expected<void, hglrt::error>;
+    static_assert(!hglrt::detail::has_hgl_name<void_result>::value);
+    static_assert(hglrt::detail::can_hash<void_result>::value);
+    const any wrapped = Wrap<void_result>{void_result{}};
+    CHECK(wrapped.text().starts_with("a value of "));
+    CHECK(wrapped == any{Wrap<void_result>{void_result{}}});
+
+    // TYPE-16: the nullable delta's name includes its payload type.
+    const any change = hglrt::nullable_delta<void_result>{void_result{}};
+    CHECK(change.text().starts_with("a value of "));
+    CHECK_FALSE(change.holds_f64()); // TYPE-1
+
+    // Label uses the result only in its name, so no field needs error text.
+    using unnamed_error = std::expected<i64, BoxedField>;
+    static_assert(!hglrt::detail::has_hgl_name<unnamed_error>::value);
+    const any label = Label<unnamed_error>{7};
+    CHECK(label.text().starts_with("a value of "));
+
+    using int_result = std::expected<i64, hglrt::error>;
+    static_assert(hglrt::detail::has_hgl_name<int_result>::value);
+    CHECK(hglrt::type_name<int_result>() == "result<i64, error>");
+    const any named = Wrap<int_result>{int_result{7}};
+    CHECK(named.text() == "Wrap<result<i64, error>>(inner: ok(7))");
+}
+
+TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before defaulted equality") {
+    const auto check_missing_equality = []<class T>(const T& value) {
+        static_assert(!hglrt::detail::can_equal<T>::value);
+        const any box = value;
+        const any copy = box;
+        CHECK(box != any{1});
+        try {
+            static_cast<void>(box == copy);
+            FAIL("expected missing equality");
+        } catch (const hglrt::Failure& failure) {
+            CHECK_FALSE(failure.error().code.has_value());
+            CHECK(failure.error().message == "the value held by `any` has no equality");
+        }
+    };
+
+    check_missing_equality(Wrap{hglrt::list<NoEqual>{NoEqual{1}}});
+    check_missing_equality(Wrap{hglrt::set<NoHash>{}});
+    check_missing_equality(Wrap{hglrt::dict<NoHash, i64>{}});
+
+    // Comparable fields alone cannot supply a missing struct operator.
+    static_assert(hglrt::detail::trait_base<hglrt::detail::eq_tag, ReflectedNoEqual>::value);
+    check_missing_equality(ReflectedNoEqual{1});
+    check_missing_equality(hglrt::list<ReflectedNoEqual>{ReflectedNoEqual{1}});
+
+    // TYPE-8: probing Checked's exception specification needs its child's operator.
+    check_missing_equality(Wrap<Checked<ReflectedNoEqual>>{{{1}}});
+    check_missing_equality(Wrap<CheckedField>{{{{1}}}});
+    CHECK(any{Wrap<Checked<i64>>{{1}}} == any{Wrap<Checked<i64>>{{1}}});
+
+    // TYPE-3, TYPE-8: Label stores only its id, so its argument needs no equality.
+    CHECK(any{Label<ReflectedNoEqual>{1}} == any{Label<ReflectedNoEqual>{1}});
+
+    // TYPE-6, TYPE-8: indirection alone does not imply a cycle.
+    check_missing_equality(IndirectChecked<ReflectedNoEqual>{ReflectedNoEqual{1}});
+    // Both structs have the same field type, but only the inner edge closes a cycle.
+    check_missing_equality(IndirectChecked<RecursiveNoEqual>{RecursiveNoEqual{}});
+    CHECK(any{IndirectChecked<i64>{1}} == any{IndirectChecked<i64>{1}});
+    const any cycle = IndirectChecked<StableCyclicA>{StableCyclicA{}};
+    CHECK(cycle == any{cycle});
+
+    // TYPE-3, TYPE-8: the stored payload matters regardless of the template signature.
+    check_missing_equality(IndexedChecked<ReflectedNoEqual, 1>{ReflectedNoEqual{1}});
+    check_missing_equality(DerefChecked<hglrt::recursive<ReflectedNoEqual>>{ReflectedNoEqual{1}});
+    check_missing_equality(ParameterAncestor{});
+    // TYPE-6, TYPE-8: enter the cycle through each wrapper before the missing operator.
+    check_missing_equality(IndexedChecked<ParameterAncestor, 1>{ParameterAncestor{}});
+    check_missing_equality(DerefChecked<hglrt::recursive<ParameterAncestor>>{ParameterAncestor{}});
+    using Indexed = IndexedChecked<i64, 1>;
+    using Deref = DerefChecked<hglrt::recursive<i64>>;
+    CHECK(any{Indexed{1}} == any{Indexed{1}});
+    CHECK(any{Deref{1}} == any{Deref{1}});
+
+    // TYPE-6, TYPE-8: the cycle crosses an inline optional and a recursive payload.
+    static_assert(hglrt::detail::can_equal<Node>::value);
+    CHECK(any{Node{}} == any{Node{}});
+    CHECK(any{Edge<Node>{Node{}}} == any{Edge<Node>{Node{}}});
+
+    // TYPE-6, TYPE-8: the missing operator can be on the active ancestor.
+    // Entering through a nullable places the back edge on the wrapper.
+    check_missing_equality(MissingAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<MissingAncestor>>{MissingAncestor{}});
+    check_missing_equality(IndirectChecked<MissingAncestor>{MissingAncestor{}});
+
+    // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
+    check_missing_equality(DeletedAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<DeletedAncestor>>{DeletedAncestor{}});
+    check_missing_equality(IndirectChecked<DeletedAncestor>{DeletedAncestor{}});
+
+    const any ancestor = ComparableAncestor{IndirectChecked<ComparableAncestor>{ComparableAncestor{}}};
+    CHECK(ancestor == any{ancestor});
+    CHECK(ancestor != any{ComparableAncestor{}});
+
+    using Comparable = Wrap<hglrt::list<i64>>;
+    static_assert(hglrt::detail::can_equal<Comparable>::value);
+    const any box = Comparable{{1}};
+    CHECK(box == any{Comparable{{1}}});
+    CHECK(box != any{Comparable{{2}}});
+}
+
+TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {
+    const any no_hash = NoHash{1};
+    CHECK_THROWS_AS(static_cast<void>(no_hash.hash()), hglrt::Failure);
+    CHECK(no_hash == any{NoHash{1}});
+
+    // TYPE-8: boxing and cloning do not need a key lookup. Equality does.
+    const any set_change = hglrt::set_delta<NoHash>{};
+    const any dict_change = hglrt::dict_delta<NoHash, i64>{};
+    const any set_copy = set_change;
+    const any dict_copy = dict_change;
+    CHECK(set_change != dict_change);
+    CHECK_THROWS_AS(static_cast<void>(set_change == set_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change == dict_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(set_change.hash()), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change.hash()), hglrt::Failure);
+    const any mapped = hglrt::dict_delta<str, NoHash>{{{"x", NoHash{1}}}, {}};
+    CHECK(mapped == any{mapped});
+
+    const any no_equal = NoEqual{1};
+    CHECK(no_equal != any{1});
+    CHECK_THROWS_AS(static_cast<void>(no_equal == any{NoEqual{1}}), hglrt::Failure);
+
+    const any list_no_equal = hglrt::list<NoEqual>{NoEqual{1}};
+    CHECK(list_no_equal != any{1});
+    CHECK_THROWS_AS(static_cast<void>(list_no_equal == any{hglrt::list<NoEqual>{NoEqual{1}}}),
+                    hglrt::Failure);
+
+    const any wrap_no_hash = Wrap<NoHash>{NoHash{1}};
+    CHECK(wrap_no_hash == any{Wrap<NoHash>{NoHash{1}}});
+    CHECK_THROWS_AS(static_cast<void>(wrap_no_hash.hash()), hglrt::Failure);
+}
