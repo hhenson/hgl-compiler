@@ -558,9 +558,9 @@ fn endpoint(
             scope.acted = true;
             emitter.delta_value(locals, named[0], false, value.at)
         }
-        EndpointOperation::LastModified if views.len() == 1 => {
-            native("fn_last_modified", &views[0])
-        }
+        EndpointOperation::LastModified if views.len() == 1 => emitter
+            .own_last_modified(named[0])
+            .unwrap_or_else(|| native("fn_last_modified", &views[0])),
         EndpointOperation::Invalidate
             if views.len() == 1 && emitter.role(named[0]) == Role::Out =>
         {
