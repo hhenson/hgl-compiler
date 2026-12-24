@@ -218,13 +218,14 @@ impl<'a, P> Selector<'a, P> {
     }
 }
 
-/// Rank admitted readings by payload count, exactness and specificity,
-/// and give the pending candidates that could change the selection
-/// (ERR-15, GEN-5, GEN-7, GEN-12).
+/// Rank admitted readings by result reads, nullable reads, exactness and
+/// specificity, and give the pending candidates that could change the
+/// selection (ERR-15, GEN-5, GEN-7, GEN-12).
 pub(super) fn rank<C>(
     known: Vec<(Vec<usize>, C)>,
     possible: Vec<(usize, C)>,
     generic_operand: bool,
+    reads_nullable: impl Fn(&C) -> bool,
     exact: impl Fn(&C, &C) -> Specific,
     structurally_outranks: impl Fn(&C, &C) -> bool,
 ) -> (Vec<C>, Vec<C>) {
@@ -234,6 +235,10 @@ pub(super) fn rank<C>(
         .into_iter()
         .filter_map(|(reads, chosen)| (Some(reads.len()) == fewest).then_some(chosen))
         .collect::<Vec<_>>();
+    // GEN-5k (R4): taking every `T?` operand whole outranks reading one.
+    // Two that each read one are not compared, however many each reads.
+    let takes_whole = |left: &C, right: &C| !reads_nullable(left) && reads_nullable(right);
+    retain_preferred(&mut selected, takes_whole);
     // GEN-5: compare exact matches before declared specificity.
     retain_preferred(&mut selected, |left, right| {
         exact(left, right) == Specific::More
@@ -243,10 +248,17 @@ pub(super) fn rank<C>(
     });
     // GEN-7: keep the generic body's provisional structural match
     // when an exact candidate may win only after substitution.
-    let settles = |left: &C, right: &C| match exact(left, right) {
-        Specific::More => true,
-        Specific::Same => structurally_outranks(left, right),
-        Specific::Less | Specific::Neither => generic_operand && structurally_outranks(left, right),
+    let settles = |left: &C, right: &C| {
+        if takes_whole(left, right) || takes_whole(right, left) {
+            return takes_whole(left, right);
+        }
+        match exact(left, right) {
+            Specific::More => true,
+            Specific::Same => structurally_outranks(left, right),
+            Specific::Less | Specific::Neither => {
+                generic_operand && structurally_outranks(left, right)
+            }
+        }
     };
     let pending = possible
         .into_iter()
@@ -827,6 +839,7 @@ mod tests {
             vec![(vec![0], 3), (vec![], 1), (vec![], 2)],
             vec![(1, 4)],
             false,
+            |_| false,
             exact,
             |left, right| left < right,
         );
@@ -842,12 +855,48 @@ mod tests {
                 vec![(vec![], 1)],
                 vec![(0, 2)],
                 generic_operand,
+                |_| false,
                 |_, _| Specific::Neither,
                 |left, right| left < right,
             );
             assert_eq!(selected, [1]);
             assert_eq!(pending.is_empty(), generic_operand);
         }
+    }
+
+    // GEN-5k (R4) stands after R1 and before R5 and R6, and a pending
+    // candidate it prefers is not settled by one that reads a nullable.
+    #[test]
+    fn ranking_prefers_nullables_taken_whole_after_fewer_result_reads() {
+        // Odd candidates read a nullable; the greater is the more exact.
+        let ranked = |known, possible| {
+            rank(
+                known,
+                possible,
+                false,
+                |candidate: &u8| candidate % 2 == 1,
+                |left, right| match left.cmp(right) {
+                    std::cmp::Ordering::Greater => Specific::More,
+                    std::cmp::Ordering::Less => Specific::Less,
+                    std::cmp::Ordering::Equal => Specific::Same,
+                },
+                |_, _| false,
+            )
+        };
+        assert_eq!(
+            ranked(vec![(vec![0], 2), (vec![0], 5)], vec![]),
+            (vec![2], vec![])
+        );
+        assert_eq!(
+            ranked(vec![(vec![0], 2), (vec![], 5)], vec![]),
+            (vec![5], vec![])
+        );
+        assert_eq!(
+            ranked(vec![(vec![], 3), (vec![], 5)], vec![]),
+            (vec![5], vec![])
+        );
+        assert_eq!(ranked(vec![(vec![], 5)], vec![(0, 2)]), (vec![5], vec![2]));
+        assert_eq!(ranked(vec![(vec![], 2)], vec![(0, 5)]), (vec![2], vec![]));
     }
 
     // GEN-12b: sharing is a partial order on the places both candidates

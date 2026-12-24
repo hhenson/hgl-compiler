@@ -69,6 +69,7 @@ use super::fit::{
     fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
     operator_callback_type, placed, whole,
 };
+use super::forms::Taken;
 use super::inference::{
     default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
     widening_input,
@@ -679,6 +680,12 @@ impl<'a> Typer<'a> {
         };
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
+        // GEN-5k (R4): a call that reads a result does not then read a
+        // `T?` that a candidate's own parameter can take whole.
+        let reads_results = given.iter().any(|argument| {
+            argument.reads_child()
+                || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
+        });
         for &(module, declaration, signature) in group.candidates {
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
@@ -781,6 +788,9 @@ impl<'a> Typer<'a> {
             // operator's generics as the call binds them, from its place,
             // each argument and any widening by a later one (#1834).
             let mut kept_whole = publicly_decided;
+            kept_whole
+                .iter_mut()
+                .for_each(|kept| *kept |= reads_results);
             // Whether `condition` does not hold with the generic parameter
             // declared at `at`, and written `name`, of type `ty`.
             let rejects = |condition: &SourceUse, (at, name): (Location, &str), ty: &Type| {
@@ -1254,6 +1264,13 @@ impl<'a> Typer<'a> {
                         .then_some(position)
                     })
                     .collect();
+                // GEN-5k (R4): whether it reads the T of a `T?` operand.
+                let reads_nullable = given.iter().zip(&bound).any(|(given, &place)| {
+                    !given.by_place
+                        && given.explicit.is_none()
+                        && parameter_type(&taken, &type_packs, place)
+                            .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+                });
                 let valued_anonymous_parameters = given
                     .iter()
                     .zip(&bound)
@@ -1293,6 +1310,7 @@ impl<'a> Typer<'a> {
                         .map(|(index, argument)| (index, argument.value.clone()))
                         .collect(),
                     result_reads: reads.len(),
+                    reads_nullable,
                     sequence_warnings: Vec::new(),
                     valued_anonymous_parameters,
                     ambiguous_reads: false,
@@ -1315,8 +1333,11 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 match &mut best {
-                    Some((earlier, chosen)) if earlier.len() == reads.len() => {
-                        chosen.ambiguous_reads |= *earlier != reads;
+                    Some((earlier, current))
+                        if earlier.len() == reads.len()
+                            && (chosen.reads_nullable || !current.reads_nullable) =>
+                    {
+                        current.ambiguous_reads |= *earlier != reads;
                     }
                     Some((earlier, _)) if earlier.len() < reads.len() => {}
                     _ => best = Some((reads, chosen)),
@@ -1977,6 +1998,7 @@ impl<'a> Typer<'a> {
             admitted.known,
             admitted.possible,
             generic_operand,
+            |chosen| chosen.reads_nullable,
             exact,
             structurally_outranks,
         );
@@ -4384,6 +4406,8 @@ pub(super) struct Chosen<'s> {
     pub(super) public_type_packs: Vec<hir::TypePackArgument>,
     /// Number of result operands this arrangement takes as payloads (ERR-15).
     result_reads: usize,
+    /// Whether this arrangement reads the T of a `T?` operand (ERR-12, GEN-5k).
+    reads_nullable: bool,
     /// List readings that took precedence over a viable set (GEN-5, WRITE-7).
     pub(super) sequence_warnings: Vec<Diagnostic>,
     /// Slots where the candidate's reading retains an unwritten callback result.
