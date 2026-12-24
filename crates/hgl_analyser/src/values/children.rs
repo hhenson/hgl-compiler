@@ -292,6 +292,22 @@ impl Typer<'_> {
         }
     }
 
+    /// The declared type of the temporal input that `value`, a read of an
+    /// entry of an argument pack, names (FN-19): none where the pack is no
+    /// temporal input, and unknown where only an instance says which it is.
+    pub(super) fn packed_input(&self, value: &Expr) -> Option<Type> {
+        if let ExprKind::PackEntry { pack, .. } = &value.kind
+            && !self.is_temporal_input(*pack)
+        {
+            return None;
+        }
+        Some(
+            self.packed_read_type(value)
+                .cloned()
+                .unwrap_or(Type::Unknown),
+        )
+    }
+
     /// The selected pack entry whose fitted type must supply the projection's
     /// shape (FN-19, GEN-7).
     pub(super) fn deferred_pack_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
@@ -455,7 +471,7 @@ impl Typer<'_> {
     /// (EXPR-7). `None` where it is known only when the program runs:
     /// one that reads a local, a parameter, a `const` parameter among
     /// them, or a call.
-    fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
+    pub(super) fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
         // The value the index comes to, read as every constant is
         // (`crate::constant`), as a value of the key's type.
         let key = match of {

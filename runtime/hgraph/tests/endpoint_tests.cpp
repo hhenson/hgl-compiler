@@ -171,7 +171,7 @@ std::vector<Seen<i64>> invalidated_seen;
 
 /// `fn produce(command: i64) -> i64 { inject out; when { ... } }`: 0
 /// invalidates its result, 2 publishes 2 and then invalidates it, 3
-/// invalidates it and then publishes 3, any other value publishes it.
+/// invalidates it and then writes 3, which fails, any other value publishes it.
 struct Produce {
     static constexpr auto name = "test::produce";
 
@@ -186,8 +186,11 @@ struct Produce {
             out.set(value);
             hglrt::fn_invalidate(out);
         } else if (value == 3) {
+            hglrt::Invalidation invalidated;
+            invalidated.mark();
             hglrt::fn_invalidate(out);
-            out.set(value);
+            CHECK(code_raised([&] { out.set(invalidated.admit(out, value)); }) ==
+                  hglrt::codes::write_after_invalidate);
         } else {
             out.set(value);
             return;
@@ -213,10 +216,9 @@ TEST_CASE("invalidation clears an endpoint and wakes its reader once (END-4, END
         hgraph::wire<WatchAlone>(
             wiring, hgraph::wire<Produce>(wiring, replayed(wiring, Dense<i64>{7, 0, 0, 7, 2, 3})));
     });
-    // END-4: "Within a producer evaluation the last action determines the
-    // state: publish then invalidate leaves the endpoint invalid. Invalidate
-    // then publish leaves it valid and modified."
-    CHECK(produced == std::vector<Produced>{{start + 4us, false, false}, {start + 5us, true, true}});
+    // END-4: a write and then an invalidate leaves the endpoint not valid,
+    // and a write after an invalidate fails before it publishes (TIME-7).
+    CHECK(produced == std::vector<Produced>{{start + 4us, false, false}, {start + 5us, false, false}});
     // "The transition to invalid notifies active subscribers ... An explicit
     // `modified(input)` guard is false on that transition ... Repeated
     // invalidation while invalid is silent"; END-6: `last_modified` "returns
@@ -226,8 +228,48 @@ TEST_CASE("invalidation clears an endpoint and wakes its reader once (END-4, END
                                   {start + 1us, false, false, std::nullopt, std::nullopt},
                                   {start + 3us, true, true, 7, start + 3us},
                                   {start + 4us, false, false, std::nullopt, std::nullopt},
-                                  {start + 5us, true, true, 3, start + 5us},
                               });
+}
+
+/// One output endpoint of an `i64`, with what `lend` asks of it and no graph:
+/// whether it holds a value.
+struct OutputDouble {
+    using schema = hgraph::TS<i64>;
+
+    struct Mutation {
+        bool* valid;
+        bool invalidate() const { return std::exchange(*valid, false); }
+    };
+
+    bool* held;
+
+    [[nodiscard]] bool valid() const { return *held; }
+    [[nodiscard]] datetime evaluation_time() const { return start; }
+    [[nodiscard]] Mutation begin_mutation(datetime) const { return Mutation{held}; }
+    void set(i64) const { *held = true; }
+};
+
+TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME-7, END-4, FN-15)") {
+    bool held = true;
+    const OutputDouble out{&held};
+    hglrt::Invalidation invalidated;
+    // Before an invalidate a call may write it.
+    CHECK_FALSE(code_raised([&] { invalidated.lend(out, [&] { out.set(7); }); }).has_value());
+    CHECK(held);
+    invalidated.mark();
+    hglrt::fn_invalidate(out);
+    // One that leaves it as it is gives what it gives.
+    CHECK(invalidated.lend(out, [&] { return hglrt::fn_valid(out); }) == false);
+    // One that wrote it fails, and the result stays not valid.
+    CHECK(code_raised([&] { invalidated.lend(out, [&] { out.set(8); }); }) == hglrt::codes::write_after_invalidate);
+    CHECK_FALSE(held);
+}
+
+TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
+    hglrt::Invalidation invalidated;
+    CHECK_FALSE(code_raised([&] { invalidated.designate(); }).has_value());
+    invalidated.mark();
+    CHECK(code_raised([&] { invalidated.designate(); }) == hglrt::codes::write_after_invalidate);
 }
 
 /// What `toggle` saw in one evaluation: its time, whether `data` was active

@@ -1,0 +1,753 @@
+//! A write after `invalidate(out)` in one evaluation, where the program
+//! shows it (TIME-7, core's END-4): `out.write_after_invalidate`.
+
+use crate::common;
+
+use common::module;
+
+/// The lines at which `text`, a module with no `module` line of its own,
+/// is rejected for a write after an `invalidate`; any other finding fails
+/// the test. The first line of `text` is line 2.
+fn rejected(text: &str) -> Vec<usize> {
+    let checked = module(text);
+    checked
+        .summary()
+        .iter()
+        .map(|finding| {
+            let line = finding
+                .strip_suffix(" phase/out.write_after_invalidate TIME-7")
+                .and_then(|place| place.split(':').nth(1))
+                .and_then(|line| line.parse().ok());
+            line.unwrap_or_else(|| panic!("{finding}\n{}", checked.report))
+        })
+        .collect()
+}
+
+/// The lines rejected in a node of `result` that takes `inputs` and whose
+/// handler is `body`, a statement on each line from line 5.
+fn in_handler(inputs: &str, result: &str, body: &str) -> Vec<usize> {
+    rejected(&format!(
+        "\nfn node({inputs}) -> {result} {{ inject out\n when {{\n{body}\n}} }}\n\
+         struct Quote {{\n bid: f64\n ask: f64\n}}\n"
+    ))
+}
+
+/// TIME-7: "The compiler rejects an assignment or a `return` ... where it
+/// and the `invalidate` stand in one handler, every path to it passes the
+/// `invalidate`".
+#[test]
+fn a_write_that_every_path_reaches_through_an_invalidate_rejects() {
+    assert_eq!(
+        in_handler("step: i64", "i64", "invalidate(out)\nout = step"),
+        [6]
+    );
+    assert_eq!(
+        in_handler("step: i64", "i64", "invalidate(out)\nreturn step"),
+        [6]
+    );
+    // Each write is an error of its own, a compound one among them.
+    assert_eq!(
+        in_handler(
+            "step: i64",
+            "i64",
+            "invalidate(out)\nout = step\nout += 1\nreturn 3"
+        ),
+        [6, 7, 8]
+    );
+    // On both branches, and in each case of a `switch`.
+    assert_eq!(
+        in_handler(
+            "step: i64, clear: bool",
+            "i64",
+            "if clear { invalidate(out) } else { invalidate(out) }\nout = step"
+        ),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "step: i64, clear: bool",
+            "i64",
+            "switch clear {\ncase true: invalidate(out)\ncase false: invalidate(out)\n}\nout = step"
+        ),
+        [9]
+    );
+    // The other path returned.
+    assert_eq!(
+        in_handler(
+            "step: i64, clear: bool",
+            "i64",
+            "if !clear { return step }\ninvalidate(out)\nif step > 1 { out = step }"
+        ),
+        [7]
+    );
+}
+
+/// TIME-7: "Any other violation fails at the write as the program runs":
+/// after an `invalidate` on some paths, in a loop, or in an earlier handler.
+/// A write before the `invalidate` is none.
+#[test]
+fn a_write_that_a_path_reaches_without_an_invalidate_is_accepted() {
+    for body in [
+        "if clear { invalidate(out) }\nout = step",
+        "out = step\ninvalidate(out)",
+        "invalidate(out)\ninvalidate(out)",
+        "invalidate(out)\nreturn",
+        "if clear { invalidate(out) } else { out = step }",
+        "for i in 0..<step { out = i\ninvalidate(out) }",
+        "for i in 0..<step { invalidate(out) }\nout = step",
+        "switch step {\ncase 1: invalidate(out)\ndefault: out = 1\n}\nout = step",
+    ] {
+        assert_eq!(
+            in_handler("step: i64, clear: bool", "i64", body),
+            [0; 0],
+            "{body}"
+        );
+    }
+    assert_eq!(
+        rejected(concat!(
+            "fn node(step: i64, clear: bool) -> i64 {\n",
+            "    inject out\n",
+            "    when modified(clear) { invalidate(out) }\n",
+            "    when modified(step) { out = step }\n",
+            "}\n",
+        )),
+        [0; 0]
+    );
+}
+
+/// TIME-7: a write to a part of `out` gives a value to a part of what
+/// `invalidate(out)` cleared, whatever its index is.
+#[test]
+fn a_write_of_a_part_of_an_invalidated_result_rejects() {
+    assert_eq!(
+        in_handler("step: f64", "Quote", "invalidate(out)\nout.bid = step"),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "at: i64, step: f64",
+            "list<f64, 2>",
+            "invalidate(out)\nout[at] = step"
+        ),
+        [6]
+    );
+}
+
+/// TIME-7: "a delta written out ... where no entry that is no constant and
+/// no entry's value that may be null decides it, and no held delta".
+#[test]
+fn a_delta_written_out_rejects_where_it_gives_a_value() {
+    let after = |inputs: &str, result: &str, value: &str| {
+        !in_handler(inputs, result, &format!("invalidate(out)\nout = {value}")).is_empty()
+    };
+    // One that names no change makes a collection valid and empty.
+    for (result, value) in [
+        ("set<i64>", "delta<set<i64>>(removed: [1])"),
+        ("set<i64>", "delta<set<i64>>()"),
+        ("dict<i64, i64>", "delta<dict<i64, i64>>()"),
+        ("list<i64>", "delta<list<i64>>()"),
+        ("list<i64>", "delta<list<i64>>(size_modified: 0)"),
+        ("list<i64>", "delta<list<i64>>(updated: [0: x])"),
+        ("list<i64, 2>", "delta<list<i64, 2>>(updated: [0: x])"),
+        ("i64?", "delta<i64?>()"),
+        ("i64?", "null"),
+        ("tuple<f64, i64>", "(null, x)"),
+        ("tuple<f64, i64>", "(1.0, x)"),
+    ] {
+        assert!(after("x: i64", result, value), "{result} = {value}");
+    }
+    // One that leaves every part, or every position, without a value.
+    for (result, value) in [
+        ("Quote", "delta<Quote>()"),
+        ("list<i64, 2>", "delta<list<i64, 2>>()"),
+        ("list<i64>", "delta<list<i64>>(size_modified: 2)"),
+        ("tuple<f64, i64>", "(null, null)"),
+    ] {
+        assert!(!after("x: i64", result, value), "{result} = {value}");
+    }
+    assert!(after("x: f64", "Quote", "delta<Quote>(bid: x)"));
+    // Null leaves the field as it was, and a held delta may name nothing.
+    assert!(!after("x: f64?", "Quote", "delta<Quote>(bid: x)"));
+    assert!(!after("x: Quote", "Quote", "delta_value(x)"));
+    // A branch that gives nothing.
+    assert!(!after(
+        "x: f64",
+        "Quote",
+        "if x > 0.0 { delta<Quote>(bid: x) } else { delta<Quote>() }"
+    ));
+}
+
+/// TIME-7: "An input passed on writes the delta it received, and none
+/// where it received none", which only the run says. One that publishes
+/// whole is a value, and so is what a function gives.
+#[test]
+fn an_input_passed_on_is_left_to_the_run() {
+    for body in [
+        "invalidate(out)\nreturn quote",
+        "invalidate(out)\nlet held = quote\nreturn held",
+    ] {
+        assert_eq!(
+            in_handler("quote: set<i64>", "set<i64>", body),
+            [0; 0],
+            "{body}"
+        );
+    }
+    assert_eq!(
+        in_handler(
+            "bid: f64",
+            "Quote",
+            "invalidate(out)\nreturn Quote(bid: bid, ask: 2.0)"
+        ),
+        [6]
+    );
+}
+
+/// TIME-7, FN-16: "A designation always gives the whole `ref` result a
+/// value for this check, so only the handler and the paths to the write
+/// decide".
+#[test]
+fn a_designation_after_an_invalidate_rejects() {
+    let node = |body: &str| in_handler("flag: bool, a: f64, ref low: f64", "ref f64", body);
+    assert_eq!(node("invalidate(out)\nreturn a"), [6]);
+    assert_eq!(node("invalidate(out)\nreturn low"), [6]);
+    assert_eq!(node("invalidate(out)\nout = low"), [6]);
+    assert_eq!(node("if flag { invalidate(out) }\nreturn low"), [0; 0]);
+    assert_eq!(node("out = a\ninvalidate(out)"), [0; 0]);
+}
+
+/// CTRL-9, TIME-3: a handler's condition runs before its body, and stands in
+/// the handler. The body runs only where the condition is true, so it follows
+/// what stands after an `&&`.
+#[test]
+fn an_invalidate_in_the_condition_precedes_the_body() {
+    let node = |condition: &str| {
+        rejected(&format!(
+            "fn node(step: i64, clear: bool) -> i64 {{\n inject out\n when ({condition}) {{\n\
+             return step\n}} }}\n"
+        ))
+    };
+    for condition in [
+        "if clear { invalidate(out)\n true } else { invalidate(out)\n step > 0 }",
+        "clear && { invalidate(out)\n true }",
+        "!(clear || { invalidate(out)\n false })",
+    ] {
+        let line = 5 + condition.matches('\n').count();
+        assert_eq!(node(condition), [line], "{condition}");
+    }
+    for condition in [
+        "if clear { invalidate(out)\n true } else { step > 0 }",
+        "clear || { invalidate(out)\n true }",
+    ] {
+        assert_eq!(node(condition), [0; 0], "{condition}");
+    }
+}
+
+/// Whether `value`, assigned after `before` and in a node that takes
+/// `inputs`, rejects.
+fn after(inputs: &str, result: &str, before: &str, value: &str) -> bool {
+    let body = format!("invalidate(out)\n{before}\nout = {value}");
+    let last = 7 + before.matches('\n').count();
+    match in_handler(inputs, result, &body).as_slice() {
+        [] => false,
+        [line] if *line == last => true,
+        other => panic!("{other:?}: {body}"),
+    }
+}
+
+/// TYPE-16e: what a list's delta leaves follows from the size the list has,
+/// which an earlier write of the evaluation may have moved.
+#[test]
+fn a_list_delta_is_read_with_the_size_an_earlier_write_leaves() {
+    let list = |before: &str, value: &str| after("clear: bool", "list<i64>", before, value);
+    let sized = "out = delta<list<i64>>(size_modified: 2)";
+    assert!(list("", "delta<list<i64>>()"));
+    assert!(list("", "delta<list<i64>>(size_modified: -1)"));
+    assert!(!list(sized, "delta<list<i64>>()"));
+    assert!(!list(sized, "delta<list<i64>>(size_modified: -1)"));
+    assert!(!list(
+        &format!("if clear {{ {sized} }}"),
+        "delta<list<i64>>()"
+    ));
+    // Left with none whatever it had, and invalidated again.
+    assert!(list(sized, "delta<list<i64>>(size_modified: 0)"));
+    assert!(list(
+        &format!("{sized}\ninvalidate(out)"),
+        "delta<list<i64>>()"
+    ));
+    // A list in a list, and a write that moves no list's size.
+    let nested = |before: &str, value: &str| after("x: i64", "list<list<i64>>", before, value);
+    let empty = "delta<list<list<i64>>>(updated: [0: delta<list<i64>>()])";
+    assert!(nested("", empty));
+    assert!(!nested(
+        "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])",
+        empty
+    ));
+    assert!(after(
+        "x: i64",
+        "tuple<Quote, list<i64>>",
+        "out = (delta<Quote>(), null)",
+        "(null, delta<list<i64>>())"
+    ));
+}
+
+/// TIME-7, TYPE-16e: the size each list has is its own, and what the writes
+/// before it leave it with.
+#[test]
+fn each_list_has_the_size_the_writes_of_its_own_place_leave() {
+    let pair =
+        |before: &str, value: &str| after("x: i64", "tuple<list<i64>, list<i64>>", before, value);
+    let first = "out = (delta<list<i64>>(size_modified: 2), null)";
+    assert!(pair(first, "(null, delta<list<i64>>())"));
+    assert!(!pair(first, "(delta<list<i64>>(), null)"));
+    // An input passed on to a place, by a literal and by a constant
+    // (EXPR-7), is left to the run, and to that place alone.
+    for index in ["1", "2 - 1"] {
+        let input = |value: &str| {
+            after(
+                "xs: list<i64>",
+                "tuple<list<i64>, list<i64>>",
+                &format!("out[{index}] = xs"),
+                value,
+            )
+        };
+        assert!(input("(delta<list<i64>>(), null)"), "{index}");
+        assert!(!input("(null, delta<list<i64>>())"), "{index}");
+    }
+
+    // A size that is known shrinks to one that is.
+    let list = |before: &str, value: &str| after("x: i64", "list<i64>", before, value);
+    let two = "out = delta<list<i64>>(size_modified: 2)";
+    assert!(list(two, "delta<list<i64>>(size_modified: -2)"));
+    assert!(list(two, "delta<list<i64>>(size_modified: -3)"));
+    assert!(!list(two, "delta<list<i64>>(size_modified: -1)"));
+    assert!(list(
+        &format!("{two}\nout = delta<list<i64>>(size_modified: -1)"),
+        "delta<list<i64>>(size_modified: -1)"
+    ));
+    assert!(!list(
+        "out = delta<list<i64>>(size_modified: x)",
+        "delta<list<i64>>(size_modified: -2)"
+    ));
+
+    // A position that a list drops comes back empty.
+    let nested = |before: &str, value: &str| after("x: i64", "list<list<i64>>", before, value);
+    let sized = "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])";
+    let empty = |at: &str| format!("delta<list<list<i64>>>(updated: [{at}: delta<list<i64>>()])");
+    assert!(nested(&format!("out = {sized}"), &empty("1")));
+    assert!(!nested(&format!("out = {sized}"), &empty("0")));
+    assert!(!nested(&format!("out = {sized}"), &empty("x")));
+    let dropped = "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2), \
+                   1: delta<list<i64>>(size_modified: 2)])\n\
+                   out = delta<list<list<i64>>>(size_modified: -1)";
+    assert!(nested(dropped, &empty("1")));
+    assert!(!nested(dropped, &empty("0")));
+}
+
+/// TIME-7: a pass of a loop finds the lists as the passes before it left
+/// them, and one that no pass moves is as it was before the loop.
+#[test]
+fn a_loop_reads_a_list_as_an_earlier_pass_leaves_it() {
+    let body = |body: &str| {
+        in_handler(
+            "step: i64",
+            "list<i64>",
+            &format!("invalidate(out)\n{body}"),
+        )
+    };
+    let empty = "out = delta<list<i64>>()";
+    let two = "out = delta<list<i64>>(size_modified: 2)";
+    // Two positions with no value, in each pass that reaches the empty one.
+    assert_eq!(
+        body(&format!(
+            "for i in 0..<step {{\nif i > 0 {{\n{empty}\n}}\n{two}\n}}"
+        )),
+        [0; 0]
+    );
+    assert_eq!(
+        body(&format!(
+            "var i = 0\nwhile i < step {{\nif i > 0 {{\n{empty}\n}}\n{two}\ni += 1\n}}"
+        )),
+        [0; 0]
+    );
+    // The loop may leave them to what follows it, or not have run.
+    assert_eq!(
+        body(&format!("for i in 0..<step {{\n{two}\n}}\n{empty}")),
+        [0; 0]
+    );
+    // One that grows with each pass has no size the program shows.
+    assert_eq!(
+        body("for i in 0..<step {\nout = delta<list<i64>>(size_modified: -1)\nout[i] = 1\n}").len(),
+        1
+    );
+    // No pass moves it before the empty one, or each clears it again.
+    assert_eq!(body(&format!("for i in 0..<step {{\n{empty}\n}}")).len(), 1);
+    assert_eq!(
+        body(&format!(
+            "for i in 0..<step {{\ninvalidate(out)\n{empty}\n{two}\n}}"
+        ))
+        .len(),
+        1
+    );
+}
+
+/// TYPE-16f: "An `updated` entry at or past the size that a `size_modified`
+/// ... gives contradicts it: ... the write that publishes it fails", so it
+/// gives no value and stays `value.index_out_of_range`.
+#[test]
+fn an_update_outside_the_size_its_delta_gives_is_left_to_the_run() {
+    let quotes = |updated: &str, size: &str| {
+        format!("delta<list<Quote>>(updated: [{updated}], size_modified: {size})")
+    };
+    let two = "out = delta<list<Quote>>(size_modified: 2)";
+    let cleared = format!("if clear {{ {two} }}");
+    let (gives, empty) = ("delta<Quote>(bid: 1.0)", "delta<Quote>()");
+    // The result, the write before, the write and whether it rejects.
+    let mut rows = Vec::new();
+    let mut quote = |before: &str, updated: String, size: &str, rejects: bool| {
+        rows.push((
+            "list<Quote>",
+            before.to_string(),
+            quotes(&updated, size),
+            rejects,
+        ));
+    };
+    for entry in [gives, empty] {
+        for key in ["0", "x"] {
+            quote(two, format!("{key}: {entry}"), "-2", false);
+            quote("", format!("{key}: {entry}"), "-1", false);
+        }
+        quote(two, format!("1: {entry}"), "-1", false);
+    }
+    // One that fits gives its value, and so does a size of none alone.
+    quote(two, format!("0: {gives}"), "-1", true);
+    quote("", format!("1: {gives}"), "2", true);
+    quote(two, format!("0: {gives}, 1: {gives}"), "-1", false);
+    quote(two, String::new(), "-2", true);
+    // Only the run says whether it fits.
+    quote("", format!("0: {gives}"), "x", false);
+    quote(&cleared, format!("0: {gives}"), "-1", false);
+    // A list in a list, and a fixed one that has no position.
+    let inner = "delta<list<i64>>(updated: [0: 1], size_modified: -1)";
+    rows.push((
+        "list<list<i64>>",
+        String::new(),
+        format!("delta<list<list<i64>>>(updated: [0: {inner}])"),
+        false,
+    ));
+    rows.push((
+        "list<i64, 0>",
+        String::new(),
+        "delta<list<i64, 0>>(updated: [x: 1])".to_string(),
+        false,
+    ));
+
+    // One module holds a node for each row, seven lines long.
+    let nodes: String = (0..)
+        .zip(&rows)
+        .map(|(at, (result, before, value, _)): (usize, _)| {
+            format!(
+                "fn node{at}(x: i64, clear: bool) -> {result} {{\ninject out\nwhen {{\n\
+                 invalidate(out)\n{before}\nout = {value}\n}} }}\n"
+            )
+        })
+        .collect();
+    let lines = rejected(&format!("{nodes}struct Quote {{ bid: f64 }}\n"));
+    for (at, (_, before, value, rejects)) in rows.iter().enumerate() {
+        assert_eq!(
+            lines.contains(&(2 + 7 * at + 5)),
+            *rejects,
+            "{before}: {value}"
+        );
+    }
+    assert_eq!(lines.len(), rows.iter().filter(|row| row.3).count());
+}
+
+/// TIME-7: a loop forgets what its passes move, however many readings that
+/// takes, and nothing else.
+#[test]
+fn a_loop_keeps_what_no_pass_moves() {
+    let (one, two, three) = ("list<i64>", "list<list<i64>>", "list<list<list<i64>>>");
+    let sized = |of: &str, size: &str| format!("delta<{of}>(size_modified: {size})");
+    let part = |of: &str, at: &str, entry: &str| format!("delta<{of}>(updated: [{at}: {entry}])");
+    let first = |delta: &str| format!("out = ({delta}, null)");
+    let start = [
+        "invalidate(out)".to_string(),
+        format!("out = ({}, {})", sized(three, "2"), sized(one, "2")),
+        first(&part(three, "0", &sized(two, "2"))),
+    ]
+    .join("\n");
+    // Each reading moves the lists one deeper than the reading before it:
+    // where a list has no known size, a count dropped may drop its first
+    // position, and what that holds.
+    let body = [
+        first(&part(three, "0", &part(two, "0", &sized(one, "2")))),
+        first(&part(three, "0", &sized(two, "-1"))),
+        first(&part(three, "0", &part(two, "1", &sized(one, "2")))),
+        first(&part(three, "0", &part(two, "0", &sized(one, "-2")))),
+        first(&sized(three, "-1")),
+        first(&part(three, "2", &sized(two, "2"))),
+    ]
+    .join("\n");
+    // The list that no pass moves has two positions, and then none.
+    let last = format!("out = (null, {})", sized(one, "-2"));
+    assert_eq!(
+        in_handler(
+            "step: i64",
+            &format!("tuple<{three}, {one}>"),
+            &format!("{start}\nfor i in 0..<step {{\n{body}\n}}\n{last}")
+        ),
+        [16]
+    );
+}
+
+/// Runs `work` on the stack the compiler gives the analyser, which deep
+/// nesting needs (`hgl_analyser::stack_size`).
+fn on_analyser_stack(work: fn()) {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(work)
+        .expect("a thread starts")
+        .join()
+        .expect("the work passes");
+}
+
+/// How deep the lists and the loops of the tests below are nested. Work that
+/// doubles with each level does not end at this depth.
+const DEEP: usize = 30;
+
+/// TYPE-16e: where two paths meet, each list is read once, however deep.
+#[test]
+fn lists_nested_deep_are_read_once_where_paths_meet() {
+    on_analyser_stack(|| {
+        let ty = |depth: usize| format!("{}i64{}", "list<".repeat(depth), ">".repeat(depth));
+        let nested = |inner: &str| {
+            (2..=DEEP).fold(inner.to_string(), |entry, depth| {
+                format!("delta<{}>(updated: [0: {entry}])", ty(depth))
+            })
+        };
+        let before = format!(
+            "out = {}\nif clear {{ var kept = 1 }}",
+            nested("delta<list<i64>>(size_modified: 2)")
+        );
+        let deep = |inner: &str| after("clear: bool", &ty(DEEP), &before, &nested(inner));
+        assert!(!deep("delta<list<i64>>()"));
+        assert!(deep("delta<list<i64>>(size_modified: -2)"));
+    });
+}
+
+/// TIME-7: a loop is read again in each reading of the loop around it, and
+/// starts from what it came to there.
+#[test]
+fn loops_nested_deep_are_read_from_what_they_came_to() {
+    on_analyser_stack(|| {
+        let two = "delta<list<i64>>(size_modified: 2)";
+        let loops = |inner: &str, before: &str, after: &dyn Fn(usize) -> String| {
+            (0..DEEP).rev().fold(inner.to_string(), |inner, depth| {
+                format!(
+                    "{before}for i{depth} in 0..<step {{\n{inner}\n{}\n}}",
+                    after(depth)
+                )
+            })
+        };
+        // Each loop starts from an empty list.
+        let cleared = loops(
+            "invalidate(out)\nout = delta<list<i64>>()",
+            "invalidate(out)\n",
+            &|_| format!("out = {two}"),
+        );
+        // Two lines for each loop, and the innermost `invalidate`.
+        assert_eq!(
+            in_handler("step: i64", "list<i64>", &cleared),
+            [5 + 2 * DEEP + 1]
+        );
+        // Each moves a list of its own, so each finds other lists moved.
+        let lists = |at: usize, delta: &str| {
+            let mut lists = ["null"; DEEP];
+            lists[at] = delta;
+            format!("out = ({})", lists.join(", "))
+        };
+        let moved = loops(&lists(0, "delta<list<i64>>()"), "", &|depth| {
+            lists(depth, two)
+        });
+        assert_eq!(
+            in_handler(
+                "step: i64",
+                &format!("tuple<{}>", ["list<i64>"; DEEP].join(", ")),
+                &format!("invalidate(out)\n{moved}")
+            ),
+            [0; 0]
+        );
+    });
+}
+
+/// UNIT-13: a size is read as the constant it is, and null is as a size left
+/// out (TYPE-16).
+#[test]
+fn a_constant_size_is_read_as_a_literal_is() {
+    let node = |size: &str| {
+        rejected(&format!(
+            "const zero: i64 = 0\nconst two: i64 = 2\n\
+             const none: i64? = null\n\
+             fn node(step: i64) -> list<i64> {{\n inject out\n when {{\n invalidate(out)\n\
+             return delta<list<i64>>(size_modified: {size})\n}} }}\n"
+        ))
+    };
+    for size in ["zero", "(zero)", "two - 2", "null", "none", "(none)"] {
+        assert_eq!(node(size), [9], "{size}");
+    }
+    for size in ["two", "step"] {
+        assert_eq!(node(size), [0; 0], "{size}");
+    }
+}
+
+/// TYPE-16d: each entry of a delta is read as what the part it names takes,
+/// at every depth.
+#[test]
+fn a_delta_inside_a_delta_is_read_with_the_part_it_names() {
+    let part = |inputs: &str, result: &str, value: &str| after(inputs, result, "", value);
+    let list = "list<tuple<i64, i64>, 1>";
+    let entry = |value: &str| format!("delta<{list}>(updated: [0: {value}])");
+    assert!(!part("x: i64", list, &entry("(null, null)")));
+    assert!(part("x: i64", list, &entry("(null, x)")));
+    let held = "tuple<tuple<i64, i64>, i64>";
+    assert!(!part("x: i64", held, "((null, null), null)"));
+    assert!(part("x: i64", held, "((x, null), null)"));
+    // Every position of the result is a `T?`: a value of it is whole, and
+    // its delta held is one that the run reads.
+    let nullable = "tuple<i64?, i64?>";
+    assert!(part("x: i64", nullable, "(null, null)"));
+    assert!(!part("x: tuple<i64?, i64?>", nullable, "delta_value(x)"));
+}
+
+/// EXPR-9: the last entry of a key is the one that counts.
+#[test]
+fn an_entry_that_a_later_one_may_replace_does_not_decide() {
+    let list = |entries: &str| {
+        after(
+            "i: i64",
+            "list<Quote, 2>",
+            "",
+            &format!("delta<list<Quote, 2>>(updated: [{entries}])"),
+        )
+    };
+    let (gives, empty) = ("delta<Quote>(bid: 1.0)", "delta<Quote>()");
+    assert!(!list(&format!("0: {gives}, i: {empty}")));
+    assert!(!list(&format!("i: {gives}, 0: {empty}")));
+    assert!(list(&format!("0: {gives}, 1: {empty}")));
+    assert!(list(&format!("0: {empty}, i: {gives}")));
+    assert!(list(&format!("0: {gives}, i: {gives}")));
+}
+
+/// EXPR-1, UNIT-13: a key in parentheses is the constant it holds.
+#[test]
+fn a_grouped_constant_key_is_told_from_another() {
+    for (key, lines) in [
+        ("one", vec![8]),
+        ("(one)", vec![8]),
+        ("((one))", vec![8]),
+        ("(step)", vec![]),
+    ] {
+        assert_eq!(
+            rejected(&format!(
+                "const one: i64 = 1\nstruct Quote {{ bid: f64 }}\n\
+                 fn node(step: i64) -> list<Quote, 2> {{\n inject out\n when {{\n invalidate(out)\n\
+                 return delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 1.0), {key}: delta<Quote>()])\n}} }}\n"
+            )),
+            lines,
+            "{key}"
+        );
+    }
+}
+
+/// FN-19, TIME-3: an entry of a temporal pack is an input.
+#[test]
+fn an_entry_of_a_pack_passed_on_is_left_to_the_run() {
+    let node = |inputs: &str, body: &str| {
+        rejected(&format!(
+            "fn node({inputs}) -> set<i64> {{\n inject out\n when {{\n invalidate(out)\n{body}\n}} }}\n\
+             fn used(a: set<i64>, b: set<i64>) -> set<i64> => node(a, b)\n"
+        ))
+    };
+    assert_eq!(node("xs: ...set<i64>", "return xs[0]"), [0; 0]);
+    assert_eq!(
+        node("xs: ...set<i64>", "let held = xs[0]\nreturn held"),
+        [0; 0]
+    );
+}
+
+/// TIME-7: "Every other `return` and assignment writes a value": of a hook's
+/// `var`, of an input whose type is not the place's, and of what an `if`
+/// comes to.
+#[test]
+fn an_input_that_is_not_passed_on_rejects() {
+    for (inputs, result, body, line) in [
+        ("xs: set<i64>", "set<i64>", "var held = xs\nreturn held", 7),
+        (
+            "reading: i64",
+            "rolling_window<i64, 3>",
+            "return reading",
+            6,
+        ),
+        ("quote: atomic<Quote>", "Quote", "return quote", 6),
+        (
+            "quote: Quote",
+            "atomic<Quote>",
+            "if all_valid(quote) { return quote }",
+            6,
+        ),
+        (
+            "a: set<i64>, b: set<i64>, first: bool",
+            "set<i64>",
+            "return if first { a } else { b }",
+            6,
+        ),
+    ] {
+        assert_eq!(
+            in_handler(inputs, result, &format!("invalidate(out)\n{body}")),
+            [line],
+            "{body}"
+        );
+    }
+    // Each read of these is guarded, for the check of a whole read (TIME-1).
+    // A window is not passed on yet (#2417).
+    for (inputs, result, value, input) in [
+        ("quote: Quote", "Quote?", "quote", "quote"),
+        ("quotes: list<Quote, 2>", "Quote", "quotes[0]", "quotes[0]"),
+    ] {
+        let body = format!("invalidate(out)\nif all_valid({input}) {{ return {value} }}");
+        assert_eq!(in_handler(inputs, result, &body), [0; 0], "{value}");
+    }
+}
+
+/// CTRL-10: an arm that leaves the handler writes nothing.
+#[test]
+fn an_arm_that_returns_does_not_decide() {
+    let node = |value: &str| after("skip: bool", "i64", "", value);
+    assert!(node("if skip { return } else { 7 }"));
+    assert!(node("if skip { 7 } else { return }"));
+    assert!(!after(
+        "skip: bool",
+        "Quote",
+        "",
+        "if skip { return } else { delta<Quote>() }"
+    ));
+}
+
+/// TYPE-16b: "as a temporal value it publishes whole, so its own delta is
+/// itself".
+#[test]
+fn a_result_that_is_a_delta_is_given_a_whole_value() {
+    assert!(after("x: i64", "delta<Quote>", "", "delta<Quote>()"));
+    assert!(after("x: delta<Quote>", "delta<Quote>", "", "x"));
+}
+
+/// TYPE-9, TYPE-16g: the delta of a nullable struct that sets no field gives
+/// it no value, and the nullable's own delta with none publishes a null.
+#[test]
+fn a_nullable_struct_is_given_a_value_by_a_field_or_a_null() {
+    let quote = |value: &str| after("x: f64", "Quote?", "", value);
+    assert!(!quote("delta<Quote>()"));
+    assert!(!quote("delta<Quote?>(value: delta<Quote>())"));
+    assert!(quote("delta<Quote>(bid: x)"));
+    assert!(quote("delta<Quote?>()"));
+}
