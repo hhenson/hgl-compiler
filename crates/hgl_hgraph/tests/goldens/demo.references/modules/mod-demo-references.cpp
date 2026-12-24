@@ -105,6 +105,8 @@ struct impl_
         // TIME-3, TIME-10: true until the first evaluation in the start cycle.
         bool ref_start_pending_{true};
         ::hgraph::DateTime ref_start_time_{};
+        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
+        bool input_valid_1_{false};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime ref_start_now_)
@@ -116,8 +118,11 @@ struct impl_
         wakes_hgl = 0;
     }
 
-    static void eval([[maybe_unused]] ::hgraph::In<"probe", ::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::In<"target", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> target_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::DateTime ref_start_now_)
+    static void eval([[maybe_unused]] ::hgraph::In<"probe", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> probe_hgl, [[maybe_unused]] ::hgraph::In<"target", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> target_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::DateTime ref_start_now_)
     {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_1_{target_hgl, state_.modify().input_valid_1_};
+        // TIME-4: what every handler requires.
+        if (!(::hglrt::fn_valid(probe_hgl))) return;
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& wakes_hgl = kept_.wakes_hgl;
         // TIME-3, TIME-10, FN-20: an active `ref`'s initial designation wakes the start cycle.
@@ -126,7 +131,7 @@ struct impl_
         if (kept_.ref_start_pending_)
         {
             kept_.ref_start_pending_ = false;
-            if (ref_start_now_ == kept_.ref_start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && ::hglrt::ticked(target_hgl))))
+            if (ref_start_now_ == kept_.ref_start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && ::hglrt::ticked(target_hgl, input_loss_1_))))
             {
                 return;
             }
@@ -216,6 +221,8 @@ struct impl_
         // FN-16: the input or position the `ref` result follows, by its
         // place among those it designates, or -1 for none.
         ::hgraph::Int designates_{-1};
+        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
+        bool input_valid_0_{false};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
@@ -225,6 +232,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"flag", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> flag_hgl, [[maybe_unused]] ::hgraph::In<"low", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> low_hgl, [[maybe_unused]] ::hgraph::In<"high", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> high_hgl, [[maybe_unused]] ::hgraph::In<"designated:low", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_, [[maybe_unused]] ::hgraph::In<"designated:high", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_02_, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
     {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{flag_hgl, state_.modify().input_valid_0_};
         // FN-16: the input the `ref` result follows, kept in the node's state.
         ::hgraph::Int& designates_ = state_.modify().designates_;
         // FN-16: "Readers follow a later rebinding of that endpoint without
@@ -246,7 +254,7 @@ struct impl_
                 ::hglrt::follow_designation(designated_02_, out_);
             }
         });
-        if (!(flag_hgl.modified() || flag_hgl.invalidated()))
+        if (!(::hglrt::ticked(flag_hgl, input_loss_0_)))
         {
             return;
         }
@@ -339,6 +347,8 @@ struct impl_
         // FN-16: the input or position the `ref` result follows, by its
         // place among those it designates, or -1 for none.
         ::hgraph::Int designates_{-1};
+        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
+        bool input_valid_0_{false};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
@@ -348,6 +358,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"idx", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> idx_hgl, [[maybe_unused]] ::hgraph::In<"items", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> items_hgl, [[maybe_unused]] ::hgraph::In<"designated:items[0]", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_0_, [[maybe_unused]] ::hgraph::In<"designated:items[1]", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
     {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{idx_hgl, state_.modify().input_valid_0_};
         // FN-16: the input the `ref` result follows, kept in the node's state.
         ::hgraph::Int& designates_ = state_.modify().designates_;
         // FN-16: "Readers follow a later rebinding of that endpoint without
@@ -369,7 +380,7 @@ struct impl_
                 ::hglrt::follow_designation(designated_01_1_, out_);
             }
         });
-        if (!(idx_hgl.modified() || idx_hgl.invalidated()))
+        if (!(::hglrt::ticked(idx_hgl, input_loss_0_)))
         {
             return;
         }

@@ -37,9 +37,16 @@ export fn keep(flag: bool, ref low: i64) -> ref i64 {{
         ("valid(out) && valid([])", unchecked),
     ] {
         let unit = unit(header);
-        for written in [a(asked), flag(asked), low.to_string()] {
+        for written in [a(asked), flag(unchecked), low.to_string()] {
             assert!(unit.contains(&written), "{header}: {written} in\n{unit}");
         }
+        // `keep` sees `low` withdrawn while `flag` holds it back, so it asks
+        // for `flag` in its `eval` (TIME-4, hgl-compiler#2053).
+        assert_eq!(
+            unit.contains("if (!(::hglrt::fn_valid(flag_hgl))) return;"),
+            asked.is_empty(),
+            "{header}\n{unit}"
+        );
         // The prologue of a `ref` parameter's start cycle asks for `low` on
         // its own account; the handler asks for `out` and not for it.
         for handler in unit.split("// when, ").skip(1) {

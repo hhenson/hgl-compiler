@@ -12,7 +12,7 @@
 //! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hgraph::wire<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
-//! | A struct, a tuple, a fixed list or a window given to one (FN-11, FN-12) | the helper is not called where it is valid and not all valid: `if (!::hglrt::fn_all_valid(view)) return;` |
+//! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
@@ -300,10 +300,12 @@ impl Emitter<'_> {
             .any(|(_, input)| watches_failure(&input.reads).is_some());
         let mut checks = String::new();
         let mut admission = String::new();
-        // What `eval` does before it calls the function: FN-11's
-        // admission, and the values the inputs that need not be valid
-        // bind.
-        let mut prelude = String::new();
+        // What `eval` does before it calls the function, in this order:
+        // `checks`, the failures newly published (ERR-12, ERR-15);
+        // `admission`, FN-11's of every input; and `bindings`, the values
+        // the inputs that need not be valid bind. A read while an input
+        // still holds the call back could fail a call FN-11 does not make.
+        let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
         for ((_, input), (local, admit)) in order
@@ -318,8 +320,8 @@ impl Emitter<'_> {
                 Some(admit) => {
                     let ty = &admit.input;
                     let schema = self.temporal_schema(ty, at)?;
-                    let whole = admit.all_valid;
-                    let all_valid = format!("::{}::fn_all_valid", runtime::NAMESPACE);
+                    let whole = admit.holds_back;
+                    let admitted = format!("::{}::fn_admitted", runtime::NAMESPACE);
                     let valid = format!("::{}::fn_valid", runtime::NAMESPACE);
                     match &admit.fallback {
                         // FN-11: "Every other input must satisfy ordinary
@@ -329,8 +331,11 @@ impl Emitter<'_> {
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
                                 // while another input is still invalid.
-                                admission
-                                    .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
+                                if !whole {
+                                    admission.push_str(&format!(
+                                        "{indent}if (!{valid}({name})) return;\n"
+                                    ));
+                                }
                                 ", ::hgraph::InputValidity::Unchecked"
                             } else {
                                 ""
@@ -342,8 +347,8 @@ impl Emitter<'_> {
                                 checks.push_str(&self.check_read_tick(form, &name, &indent));
                             }
                             if whole {
-                                prelude.push_str(&format!(
-                                    "{indent}if (!{all_valid}({name}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
+                                admission.push_str(&format!(
+                                    "{indent}if (!{admitted}({name}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
                                 ));
                             }
                         }
@@ -388,11 +393,11 @@ impl Emitter<'_> {
                             // fallback, its default included, and the
                             // helper is not invoked".
                             if whole {
-                                prelude.push_str(&format!(
-                                    "{indent}if ({valid}({view}) && !{all_valid}({view}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
+                                admission.push_str(&format!(
+                                    "{indent}if ({valid}({view}) && !{admitted}({view}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
                                 ));
                             }
-                            prelude.push_str(&format!(
+                            bindings.push_str(&format!(
                                 "{indent}[[maybe_unused]] const {cpp} {name} = {valid}({view}) ? {cpp}{{{value}}} : {cpp}{{{fallback}}};\n"
                             ));
                         }
@@ -437,7 +442,7 @@ impl Emitter<'_> {
         let mut lifted_scope = Scope::cold(program, body);
         let mut statements = checks;
         statements.push_str(&admission);
-        statements.push_str(&prelude);
+        statements.push_str(&bindings);
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut lifted_scope, &body.statements, 2, &mut statements);
         });

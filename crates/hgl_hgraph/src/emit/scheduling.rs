@@ -332,15 +332,11 @@ pub(super) fn woken(
     let Some((timer, timer_local)) = context.timer else {
         return String::new();
     };
-    let library = runtime::NAMESPACE;
     // TIME-3, TIME-11: hgraph keeps an unsubscribed or passivated
     // input readable. Only active inputs can wake this evaluation.
     let mut woke: Vec<String> = inputs
         .iter()
-        .map(|&local| {
-            let view = context.local_names.local(&body.locals, local);
-            format!("(::{library}::fn_is_active({view}) && ::{library}::ticked({view}))")
-        })
+        .map(|&local| context.input_woke(body, local))
         .collect();
     woke.extend(start_designated.map(str::to_string));
     let input_woke = match woke.as_slice() {

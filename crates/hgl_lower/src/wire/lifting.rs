@@ -12,7 +12,7 @@ use crate::calls::{LeftOut, left_out, may_fail};
 use crate::instances::NativePack;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
-use crate::types::{admitted_all_valid, fixed_list_size, unwidened};
+use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
@@ -27,8 +27,9 @@ pub struct Admits {
     pub input: Type,
     /// The ordinary default or null when invalid, absent for required inputs.
     pub fallback: Option<Operand>,
-    /// Whether all component endpoints must also be valid.
-    pub all_valid: bool,
+    /// Whether the input is, or holds at some depth, a form that keeps the
+    /// call from being made while it is valid and not all valid.
+    pub holds_back: bool,
     /// TYPE-10: a fixed list and its fallback share this unsized type.
     pub entries: Option<Type>,
 }
@@ -259,7 +260,7 @@ impl Builder<'_, '_> {
                 admits.push(Some(Admits {
                     input: ty.clone(),
                     fallback,
-                    all_valid: admitted_all_valid(program, ty),
+                    holds_back: may_hold_back(program, ty),
                     entries,
                 }));
                 input.constant = None;

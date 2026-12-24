@@ -34,13 +34,12 @@ pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
-    limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
-    unmet_reported,
+    limit_reported, made_by, packs_pass_on, passes_on, plain_forwarding, reflects, unmet_reported,
 };
 pub(in crate::values) use instances::{
     IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
     cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
-    made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
+    made_forwarded_callee, pack_types, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
@@ -72,14 +71,13 @@ use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
-use super::operators::has_generic_configuration_default;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::Scope;
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
 };
-use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::pack_types::type_pack_bounds;
@@ -119,12 +117,6 @@ impl SourceUse {
             return None;
         };
         binders.first()?.name.as_ref()
-    }
-
-    /// GEN-3: a generic option can occupy a written type name. A lexical
-    /// reference alone also represents an expression or a Boolean condition.
-    pub(super) fn named_type(&self) -> bool {
-        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
     }
 
     /// FN-7, GEN-16: types written directly on parameters or operands. GEN-17
@@ -2722,115 +2714,6 @@ impl<'a> Typer<'a> {
         }
         first
     }
-
-    /// The call of an operation the enclosing declaration requires
-    /// (GEN-7): of the type the requirement's arrow states, and of no
-    /// known type where it states none. No candidate is selected: that
-    /// is done where the generic parameters are known. An argument
-    /// whose first reading was taken back is read where it stands, as
-    /// the type the requirement supplies.
-    pub(super) fn call_required(
-        &mut self,
-        operator: OperatorRef,
-        required: Required,
-        given: Vec<Given>,
-        mut operator_generics: Vec<Argument>,
-        (form, at): (Form, Location),
-    ) -> (ExprKind, Type) {
-        let Required {
-            index,
-            result,
-            operands,
-            places,
-        } = required;
-        let public = match &self.env.program.modules[operator.module].details[operator.declaration]
-        {
-            Detail::Callable(public) => public,
-            _ => unreachable!("a requirement names an operator signature"),
-        };
-        let implicit_configuration =
-            operator_generics.is_empty() && has_generic_configuration_default(public);
-        if implicit_configuration || !operator_generics.is_empty() {
-            // The requirement supplies the ordinary operand types. A
-            // brace entry is checked against those types (FN-18), so it
-            // cannot redefine the generic type of an ordinary operand.
-            let mut inferred = vec![None; public.generics.len()];
-            from_place(public, result.as_ref(), &mut inferred);
-            let supplied = requirement_inputs(public, &operands);
-            if implicit_configuration {
-                // A symbol has no written generic arguments. Resolve defaults
-                // in the public signature with the requirement's operand types.
-                let requested = self.output_requested(operator, public, inferred, &supplied, false);
-                if let Some(unfit) = requested.unfit {
-                    self.results.diagnostics.emit(unfit.diagnostic(public, at));
-                    return (self.unselected(given, form), Type::Unknown);
-                }
-                operator_generics = requested.generics;
-            } else {
-                self.infer_operator_inputs(public, &mut inferred, &supplied);
-                for (argument, found) in operator_generics.iter_mut().zip(inferred) {
-                    if let Some(found) = found {
-                        *argument = found;
-                    }
-                }
-            }
-        }
-        let map: Vec<_> = fixed(&public.generics).zip(&operator_generics).collect();
-        let configuration = places.iter().any(|place| place.operand.is_none()).then(|| {
-            Box::new(hir::ConfigurationRead {
-                raise: self.raise_here(),
-                result: self.result_type().cloned(),
-                anonymous: self.env.anonymous.is_some(),
-            })
-        });
-        let arguments = given
-            .into_iter()
-            .zip(places)
-            .map(|(given, place)| {
-                let value = match place.operand {
-                    Some(operand) if given.retried => self.argument_value(
-                        given,
-                        &operands[operand],
-                        "the operand its requirement supplies",
-                    ),
-                    Some(_) => given.value,
-                    None => {
-                        let configuration = &public.parameters[place.parameter];
-                        let ty = substitute_within(&configuration.ty, &map);
-                        // Check the public place now. The candidate's
-                        // place chooses its own form once it is known.
-                        let value = self.argument_read(given, &ty);
-                        self.fit(
-                            value.clone(),
-                            &ty,
-                            &format!("configuration parameter `{}`", configuration.name),
-                        );
-                        value
-                    }
-                };
-                hir::Argument {
-                    parameter: Some(place.parameter),
-                    pack: None,
-                    value,
-                }
-            })
-            .collect();
-        let kind = ExprKind::Call {
-            callee: Callee::Required {
-                operator: (operator.module, operator.declaration),
-                requirement: index,
-                operator_generics,
-                operator_type_packs: Vec::new(),
-                configuration,
-            },
-            arguments,
-            form,
-            text: None,
-            braced: Vec::new(),
-            lifted: false,
-        };
-        (kind, result.unwrap_or(Type::Unknown))
-    }
 }
 
 /// The public result fixed independently of the operator's generics. An open
@@ -2844,7 +2727,7 @@ fn determined_public_result(public: &Signature) -> Option<Type> {
 
 /// GEN-16 names ordinary operand types. Output inference takes a slot
 /// for every declared parameter, including FN-18 configuration slots.
-fn requirement_inputs<'a>(
+pub(super) fn requirement_inputs<'a>(
     signature: &Signature,
     operands: impl IntoIterator<Item = &'a Type>,
 ) -> Vec<Option<&'a Type>> {
@@ -3059,22 +2942,23 @@ struct Requirement {
 pub(super) struct Required {
     /// Its position among the declaration's requirements
     /// ([`Requirement::index`]).
-    index: usize,
+    pub(super) index: usize,
     /// The result its arrow states, when it has one.
-    result: Option<Type>,
+    pub(super) result: Option<Type>,
     /// The types it is supplied with, in the operator's order.
-    operands: Vec<Type>,
+    pub(super) operands: Vec<Type>,
     /// Each argument's two positions, in written argument order.
-    places: Vec<RequiredPlace>,
+    pub(super) places: Vec<RequiredPlace>,
 }
 
+/// Where one argument of a call that a requirement supplies goes.
 #[derive(Clone)]
-struct RequiredPlace {
+pub(super) struct RequiredPlace {
     /// Position among the requirement's ordinary operands (GEN-16).
     /// A configuration argument has no operand position (FN-18).
-    operand: Option<usize>,
+    pub(super) operand: Option<usize>,
     /// Index in the public signature, including configuration (FN-18).
-    parameter: usize,
+    pub(super) parameter: usize,
 }
 
 /// GEN-16: whether `condition` cannot hold without a named operator
