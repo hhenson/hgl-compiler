@@ -19,7 +19,7 @@ use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
-use crate::values::fit::{is_or_inherits, parents_above, whole};
+use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
 use crate::values::read_flow::StatedOf;
 use crate::values::{SourceUse, Typer};
@@ -384,6 +384,7 @@ impl Typer<'_> {
         for ty in &own {
             subjects.push((StatedOf::Type(ty.clone()), ty, None));
         }
+        let questions = Questions::new(program);
         for (of, ty, fields_of) in subjects {
             for parent in &named {
                 let known = |(known, above): &(StatedOf, Type)| {
@@ -394,12 +395,12 @@ impl Typer<'_> {
                     ty,
                     other: parent,
                     asked: Question::Inherits,
-                    followed: FOLLOWED,
+                    questions: &questions,
                     fields_of,
                     condition: &condition,
                 };
                 let holds = !found.iter().any(known)
-                    && (subject.said_by(&condition, true) == Some(true)
+                    && (questions.settle(&|| subject.said_by(&condition, true)) == Some(true)
                         || fields_of.is_none()
                             && matches!(ty, Type::Parameter { at, .. } if listed(*at, parent)));
                 if holds {
@@ -484,7 +485,9 @@ fn structs_named(program: &Program, condition: &SourceUse) -> Vec<Type> {
             }
         }
     }
-    for index in 0..found.len() {
+    // What is stated by one struct alone is stated of those above it.
+    let named = if found.len() > 1 { found.len() } else { 0 };
+    for index in 0..named {
         let named = found[index].clone();
         parents_above(program, &named, &mut |above| {
             if let Some(above) = above
@@ -493,7 +496,7 @@ fn structs_named(program: &Program, condition: &SourceUse) -> Vec<Type> {
             {
                 found.push(above.clone());
             }
-            found.len() < crate::INSTANCES
+            true
         });
     }
     found
@@ -514,7 +517,7 @@ pub(super) fn stated_equality(
     let is = |ty: &Type, other: &SourceUse| {
         let other = of_caller(other)?;
         (whole(&other) && !names_parameter(&other))
-            .then(|| stated(program, ty, &other, FOLLOWED, Question::Equal))?
+            .then(|| Questions::new(program).answer(ty, &other, Question::Equal))?
     };
     match node.predicate()? {
         relation @ (Predicate::Equal | Predicate::NotEqual) => {
@@ -540,10 +543,6 @@ pub(super) fn stated_equality(
     }
 }
 
-/// How far one parameter's bound is followed to another's, `T == U`: a
-/// `requires` may state such equalities in a ring.
-const FOLLOWED: usize = 4;
-
 /// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it. A type
 /// that names a generic parameter of the caller is told by what the caller
 /// states of it (GEN-7c). `None` where that does not say.
@@ -553,19 +552,22 @@ pub(super) fn is_or_inherits_as_stated(
     parent: &Type,
 ) -> Option<bool> {
     let read = |ty: &Type| strip_null_where_resolved(ty.clone());
-    told(program, &read(ty), &read(parent), FOLLOWED)
+    Questions::new(program).answer(&read(ty), &read(parent), Question::Inherits)
 }
 
-fn told(program: &Program, ty: &Type, parent: &Type, followed: usize) -> Option<bool> {
-    let known = is_or_inherits(program, ty, parent);
-    if known.is_some() || !whole(parent) {
-        return known;
+/// Whether no instance can make a nullable type of `ty`.
+fn never_null(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(_)
+        | Type::StripNull(_)
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Expansion { .. }
+        | Type::Unknown => false,
+        // TYPE-9, TYPE-16: `atomic<U>` of an `i64?` is an `i64?`.
+        Type::Atomic(_) | Type::Delta(_) => !names_parameter(ty),
+        _ => true,
     }
-    stated(program, ty, parent, followed, Question::Inherits).or_else(|| match ty {
-        // A struct has no `?` to lose, so `strip_null(T)` is that T.
-        Type::StripNull(inner) => told(program, inner, parent, followed).filter(|held| *held),
-        _ => None,
-    })
 }
 
 /// What is asked of a type and another.
@@ -577,41 +579,146 @@ enum Question {
     Equal,
 }
 
-/// What the declaration of the generic parameter that `ty` names states of
-/// `ty`, a `T`, a `Ps[k]` or a type written with one: the answer to `asked`
-/// about `ty` and `other` for every type its `requires` admits.
-fn stated(
-    program: &Program,
-    ty: &Type,
-    other: &Type,
-    followed: usize,
+/// The questions that one leads to: what `T == U` says of a T is what is said
+/// of that U. A `requires` may state such equalities in a chain of any length
+/// or in a ring, so each question is listed once, and all are asked again
+/// until none has a new answer.
+struct Questions<'a> {
+    program: &'a Program,
+    asked: RefCell<Vec<Asked>>,
+}
+
+/// A question, with its answer where it has one.
+struct Asked {
+    ty: Type,
+    other: Type,
     asked: Question,
-) -> Option<bool> {
-    let left = followed.checked_sub(1)?;
-    let at = parameter_named(ty)?;
-    for (index, module) in program.modules.iter().enumerate() {
-        for (position, declaration) in module.declarations.iter().enumerate() {
-            if declaration.at.file != at.file {
-                continue;
-            }
-            let Some((parameters, condition)) = required(program, (index, position)) else {
-                continue;
-            };
-            if parameters.iter().any(|generic| generic.at == at) {
-                let subject = Subject {
-                    program,
-                    ty,
-                    other,
-                    asked,
-                    followed: left,
-                    fields_of: None,
-                    condition: &condition,
-                };
-                return subject.said_by(&condition, true);
+    answer: Option<bool>,
+}
+
+impl<'a> Questions<'a> {
+    fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            asked: RefCell::default(),
+        }
+    }
+
+    /// The answer to one question.
+    fn answer(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        self.settle(&|| self.ask(ty, other, asked))
+    }
+
+    /// What `answer` comes to with the questions it asks answered.
+    fn settle(&self, answer: &dyn Fn() -> Option<bool>) -> Option<bool> {
+        loop {
+            let found = answer();
+            if found.is_some() || !self.look() {
+                return found;
             }
         }
     }
-    None
+
+    /// The answer known so far. A new question is listed, and is answered in
+    /// the next [`Questions::look`].
+    fn ask(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        let mut questions = self.asked.borrow_mut();
+        let known = (questions.iter())
+            .find(|known| known.asked == asked && known.ty == *ty && known.other == *other);
+        if let Some(known) = known {
+            return known.answer;
+        }
+        questions.push(Asked {
+            ty: ty.clone(),
+            other: other.clone(),
+            asked,
+            answer: None,
+        });
+        None
+    }
+
+    /// Asks each open question once more, and says whether that gave an
+    /// answer or a question. The way back answers a chain in one turn: the
+    /// last question listed is the one the others wait for.
+    fn look(&self) -> bool {
+        let listed = self.asked.borrow().len();
+        let mut answered = false;
+        let mut index = 0;
+        while index < self.asked.borrow().len() {
+            answered |= self.look_at(index);
+            index += 1;
+        }
+        for index in (0..index).rev() {
+            answered |= self.look_at(index);
+        }
+        answered || self.asked.borrow().len() > listed
+    }
+
+    fn look_at(&self, index: usize) -> bool {
+        let (ty, other, asked) = {
+            let questions = self.asked.borrow();
+            let question = &questions[index];
+            if question.answer.is_some() {
+                return false;
+            }
+            (question.ty.clone(), question.other.clone(), question.asked)
+        };
+        let answer = match asked {
+            Question::Inherits => self.told(&ty, &other),
+            Question::Equal => self.stated(&ty, &other, asked),
+        };
+        self.asked.borrow_mut()[index].answer = answer;
+        answer.is_some()
+    }
+
+    /// Whether `ty` is `parent`, or inherits from it, by the two types or by
+    /// what is stated of `ty`.
+    fn told(&self, ty: &Type, parent: &Type) -> Option<bool> {
+        let known = is_or_inherits(self.program, ty, parent);
+        if known.is_some() || !whole(parent) {
+            return known;
+        }
+        self.stated(ty, parent, Question::Inherits)
+            .or_else(|| match ty {
+                // What is a `parent` that has no `?` has none to lose, so
+                // `strip_null(T)` is that T.
+                Type::StripNull(inner) if never_null(parent) => {
+                    (self.ask(inner, parent, Question::Inherits)).filter(|held| *held)
+                }
+                _ => None,
+            })
+    }
+
+    /// What the declaration of the generic parameter that `ty` names states
+    /// of `ty`, a `T`, a `Ps[k]` or a type written with one: the answer to
+    /// `asked` about `ty` and `other` for every type its `requires` admits.
+    fn stated(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        let at = parameter_named(ty)?;
+        for (index, module) in self.program.modules.iter().enumerate() {
+            for (position, declaration) in module.declarations.iter().enumerate() {
+                if declaration.at.file != at.file {
+                    continue;
+                }
+                let Some((parameters, condition)) = required(self.program, (index, position))
+                else {
+                    continue;
+                };
+                if parameters.iter().any(|generic| generic.at == at) {
+                    let subject = Subject {
+                        program: self.program,
+                        ty,
+                        other,
+                        asked,
+                        questions: self,
+                        fields_of: None,
+                        condition: &condition,
+                    };
+                    return subject.said_by(&condition, true);
+                }
+            }
+        }
+        None
+    }
 }
 
 /// The one generic parameter that `ty` names. `None` for a type that names
@@ -643,7 +750,8 @@ struct Subject<'a> {
     ty: &'a Type,
     other: &'a Type,
     asked: Question,
-    followed: usize,
+    /// Where a question about another type is asked.
+    questions: &'a Questions<'a>,
     /// The struct parameter that `ty` is the type of a field of, in a loop
     /// over them.
     fields_of: Option<Location>,
@@ -707,7 +815,7 @@ impl Subject<'_> {
                     self.under(parent)
                 } else {
                     // Where it is no S, it is nothing that is one.
-                    let within = told(self.program, self.other, parent, self.followed);
+                    let within = (self.questions).ask(self.other, parent, Question::Inherits);
                     (within == Some(true)).then_some(false)
                 }
             }
@@ -722,7 +830,7 @@ impl Subject<'_> {
                 if positive == (relation == Predicate::Equal) {
                     self.of(other)
                 } else {
-                    self.excluded(same_type(self.other, other)?)
+                    self.excluded(known_same(self.other, other)?)
                 }
             }
             _ => {
@@ -743,7 +851,7 @@ impl Subject<'_> {
                     return said.all(|next| next == Some(first)).then_some(first);
                 }
                 self.excluded(members.iter().any(|member| {
-                    written(member).is_some_and(|ty| same_type(self.other, ty) == Some(true))
+                    written(member).is_some_and(|ty| known_same(self.other, ty) == Some(true))
                 }))
             }
         }
@@ -760,21 +868,21 @@ impl Subject<'_> {
             return None;
         }
         match self.asked {
-            Question::Inherits => told(self.program, ty, self.other, self.followed),
-            Question::Equal => same_type(ty, self.other),
+            Question::Inherits => (self.questions).ask(ty, self.other, Question::Inherits),
+            Question::Equal => known_same(ty, self.other),
         }
     }
 
     /// The answer of every type that is `parent`, or inherits from it.
     fn under(&self, parent: &Type) -> Option<bool> {
+        if self.asked == Question::Inherits
+            && (self.questions).ask(parent, self.other, Question::Inherits) == Some(true)
+        {
+            return Some(true);
+        }
         if !abstract_struct(self.program, parent)? {
             // GEN-3e, condition 3: "the relation holds for that type alone".
             return self.of(parent);
-        }
-        if self.asked == Question::Inherits
-            && told(self.program, parent, self.other, self.followed) == Some(true)
-        {
-            return Some(true);
         }
         // A struct may inherit from two abstract ones. Any other type is one
         // of these only where it is under `parent` itself.
@@ -885,7 +993,14 @@ impl Subject<'_> {
     }
 }
 
-/// Whether `ty` is an abstract struct. `None` where it is not known.
+/// Whether `ty` is an abstract struct. `None` where it is not known, as of a
+/// type that an instance gives.
 fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+    if matches!(
+        ty,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
+    ) {
+        return None;
+    }
     Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
 }

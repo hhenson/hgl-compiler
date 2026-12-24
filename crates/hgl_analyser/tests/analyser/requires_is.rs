@@ -231,3 +231,88 @@ fn a_member_of_a_pack_is_what_is_stated_of_it() {
     }
     shapes(&text);
 }
+
+/// GEN-3d, GEN-7c, GEN-17: what an instance still gives, a `strip_null(U)`
+/// or the member of a pack, tells no two types apart, at any depth.
+#[test]
+fn what_an_instance_gives_is_not_told_where_it_is_declared() {
+    shapes(
+        "const fn need<U>(x: U) -> U requires strip_null(U) is i64? => x
+const fn bad<T>(x: T) -> T requires T is i64? => need(x) #! constraint/requires.unmet GEN-7
+const fn plain<U>(x: U) -> U requires strip_null(U) is i64 => x
+const fn kept_plain<T>(x: T) -> T requires T is i64 => plain(x)
+const fn of_u<T, U>(x: T, y: U) -> i64 requires strip_null(T) is U => 1
+const fn bad_u<T, U>(x: T, y: U) -> i64 requires T is U => of_u(x, y) #! constraint/requires.unmet GEN-7
+const fn other<U>(x: U) -> U requires !(U is list<i64>) => x
+const fn in_list<const k: str, ...Ps>(f: const fn(...{Ps}) -> i64, x: list<Ps[k]>) -> list<Ps[k]> requires k in arg_keys(Ps) => other(x) #! constraint/requires.unmet GEN-7
+const fn keyed<const k: str, ...Ps>(f: const fn(...{Ps}) -> i64, x: dict<str, Ps[k]>) -> dict<str, Ps[k]> requires k in arg_keys(Ps) => other(x)
+const fn nonint<V>(x: V) -> V requires V != i64 => x
+const fn bad_bound<T, U>(x: T, y: U) -> T requires T is strip_null(U) => nonint(x) #! constraint/requires.unmet GEN-7
+const fn bad_name<T, U>(x: T, y: U) -> T requires T is U => nonint(x) #! constraint/requires.unmet GEN-7
+const fn through<T, U>(x: T, y: U) -> str requires T is U && U is Shape => name_of(x)
+",
+    );
+}
+
+/// GEN-3e, GEN-7c: equalities are followed as far as the condition states
+/// them, and a ring of them says nothing by itself.
+#[test]
+fn equalities_are_followed_to_their_end() {
+    let chain = |length: usize, last: &str| {
+        let names: Vec<_> = (0..length).map(|index| format!("T{index}")).collect();
+        let equal: Vec<_> = (names.windows(2))
+            .map(|pair| format!("{} == {}", pair[0], pair[1]))
+            .collect();
+        let given: Vec<_> = (names.iter())
+            .map(|name| format!("{}: {name}", name.to_lowercase()))
+            .collect();
+        format!(
+            "<{}>({}) -> T0 requires {} && {last} => kept(t0)",
+            names.join(", "),
+            given.join(", "),
+            equal.join(" && ")
+        )
+    };
+    shapes(&format!(
+        "const fn six{}\nconst fn long{}\n\
+         const fn ring{} #! constraint/requires.unmet GEN-7\n",
+        chain(6, "T5 is Shape"),
+        chain(60, "T59 is Shape"),
+        chain(6, "T5 == T0"),
+    ));
+}
+
+/// GEN-3e, TYPE-6: a struct has any number of parents above it, each looked
+/// at once; and structs that inherit from one another, each turn with larger
+/// arguments, are reported and end the walk.
+#[test]
+fn the_walk_of_the_parents_ends() {
+    let mut text = String::from("abstract struct Top0 {}\nabstract struct Side0 {}\n");
+    for level in 1..60 {
+        let below = level - 1;
+        text += &format!(
+            "abstract struct Top{level} : Top{below}, Side{below} {{}}\n\
+             abstract struct Side{level} : Top{below}, Side{below} {{}}\n"
+        );
+    }
+    text += "struct Leaf : Top59 { n: i64 }\n\
+             const fn top<T>(x: T) -> T requires T is Top0 => x\n\
+             const fn leaf(x: Leaf) -> Leaf => top(x)\n\
+             const fn none<T>(x: T) -> T requires T is Other => x\n\
+             const fn not(x: Leaf) -> Leaf => none(x) #! constraint/requires.unmet GEN-3\n";
+    shapes(&text);
+
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         abstract struct A<T> : B<list<T>> {}\n\
+         abstract struct B<T> : A<set<T>> {}\n\
+         struct Leaf : A<i64> { n: i64 }\n\
+         abstract struct Shape {}\n\
+         const fn kept<T>(x: T) -> T requires T is Shape => x\n\
+         const fn leaf(x: Leaf) -> Leaf => kept(x)\n",
+    )]);
+    let cycle = checked.findings.iter();
+    let cycle = cycle.filter(|finding| finding.code.ends_with("struct.inheritance_cycle"));
+    assert_eq!(cycle.count(), 1, "{}", checked.report);
+}

@@ -10,7 +10,7 @@ use crate::types::{
     Parameter, Scalar, Signature, Type,
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -691,33 +691,95 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// The most parents one question looks at. Structs that inherit from one
-/// another have been reported; the count ends the walk for them.
-const PARENTS: usize = 100_000;
+/// Whether two types are one in every instance, or in none. `None` where
+/// that is not known: [`same_type`] says that a type not read agrees with any
+/// (ERR-9), and it takes the `Ps[k]` of a pack and a `strip_null(T)` still to
+/// be resolved for types of their own.
+pub(super) fn known_same(left: &Type, right: &Type) -> Option<bool> {
+    match same_type(left, right) {
+        Some(true) if !whole(left) || !whole(right) => None,
+        Some(false) if may_be_one(left, right) => None,
+        answer => answer,
+    }
+}
+
+/// Whether some instance can make one type of two that [`same_type`] tells
+/// apart, by what it gives a `Ps[k]` or a `strip_null(T)` anywhere in them.
+fn may_be_one(left: &Type, right: &Type) -> bool {
+    let unresolved = |part: &Type| matches!(part, Type::PackMember { .. } | Type::StripNull(_));
+    let open = |ty: &Type| ty.any_part(&unresolved, &|_| false);
+    if !open(left) && !open(right) {
+        return same_type(left, right) != Some(false);
+    }
+    let settles = |ty: &Type| {
+        // TYPE-9, TYPE-16: these can normalize to another form.
+        unresolved(ty) || matches!(ty, Type::Atomic(_) | Type::Delta(_)) && open(ty)
+    };
+    if settles(left) || settles(right) {
+        return true;
+    }
+    match (left, right) {
+        (
+            Type::Named {
+                arguments: given, ..
+            },
+            Type::Named {
+                arguments: other, ..
+            },
+        ) => {
+            let spreads = |arguments: &[Argument]| {
+                (arguments.iter())
+                    .any(|argument| matches!(argument, Argument::Type(Type::Expansion { .. })))
+            };
+            same_declaration(left, right)
+                && (spreads(given)
+                    || spreads(other)
+                    || given.len() == other.len()
+                        && given.iter().zip(other).all(|pair| match pair {
+                            (Argument::Type(left), Argument::Type(right)) => {
+                                may_be_one(left, right)
+                            }
+                            _ => true,
+                        }))
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            let spreads =
+                |types: &[Type]| (types.iter()).any(|ty| matches!(ty, Type::Expansion { .. }));
+            spreads(left)
+                || spreads(right)
+                || left.len() == right.len()
+                    && (left.iter().zip(right)).all(|(left, right)| may_be_one(left, right))
+        }
+        (Type::List { element: left, .. }, Type::List { element: right, .. })
+        | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. })
+        | (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Nullable(left), Type::Nullable(right)) => may_be_one(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other,
+            },
+        ) => may_be_one(key, other_key) && may_be_one(value, other),
+        _ => std::mem::discriminant(left) == std::mem::discriminant(right),
+    }
+}
 
 /// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it, "through
 /// any number of parents, each with the arguments the struct below gives
 /// it". `None` where a type is not known far enough: [`Typer::inherits`]
 /// takes that for a yes, and a `requires` may not.
 pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Option<bool> {
-    // ERR-9: a type that is not known agrees with any. That proves nothing.
-    let same = |ty: &Type| match same_type(ty, parent) {
-        Some(true) if !whole(ty) || !whole(parent) => None,
-        Some(false) if member_open(ty, parent) => None,
-        answer => answer,
-    };
-    // An unresolved `strip_null(T)` may be any type that has no `?`.
-    if matches!(ty, Type::StripNull(_)) || matches!(parent, Type::StripNull(_)) {
-        return (same(ty) == Some(true)).then_some(true);
-    }
-    let itself = same(ty);
+    let itself = known_same(ty, parent);
     if itself == Some(true) {
         return itself;
     }
     let mut told = itself.is_some();
     let mut found = false;
     parents_above(program, ty, &mut |above| {
-        match above.map(same) {
+        match above.map(|above| known_same(above, parent)) {
             Some(Some(true)) => found = true,
             Some(Some(false)) => {}
             Some(None) | None => told = false,
@@ -730,20 +792,6 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
     told.then_some(false)
 }
 
-/// Whether two types that [`same_type`] tells apart may be one in an instance
-/// all the same: it takes the `Ps[k]` of a pack for a type of its own.
-fn member_open(ty: &Type, other: &Type) -> bool {
-    let member =
-        |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
-    match (ty, other) {
-        (Type::PackMember { .. }, _) | (_, Type::PackMember { .. }) => true,
-        (Type::Named { .. }, Type::Named { .. }) => {
-            same_declaration(ty, other) && (member(ty) || member(other))
-        }
-        _ => false,
-    }
-}
-
 /// Gives `visit` each struct that `ty` inherits from until it answers
 /// `false`, and `None` for parents that are not known.
 pub(super) fn parents_above(
@@ -751,13 +799,29 @@ pub(super) fn parents_above(
     ty: &Type,
     visit: &mut dyn FnMut(Option<&Type>) -> bool,
 ) {
-    // The structs whose parents are still to look at, and those whose have
-    // been. One reached by two lines is looked at once for each application,
-    // so a ladder of diamonds is walked in step with its length.
-    let mut to_do = vec![ty.clone()];
+    /// A step of the walk, which is kept in a list: a chain of parents is as
+    /// long as the source makes it, and the call stack is not.
+    enum Step {
+        Enter(Type),
+        Leave((usize, usize)),
+    }
+    // The applications whose parents have been looked at. One reached by two
+    // lines is looked at once, so a ladder of diamonds is walked in step with
+    // its length.
     let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
-    let mut budget = PARENTS;
-    while let Some(current) = to_do.pop() {
+    // The structs between `ty` and the one looked at. One met again inherits
+    // from itself, which has been reported (TYPE-6), and its arguments may
+    // grow at each turn.
+    let mut below: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_do = vec![Step::Enter(ty.clone())];
+    while let Some(step) = to_do.pop() {
+        let current = match step {
+            Step::Enter(current) => current,
+            Step::Leave(id) => {
+                below.remove(&id);
+                continue;
+            }
+        };
         let Type::Named {
             module,
             declaration,
@@ -768,7 +832,14 @@ pub(super) fn parents_above(
         else {
             continue;
         };
-        let applications = followed.entry((*module, *declaration)).or_default();
+        let id = (*module, *declaration);
+        if below.contains(&id) {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        }
+        let applications = followed.entry(id).or_default();
         if applications.contains(&current) {
             continue;
         }
@@ -782,16 +853,13 @@ pub(super) fn parents_above(
             }
             continue;
         };
+        below.insert(id);
+        to_do.push(Step::Leave(id));
         for above in parents {
-            if budget == 0 {
-                visit(None);
-                return;
-            }
-            budget -= 1;
             if !visit(Some(&above)) {
                 return;
             }
-            to_do.push(above);
+            to_do.push(Step::Enter(above));
         }
     }
 }
