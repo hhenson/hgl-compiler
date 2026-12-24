@@ -37,13 +37,15 @@ use super::reasons;
 ///
 /// A header has the first format that writes all it declares. Format 2 is of a
 /// module with a native adaptor whose types format 1 has no C++ for, and
-/// format 3 of one with a native type, or with a native value function that
-/// takes or gives a struct. Each release that wrote an earlier format left
+/// format 3 of one with a native type, with a native value function that takes
+/// or gives a struct, or with an adaptor whose channel carries an id of a
+/// client or of a request. Each release that wrote an earlier format left
 /// such a declaration out of the header.
 pub const FORMAT: u32 = 3;
 
-/// The format that has native types, and structs in a value function.
-const NATIVE_TYPES: u32 = 3;
+/// The format that has native types, structs in a value function, and the ids of
+/// a client and of a request in a channel.
+const THIRD_FORMAT: u32 = 3;
 
 /// The format that has an adaptor's structured types.
 const STRUCTURED: u32 = 2;
