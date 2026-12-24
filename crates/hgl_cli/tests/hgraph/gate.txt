@@ -98,4 +98,5 @@ services::atomic_collections_run_on_the_sdk
 services::an_application_binds_an_adaptor_on_the_sdk
 services::services_run_in_real_time_on_the_sdk
 channels::native_adaptors_run_in_real_time_on_the_sdk
+native_types::a_native_type_is_a_value_of_the_program
 atomic_arguments::generic_structs_of_an_atomic_struct_run_on_the_sdk

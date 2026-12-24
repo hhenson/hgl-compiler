@@ -1,0 +1,6 @@
+# What a provider must not do.
+module demo.wire_failures
+
+use demo.wires::{lost}
+
+test an_empty_value_fails { let one = lost(1) }

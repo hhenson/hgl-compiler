@@ -94,36 +94,24 @@ pub(crate) fn store(text: &str) -> Arc<BodyStore> {
     built(text).1
 }
 
-/// #1492: `Kids::all` asks of each child once, gives those it takes in
-/// source order, and leaves the others and those already taken.
+/// #1492: a node's children are asked of once each, and those not yet taken
+/// come in order. `Kids::all` is this over the child nodes.
 #[test]
-fn kids_are_collected_in_one_pass() {
-    const FIELDS: usize = 200;
-    let fields: String = (0..FIELDS)
-        .map(|field| format!("    f{field}: i64\n"))
-        .collect();
-    let mut sources = SourceMap::new();
-    let text = format!("module m\nstruct Row<T> {{\n{fields}}}\n");
-    let file = parsed(&mut sources, "fixture.hgl", &text);
-    let row = file
-        .root
-        .descendants()
-        .find(|node| node.kind() == SyntaxKind::StructMember)
-        .and_then(|field| field.parent())
-        .expect("the struct's fields have a parent");
-    let children = row.children().count();
-    let mut kids = build::Kids::of(&row);
-    let first = kids.kind(SyntaxKind::StructMember).expect("a first field");
+fn children_are_collected_in_one_pass() {
+    let children: Vec<usize> = (0..200).collect();
+    let mut taken = vec![false; children.len()];
+    taken[4] = true;
     let asked = std::cell::Cell::new(0);
-    let taken = kids.all(|node| {
+    let even = build::take_all(&children, &mut taken, |child| {
         asked.set(asked.get() + 1);
-        node.kind() == SyntaxKind::StructMember
+        child % 2 == 0
     });
-    assert_eq!(asked.get(), children - 1);
-    assert_eq!(taken.len(), FIELDS - 1);
-    assert!(taken.iter().all(|field| *field != first));
-    assert!(taken.is_sorted_by_key(|field| field.span().start));
-    assert_eq!(kids.rest().count(), children - FIELDS);
+    assert_eq!(asked.get(), children.len() - 1);
+    assert_eq!(even.len(), 99);
+    assert!(even.is_sorted() && !even.contains(&4));
+    for (child, taken) in children.iter().zip(taken) {
+        assert_eq!(taken, child % 2 == 0, "{child}");
+    }
 }
 
 fn golden_path(name: &str) -> std::path::PathBuf {

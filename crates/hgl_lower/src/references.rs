@@ -2318,6 +2318,10 @@ impl<'a> RefUseAnalysis<'a> {
                 demand.seed_proj(val);
                 self.collect_hir_expr(inner, None, Some(val), locals, result_type, false, demand);
             }
+            // NATIVE-6: a node reads the property, and gives no reference.
+            ExprKind::Field { base, .. } if wire::property(expr).is_some() => {
+                self.collect_hir_expr(base, None, None, locals, result_type, false, demand);
+            }
             ExprKind::Field { base, .. }
             | ExprKind::DeferredMember { base, .. }
             | ExprKind::Index { base, .. } => {

@@ -121,6 +121,7 @@ mod services;
 mod signals;
 mod signatures;
 mod store_keys;
+mod struct_lines;
 mod substitution;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;
@@ -154,8 +155,8 @@ pub use substitution::substitute_within;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, Pack, Parameter,
-    ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
+    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, NativeType, Pack,
+    Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
 };
 pub use values::{interface_signature, interface_value, response_reply};
 

@@ -151,38 +151,47 @@ fn inherited<'a>(
         for module in component {
             component_of[module.index()] = Some(position);
         }
-        // What comes from outside the component is the same for all of it.
+        // What comes from outside the component is the same for all of it,
+        // but for which module a code is named by.
         let outside: Vec<usize> = component
             .iter()
             .flat_map(|&module| imports.neighbors(module))
             .map(NodeIndex::index)
             .filter(|&target| component_of[target] != Some(position))
             .collect();
-        let mut codes: HashMap<&str, usize> = HashMap::new();
-        // `neighbors` starts from the import written last. Of the modules
-        // imported here, the first written that declares a code gives it.
-        for &target in outside.iter().rev() {
-            for entry in registry(target) {
-                codes.entry(&entry.code).or_insert(target);
-            }
-        }
+        let mut below: HashMap<&str, usize> = HashMap::new();
         for &target in &outside {
             for (&code, &from) in &inherited[target] {
-                codes.entry(code).or_insert(from);
+                below.entry(code).or_insert(from);
             }
         }
-        // The modules of a cycle import one another, and none itself.
-        let declaring: Vec<usize> = component
-            .iter()
-            .map(|module| module.index())
-            .filter(|&module| component.len() > 1 && !registry(module).is_empty())
-            .collect();
-        for module in component {
-            let mut codes = codes.clone();
-            for &other in declaring.iter().filter(|&&other| other != module.index()) {
+        // In a cycle, the modules that it holds and those that it imports:
+        // each module of it has the codes of all of them but itself.
+        let reached: Vec<usize> = if component.len() > 1 {
+            let members = component.iter().map(|module| module.index());
+            let reached = members.chain(outside.iter().copied());
+            reached
+                .filter(|&other| !registry(other).is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for &module in component {
+            // The modules it imports itself come first, in the order written:
+            // `neighbors` starts from the last.
+            let mut direct: Vec<usize> = imports.neighbors(module).map(NodeIndex::index).collect();
+            direct.reverse();
+            let mut codes: HashMap<&str, usize> = HashMap::new();
+            for &other in direct.iter().chain(&reached) {
+                if other == module.index() {
+                    continue;
+                }
                 for entry in registry(other) {
                     codes.entry(&entry.code).or_insert(other);
                 }
+            }
+            for (&code, &from) in &below {
+                codes.entry(code).or_insert(from);
             }
             inherited[module.index()] = codes;
         }
@@ -260,5 +269,21 @@ mod tests {
         assert_eq!(codes(1), ["base", "two"]);
         assert_eq!(codes(2), ["base", "one"]);
         assert!(codes(3).is_empty());
+    }
+
+    /// ERR-16, UNIT-3: in a cycle too, a code is named by the first module
+    /// that a module imports itself, in the order written.
+    #[test]
+    fn a_direct_import_in_a_cycle_comes_first() {
+        // 1 imports 2; 2 imports 1 and then 0. All three declare one code.
+        let imports = DiGraph::from_edges([(1, 2), (2, 1), (2, 0)]);
+        let own = registries(&[&["shared"], &["shared"], &["shared"]]);
+        let found = inherited(&imports, |module| &own[module]);
+        assert_eq!(found[1]["shared"], 2);
+        assert_eq!(found[2]["shared"], 1);
+        // And 2 imports 0 first.
+        let imports = DiGraph::from_edges([(1, 2), (2, 0), (2, 1)]);
+        let found = inherited(&imports, |module| &own[module]);
+        assert_eq!(found[2]["shared"], 0);
     }
 }

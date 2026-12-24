@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
+#include <memory>
 
 namespace hgl_native::examples_hgl::native_symbols_hgl::n_
 {
@@ -27,5 +29,23 @@ namespace hgl_native::examples_hgl::native_symbols_hgl::n_
         c = static_cast<char>(std::toupper(letter));
     }
     return symbol;
+}
+
+struct Symbol_hgl::data
+{
+    ::hgraph::Str name;
+    /// No part of what makes two symbols equal.
+    ::hgraph::Str written;
+};
+
+bool Symbol_hgl::same(const data& lhs, const data& rhs) { return lhs.name == rhs.name; }
+::std::size_t Symbol_hgl::hash(const data& value) { return ::std::hash<::hgraph::Str>{}(value.name); }
+::hgraph::Str Symbol_hgl::text(const data& value) { return value.name; }
+::hgraph::Str Symbol_hgl::name_hgl(const data& value) { return value.name; }
+::hgraph::Str Symbol_hgl::written_hgl(const data& value) { return value.written; }
+
+Symbol_hgl symbol_of_hgl(const ::hgraph::Str& text_hgl)
+{
+    return {::std::make_shared<const Symbol_hgl::data>(desk_symbol_hgl(text_hgl).value_or(""), text_hgl)};
 }
 }

@@ -20,6 +20,7 @@ use super::unification::{infer, type_pack};
 use crate::constant::Fault;
 use crate::declared::{substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
+use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
@@ -192,6 +193,61 @@ pub(crate) fn select_in_instance(
     changed_results
 }
 
+/// The candidate a call selected, as [`Typer::called`] gives it arguments.
+struct CalledCandidate<'c> {
+    module: usize,
+    declaration: usize,
+    /// Its signature as this call takes it.
+    signature: &'c Signature,
+    type_packs: &'c [hir::TypePackArgument],
+    /// The place of each argument.
+    bound: &'c [Place],
+    /// The pack each callback reflects, by the argument's position.
+    callbacks: &'c [(usize, hir::TypePackArgument)],
+    /// The callbacks read on trial, by the argument's position (FN-17).
+    dependent_callbacks: &'c [(usize, Expr)],
+    /// The operator's signature, where the call's arguments still say what
+    /// its generic parameters are.
+    public: Option<&'c Signature>,
+    /// True for a value candidate, false for a temporal one.
+    value: bool,
+}
+
+impl CalledCandidate<'_> {
+    /// The key of the argument `given` in the pack at `index`, where
+    /// `bound` is a place in one.
+    fn pack_key(&self, bound: Place, index: usize, given: &Given) -> Option<hir::PackKey> {
+        let Place::Pack(_, position) = bound else {
+            return None;
+        };
+        type_pack(&self.signature.parameters[index], &self.signature.generics)
+            .and_then(|generic| {
+                self.type_packs
+                    .iter()
+                    .find(|pack| pack.parameter == generic)
+            })
+            .and_then(|pack| pack.keys.get(position))
+            .cloned()
+            .or_else(|| {
+                Some(match given.key.name() {
+                    None => hir::PackKey::Position(position),
+                    Some(name) => hir::PackKey::Name(name.to_string()),
+                })
+            })
+    }
+}
+
+/// The arguments of a call, each fitted to its parameter.
+struct FittedInputs {
+    arguments: Vec<hir::Argument>,
+    /// The type of the argument given to each parameter of the operator.
+    types: Vec<Option<Type>>,
+    /// Where the arguments given in braces are (FN-18).
+    braced: Vec<Location>,
+    /// The written operands needed for core checks.
+    checked: super::arguments::CheckedArguments,
+}
+
 impl<'a> Typer<'a> {
     /// The call of the candidate `chosen` of `operator` with the
     /// arguments `given`, written as `form` says. Each argument is of
@@ -225,12 +281,15 @@ impl<'a> Typer<'a> {
         if let Some(reports) = self.results.reports() {
             reports.replay(&callback_reports);
         }
-        let operator_generics = public_generics.unwrap_or(operator_generics);
+        let mut operator_generics = public_generics.unwrap_or(operator_generics);
         let signature: &Signature = &taken;
         for warning in sequence_warnings {
             self.results.diagnostics.defer_warning(warning);
         }
         let program = self.env.program;
+        let role = program.modules[module].declarations[declaration]
+            .kind
+            .role();
         let reported = self.results.diagnostics.len();
         // GEN-5: in a test's or an application's value code "a temporal
         // candidate it selects rejects" (TST-3, UNIT-14), the code
@@ -244,232 +303,32 @@ impl<'a> Typer<'a> {
                 Some((Role::Temporal, _))
             )
         {
-            let name = &program.modules[operator.module].declarations[operator.declaration].name;
-            self.results.diagnostics.emit(
-                error(
-                    Category::FunctionKind,
-                    codes::CALL_ROLE,
-                    at,
-                    format!(
-                        "the candidate of `{name}` this selects is temporal, and value code calls \
-                         value functions"
-                    ),
-                    "GEN-5",
-                )
-                .with_related(
-                    program.modules[module].declarations[declaration].at,
-                    "this candidate",
-                )
-                .with_note(
-                    "a test outside an `eval` or a `run`, and an application's statements, are \
-                     value code (TST-3, UNIT-14)",
-                ),
-            );
-            let arguments = given
-                .into_iter()
-                .map(|given| hir::Argument {
-                    parameter: None,
-                    pack: None,
-                    value: given.value,
-                })
-                .collect();
-            let kind = ExprKind::Call {
-                callee: Callee::Unread,
-                arguments,
-                form,
-                text: None,
-                braced: Vec::new(),
-                lifted: false,
-            };
-            return (kind, Type::Unknown);
+            return self.temporal_in_value_code(operator, (module, declaration), given, (form, at));
         }
-        if selecting.is_none() && !type_packs.is_empty() {
-            let unit = &program.modules[module];
-            let pack_types = PackTypes::new(&signature.generics, &type_packs);
-            let map: Vec<_> = signature
-                .generics
-                .iter()
-                .map(|generic| generic.at)
-                .zip(&generics)
-                .collect();
-            if let Some(missing) =
-                pack_types.written_member_fault(self.env.program, unit, declaration, &map)
-            {
-                self.pack_member_fault(at, &missing);
-                return (self.unselected(given, form), Type::Unknown);
-            }
+        if selecting.is_none()
+            && !type_packs.is_empty()
+            && let Some(missing) =
+                self.missing_pack_member((module, declaration), signature, &generics, &type_packs)
+        {
+            self.pack_member_fault(at, &missing);
+            return (self.unselected(given, form), Type::Unknown);
         }
-        // FN-15: a `var` parameter "is always given: it has no default,
-        // and is not left out where its type is written `T?`". The mark
-        // takes no part in selecting the candidate, which admits a call
-        // that leaves a `T?` out (UNIT-8): it is asked for here, of the
-        // candidate the call resolved to.
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            if parameter.var && !bound.contains(&Place::Parameter(index)) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::ARGUMENT_MISSING,
-                    at,
-                    format!(
-                        "`{}` is given no `{}`, a `var` parameter, which is always given a place",
-                        program.modules[module].declarations[declaration].name, parameter.name
-                    ),
-                    "FN-15",
-                ));
-            }
-        }
-        let mut operator_generics = operator_generics;
-        // The GEN-7 portion is held: generic-body calls keep their original
-        // metadata even when this pass is reading a concrete instance.
-        let public = (self.env.signature.generics.is_empty() && !operator_generics.is_empty())
-            .then(|| {
-                program.modules[operator.module]
-                    .details
-                    .get(operator.declaration)
-            })
-            .flatten()
-            .and_then(|detail| match detail {
-                Detail::Callable(public) => Some(public),
-                _ => None,
-            });
-        let value_candidate = program.modules[module].declarations[declaration]
-            .kind
-            .role()
-            == Some(Role::Value);
-        let mut fitted_inputs = vec![None; public.map_or(0, |public| public.parameters.len())];
-        let mut braced = Vec::new();
-        // GEN-7: when an instance has to select again, keep the input
-        // expressions before the provisional candidate fits them. In
-        // particular, an implicit result read here must not decide the
-        // types used for the next selection (GEN-5, ERR-15).
-        let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
-        let arguments = given
-            .into_iter()
-            .enumerate()
-            .filter_map(|(position, given)| {
-                let Some(&bound) = bound.get(position) else {
-                    checked.push(given.node.as_ref());
-                    return Some(hir::Argument {
-                        parameter: None,
-                        pack: None,
-                        value: given.value,
-                    });
-                };
-                // Options that select are kept among the generic arguments.
-                let index = bound.parameter()?;
-                let parameter = &signature.parameters[index];
-                let place = format!("the parameter `{}`", parameter.name);
-                let from_braces = given.key.braced();
-                let pack = match bound {
-                    Place::Pack(_, position) => type_pack(parameter, &signature.generics)
-                        .and_then(|generic| {
-                            type_packs.iter().find(|pack| pack.parameter == generic)
-                        })
-                        .and_then(|pack| pack.keys.get(position))
-                        .cloned()
-                        .or_else(|| {
-                            Some(match given.key.name() {
-                                None => hir::PackKey::Position(position),
-                                Some(name) => hir::PackKey::Name(name.to_string()),
-                            })
-                        }),
-                    _ => None,
-                };
-                let ty = parameter_type(signature, &type_packs, bound).unwrap_or(&Type::Unknown);
-                // FN-17: the trial read was taken back. The selected
-                // static argument now takes the candidate's template.
-                let mut input = if let Some((_, value)) = dependent_callbacks
-                    .iter()
-                    .find(|(index, _)| *index == position)
-                {
-                    // GEN-5, OPS-2: the callback was read on trial, to
-                    // rank, with no part check; the selected one's is
-                    // checked here, where it is kept.
-                    self.check_selected_callback(value);
-                    value.clone()
-                } else if given.by_function
-                    && let Type::Function(template) = ty
-                    && (given.retried || !keeps_function_read(&given.value, template))
-                {
-                    self.operator_function_argument(
-                        given.source(),
-                        template,
-                        &CallbackInputs::default(),
-                    )
-                } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_))
-                {
-                    self.read_source(given.source(), Some(ty))
-                } else {
-                    given.value
-                };
-                if let Some((_, pack)) = callbacks.iter().find(|(index, _)| *index == position) {
-                    specialize_named_pack(&mut input, Some(pack.clone()));
-                }
-                if let Some(selecting) = &mut selecting {
-                    selecting.arguments[position].value = input.clone();
-                    if given.by_function {
-                        selecting.arguments[position].retried = false;
-                    }
-                }
-                let value = if matches!(input.kind, ExprKind::StaticCallable(_)) {
-                    input
-                } else if (value_candidate
-                    || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
-                    && fixed_list_for_parameter(ty, &input.ty)
-                {
-                    // TYPE-10: a value candidate, or a temporal candidate's
-                    // `const` parameter given a construction-time value, keeps
-                    // the argument's fixed-list type; lowering takes its entries.
-                    input
-                } else if value_candidate
-                    && (self.lifted_window(ty, true, &input, Takes::Parameters)
-                        || self.lifted_atomic(ty, true, &input, Takes::Parameters))
-                {
-                    // TYPE-11, FN-12: a value candidate is lifted over the
-                    // window; the argument stays the window's connection,
-                    // read whole as the `list<V>` it holds once all_valid.
-                    // TYPE-9: so is one over an atomic, given its complete
-                    // ordinary payload (`lifted_atomic`).
-                    input
-                } else if !value_candidate {
-                    // TYPE-12: a temporal candidate's `signal` place takes
-                    // any connection (`candidate_argument_admits`).
-                    self.fit_input(input, ty, &place)
-                } else {
-                    self.fit(input, ty, &place)
-                };
-                if let Some(index) = public.and_then(|public| given.key.public_parameter(public)) {
-                    fitted_inputs[index] = Some(value.ty.clone());
-                }
-                checked.push(given.node.as_ref());
-                if from_braces {
-                    braced.push(value.at);
-                }
-                Some(hir::Argument {
-                    parameter: Some(index),
-                    pack,
-                    value,
-                })
-            })
-            .collect();
-        // GEN-2, GEN-6, UNIT-8: inherited configuration defaults
-        // receive the fitted argument's type, not the parameter's.
-        // Fitting a literal to f64? gives f64; it does not make it nullable.
+        self.check_var_places((module, declaration), signature, &bound, at);
+        let public = self.inferred_public(operator, &operator_generics);
+        let candidate = CalledCandidate {
+            module,
+            declaration,
+            signature,
+            type_packs: &type_packs,
+            bound: &bound,
+            callbacks: &callbacks,
+            dependent_callbacks: &dependent_callbacks,
+            public,
+            value: role == Some(Role::Value),
+        };
+        let fitted = self.fitted_inputs(&candidate, given, selecting.as_deref_mut());
         if let Some(public) = public {
-            let mut found: Vec<_> = operator_generics
-                .iter()
-                .map(|argument| match argument {
-                    Argument::Type(Type::Unknown) => None,
-                    argument => Some(argument.clone()),
-                })
-                .collect();
-            let supplied: Vec<_> = fitted_inputs.iter().map(Option::as_ref).collect();
-            self.infer_operator_inputs(public, &mut found, &supplied);
-            for (argument, resolved) in operator_generics.iter_mut().zip(found) {
-                if let Some(resolved) = resolved {
-                    *argument = resolved;
-                }
-            }
+            self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
         }
         let requirements = self.answers_at(
             module,
@@ -502,81 +361,20 @@ impl<'a> Typer<'a> {
                 requirements,
                 test_candidates: self.env.test_candidates,
             },
-            arguments,
+            arguments: fitted.arguments,
             form,
             text: None,
-            braced,
+            braced: fitted.braced,
             lifted: false,
         };
-        self.finished_call(&mut kind, false, checked);
-        if selecting.is_none()
-            && let Some(Detail::Callable(declared_signature)) =
-                program.modules[module].details.get(declaration)
-            && !declared_signature.generics.is_empty()
-        {
-            let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
-            let callee_name = &program.modules[module].declarations[declaration].name;
-            if let ExprKind::Call { callee, .. } = &kind {
-                crate::key_types::call_keys(
-                    program,
-                    (at, callee_name),
-                    declared_signature,
-                    (&own, callee.generics(), callee.type_packs()),
-                    self.results.diagnostics,
-                );
-            }
+        self.finished_call(&mut kind, false, fitted.checked);
+        if selecting.is_none() {
+            self.check_called_keys((module, declaration), &kind, at);
         }
         let deferred = selecting.is_some();
-        let kind = if let Some(selecting) = selecting {
-            if self.modes.graph() {
-                self.constants_of(&kind);
-            }
-            let braced = selecting
-                .arguments
-                .iter()
-                .filter(|given| given.key.braced())
-                .map(|given| given.value.at)
-                .collect();
-            let arguments = selecting
-                .arguments
-                .iter()
-                .map(|given| hir::Argument {
-                    parameter: None,
-                    pack: None,
-                    value: given.value.clone(),
-                })
-                .collect();
-            if self.results.diagnostics.len() == reported {
-                self.results.record_selection(*selecting);
-            }
-            // GEN-5 and FN-6: a value-only operator keeps its call's
-            // phase even when GEN-7 defers candidate selection.
-            let value_only = self.modes.graph()
-                && self
-                    .value_candidates(operator)
-                    .iter()
-                    .all(|&(module, declaration, _)| {
-                        matches!(
-                            program.modules[module].declarations[declaration]
-                                .kind
-                                .candidate(),
-                            Some((Role::Value, _))
-                        )
-                    });
-            ExprKind::Call {
-                callee: if value_only {
-                    Callee::DeferredValue
-                } else {
-                    Callee::Unread
-                },
-                form,
-                arguments,
-                text: None,
-                braced,
-                lifted: false,
-            }
-        } else {
-            kind
+        let kind = match selecting {
+            Some(selecting) => self.deferred_call(operator, *selecting, &kind, form, reported),
+            None => kind,
         };
         let ty = signature.result.clone().unwrap_or(Type::Unknown);
         if let Some(result) = success {
@@ -599,6 +397,390 @@ impl<'a> Typer<'a> {
             );
         }
         (kind, ty)
+    }
+
+    /// GEN-5: reports that the candidate selected is temporal where value
+    /// code calls the operator, and gives the call no callee.
+    fn temporal_in_value_code(
+        &mut self,
+        operator: OperatorRef,
+        (module, declaration): (usize, usize),
+        given: Vec<Given>,
+        (form, at): (Form, Location),
+    ) -> (ExprKind, Type) {
+        let program = self.env.program;
+        let name = &program.modules[operator.module].declarations[operator.declaration].name;
+        self.results.diagnostics.emit(
+            error(
+                Category::FunctionKind,
+                codes::CALL_ROLE,
+                at,
+                format!(
+                    "the candidate of `{name}` this selects is temporal, and value code calls \
+                     value functions"
+                ),
+                "GEN-5",
+            )
+            .with_related(
+                program.modules[module].declarations[declaration].at,
+                "this candidate",
+            )
+            .with_note(
+                "a test outside an `eval` or a `run`, and an application's statements, are \
+                 value code (TST-3, UNIT-14)",
+            ),
+        );
+        let arguments = given
+            .into_iter()
+            .map(|given| hir::Argument {
+                parameter: None,
+                pack: None,
+                value: given.value,
+            })
+            .collect();
+        let kind = ExprKind::Call {
+            callee: Callee::Unread,
+            arguments,
+            form,
+            text: None,
+            braced: Vec::new(),
+            lifted: false,
+        };
+        (kind, Type::Unknown)
+    }
+
+    /// The member of a pack that the candidate's written types name and the
+    /// packs of this call have not (GEN-17).
+    fn missing_pack_member(
+        &self,
+        (module, declaration): (usize, usize),
+        signature: &Signature,
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) -> Option<MemberFault> {
+        let program = self.env.program;
+        let pack_types = PackTypes::new(&signature.generics, type_packs);
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        pack_types.written_member_fault(program, &program.modules[module], declaration, &map)
+    }
+
+    /// The signature of `operator`, where the arguments of the call still
+    /// say what its generic parameters are.
+    ///
+    /// The GEN-7 portion is held: generic-body calls keep their original
+    /// metadata even when this pass is reading a concrete instance.
+    fn inferred_public(
+        &self,
+        operator: OperatorRef,
+        operator_generics: &[Argument],
+    ) -> Option<&'a Signature> {
+        if !self.env.signature.generics.is_empty() || operator_generics.is_empty() {
+            return None;
+        }
+        match self.env.program.modules[operator.module]
+            .details
+            .get(operator.declaration)?
+        {
+            Detail::Callable(public) => Some(public),
+            _ => None,
+        }
+    }
+
+    /// FN-15: a `var` parameter "is always given: it has no default,
+    /// and is not left out where its type is written `T?`". The mark
+    /// takes no part in selecting the candidate, which admits a call
+    /// that leaves a `T?` out (UNIT-8): it is asked for here, of the
+    /// candidate the call resolved to.
+    fn check_var_places(
+        &mut self,
+        (module, declaration): (usize, usize),
+        signature: &Signature,
+        bound: &[Place],
+        at: Location,
+    ) {
+        let program = self.env.program;
+        for (index, parameter) in signature.parameters.iter().enumerate() {
+            if parameter.var && !bound.contains(&Place::Parameter(index)) {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::ARGUMENT_MISSING,
+                    at,
+                    format!(
+                        "`{}` is given no `{}`, a `var` parameter, which is always given a place",
+                        program.modules[module].declarations[declaration].name, parameter.name
+                    ),
+                    "FN-15",
+                ));
+            }
+        }
+    }
+
+    /// Each argument as the candidate's parameter takes it.
+    ///
+    /// GEN-7: when an instance has to select again, `selecting` keeps the
+    /// input expressions before the provisional candidate fits them. In
+    /// particular, an implicit result read here must not decide the
+    /// types used for the next selection (GEN-5, ERR-15).
+    fn fitted_inputs(
+        &mut self,
+        candidate: &CalledCandidate,
+        given: Vec<Given>,
+        mut selecting: Option<&mut Selecting>,
+    ) -> FittedInputs {
+        let CalledCandidate {
+            module,
+            declaration,
+            signature,
+            type_packs,
+            public,
+            ..
+        } = *candidate;
+        let mut fitted = FittedInputs {
+            arguments: Vec::with_capacity(given.len()),
+            types: vec![None; public.map_or(0, |public| public.parameters.len())],
+            braced: Vec::new(),
+            checked: super::arguments::CheckedArguments::new(self.env.program, module, declaration),
+        };
+        for (position, given) in given.into_iter().enumerate() {
+            let Some(&bound) = candidate.bound.get(position) else {
+                fitted.checked.push(given.node.as_ref());
+                fitted.arguments.push(hir::Argument {
+                    parameter: None,
+                    pack: None,
+                    value: given.value,
+                });
+                continue;
+            };
+            // Options that select are kept among the generic arguments.
+            let Some(index) = bound.parameter() else {
+                continue;
+            };
+            fitted.checked.push(given.node.as_ref());
+            let pack = candidate.pack_key(bound, index, &given);
+            let ty = parameter_type(signature, type_packs, bound).unwrap_or(&Type::Unknown);
+            let from_braces = given.key.braced();
+            let from_public = public.and_then(|public| given.key.public_parameter(public));
+            let by_function = given.by_function;
+            let input = self.called_input(candidate, position, given, ty);
+            if let Some(selecting) = &mut selecting {
+                selecting.arguments[position].value = input.clone();
+                if by_function {
+                    selecting.arguments[position].retried = false;
+                }
+            }
+            let value = self.fit_called_input(candidate, index, input, ty);
+            if let Some(index) = from_public {
+                fitted.types[index] = Some(value.ty.clone());
+            }
+            if from_braces {
+                fitted.braced.push(value.at);
+            }
+            fitted.arguments.push(hir::Argument {
+                parameter: Some(index),
+                pack,
+                value,
+            });
+        }
+        fitted
+    }
+
+    /// The argument at `position`, read as the selected candidate has it:
+    /// its parameter is of type `ty`.
+    fn called_input(
+        &mut self,
+        candidate: &CalledCandidate,
+        position: usize,
+        given: Given,
+        ty: &Type,
+    ) -> Expr {
+        // FN-17: the trial read was taken back. The selected
+        // static argument now takes the candidate's template.
+        let mut input = if let Some((_, value)) = candidate
+            .dependent_callbacks
+            .iter()
+            .find(|(index, _)| *index == position)
+        {
+            // GEN-5, OPS-2: the callback was read on trial, to
+            // rank, with no part check; the selected one's is
+            // checked here, where it is kept.
+            self.check_selected_callback(value);
+            value.clone()
+        } else if given.by_function
+            && let Type::Function(template) = ty
+            && (given.retried || !keeps_function_read(&given.value, template))
+        {
+            self.operator_function_argument(given.source(), template, &CallbackInputs::default())
+        } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
+            self.read_source(given.source(), Some(ty))
+        } else {
+            given.value
+        };
+        if let Some((_, pack)) = candidate
+            .callbacks
+            .iter()
+            .find(|(index, _)| *index == position)
+        {
+            specialize_named_pack(&mut input, Some(pack.clone()));
+        }
+        input
+    }
+
+    /// `input` fitted to the type `ty` of the parameter at `index`, but for
+    /// what the candidate takes as it is.
+    fn fit_called_input(
+        &mut self,
+        candidate: &CalledCandidate,
+        index: usize,
+        input: Expr,
+        ty: &Type,
+    ) -> Expr {
+        let parameter = &candidate.signature.parameters[index];
+        let place = format!("the parameter `{}`", parameter.name);
+        if matches!(input.kind, ExprKind::StaticCallable(_)) {
+            input
+        } else if (candidate.value
+            || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
+            && fixed_list_for_parameter(ty, &input.ty)
+        {
+            // TYPE-10: a value candidate, or a temporal candidate's
+            // `const` parameter given a construction-time value, keeps
+            // the argument's fixed-list type; lowering takes its entries.
+            input
+        } else if candidate.value
+            && (self.lifted_window(ty, true, &input, Takes::Parameters)
+                || self.lifted_atomic(ty, true, &input, Takes::Parameters))
+        {
+            // TYPE-11, FN-12: a value candidate is lifted over the
+            // window; the argument stays the window's connection,
+            // read whole as the `list<V>` it holds once all_valid.
+            // TYPE-9: so is one over an atomic, given its complete
+            // ordinary payload (`lifted_atomic`).
+            input
+        } else if !candidate.value {
+            // TYPE-12: a temporal candidate's `signal` place takes
+            // any connection (`candidate_argument_admits`).
+            self.fit_input(input, ty, &place)
+        } else {
+            self.fit(input, ty, &place)
+        }
+    }
+
+    /// GEN-2, GEN-6, UNIT-8: inherited configuration defaults
+    /// receive the fitted argument's type, not the parameter's.
+    /// Fitting a literal to f64? gives f64; it does not make it nullable.
+    fn infer_inherited_defaults(
+        &self,
+        public: &Signature,
+        operator_generics: &mut [Argument],
+        fitted: &[Option<Type>],
+    ) {
+        let mut found: Vec<_> = operator_generics
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(Type::Unknown) => None,
+                argument => Some(argument.clone()),
+            })
+            .collect();
+        let supplied: Vec<_> = fitted.iter().map(Option::as_ref).collect();
+        self.infer_operator_inputs(public, &mut found, &supplied);
+        for (argument, resolved) in operator_generics.iter_mut().zip(found) {
+            if let Some(resolved) = resolved {
+                *argument = resolved;
+            }
+        }
+    }
+
+    /// Checks the keys of the types that the call `kind` gives a generic
+    /// candidate (TYPE-1).
+    fn check_called_keys(
+        &mut self,
+        (module, declaration): (usize, usize),
+        kind: &ExprKind,
+        at: Location,
+    ) {
+        let program = self.env.program;
+        if let Some(Detail::Callable(declared_signature)) =
+            program.modules[module].details.get(declaration)
+            && !declared_signature.generics.is_empty()
+        {
+            let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
+            let callee_name = &program.modules[module].declarations[declaration].name;
+            if let ExprKind::Call { callee, .. } = kind {
+                crate::key_types::call_keys(
+                    program,
+                    (at, callee_name),
+                    declared_signature,
+                    (&own, callee.generics(), callee.type_packs()),
+                    self.results.diagnostics,
+                );
+            }
+        }
+    }
+
+    /// GEN-7: the call that each instance selects a candidate for, as
+    /// `selecting` keeps it. It is recorded where nothing was reported since
+    /// `reported`. `kind` is the call of the provisional candidate.
+    fn deferred_call(
+        &mut self,
+        operator: OperatorRef,
+        selecting: Selecting,
+        kind: &ExprKind,
+        form: Form,
+        reported: usize,
+    ) -> ExprKind {
+        let program = self.env.program;
+        if self.modes.graph() {
+            self.constants_of(kind);
+        }
+        let braced = selecting
+            .arguments
+            .iter()
+            .filter(|given| given.key.braced())
+            .map(|given| given.value.at)
+            .collect();
+        let arguments = selecting
+            .arguments
+            .iter()
+            .map(|given| hir::Argument {
+                parameter: None,
+                pack: None,
+                value: given.value.clone(),
+            })
+            .collect();
+        if self.results.diagnostics.len() == reported {
+            self.results.record_selection(selecting);
+        }
+        // GEN-5 and FN-6: a value-only operator keeps its call's
+        // phase even when GEN-7 defers candidate selection.
+        let value_only = self.modes.graph()
+            && self
+                .value_candidates(operator)
+                .iter()
+                .all(|&(module, declaration, _)| {
+                    matches!(
+                        program.modules[module].declarations[declaration]
+                            .kind
+                            .candidate(),
+                        Some((Role::Value, _))
+                    )
+                });
+        ExprKind::Call {
+            callee: if value_only {
+                Callee::DeferredValue
+            } else {
+                Callee::Unread
+            },
+            form,
+            arguments,
+            text: None,
+            braced,
+            lifted: false,
+        }
     }
 
     /// What a call of `operator` with the arguments `given`, which asks

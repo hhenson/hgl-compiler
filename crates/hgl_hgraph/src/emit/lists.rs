@@ -106,7 +106,7 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         | Type::Error
         | Type::Result { .. }
         | Type::Named {
-            kind: NamedKind::Enum,
+            kind: NamedKind::Enum | NamedKind::Native,
             ..
         } => true,
         Type::Nullable(inner) => matches!(
@@ -115,7 +115,7 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
                 | Type::Error
                 | Type::Result { .. }
                 | Type::Named {
-                    kind: NamedKind::Enum,
+                    kind: NamedKind::Enum | NamedKind::Native,
                     ..
                 }
         ),

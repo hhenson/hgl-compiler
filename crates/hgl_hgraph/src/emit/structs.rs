@@ -60,6 +60,7 @@ use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::keyed::id;
 use super::names;
+use super::natives::is_native_value;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
@@ -196,7 +197,10 @@ fn bundle_field(
         Type::Named { .. } if enumeration(program, ty) => cpp_type(program, ty),
         // CSVC-6, CSVC-23: the id of a client or of a request is a scalar of
         // the library's (service_ids.h), so a request's key is a tuple of two.
-        Type::Named { .. } if id(program, ty) => cpp_type(program, ty),
+        // NATIVE-6: a native type of the program is a scalar of its provider's.
+        Type::Named { .. } if id(program, ty) || is_native_value(program, ty) => {
+            cpp_type(program, ty)
+        }
         // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
         Type::Error | Type::Result { .. } => cpp_type(program, ty),
@@ -213,7 +217,8 @@ fn bundle_field(
                         kind: NamedKind::Struct,
                         ..
                     }
-            ) || enumeration(program, inner) =>
+            ) || enumeration(program, inner)
+                || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))

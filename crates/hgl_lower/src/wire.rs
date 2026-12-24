@@ -19,6 +19,7 @@ pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, S
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub(crate) use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
@@ -614,7 +615,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Call { .. } if expr.is_lifted() => {
                 self.lift(expr, &[], &[], Some(&expr.ty), None)
             }
-            ExprKind::Field { .. } | ExprKind::Index { .. } => self
+            ExprKind::Field { .. } | ExprKind::Index { .. } if property(expr).is_none() => self
                 .child(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_CHILD)),
             ExprKind::ListComprehension {
