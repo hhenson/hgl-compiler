@@ -12,6 +12,7 @@ mod finite;
 mod identity;
 mod instances;
 mod line_reports;
+mod of_callee;
 mod omitted;
 mod options;
 mod rejections;
@@ -24,6 +25,7 @@ pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
+use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -558,8 +560,11 @@ impl<'a> Typer<'a> {
         let provisional = self.solver.provisional();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
-        let Some((condition, held, unvalued)) =
-            self.requires_told_with_laws(callee, generics, &[], None, laws)
+        let Some(ToldOfCallee {
+            condition,
+            held,
+            unvalued,
+        }) = self.requires_told_of_callee(at, callee, (generics, &[]), None, laws)
         else {
             return true;
         };
@@ -714,6 +719,7 @@ impl<'a> Typer<'a> {
             return judge(self, &laws);
         }
         let mut search = LawSearch {
+            at,
             callee,
             generics,
             type_packs,
@@ -781,15 +787,18 @@ impl<'a> Typer<'a> {
     /// reported or recorded.
     fn met_with_answers(&mut self, search: &mut LawSearch<'_, 'a>, laws: &[LawAnswer]) -> bool {
         let mark = self.mark();
-        let told = self.requires_told_with_laws(
+        let told = self.requires_told_of_callee(
+            search.at,
             search.callee,
-            search.generics,
-            search.type_packs,
+            (search.generics, search.type_packs),
             None,
             laws,
         );
         self.take_back(mark, false);
-        if let Some((_, Some(held), _)) = told {
+        if let Some(ToldOfCallee {
+            held: Some(held), ..
+        }) = told
+        {
             return held;
         }
         // GEN-7c: one not told is judged by what the body states.
@@ -844,8 +853,17 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let provisional = self.solver.provisional();
         let cycles_before = self.solver.cycles();
-        let Some((condition, held, unvalued)) =
-            self.requires_told_with_laws(callee, generics, type_packs, Some(&member_fault), laws)
+        let Some(ToldOfCallee {
+            condition,
+            held,
+            unvalued,
+        }) = self.requires_told_of_callee(
+            at,
+            callee,
+            (generics, type_packs),
+            Some(&member_fault),
+            laws,
+        )
         else {
             return true;
         };
@@ -1106,7 +1124,14 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let mut combinations = self.admitted_trials(&domains, &memberships);
-        let stated = self.stated_parts(callee, generics, condition);
+        let mut stated = self.stated_parts(callee, generics, condition);
+        // GEN-7c, condition 6: what the callee asks of an operator is judged
+        // in each instance.
+        stated.extend(
+            self.conjuncts_of_operators(callee, (generics, type_packs))
+                .iter()
+                .map(SourceUse::site),
+        );
         if !memberships.is_empty() && combinations.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
@@ -1323,6 +1348,11 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let own = self.env.generic_locations();
         let used_value_type = Cell::new(false);
+        let left: Vec<crate::body::Site> = self
+            .conjuncts_of_operators(callee, (generics, packs))
+            .iter()
+            .map(SourceUse::site)
+            .collect();
         trials.iter().all(|types| {
             plain_forwarding(program, callee, generics, types, &own)
                 && self
@@ -1332,6 +1362,7 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             laws,
+                            stated: &left,
                             value_types: types,
                             used_value_type: Some(&used_value_type),
                             ..TrialFacts::default()
@@ -4049,6 +4080,8 @@ pub(super) type LawAnswer = (crate::body::Site, Option<bool>);
 /// The laws of parameters that a call binds no function to, which have
 /// either answer there (GEN-18, FN-8d).
 struct LawSearch<'s, 'a> {
+    /// The call.
+    at: Location,
     callee: (usize, usize),
     generics: &'s [Argument],
     type_packs: &'s [hir::TypePackArgument],
