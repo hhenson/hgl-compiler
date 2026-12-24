@@ -22,7 +22,7 @@ use super::super::names::identifier;
 use super::super::types::cpp_type;
 use super::super::values::parameter_type;
 use super::adaptors::{Types, declared_type, of};
-use super::{FIRST_FORMAT, NATIVE_TYPES, Prototype, Shared, Written, headers};
+use super::{FIRST_FORMAT, Prototype, Shared, THIRD_FORMAT, Written, headers};
 
 /// Whether a call of a native value function of `signature` goes through a
 /// function of the generated code's: a struct is converted, and a native
@@ -63,7 +63,7 @@ pub(super) fn function(
         else {
             return Err(of(ty));
         };
-        format = NATIVE_TYPES;
+        format = THIRD_FORMAT;
         match kind {
             NamedKind::Struct => types.whole(ty),
             NamedKind::Native if *owner != module => {
@@ -167,7 +167,7 @@ pub(super) fn native_type(
         defined,
         declared,
         needed: types.needed,
-        format: NATIVE_TYPES,
+        format: THIRD_FORMAT,
         deltas: BTreeSet::new(),
     })
 }

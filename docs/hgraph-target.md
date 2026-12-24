@@ -313,6 +313,10 @@ struct file_reader_hgl
   it, as a plain struct with every field in order or an `enum class`. One of
   another module is in `m_::` and that module's path inside the namespace.
   The generated call converts at the boundary.
+- `requestor_id` and `request_id` are the library's own types,
+  `::hglrt::requestor_id` and `::hglrt::request_id` of `<hglrt/service_ids.h>`, on
+  both sides, so a request's key is a `std::tuple` of the two (CSVC-6). A provider
+  copies a key and gives it back: an answer whose request is gone is dropped.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
 - A `make` that gives no object fails the run, naming the adaptor. An
   application or an integration test that binds the adaptor runs it
@@ -364,17 +368,17 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
-`hglrt/connector.h` and `hglrt/collections.h`, stay where they are. Native
-adaptors are of format 1: each release that wrote it without them rejects a
-module that declares one, and a module with none keeps its bytes.
+`hglrt/connector.h`, `hglrt/collections.h` and `hglrt/service_ids.h`, stay where
+they are. Native adaptors are of format 1: each release that wrote it without them
+rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
 that of a module with a native adaptor of the types marked 2 below, and format 3
-that of one with a native type, or with a value function that takes or gives a
-struct. A committed header of an earlier format that leaves a declaration out is
-accepted, as is no header where format 1 would have none for the module: the
-declaration is then reported where the program uses it, until `hgl prepare`
-writes the header again.
+that of one with a native type, with a value function that takes or gives a
+struct, or with an adaptor of the types marked 3. A committed header of an earlier
+format that leaves a declaration out is accepted, as is no header where format 1
+would have none for the module: the declaration is then reported where the program
+uses it, until `hgl prepare` writes the header again.
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
@@ -397,9 +401,10 @@ those above:
 | | 2 | Those, a `list` with or without a size, a `set`, a `dict`, a tuple, a `result<T, error>`, a struct, and a nullable or an `atomic` of any, at any depth |
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
 | | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
+| Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
-as a key, the delta of a tuple, a native type, `any` and a window are reported
+as a key, the delta of a tuple, a native type that a module declares, `any` and a window are reported
 (#2483).
 
 A run that calls a channel whose result has a delta of its own is reported at

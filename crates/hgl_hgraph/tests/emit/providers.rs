@@ -659,6 +659,57 @@ fn a_parameter_holds_types_at_any_depth() {
     }
 }
 
+/// CSVC-6, CSVC-23: the id of a client and of a request are the library's own
+/// types on both sides, wherever a scalar is, in the parameter and in the
+/// result. Their header is of format 3, and nothing converts them (#2832).
+#[test]
+fn a_channel_carries_a_requests_key() {
+    let key = "::std::tuple<::hglrt::requestor_id, ::hglrt::request_id>";
+    let source = "module m\n\
+         struct Asked {\n    key: tuple<requestor_id, request_id>\n    to: i64\n}\n\
+         struct Told {\n    client: requestor_id\n    last: request_id?\n}\n\
+         channel ask(send: atomic<list<Asked>>) -> Told\n\
+         channel end(send: tuple<requestor_id, request_id>) -> requestor_id\n\
+         native adaptor asker serves ask\n\
+         native adaptor ender serves end\n";
+    let (found, reported) = provided(&[("m.hgl", source)]);
+    assert_eq!(reported, [""; 0]);
+    let text = &found[0].text;
+    for part in [
+        "#include <hglrt/service_ids.h>\n".to_string(),
+        "#include <tuple>\n".to_string(),
+        format!("struct Asked_hgl\n{{\n    {key} key_hgl;\n    ::hgraph::Int to_hgl;\n}};\n"),
+        "        ::std::optional<::hglrt::requestor_id> client_hgl{};\n        \
+         ::std::optional<::hglrt::nullable_delta<::hglrt::request_id>> last_hgl{};\n"
+            .to_string(),
+        format!("    virtual void on_input(const {key}& value) = 0;\n"),
+        "    using connector = ::hglrt::connector<::hglrt::requestor_id>;\n".to_string(),
+    ] {
+        assert!(text.contains(&part), "{part}{text}");
+    }
+    assert_eq!(marked(text.as_bytes()), Some(3));
+
+    // Neither is the key of a dictionary or of a set there.
+    let source = "module m\n\
+         channel a(send: dict<requestor_id, i64>)\n\
+         channel b(send: set<request_id>)\n\
+         native adaptor on_a serves a\n\
+         native adaptor on_b serves b\n";
+    let (found, reported) = provided(&[("m.hgl", source)]);
+    assert!(found.is_empty(), "{found:?}");
+    let said: Vec<_> = reported
+        .iter()
+        .map(|report| report.split_once("native adaptor ").expect(report).1)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "`on_a` (a value of `dict<requestor_id, i64>`, whose key is `requestor_id`) yet",
+            "`on_b` (a value of `set<request_id>`, whose key is `request_id`) yet",
+        ]
+    );
+}
+
 /// A module's struct is declared once, with its delta where one adaptor offers
 /// it, though another is only given it whole. Without that one the header is
 /// of format 1.
