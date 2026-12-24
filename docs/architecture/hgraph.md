@@ -779,7 +779,8 @@ that `demo.values`, `demo.composites`, `demo.temporal`, `demo.windows`, `demo.re
 reported, applications run with their output, the store and a failure,
 and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
-jobs among eight concurrent cases. Pass `--gate` after the two counts
+jobs among eight concurrent cases. A case that builds the runtime library itself
+keeps to its share: one compile for each processor needs 26 GB on 128 of them. Pass `--gate` after the two counts
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
 `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
@@ -898,7 +899,9 @@ code uses. Its headers take hgraph's front end for generated code,
 positional arguments, compiled children and their error capture), and
 not `graph_wiring.h`, whose operator dispatch, named arguments and type
 resolution generated code does not use: the test `hglrt_takes_no_stdlib`
-fails where a public header brings it in.
+fails where a public header brings it in. It fails as well where one brings in
+Abseil, or where the library exports a name of Abseil's: an adaptor that has an
+Abseil of its own shares nothing with the library's.
 
 | Header (`include/hglrt/`) | Holds | Rules |
 | --- | --- | --- |
