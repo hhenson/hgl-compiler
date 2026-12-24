@@ -1491,88 +1491,27 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
-    /// with a key that is one, are calls of core's `make_set_` and
-    /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
-    /// which hold for it. Where core's own candidate is selected it stays
-    /// the literal, which is lifted (FN-6). Where one a program adds is
-    /// (GEN-4a), it is that candidate's call. `reported` is the count of
-    /// reports before `literal` was read.
-    #[inline(never)]
-    pub(super) fn written_identity(
+    /// EXPR-33: the call of `operator`, core's `make_set_` or `make_dict_`
+    /// called `name`, that a literal at `at` is. `literal` is its type as
+    /// the literal alone, and `place` the one expected of it (GEN-5).
+    pub(super) fn call_of_literal(
         &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        literal: (ExprKind, Type),
-        reported: usize,
+        name: &'static str,
+        operator: OperatorRef,
+        given: Vec<Given>,
+        at: Location,
+        literal: &Type,
+        place: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let name = match &literal {
-            (ExprKind::Sequence(entries), Type::Set(_))
-                if entries.iter().any(|entry| self.composes(entry)) =>
-            {
-                "make_set_"
-            }
-            (ExprKind::Pairs(entries), Type::Dict { .. })
-                if entries.iter().any(|(key, _)| self.composes(key)) =>
-            {
-                "make_dict_"
-            }
-            _ => return literal,
-        };
-        let program = self.env.program;
-        let Some(operator) = self.selection.identity(program, name) else {
-            return literal;
-        };
-        if self.results.diagnostics.len() != reported
-            || self
-                .value_candidates(operator)
-                .iter()
-                .all(|&(module, ..)| module == operator.module)
-        {
-            return literal;
-        }
-        let values: Vec<Expr> = match &literal.0 {
-            ExprKind::Sequence(entries) => entries.clone(),
-            ExprKind::Pairs(entries) => entries
-                .iter()
-                .map(|(key, value)| Expr {
-                    kind: ExprKind::Tuple(vec![key.clone(), value.clone()]),
-                    ty: Type::Tuple(vec![key.ty.clone(), value.ty.clone()]),
-                    at: key.at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                })
-                .collect(),
-            _ => return literal,
-        };
-        let given = node
-            .entries()
-            .into_iter()
-            .zip(values)
-            .enumerate()
-            .map(|(position, (entry, value))| Given::read(position, entry, value))
-            .collect();
         let symbol = Symbol {
             form: Form::Named,
             text: name,
-            at: node.at(),
+            at,
             rule: "EXPR-33",
-            unjudged: literal.1.clone(),
-            place: expected.filter(|place| !open(place)).cloned(),
+            unjudged: literal.clone(),
+            place: place.cloned(),
         };
-        let (kind, ty) = self.call_symbol(symbol, operator, given);
-        // GEN-7: a type of a generic declaration's own is known in an
-        // instance, which selects its candidate again.
-        let own = self.env.generic_locations();
-        if let ExprKind::Call { callee, .. } = &kind
-            && !super::inference::mentions(&literal.1, &own)
-            && callee
-                .declaration()
-                .is_some_and(|(module, _)| module == operator.module)
-        {
-            return literal;
-        }
-        (kind, ty)
+        self.call_symbol(symbol, operator, given)
     }
 
     /// The operator of core's module that a symbol stands for, by its
