@@ -27,7 +27,7 @@ use hgl_lower::types::{fixed_list_size, inherited};
 use super::super::composites::indirect_payload;
 use super::super::names::{identifier, provider_namespace};
 use super::super::types::cpp_type;
-use super::{FIRST_FORMAT, FORMAT, Written, headers};
+use super::{FIRST_FORMAT, Prototype, STRUCTURED, Written, headers};
 
 /// The library's header of sets, dictionaries and deltas.
 const COLLECTIONS: &str = "hglrt/collections.h";
@@ -47,15 +47,8 @@ pub(super) fn adaptor(
     }
     // One that serves no channel is a rejected program's.
     let channel = adaptor_channel(program, module, position).ok_or("no channel")?;
-    let mut types = Types {
-        program,
-        module,
-        deltas,
-        needed: BTreeSet::from(["hglrt/connector.h", "memory"]),
-        declared: Vec::new(),
-        complete: BTreeSet::new(),
-        changed: BTreeSet::new(),
-    };
+    let needed = BTreeSet::from(["hglrt/connector.h", "memory"]);
+    let mut types = Types::new(program, module, deltas, needed);
     let mut options = String::new();
     // The rest, `path` among them, are the connector's (SVC-20, SVC-44).
     for option in signature.parameters.iter().filter(|it| !it.unwritten()) {
@@ -93,11 +86,14 @@ pub(super) fn adaptor(
          virtual void start() = 0;\n    virtual void stop() = 0;\n{input}}};\n"
     ));
     Ok(Written {
-        prototype,
-        member: Some("make"),
+        defined: vec![Prototype {
+            member: Some("make".into()),
+            part: None,
+            prototype,
+        }],
         declared,
         needed: types.needed,
-        format: if first { FIRST_FORMAT } else { FORMAT },
+        format: if first { FIRST_FORMAT } else { STRUCTURED },
         deltas: types.changed,
     })
 }
@@ -165,7 +161,7 @@ fn single(ty: &Type) -> bool {
 }
 
 /// What is said of a type no provider is given yet.
-fn of(ty: &Type) -> String {
+pub(super) fn of(ty: &Type) -> String {
     format!("a value of `{ty}`")
 }
 
@@ -204,19 +200,19 @@ fn published_whole(ty: &Type) -> bool {
     }
 }
 
-/// The C++ of the types an adaptor's class names. Each method gives the C++
+/// The C++ of the types a provider's declaration names. Each method gives the C++
 /// type, or says what part of it is not written yet.
-struct Types<'a> {
+pub(super) struct Types<'a> {
     program: &'a Program,
     /// The module whose header is written.
     module: usize,
     /// The structs that are declared with their deltas.
     deltas: &'a BTreeSet<(usize, usize)>,
     /// The headers what is written needs.
-    needed: BTreeSet<&'static str>,
+    pub(super) needed: BTreeSet<&'static str>,
     /// The declaration of each struct and enum named, each once and after
     /// those it names itself.
-    declared: Vec<String>,
+    pub(super) declared: Vec<String>,
     /// The structs among them. One is named by each field of its type, and is
     /// read once.
     complete: BTreeSet<(usize, usize)>,
@@ -224,7 +220,26 @@ struct Types<'a> {
     changed: BTreeSet<(usize, usize)>,
 }
 
-impl Types<'_> {
+impl<'a> Types<'a> {
+    /// The types of a declaration of `module`, which needs `needed` whatever
+    /// it names. `deltas` has the structs that are declared with their deltas.
+    pub(super) fn new(
+        program: &'a Program,
+        module: usize,
+        deltas: &'a BTreeSet<(usize, usize)>,
+        needed: BTreeSet<&'static str>,
+    ) -> Self {
+        Self {
+            program,
+            module,
+            deltas,
+            needed,
+            declared: Vec::new(),
+            complete: BTreeSet::new(),
+            changed: BTreeSet::new(),
+        }
+    }
+
     /// The type of an option: a scalar or a nullable of one.
     fn option(&mut self, ty: &Type) -> Option<String> {
         let scalar = match ty {
@@ -236,7 +251,7 @@ impl Types<'_> {
 
     /// The C++ type of a whole value of `ty`: what `on_input` is given for a
     /// parameter of that type. An `atomic<V>` is given as its V.
-    fn whole(&mut self, ty: &Type) -> Result<String, String> {
+    pub(super) fn whole(&mut self, ty: &Type) -> Result<String, String> {
         Ok(match ty {
             Type::Scalar(_) => self.known(ty).ok_or_else(|| of(ty))?,
             Type::Named {
@@ -492,7 +507,7 @@ fn inner_namespace(program: &Program, module: usize, owner: usize) -> Option<Str
     (owner != module).then(|| format!("m_::{}::t_", path.join("::")))
 }
 
-/// The C++ name, qualified from the global namespace, of the struct or enum
+/// The C++ name, qualified from the global namespace, of the declaration
 /// `of` as the header of the provider of `module` declares it.
 pub(in crate::emit) fn declared_type(
     program: &Program,

@@ -4,12 +4,25 @@ module examples.native_symbols
 # in native/hgraph/. Null for text that is no symbol.
 export native const fn desk_symbol(text: str) -> str?
 
+# A symbol, and the text it was read from. Two are equal where their symbols
+# are, however each was written: the C++ says so.
+export native type Symbol {
+    name: str
+    written: str
+}
+export native const fn symbol_of(text: str) -> Symbol
+
 # The symbol of each order of a venue, however the venue writes it.
 export fn order_symbols(text: str) -> str {
     when {
         let symbol = desk_symbol(text)
         if symbol != null { return symbol }
     }
+}
+
+# The last size of each symbol.
+export fn last_sizes(text: str, size: i64) -> dict<Symbol, i64> {
+    when { return delta<dict<Symbol, i64>>(updated: {symbol_of(text): size}) }
 }
 
 test a_symbol_is_trimmed_and_folded {
@@ -21,4 +34,11 @@ test a_symbol_is_trimmed_and_folded {
 
 test only_a_symbol_is_published {
     assert eval order_symbols(text: ["vod.l", "?", "bp.l "]) == ["VOD.L", _, "BP.L"]
+}
+
+test two_spellings_are_one_key {
+    assert symbol_of("vod.l") == symbol_of(" VOD.L ")
+    assert symbol_of("vod.l").written == "vod.l"
+    assert eval last_sizes(text: ["vod.l", " VOD.L "], size: [100, 200])
+        == [{symbol_of("vod.l"): 100}, {symbol_of("vod.l"): 200}]
 }

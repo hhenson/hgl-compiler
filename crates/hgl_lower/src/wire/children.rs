@@ -7,6 +7,7 @@ use hgl_analyser::{ConstantValue, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::calls::Order;
+use super::reads::property;
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::reasons;
 use crate::selection::bind_expression;
@@ -139,6 +140,10 @@ impl Replacement {
 
 /// EXPR-7: fields and literal tuple positions share one numbering.
 fn member(value: &Expr) -> Option<(&Expr, usize)> {
+    // NATIVE-6: a property of a native value is no child of it.
+    if property(value).is_some() {
+        return None;
+    }
     match &value.kind {
         ExprKind::Field { base, member } => Some((base, *member)),
         ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {

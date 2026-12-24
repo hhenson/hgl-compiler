@@ -1,8 +1,8 @@
 # Native symbols
 
-A value function whose body is C++: a venue's symbol, trimmed, put in
-capitals and refused where it is none, called from HGL as any other
-value function is.
+A value function and a type whose bodies are C++: a venue's symbol, trimmed,
+put in capitals and refused where it is none, called from HGL as any other
+value function is; and a symbol that is one key however it is written.
 
 ## Problem
 
@@ -15,6 +15,8 @@ The library declares the function in HGL and supplies the body itself.
 
 - A native value function, `native const fn` ([NATIVE-1][natives]), with a
   nullable result ([TYPE-14][types]).
+- A native type with two properties ([NATIVE-6][natives]), a key of a
+  dictionary.
 - Its provider for the `hgraph` target, kept beside [hgl.toml](hgl.toml)
   and built with the program ([NATIVE-4][natives], [NATIVE-7][natives]).
 - A call in a node ([FN-2][functions]), and one in a test
@@ -51,6 +53,24 @@ read in a condition is known not to be null after it ([ERR-12][errors]).
     }
 ```
 
+A native type's values are C++ too. HGL reads its properties:
+
+```hgl
+export native type Symbol {
+    name: str
+    written: str
+}
+export native const fn symbol_of(text: str) -> Symbol
+```
+
+The source says what a value holds, when two are equal, and their hash. Here
+two are equal where their names are, so `vod.l` and ` VOD.L ` are one key:
+
+```hgl
+    assert eval last_sizes(text: ["vod.l", " VOD.L "], size: [100, 200])
+        == [{symbol_of("vod.l"): 100}, {symbol_of("vod.l"): 200}]
+```
+
 A build compares the header with the declaration, compiles the source with
 the generated code, and links both. After a change to the declaration, run
 `hgl prepare` again: until then the build stops and names it.
@@ -64,8 +84,9 @@ provider is found beside `hgl.toml`.
 $ hgl test --target hgraph
 passed   executable  examples.native_symbols::a_symbol_is_trimmed_and_folded
 passed   executable  examples.native_symbols::only_a_symbol_is_published
+passed   executable  examples.native_symbols::two_spellings_are_one_key
 rejection cases: 0 passed, 0 failed
-executable cases: 2 passed, 0 failed, 0 not run
+executable cases: 3 passed, 0 failed, 0 not run
 ```
 
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
