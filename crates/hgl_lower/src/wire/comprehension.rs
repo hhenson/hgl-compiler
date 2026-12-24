@@ -68,20 +68,16 @@ impl Builder<'_, '_> {
             leading.extend_from_slice(statements);
             entry = tail;
         }
+        // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
+        // alternative in the tail can also capture a binding of this pass.
+        selection::bind_expression(&mut self.bound, sequence);
         let bound = [&self.bound, names].concat();
         let site = Site {
             bound: &bound,
             unrolled: true,
             ..*self.site
         };
-        let (mut pass, _) = statement::run(&site, &leading, true);
-        // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
-        // alternative in the tail can also capture a binding of this pass.
-        selection::bind_expression(&mut self.bound, sequence);
-        let mut bound = [&self.bound, names].concat();
-        for statement in &leading {
-            selection::bind_statement(self.site.program, &mut bound, statement);
-        }
+        let (mut pass, bound) = statement::run(&site, &leading, true);
         let site = Site {
             bound: &bound,
             ..site

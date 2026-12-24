@@ -5,6 +5,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{ConstantValue, Type};
 use hgl_diagnostics::Location;
 
+use crate::choice::bound_after;
 use crate::reasons;
 use crate::selection::{Output, Site, Step, Unwritten, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
@@ -95,7 +96,8 @@ pub(crate) fn lower(
         },
         None => ordinary(site, names, sequence),
     };
-    let bound = [site.bound, names].concat();
+    // EXPR-2: what the loop iterates is evaluated before its passes.
+    let bound = [bound_after(site, sequence).as_slice(), names].concat();
     // Each child of a fixed list is a connection, whatever its type.
     let is_connection =
         |local| (count.is_some() && names.contains(&local)) || (site.is_connection)(local);
@@ -126,13 +128,18 @@ pub(crate) fn repeated(
     in_value: bool,
     at: Location,
 ) -> Each {
+    let bound = bound_after(site, condition);
+    let pass = Site {
+        bound: &bound,
+        ..*site
+    };
     Each {
         at,
         over: Over::While(statement::ordinary(site, condition)),
         names: Vec::new(),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, Some(condition)),
-        pass: statement::run(site, body, in_value).0,
+        pass: statement::run(&pass, body, in_value).0,
     }
 }
 

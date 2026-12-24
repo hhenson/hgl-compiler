@@ -194,7 +194,7 @@ fn switch(
 }
 
 /// What is bound once the ordinary value `on` is evaluated at `site`.
-fn bound_after(site: &Site, on: &Expr) -> Vec<LocalId> {
+pub(crate) fn bound_after(site: &Site, on: &Expr) -> Vec<LocalId> {
     let mut bound = site.bound.into();
     bind_expression(&mut bound, on);
     bound.into_owned()
