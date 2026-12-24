@@ -5,6 +5,11 @@
 
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::modes::Modes;
+use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::program::{
+    Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Program, Role,
+};
 use crate::program_tables::InstanceTagTest;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
@@ -12,15 +17,17 @@ use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::program::Program;
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod report;
 mod sequence_readings;
+mod unselected;
 use super::nullable_ties::CandidateTrial;
 use super::read_state::TieFrame;
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
+pub(super) use unselected::{DictionaryFallback, unreadable, written_tuple};
+use unselected::{UNSETTLED, core_dictionary_fallback, dictionary_fallback_type};
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
@@ -62,13 +69,9 @@ use super::inference::{
     widening_input,
 };
 use super::lifting::preferred_call_role;
-use super::operands::{constant_text, default_at, generic_default};
-use super::operands::{takes_its_type, written_null};
-use super::operators::{
-    ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
-    unreadable,
-};
+use super::operators::ReflectedCall;
 use super::read_results::Event;
+use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::holds;
 use super::requirements::{Condition, Unvalued, passes_value_on};
@@ -88,8 +91,6 @@ use crate::constant::Fault;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
-use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -3756,7 +3757,7 @@ impl<'a> Typer<'a> {
             typer.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]))
         };
         let unsettled = |typer: &Self| {
-            let report = unresolved(typer).with_note(super::operators::UNSETTLED);
+            let report = unresolved(typer).with_note(UNSETTLED);
             if uses_member {
                 report.with_note(
                     "state a reflected member's type or finite alternatives, for example \
@@ -3776,7 +3777,7 @@ impl<'a> Typer<'a> {
         let can_try = given.iter().all(|given| {
             !given.by_place
                 || given.source().ungrouped().sequence()
-                || super::symbols::written_tuple(given.source())
+                || written_tuple(given.source())
                 || !matches!(
                     self.source_constant(given.source(), None),
                     Err(Fault::NotConstant)

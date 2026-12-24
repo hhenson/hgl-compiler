@@ -62,15 +62,16 @@ use hgl_source::FileId;
 
 use super::Typer;
 use super::call_terms::Wanted;
-use super::candidates::{AtInstance, Given};
+use super::candidates::{AtInstance, Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
 use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
-use super::operators::{Requested, from_place, has_generic_configuration_default, unreadable};
+use super::operators::has_generic_configuration_default;
 use super::read_state::PackEntry;
+use super::requests::{Requested, from_place};
 use crate::constant::Scope;
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
@@ -627,7 +628,7 @@ impl<'a> Typer<'a> {
                 }
                 let written = self.env.program.written_of(member.owner, member.used)?;
                 if origins.is_some() {
-                    slots.push(super::operators::output_parameter(public, &written.ty));
+                    slots.push(super::requests::output_parameter(public, &written.ty));
                 }
                 let ty = placed(substitute_within(&written.ty, map), own);
                 if !whole(&ty) {

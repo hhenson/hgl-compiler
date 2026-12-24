@@ -1,0 +1,376 @@
+//! Why no candidate is selected, and what a dictionary read falls back on
+//! when none is (GEN-5, GEN-7).
+
+use super::*;
+
+/// True when the call cannot bind the public or candidate pack slots.
+/// Duplicate packs and fixed candidate parameters in pack slots are
+/// reported at their declarations (FN-8, GEN-6).
+pub(in crate::values) fn unreadable(
+    public: &Signature,
+    candidates: &[(usize, usize, &Signature)],
+) -> bool {
+    let duplicate = |signature: &Signature| {
+        [Pack::Positional, Pack::Named].into_iter().any(|kind| {
+            signature
+                .parameters
+                .iter()
+                .filter(|parameter| parameter.pack == Some(kind))
+                .nth(1)
+                .is_some()
+        })
+    };
+    duplicate(public)
+        || candidates.iter().any(|(_, _, signature)| {
+            duplicate(signature)
+                || public
+                    .parameters
+                    .iter()
+                    .zip(public.candidate_parameters(signature))
+                    .any(|(parameter, index)| {
+                        index
+                            .is_some_and(|index| signature.parameters[index].pack != parameter.pack)
+                            || index.is_none()
+                                && (parameter.configuration || parameter.pack.is_some())
+                    })
+        })
+}
+
+/// The note on a call in a generic body that no candidate is known to
+/// admit: whether one does depends on a generic parameter of the body,
+/// which its `requires` does not settle (GEN-7).
+pub(super) const UNSETTLED: &str = "which candidate admits this depends on a generic parameter of \
+     the declaration it is written in, which its `requires` does not settle: a generic body \
+     is checked under its stated requirements (GEN-7), so state the operation it calls, \
+     `requires name(T) -> R`, the parameter's value, `requires M == .value`, or the types or \
+     values it may be, `requires T in {i64, f64}`";
+
+/// The Core value candidate whose fallback must be supplied (IDX-4, ERR-6).
+pub(super) fn core_dictionary_fallback(
+    program: &Program,
+    module: usize,
+    candidate: &Declaration,
+    signature: &Signature,
+) -> bool {
+    let [store, _, fallback] = signature.parameters.as_slice() else {
+        return false;
+    };
+    candidate.name == "get"
+        && program.core() == Some(module)
+        && matches!(
+            candidate.kind,
+            DeclarationKind::Implementation(Role::Value, _)
+        )
+        && matches!(store.ty, Type::Dict { .. })
+        && fallback.name == "fallback"
+}
+
+/// How the call supplies the optional dictionary fallback (IDX-4).
+pub(in crate::values) enum DictionaryFallback {
+    /// The call is no dictionary fallback read, or it omits the fallback.
+    Omitted,
+    /// The written literal selects the plain read. This is its argument index.
+    WrittenNull(usize),
+    /// The call evaluates the fallback and gives the dictionary's value type.
+    Value,
+}
+
+/// IDX-4 requires the fallback's exact type. A literal can take its
+/// expected type under EXPR-5; an open generic is checked in its instance.
+pub(super) fn dictionary_fallback_type(argument: &Given, expected: &Type) -> bool {
+    let actual = argument.ty();
+    argument.by_place
+        || actual == expected
+        || !whole(expected)
+        || !whole(actual)
+        || names_parameter(expected)
+        || names_parameter(actual)
+        || (matches!(expected, Type::Scalar(Scalar::F64)) && is_integer_literal(&argument.value))
+}
+
+/// True where `node` is a tuple written out: a product that is no pair.
+pub(in crate::values) fn written_tuple(node: &SourceUse) -> bool {
+    let view = node.view().ungrouped();
+    view.aggregate() == Some(Aggregate::Product) && !view.pair()
+}
+
+impl<'a> Typer<'a> {
+    /// The report of a call of an operator, named `name` and written at
+    /// `at`, that no candidate admits, or that more than one
+    /// most-specific candidate admits equally: GEN-5, "No match rejects;
+    /// tied most-specific candidates are ambiguous." `any` is whether the
+    /// operator has a candidate to select among, and `selected` the most
+    /// specific of those that admit the call.
+    pub(in crate::values) fn no_one_candidate(
+        &self,
+        (name, at): (&str, Location),
+        public: &Signature,
+        (given, wanted): (&[Given], &Wanted),
+        (any, selected): (bool, &[Chosen]),
+    ) -> Diagnostic {
+        let program = self.env.program;
+        let takes: Vec<String> = given
+            .iter()
+            .map(|given| {
+                let value = if given.by_place || given.by_function {
+                    given.source().text().to_string().trim().to_string()
+                } else {
+                    given.ty().to_string()
+                };
+                match &given.key {
+                    // An option is known by its name.
+                    key if key.public_parameter(public).is_none() && key.name().is_some() => {
+                        let name = key.name().expect("named operator option");
+                        format!("`{name}: {value}`")
+                    }
+                    _ => format!("`{value}`"),
+                }
+            })
+            .collect();
+        let takes = if takes.is_empty() {
+            "no argument".to_string()
+        } else {
+            takes.join(", ")
+        };
+        if selected.is_empty() {
+            // GEN-5: "A call in a value function or a runtime body selects
+            // among the value candidates"; one in composition or in value
+            // code selects among all of them.
+            let all = self.modes.graph() || self.modes.value_code();
+            let message = if !any && !all {
+                format!(
+                    "operator `{}` has no value candidate, and a value function selects \
+                     among those",
+                    name
+                )
+            } else if !any {
+                format!("operator `{name}` has no candidate")
+            } else {
+                format!(
+                    "no {}candidate of operator `{}` takes {takes}{}",
+                    if all { "" } else { "value " },
+                    name,
+                    match (wanted.place, &wanted.among) {
+                        (Some(wanted), _) => format!(" and gives `{wanted}`"),
+                        // What the operator's requirement admits.
+                        (None, Some(among)) => {
+                            let among: Vec<String> =
+                                among.iter().map(|ty| format!("`{ty}`")).collect();
+                            format!(" and gives {}", among.join(" or "))
+                        }
+                        (None, None) => String::new(),
+                    }
+                )
+            };
+            let mut diagnostic = error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                message,
+                "GEN-5",
+            );
+            // GEN-16: the test that began at this call left a candidate
+            // out as a repeat: the report names the candidate and the
+            // requirement that came back to it.
+            if let Some(note) = self.cycle_note() {
+                diagnostic = diagnostic.with_rule("GEN-5, GEN-16").with_note(note);
+            }
+            diagnostic
+        } else {
+            let mut diagnostic = error(
+                Category::Operator,
+                codes::OPERATOR_AMBIGUOUS,
+                at,
+                format!(
+                    "{} value candidates of operator `{}` take {takes} equally",
+                    selected.len(),
+                    name
+                ),
+                "GEN-5",
+            );
+            for chosen in selected {
+                let candidate = &program.modules[chosen.module].declarations[chosen.declaration];
+                diagnostic = diagnostic.with_related(candidate.at, "this candidate");
+            }
+            diagnostic
+        }
+    }
+
+    /// Why the call at `at`, which selects `chosen`, rejects. A default it
+    /// takes fails (GEN-2d). ERR-15: equally few result reads in different operands leave no
+    /// way to choose which values the candidate takes. Nor does a literal
+    /// the candidate admits as more than one type (EXPR-9).
+    pub(in crate::values) fn selection_fault(
+        &self,
+        chosen: &Chosen,
+        at: Location,
+    ) -> Option<Diagnostic> {
+        if let Some(fails) = chosen.default_fault(at) {
+            return Some(fails);
+        }
+        let candidate = &self.env.program.modules[chosen.module].declarations[chosen.declaration];
+        // EXPR-9, GEN-3: a literal its candidate admits as two types has
+        // no one reading; nothing ranks the alternatives of one candidate.
+        if let Some(AmbiguousLiteral {
+            at: literal,
+            source,
+            types,
+        }) = &chosen.ambiguous_literal
+        {
+            let listed: Vec<_> = types.iter().map(|ty| format!("`{ty}`")).collect();
+            let text = self
+                .carried_site(*source)
+                .and_then(|site| self.env.program.at_site(site))
+                .map(|node| node.text().to_string())
+                .unwrap_or_default();
+            return Some(
+                error(
+                    Category::Operator,
+                    codes::OPERATOR_AMBIGUOUS,
+                    *literal,
+                    format!(
+                        "this literal is a value of {}, each of which the candidate admits here",
+                        listed.join(" and ")
+                    ),
+                    "EXPR-9",
+                )
+                .with_related(candidate.at, "this candidate")
+                .with_related(at, "the call")
+                .with_note(format!(
+                    "to select one, bind it with its type, `let value: {} = {text}`, and pass `value`",
+                    types[0]
+                )),
+            );
+        }
+        chosen.ambiguous_reads.then(|| {
+            error(
+                Category::Operator,
+                codes::OPERATOR_AMBIGUOUS,
+                at,
+                "one operator candidate takes the call in more than one arrangement of result reads".to_string(),
+                "ERR-15",
+            )
+            .with_related(candidate.at, "this candidate")
+        })
+    }
+
+    /// The value candidates of `operator`, wherever they are declared,
+    /// and in composition and value code its temporal ones too. GEN-5:
+    /// "Library membership and registration order grant no priority."
+    pub(in crate::values) fn value_candidates(
+        &mut self,
+        operator: OperatorRef,
+    ) -> Vec<Candidate<'a>> {
+        let all = self.modes.graph() || self.modes.value_code();
+        self.selection.candidates(
+            self.env.program,
+            self.env.declaration,
+            operator,
+            all,
+            self.env.test_candidates,
+        )
+    }
+}
+
+impl Typer<'_> {
+    /// The form of a dictionary read, or its known wrong fallback type.
+    pub(in crate::values) fn dictionary_get_fallback(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        candidates: &[Candidate<'_>],
+        given: &[Given],
+    ) -> Result<DictionaryFallback, Box<Diagnostic>> {
+        let program = self.env.program;
+        if program.modules[operator.module].declarations[operator.declaration].name != "get"
+            || program.core() != Some(operator.module)
+        {
+            return Ok(DictionaryFallback::Omitted);
+        }
+        let Some(&(_, _, signature)) =
+            candidates
+                .iter()
+                .find(|&&(module, declaration, signature)| {
+                    core_dictionary_fallback(
+                        program,
+                        module,
+                        &program.modules[module].declarations[declaration],
+                        signature,
+                    )
+                })
+        else {
+            return Ok(DictionaryFallback::Omitted);
+        };
+        let Some(places) = bound(signature, public, given, None) else {
+            return Ok(DictionaryFallback::Omitted);
+        };
+        let Some(store) = places.iter().position(|place| place.parameter() == Some(0)) else {
+            return Ok(DictionaryFallback::Omitted);
+        };
+        let store = &given[store];
+        let value_type = match store.ty() {
+            Type::Dict { value, .. } => Some(value.as_ref()),
+            // ERR-6, EXPR-9: a written colon bracket can take its key/value
+            // types from the dictionary candidate, even though without that
+            // context its provisional reading is an ordinary list of tuples.
+            _ if matches!(store.value.kind, ExprKind::Pairs(_))
+                || store.node.as_ref().is_some_and(|node| {
+                    let node = node.ungrouped();
+                    node.sequence()
+                        && node
+                            .view()
+                            .entries()
+                            .next()
+                            .is_some_and(|entry| entry.pair())
+                }) =>
+            {
+                None
+            }
+            // GEN-7: the operations of every stated member are callable here.
+            Type::Parameter { at, .. }
+                if self
+                    .finite_domains()
+                    .memberships()
+                    .iter()
+                    .any(|(position, members)| {
+                        position == at
+                            && !members.is_empty()
+                            && members
+                                .iter()
+                                .all(|member| matches!(member, Argument::Type(Type::Dict { .. })))
+                    }) =>
+            {
+                None
+            }
+            _ => return Ok(DictionaryFallback::Omitted),
+        };
+        let Some(fallback) = places.iter().position(|place| place.parameter() == Some(2)) else {
+            return Ok(DictionaryFallback::Omitted);
+        };
+        let argument = &given[fallback];
+        if argument
+            .node
+            .as_ref()
+            .is_some_and(|node| node.view().null())
+        {
+            return Ok(DictionaryFallback::WrittenNull(fallback));
+        }
+        if let Some(value) = value_type
+            && !dictionary_fallback_type(argument, value)
+        {
+            // IDX-4 (hgl_core): the fallback has exactly the dictionary's
+            // value type; ERR-6 keeps the read's form.
+            return Err(Box::new(error(
+                Category::Type,
+                codes::LOOKUP_DEFAULT_TYPE,
+                argument.value.at,
+                format!(
+                    "the fallback has type `{}` and the dictionary's value type is `{value}`",
+                    argument.ty()
+                ),
+                "IDX-4",
+            )));
+        }
+        Ok(DictionaryFallback::Value)
+    }
+}

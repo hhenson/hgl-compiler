@@ -1103,7 +1103,7 @@ impl<'a> Typer<'a> {
         // GEN-8: the place the call's output is expected at takes part
         // in the output it asks for, as an arrow does.
         from_place(public, wanted.place, &mut found);
-        let supplied = crate::values::operators::public_inputs(public, given);
+        let supplied = crate::values::requests::public_inputs(public, given);
         let Requested {
             place: requested,
             unfit,
@@ -1114,7 +1114,7 @@ impl<'a> Typer<'a> {
             found,
             &supplied,
             said,
-            crate::values::operators::OutputInputs::Inferred,
+            crate::values::requests::OutputInputs::Inferred,
         );
         if unfit.is_some() {
             return None;

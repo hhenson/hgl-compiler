@@ -198,6 +198,8 @@ mod requirements;
 mod selection;
 pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;
+// What a call asks of an operator before a candidate is selected (GEN-5, GEN-8).
+mod requests;
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
