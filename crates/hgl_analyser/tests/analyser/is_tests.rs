@@ -13,9 +13,9 @@ fn a_test_is_refused_until_it_is_read() {
         "module demo.is_tests\n\
          abstract struct Shape { name: str }\n\
          struct Round : Shape { radius: f64 }\n\
-         const fn value(shape: Shape) -> bool => shape is Round #! type/expression.is EXPR-34\n\
+         const fn value(shape: Shape) -> bool => shape is Round #! local:type/expression.is EXPR-34\n\
          const fn of_type<T>(x: T) -> i64 {\n\
-             if T is Round { return 1 } #! type/expression.is EXPR-34\n\
+             if T is Round { return 1 } #! local:type/expression.is EXPR-34\n\
              return 0\n\
          }\n",
     )]);
