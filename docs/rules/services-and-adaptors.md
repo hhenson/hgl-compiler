@@ -120,6 +120,7 @@ analyser: done
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
 - Item 8: a `publish`'s member is SVC-52's, and nothing is assigned for one.
+- A function given in the body captures a member it reads as any connection of the body (FN-17).
 
 hgraph: done
 

@@ -139,6 +139,8 @@ pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
+// The members of an interface that a function in an adaptor's body reads (SVC-9, FN-17).
+mod member_captures;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
