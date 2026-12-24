@@ -350,6 +350,7 @@ if(BUILD_TESTING)
         tests/main.cpp
         tests/any_tests.cpp
         tests/application_tests.cpp
+        tests/arrivals_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp
@@ -367,7 +368,16 @@ if(BUILD_TESTING)
         tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
+        tests/publish_crossing_deep_dicts_tests.cpp
+        tests/publish_crossing_dict_tuples_tests.cpp
+        tests/publish_crossing_dicts_tests.cpp
+        tests/publish_crossing_growing_lists_tests.cpp
+        tests/publish_crossing_list_dicts_tests.cpp
+        tests/publish_crossing_lists_tests.cpp
+        tests/publish_crossing_nested_dicts_tests.cpp
         tests/publish_crossing_tests.cpp
+        tests/publish_crossing_tuple_dicts_tests.cpp
+        tests/publish_crossing_tuples_tests.cpp
         tests/publish_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
@@ -389,10 +399,16 @@ if(BUILD_TESTING)
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-    # What runs in real time, apart from the unit tests: `ctest -L integration`
-    # runs it alone, and `ctest -LE integration` leaves it out.
+    # What joins units in a run of the graph, much of it in real time, apart from
+    # the unit tests: `ctest -L integration` runs it alone, and
+    # `ctest -LE integration` leaves it out.
     add_executable(hglrt_integration_tests
         tests/main.cpp
+        tests/arrivals_merge_dicts_tests.cpp
+        tests/arrivals_merge_lists_tests.cpp
+        tests/arrivals_merge_nested_tests.cpp
+        tests/arrivals_merge_tests.cpp
+        tests/connector_dict_run_tests.cpp
         tests/connector_run_tests.cpp
         tests/services_integration_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)

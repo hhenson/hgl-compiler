@@ -1817,10 +1817,10 @@ hgraph: done
 hgraph: partial
 
 - Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
-- The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms.
+- The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: a native adaptor's delta that is not its value (#2483).
+- Left: a native adaptor's delta that is not its value, which its header and the compiler do not write yet (#2483).
 
 ## CSVC-4
 
@@ -1891,10 +1891,10 @@ hgraph: done
 hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
-- The runtime library's part, for a type whose delta is its value.
-- `emit/channels.rs` writes what uses it for a native adaptor.
+- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f).
+- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: the merging of a native adaptor's other deltas (#2483).
+- Left: a call of a native adaptor with another delta (#2483), and a field that a struct's delta removes (#2024).
 
 ## CSVC-12
 
@@ -1957,10 +1957,11 @@ hgraph: partial
 hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
-- The whole-value test of a send, and a queue of values.
-- `emit/channels.rs` writes what uses it for a native adaptor.
+- The whole-value test of a send.
+- The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
+- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
 - Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
-- Left: the collapsing of a native adaptor's deltas (#2483).
+- Left: a call of a native adaptor with a delta that is not its value (#2483), and a field that a struct's delta removes (#2024).
 
 ## CSVC-21
 

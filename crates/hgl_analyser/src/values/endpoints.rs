@@ -11,9 +11,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
 use super::forwarded_packs::ForwardedInput;
-use super::inference::type_pack;
 use super::operands::ungrouped;
 use super::references::RefRead;
+use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,

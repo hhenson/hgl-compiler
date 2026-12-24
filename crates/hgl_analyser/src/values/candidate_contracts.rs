@@ -18,8 +18,9 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-use super::inference::{infer, pack_bounds, type_pack};
+use super::inference::pack_bounds;
 use super::requirements::declared_requirement;
+use super::unification::{infer, type_pack};
 
 mod ties;
 
