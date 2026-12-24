@@ -45,7 +45,7 @@ pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejecte
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use type_pass::type_pass;
 
@@ -851,37 +851,99 @@ impl<'a> Typer<'a> {
                 typer.pack_requires_met_with_laws(at, callee, generics, type_packs, laws);
             }
         };
-        let answers = self.laws_where_bound(callee, arguments);
-        let [first, rest @ ..] = &answers[..] else {
-            return judge(self, &[]);
+        let (laws, both_ways) = self.laws_where_unbound(callee, arguments);
+        if both_ways.is_empty() {
+            return judge(self, &laws);
+        }
+        let mut search = LawSearch {
+            callee,
+            generics,
+            type_packs,
+            both_ways,
+            judge: &judge,
+            open: None,
         };
-        if rest.is_empty() {
-            return judge(self, first);
+        let laws = match self.answer_laws(&mut search, &mut Vec::new(), &laws) {
+            LawsFound::Met(laws) => laws,
+            // One that is refused is reported with the first answers that
+            // what the body states does not settle, if there are any.
+            LawsFound::Unmet(_) => search.open.unwrap_or_else(|| {
+                let each = vec![Some(true); search.both_ways.len()];
+                answered(&laws, &search.both_ways, &each)
+            }),
+        };
+        judge(self, &laws);
+    }
+
+    /// Answers the laws of `search` after those `chosen`, until the call is
+    /// met with one answer for each. `favourable` has the answer at each site
+    /// that lets the condition hold: a condition refused with those at the
+    /// sites not yet chosen is refused whatever they are chosen to be. So a
+    /// law is tried the other way only where a refusal turns on it, and laws
+    /// that a condition joins by `&&` are not tried in every combination.
+    fn answer_laws(
+        &mut self,
+        search: &mut LawSearch<'_, 'a>,
+        chosen: &mut Vec<Option<bool>>,
+        favourable: &[LawAnswer],
+    ) -> LawsFound {
+        let laws = answered(favourable, &search.both_ways, chosen);
+        if !self.met_with_answers(search, &laws) {
+            // The choices that make it so whatever the others are.
+            let mut needed = chosen.clone();
+            for asked in 0..needed.len() {
+                let choice = needed[asked].take();
+                let without = answered(favourable, &search.both_ways, &needed);
+                if self.met_with_answers(search, &without) {
+                    needed[asked] = choice;
+                }
+            }
+            let turns_on = (0..needed.len()).filter(|asked| needed[*asked].is_some());
+            return LawsFound::Unmet(turns_on.collect());
         }
-        let mut open = Vec::new();
-        for laws in &answers {
-            let mark = self.mark();
-            let told = self.requires_told_with_laws(callee, generics, type_packs, None, laws);
-            self.take_back(mark, false);
-            match told {
-                Some((_, Some(true), _)) => return judge(self, laws),
-                Some((_, None, _)) => open.push(laws),
-                _ => {}
+        let next = chosen.len();
+        if next == search.both_ways.len() {
+            return LawsFound::Met(laws);
+        }
+        let mut turns_on = BTreeSet::new();
+        for answer in [true, false] {
+            chosen.push(Some(answer));
+            let found = self.answer_laws(search, chosen, favourable);
+            chosen.pop();
+            match found {
+                LawsFound::Unmet(other) if other.contains(&next) => turns_on.extend(other),
+                found => return found,
             }
         }
-        // GEN-7c: one not told is judged by what the body states, and one
-        // that is refused is reported with the first answers that leave it
-        // open.
-        for laws in &open {
-            let mark = self.mark();
-            let reported = self.results.diagnostics.len();
-            judge(self, laws);
-            if self.results.diagnostics.len() == reported {
-                return;
-            }
-            self.take_back(mark, false);
+        turns_on.remove(&next);
+        LawsFound::Unmet(turns_on)
+    }
+
+    /// Whether the call that `search` is for is met with `laws`. Nothing is
+    /// reported or recorded.
+    fn met_with_answers(&mut self, search: &mut LawSearch<'_, 'a>, laws: &[LawAnswer]) -> bool {
+        let mark = self.mark();
+        let told = self.requires_told_with_laws(
+            search.callee,
+            search.generics,
+            search.type_packs,
+            None,
+            laws,
+        );
+        self.take_back(mark, false);
+        if let Some((_, Some(held), _)) = told {
+            return held;
         }
-        judge(self, open.first().copied().unwrap_or(first));
+        // GEN-7c: one not told is judged by what the body states.
+        let mark = self.mark();
+        let reported = self.results.diagnostics.len();
+        (search.judge)(self, laws);
+        let met = self.results.diagnostics.len() == reported;
+        self.take_back(mark, false);
+        if !met {
+            search.open.get_or_insert_with(|| laws.to_vec());
+        }
+        met
     }
 
     /// GEN-3 and GEN-10: a function that receives resolved type packs
@@ -2222,27 +2284,27 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-18: [`Typer::function_laws`] where `callee` is itself given as an
-    /// argument, once for each way to answer the laws of the parameters that
-    /// `arguments` give no function. Empty where the condition asks no law.
-    fn laws_where_bound(
+    /// argument. The law of a parameter that `arguments` give no function has
+    /// at each site the answer that lets the condition hold. Beside them, the
+    /// sites of each such law that is asked both plainly and under a `!`,
+    /// where those answers differ.
+    fn laws_where_unbound(
         &self,
         callee: (usize, usize),
         arguments: &[hir::Argument],
-    ) -> Vec<Vec<LawAnswer>> {
-        let known = self.function_laws(callee, arguments);
-        if known.is_empty() {
-            return Vec::new();
-        }
+    ) -> (Vec<LawAnswer>, Vec<Vec<crate::body::Site>>) {
+        let mut laws = self.function_laws(callee, arguments);
         let module = &self.env.program.modules[callee.0];
         let Detail::Callable(signature) = &module.details[callee.1] else {
-            return vec![known];
+            return (laws, Vec::new());
         };
         let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return vec![known];
+            return (laws, Vec::new());
         };
-        // The laws of a parameter given no function, each with its sites.
-        let mut unasked: Vec<((usize, crate::laws::Law), Vec<crate::body::Site>)> = Vec::new();
-        for node in condition.operations().filter(|node| node.constraint_call()) {
+        // Each law asked, and beside it the sites that ask it.
+        let mut asked: Vec<(usize, crate::laws::Law)> = Vec::new();
+        let mut sites: Vec<Vec<(crate::body::Site, bool)>> = Vec::new();
+        for (node, wanted) in super::law_calls::wanted(&condition) {
             let Some((law, name)) =
                 crate::laws::query(module, (node.owner, node.body()), node.used)
             else {
@@ -2257,36 +2319,24 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            match unasked
-                .iter_mut()
-                .find(|(asked, _)| *asked == (parameter, law))
-            {
-                Some((_, sites)) => sites.push(node.site()),
-                None => unasked.push(((parameter, law), vec![node.site()])),
+            for (_, answer) in laws.iter_mut().filter(|(site, _)| *site == node.site()) {
+                *answer = Some(wanted);
+            }
+            let site = (node.site(), wanted);
+            match asked.iter().position(|of| *of == (parameter, law)) {
+                Some(of) => sites[of].push(site),
+                None => {
+                    asked.push((parameter, law));
+                    sites.push(vec![site]);
+                }
             }
         }
-        let mut answers = vec![known];
-        for (_, sites) in &unasked {
-            // A condition on more laws than this leaves the rest unknown,
-            // which refuses the call.
-            if answers.len() * 2 > crate::INSTANCES {
-                break;
-            }
-            answers = [true, false]
-                .into_iter()
-                .flat_map(|answer| {
-                    answers.iter().cloned().map(move |mut laws| {
-                        for (site, law) in &mut laws {
-                            if sites.contains(site) {
-                                *law = Some(answer);
-                            }
-                        }
-                        laws
-                    })
-                })
-                .collect();
-        }
-        answers
+        let both_ways = sites
+            .iter()
+            .filter(|sites| sites.iter().any(|(_, wanted)| *wanted != sites[0].1))
+            .map(|sites| sites.iter().map(|(site, _)| *site).collect())
+            .collect();
+        (laws, both_ways)
     }
 
     /// The `requires` of `callee`, where it asks a law, at a call that passes
@@ -4133,6 +4183,45 @@ fn requires_holds(
 /// What a requirement's GEN-18 predicate, by its site, says of the
 /// function a call gives: `None` where that is not known.
 pub(super) type LawAnswer = (crate::body::Site, Option<bool>);
+
+/// The laws of parameters that a call binds no function to, which have
+/// either answer there (GEN-18, FN-8d).
+struct LawSearch<'s, 'a> {
+    callee: (usize, usize),
+    generics: &'s [Argument],
+    type_packs: &'s [hir::TypePackArgument],
+    /// The sites of each law asked both plainly and under a `!`: it has one
+    /// answer at all of them.
+    both_ways: Vec<Vec<crate::body::Site>>,
+    /// Judges the call with these answers, and reports it where refused.
+    judge: &'s dyn Fn(&mut Typer<'a>, &[LawAnswer]),
+    /// The first answers that leave the condition open and that the body's
+    /// own `requires` does not settle.
+    open: Option<Vec<LawAnswer>>,
+}
+
+/// What [`Typer::answer_laws`] comes to.
+enum LawsFound {
+    /// The call is met with these answers.
+    Met(Vec<LawAnswer>),
+    /// It is met with none, for the choices made of these laws.
+    Unmet(BTreeSet<usize>),
+}
+
+/// `laws` with what is `chosen` for the laws asked at `sites`, in their order.
+fn answered(
+    laws: &[LawAnswer],
+    sites: &[Vec<crate::body::Site>],
+    chosen: &[Option<bool>],
+) -> Vec<LawAnswer> {
+    let mut laws = laws.to_vec();
+    for (sites, choice) in sites.iter().zip(chosen) {
+        for (_, answer) in laws.iter_mut().filter(|(site, _)| sites.contains(site)) {
+            *answer = choice.or(*answer);
+        }
+    }
+    laws
+}
 
 /// Why a condition is not told for want of a law (GEN-18b).
 const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";

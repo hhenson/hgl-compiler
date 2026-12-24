@@ -1295,6 +1295,58 @@ fn a_condition_false_whatever_the_left_out_law_is_rejects() {
 }
 
 #[test]
+fn a_condition_on_many_laws_is_judged_with_one_answer_for_each() {
+    // GEN-3, GEN-18 (#2794, #2809): the call binds none of the functions.
+    let names: Vec<String> = (0..20).map(|at| format!("g{at}")).collect();
+    let source = |condition: &str, top: &str| {
+        let parameters: String = names
+            .iter()
+            .map(|name| format!("{name}: const fn(T, T) -> T, "))
+            .collect();
+        given_on(
+            "associative(g)",
+            &format!(
+                "const fn many<T>({parameters}x: T) -> T requires {condition} => x\n\
+                 {top}"
+            ),
+        )
+    };
+    let concrete = "const fn top() -> i64 => count(many<i64>)";
+    let each = |of: &dyn Fn(&str) -> String| {
+        let terms: Vec<String> = names.iter().map(|name| of(name)).collect();
+        terms.join(" && ")
+    };
+    let both = each(&|g| format!("associative({g}) && commutative({g})"));
+    let one = each(&|g| format!("(associative({g}) || commutative({g}))"));
+    let only = each(&|g| format!("!associative({g}) && (associative({g}) || commutative({g}))"));
+    // The second law, with either answer to the first.
+    let second = each(&|g| {
+        format!("(associative({g}) || commutative({g})) && (!associative({g}) || commutative({g}))")
+    });
+    for condition in [&both, &one, &only, &second] {
+        let accepted = check(&[("m.hgl", &source(condition, concrete))]);
+        assert!(!accepted.rejected, "{condition}: {}", accepted.report);
+        // The last law asked can not be both.
+        let neither = format!("{condition} && commutative(g19) && !commutative(g19)");
+        let rejected = check(&[("m.hgl", &source(&neither, concrete))]);
+        assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+        assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            rejected.report.contains("does not hold for this call"),
+            "{neither}: {}",
+            rejected.report
+        );
+    }
+    // GEN-7c: beside a condition that turns on what the body states of `T`.
+    let stated = format!("T == i64 && {second}");
+    for (states, met) in [(" requires T == i64", true), ("", false)] {
+        let top = format!("const fn top<T>(x: T) -> i64{states} => count(many<T>)");
+        let checked = check(&[("m.hgl", &source(&stated, &top))]);
+        assert_eq!(!checked.rejected, met, "{top}: {}", checked.report);
+    }
+}
+
+#[test]
 fn a_function_the_body_gives_its_parameter_has_the_law_asked_of_it() {
     // GEN-7p, GEN-18 conditions 2 to 4, FN-19b condition 4 (#2794): the
     // instance knows both functions, and rejects at the call that makes it.
