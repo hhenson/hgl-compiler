@@ -379,7 +379,8 @@ hgraph: partial
 
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
-- Left: a generic adaptor and a result whose delta is a type of its own have no class yet (#2483).
+- The class takes any whole value at any depth, and offers `delta<R>` where that is a type of its own. A module that needs either has a header of format 2.
+- Left: a generic adaptor and the delta of a tuple have no class yet (#2483).
 
 ## SVC-31
 
