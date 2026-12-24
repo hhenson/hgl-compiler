@@ -137,3 +137,33 @@ fn a_nullable_widened_to_any_outranks_a_read() {
         ["noted(any, any)", "kept(i64, any)"]
     );
 }
+
+/// GEN-5k: R4 asks whether every `T?` is taken whole, and no more, so a
+/// parameter more does not double the readings tried. Each of the nine is
+/// used twice, and the `result` is read in every reading of the call.
+#[test]
+fn many_nullables_are_kept_whole_beside_a_result() {
+    let list = |write: &dyn Fn(usize) -> String| (0..9).map(write).collect::<String>();
+    let public = list(&|n| format!(", A{n}, B{n}"));
+    let inputs = list(&|n| format!(", a{n}: A{n}, b{n}: B{n}"));
+    let own = list(&|n| format!(", T{n}"));
+    let pairs = list(&|n| format!(", a{n}: T{n}, b{n}: T{n}"));
+    let types = list(&|n| format!(", T{n}, T{n}"));
+    let given = list(&|_| ", limit, limit".to_string());
+    // A declared type reads the `result`, or the other argument of its own
+    // parameter does. In the last call that argument is read too.
+    for (first, second) in [("i64", "7"), ("S", "7"), ("S", "limit")] {
+        let checked = calls(
+            &format!(
+                "operator lots<R, Q{public}>(r: R, q: Q{inputs}) -> str\n\
+                 impl const fn lots<S{own}>(r: {first}, q: S{pairs}) -> str => \"\"\n"
+            ),
+            &format!("    let a = lots(looked_up(7), {second}{given})"),
+        );
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(
+            selected(&checked, "calls"),
+            [format!("lots({first}, S{types})")]
+        );
+    }
+}

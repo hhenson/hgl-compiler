@@ -168,3 +168,46 @@ fn an_unsettled_condition_counts_only_among_the_fewest_result_reads() {
         checked.report
     );
 }
+
+/// GEN-2d, condition 7: a default that admission reads and that fails
+/// rejects the call, whichever pass over the integer literal its candidate
+/// is admitted in, and whether R1 leaves that candidate or not.
+#[test]
+fn a_required_default_that_fails_rejects_in_either_literal_reading() {
+    let calls = |first: &str, second: &str, condition: &str, body: &str| {
+        checked(&format!(
+            "operator k<R, N, const a: i64>(r: R, n: N) -> str\n\
+             impl const fn k<const a: i64, const b: i64 = 10 // a>{first} -> str\
+             \x20requires {condition} => \"\"\n\
+             impl const fn k<const a: i64>{second} -> str => \"\"\n\
+             {body}\n"
+        ))
+    };
+    let zero = "const fn calls() -> str => k(made(), 1, a: 0)";
+    let read = "b != 1 || a == 0";
+    let unread = "a == 0 || b != 1";
+    let failed = ["type/generic.argument_constant"];
+    for (first, second) in [(READS, WHOLE), (WHOLE, READS)] {
+        let (checked, errors) = calls(first, second, read, zero);
+        assert_eq!(errors, failed, "{}", checked.report);
+    }
+    // What `||` does not reach is not read, and does not fail, but where
+    // the candidate that takes the default is the one selected.
+    let (checked, errors) = calls(WHOLE, READS, unread, zero);
+    assert_eq!(errors, failed, "{}", checked.report);
+    let (checked, errors) = calls(READS, WHOLE, unread, zero);
+    assert!(errors.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["k(result<i64, error>, f64)"]);
+
+    // GEN-7: an instance judges again what the body cannot.
+    let body = |given: i64| {
+        format!(
+            "const fn calls<const m: i64>() -> str => k(made(), 1, a: m)\n\
+             const fn used() -> str => calls<{given}>()"
+        )
+    };
+    let (checked, errors) = calls(READS, WHOLE, read, &body(5));
+    assert!(errors.is_empty(), "{}", checked.report);
+    let (checked, errors) = calls(READS, WHOLE, read, &body(0));
+    assert_eq!(errors, failed, "{}", checked.report);
+}

@@ -458,7 +458,15 @@ impl<'a> Typer<'a> {
                 untold |= unknown;
             }
             result_forms.fits = fits;
-            if let Some(kept) = kept.take() {
+            if let Some(mut kept) = kept.take() {
+                // GEN-2d, condition 7: a default that admission reads is
+                // required, whichever pass R1 or R3 then leaves.
+                let pending = self.gives_generic(given);
+                let failed =
+                    [&mut kept, &mut result_forms].map(|pass| self.required_default(pass, pending));
+                if let Some(rejects) = failed.into_iter().flatten().next() {
+                    return ((vec![rejects], false), Failure::default());
+                }
                 let (admitted, widening) = kept.settle_literals(result_forms);
                 let (selected, unknown) =
                     self.rank_admitted(operator, given, widening, admitted, options.template_role);
@@ -735,11 +743,15 @@ impl<'a> Typer<'a> {
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
         // GEN-5k (R4): a call that reads a result does not then read a
-        // `T?` that a candidate's own parameter can take whole.
-        let reads_results = given.iter().any(|argument| {
-            argument.reads_child()
-                || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
-        });
+        // `T?` that a candidate's own parameters can take whole. Only the
+        // payload pass reads one for them.
+        let keeps_nullables = forms == ArgumentForms::Payload
+            && given.iter().any(|argument| {
+                argument.reads_child()
+                    || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
+            })
+            && (given.iter())
+                .any(|argument| !argument.by_place && matches!(argument.ty(), Type::Nullable(_)));
         for &(module, declaration, signature) in group.candidates {
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
@@ -842,9 +854,6 @@ impl<'a> Typer<'a> {
             // operator's generics as the call binds them, from its place,
             // each argument and any widening by a later one (#1834).
             let mut kept_whole = publicly_decided;
-            kept_whole
-                .iter_mut()
-                .for_each(|kept| *kept |= reads_results);
             // Whether `condition` does not hold with the generic parameter
             // declared at `at`, and written `name`, of type `ty`.
             let rejects = |condition: &SourceUse, (at, name): (Location, &str), ty: &Type| {
@@ -883,22 +892,37 @@ impl<'a> Typer<'a> {
             // exceed an admitted read count, or one is admitted with none:
             // no other reads fewer, nor as few otherwise (ERR-15). Each
             // entry says whether it keeps a `T?` whole that the first
-            // reading reads.
-            let mut trials = VecDeque::new();
-            let mut initial = Some((0, Vec::new(), false));
+            // reading reads, and whether it keeps every `T?` whole. R4 asks
+            // no more than that of the call, so the whole ones are one more
+            // first reading and no choice of each parameter's.
+            let first_trials = || -> VecDeque<(usize, Vec<ResultBinding>, bool, bool)> {
+                let modes = [keeps_nullables.then_some(true), Some(false)];
+                (modes.into_iter().flatten())
+                    .map(|whole| (0, Vec::new(), false, whole))
+                    .collect()
+            };
+            let mut trials = first_trials();
+            let every_nullable = vec![true; signature.generics.len()];
             let mut best: Option<(Vec<usize>, Chosen)> = None;
             let mut possible_reads = None;
             // Each parameter kept whole doubles the readings to try, so
             // those that keep one are bounded as a tie's search is (GEN-5).
             let mut kept_trials = 0usize;
-            while let Some((at_least, mut trial, kept)) =
-                initial.take().or_else(|| trials.pop_front())
-            {
+            while let Some((at_least, mut trial, kept, nullables_whole)) = trials.pop_front() {
                 if best
                     .as_ref()
                     .is_some_and(|(reads, _)| reads.is_empty() || at_least > reads.len())
                 {
                     break;
+                }
+                // No later one that reads a `T?` outranks one that reads none.
+                if !nullables_whole
+                    && (best.as_ref()).is_some_and(|(reads, best)| {
+                        !best.reads_nullable && at_least >= reads.len()
+                    })
+                    && keeps_nullables
+                {
+                    continue;
                 }
                 kept_trials += usize::from(kept);
                 if kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
@@ -907,6 +931,10 @@ impl<'a> Typer<'a> {
                 }
                 let mut position = 0;
                 let mut choose = |options: [Option<ResultBinding>; 3]| {
+                    // Only a `T?` has its whole form second.
+                    if nullables_whole && options[1] == Some(ResultBinding::Whole) {
+                        return ResultBinding::Whole;
+                    }
                     let binding = if let Some(&binding) = trial.get(position) {
                         binding
                     } else {
@@ -924,13 +952,18 @@ impl<'a> Typer<'a> {
                             let at = (trials.iter())
                                 .position(|(queued, ..)| *queued > cost)
                                 .unwrap_or(trials.len());
-                            trials.insert(at, (cost, next, kept || whole));
+                            trials.insert(at, (cost, next, kept || whole, nullables_whole));
                         }
                         trial.push(first);
                         first
                     };
                     position += 1;
                     binding
+                };
+                let held = if nullables_whole {
+                    &every_nullable
+                } else {
+                    &kept_whole
                 };
                 // The candidate as this call takes it: its generic
                 // parameters resolved (GEN-2).
@@ -999,7 +1032,7 @@ impl<'a> Typer<'a> {
                         converting.then_some((
                             self,
                             forms,
-                            (&payload_parameters, &kept_whole),
+                            (&payload_parameters, held),
                             &rejects_form,
                         )),
                     ),
@@ -1141,8 +1174,7 @@ impl<'a> Typer<'a> {
                 if public_holds == Some(false) {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
-                        trials.clear();
-                        initial = Some((0, Vec::new(), false));
+                        trials = first_trials();
                     }
                     // GEN-5i, GEN-5j: where only a quantifier failed, the
                     // candidate is still judged on A1 to A5, to settle
@@ -1275,8 +1307,7 @@ impl<'a> Typer<'a> {
                     };
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
-                        trials.clear();
-                        initial = Some((0, Vec::new(), false));
+                        trials = first_trials();
                     }
                     continue;
                 }
@@ -1389,13 +1420,17 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 match &mut best {
+                    // GEN-5k: of as few result reads, one that reads no
+                    // `T?` is taken, and two alike in that are compared.
                     Some((earlier, current))
                         if earlier.len() == reads.len()
-                            && (chosen.reads_nullable || !current.reads_nullable) =>
+                            && current.reads_nullable == chosen.reads_nullable =>
                     {
                         current.ambiguous_reads |= *earlier != reads;
                     }
-                    Some((earlier, _)) if earlier.len() < reads.len() => {}
+                    Some((earlier, current))
+                        if earlier.len() < reads.len()
+                            || earlier.len() == reads.len() && chosen.reads_nullable => {}
                     _ => best = Some((reads, chosen)),
                 }
             }
@@ -2010,6 +2045,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether an argument's type names a generic parameter of the
+    /// enclosing declaration, which an instance settles (GEN-7).
+    fn gives_generic(&self, given: &[Given]) -> bool {
+        given.iter().any(|given| {
+            (self.env.signature.generics.iter()).any(|generic| mentions(given.ty(), &[generic.at]))
+        })
+    }
+
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
     fn rank_admitted(
         &mut self,
@@ -2026,19 +2069,8 @@ impl<'a> Typer<'a> {
         else {
             return (Vec::new(), false);
         };
-        let generic_operand = !admitted.possible.is_empty()
-            && given.iter().any(|given| {
-                self.env
-                    .signature
-                    .generics
-                    .iter()
-                    .any(|generic| mentions(given.ty(), &[generic.at]))
-            });
-        let known = admitted.known.iter().map(|(_, chosen)| chosen);
-        for chosen in known.chain(admitted.possible.iter().map(|(_, chosen)| chosen)) {
-            self.leave_default(chosen, false);
-        }
-        if let Some(rejects) = admitted.required_failure(generic_operand) {
+        let generic_operand = !admitted.possible.is_empty() && self.gives_generic(given);
+        if let Some(rejects) = self.required_default(&mut admitted, generic_operand) {
             return (vec![rejects], false);
         }
         let exact =
