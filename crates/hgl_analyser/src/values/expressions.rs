@@ -4,7 +4,12 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use super::deltas::listed;
 use super::modes::Modes;
+use super::read_state::{self, Expected};
+use super::readings::plain;
+use crate::hir;
+use crate::program::OperatorRef;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -797,59 +802,6 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
-    /// argument needs a callable slot before it can be read.
-    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
-        let inner = node.ungrouped();
-        inner.reference() || self.function_name(&inner).is_some()
-    }
-
-    /// An operand whose place is not known, as in a call this pass does
-    /// not read or for a parameter whose type was rejected. A function
-    /// named there may be what a parameter takes (FN-17), so it is left
-    /// unread rather than reported as a value. A function reference is
-    /// left so too, and an anonymous function reports only what its body
-    /// does.
-    pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.deferred_function(node) {
-            return Expr {
-                kind: ExprKind::Unread,
-                ty: Type::Unknown,
-                at: node.at(),
-                category: ValueCategory::Unsettled,
-                widened: false,
-            };
-        }
-        self.with_position(
-            Modes::HOLDING_FUNCTION,
-            Some(node.ungrouped().at()),
-            |typer| typer.expression(node, Some(&Type::Unknown)),
-        )
-    }
-
-    /// The module and first declaration of a name that names only
-    /// functions or operators (FN-17), and so is no ordinary value.
-    pub(super) fn function_name(&self, node: &SourceUse) -> Option<(usize, usize)> {
-        if !node.is_name() || self.source_local(node).is_some() {
-            return None;
-        }
-        let (module, declarations) = self.named_declarations(node)?;
-        let first = *declarations.first()?;
-        declarations
-            .iter()
-            .all(|&declaration| {
-                matches!(
-                    self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                        // SVC-3a: a service is what a function is.
-                        | DeclarationKind::Interface(_)
-                )
-            })
-            .then_some((module, first))
-    }
-
     /// FN-17: a function or an operator named where an ordinary value
     /// is read. It is called, or given to a parameter that takes a
     /// function, and is never read, stored or returned.
@@ -1296,17 +1248,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Read a literal component with the fit of the enclosing operand.
-    pub(super) fn read_literal_part(
-        &mut self,
-        node: &SourceUse,
-        ty: &Type,
-        fit: ExpressionFit,
-    ) -> Expr {
-        self.expression_with_fit(node, Some(ty), ValueUse::Required, fit)
-            .0
-    }
-
     /// Fit a literal component after it has been read.
     pub(super) fn fit_literal_part(
         &mut self,
@@ -1360,8 +1301,8 @@ impl<'a> Typer<'a> {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
                 key_null |= branch_is_null(&key);
                 value_null |= branch_is_null(&value);
-                let key = self.read_literal_part(&key, key_type, fit);
-                let value = self.read_literal_part(&value, value_type, fit);
+                let key = self.read_source_with_fit(&key, Some(key_type), fit);
+                let value = self.read_source_with_fit(&value, Some(value_type), fit);
                 Some(if sides.is_some() {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
@@ -1449,7 +1390,7 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
-                    let element = self.read_literal_part(item, ty, fit);
+                    let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }
                 // Nothing is expected of the tuple, and so of its
@@ -1544,7 +1485,7 @@ impl<'a> Typer<'a> {
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
-                    let value = self.read_literal_part(item, element, fit);
+                    let value = self.read_source_with_fit(item, Some(element), fit);
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();
@@ -1749,33 +1690,6 @@ impl<'a> Typer<'a> {
     fn signal_entries(&mut self, entries: &[Expr], what: &str, rule: &'static str) {
         for entry in entries.iter().filter(|entry| is_signal(&entry.ty)) {
             self.signal_position(entry.at, what, rule);
-        }
-    }
-
-    /// TYPE-12: "a signal is part of no other type". Reports the
-    /// connection of `signal` at `at`, which would be `what`, where
-    /// nothing else says what type that is (EXPR-8, EXPR-9, TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_position(&mut self, at: Location, what: &str, rule: &'static str) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::SIGNAL_POSITION,
-                at,
-                format!("this is a `signal`, and would be {what}"),
-                rule,
-            )
-            .with_note("a `signal` is the whole type of an input, and part of no other type"),
-        );
-    }
-
-    /// Reports each connection of `signal` at its place that would have
-    /// decided the type parameter of the field named with it (TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_fields(&mut self, fields: Vec<(Location, &str)>) {
-        for (at, field) in fields {
-            let what = format!("the type of the field `{field}`");
-            self.signal_position(at, &what, "TYPE-5");
         }
     }
 }
@@ -2013,5 +1927,252 @@ impl SourceUse {
                     .tokens()
                     .any(|t| t.is_less_than() && (!attached || t.span.start == self.span().end))
         })
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Reads the operator call `node`, whose result is the closed type
+    /// `result` ([`Typer::closed_result`]), or uses a reading of it kept
+    /// in the same context. A reading where nothing or `result` itself is
+    /// expected reads as one where the other is. A trial that expects
+    /// another type of it has the kept reading fitted there: that type
+    /// is no form `result` takes, so the fit reports, as the reading
+    /// would have; the trial asks only whether it reported.
+    pub(super) fn memoised_closed(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        (value_use, fit): (ValueUse, ExpressionFit),
+        result: Type,
+    ) -> Expr {
+        let at = node.site();
+        let key = Expected::Closed(result.clone(), value_use, fit);
+        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
+        let trial = self.readings.trials > 0;
+        if agreeing {
+            if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {
+                return value;
+            }
+        } else if trial
+            && let Some(place) = expected.filter(|place| plain(place))
+            && let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, false)
+        {
+            // What the reading would have reported is not applied.
+            self.readings.unapplied += 1;
+            return self.fit(value, place, "its place");
+        }
+        let context = if agreeing {
+            self.reading_context()
+        } else {
+            None
+        };
+        let reported = self.results.diagnostics.len();
+        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
+        if let Some(context) = context {
+            if value.ty == result {
+                let clean = self.results.diagnostics.len() == reported;
+                self.keep_reading(
+                    at,
+                    key,
+                    context,
+                    read_state::Read::Value(value.clone()),
+                    clean,
+                );
+            } else {
+                self.drop_reading();
+            }
+        }
+        value
+    }
+
+    /// The result of the operator call written at `node`, where its
+    /// place cannot shape it: the operator's result is a scalar type
+    /// that names none of its generic parameters, and every candidate's
+    /// is that type, so no place infers a generic parameter (GEN-2) or
+    /// tells one candidate from another (GEN-5). A comparison, `==`, and
+    /// a call of such an operator by name. `None` for any other node, and
+    /// in composition and a type's operand, which read their own forms.
+    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
+        use crate::body::{
+            Term,
+            terms::{CoreName, Head, Operand},
+        };
+        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
+            return None;
+        }
+        let program = self.env.program;
+        let operator = if let Term::Apply {
+            head: Head::Identity(CoreName::Binary(symbol)),
+            ..
+        } = node.term()
+        {
+            // `&&` and `||` short-circuit, and a null presence check is
+            // not a call (EXPR-6, ERR-12).
+            if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
+                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                    node.view()
+                        .operand(slot)
+                        .is_some_and(|operand| operand.null())
+                })
+            {
+                return None;
+            }
+            self.selection.identity(program, symbol.identity())?
+        } else {
+            let callee = node.callee()?;
+            if !callee.is_name() || node.result_tag().is_some() {
+                return None;
+            }
+            let (module, declarations) = self.named_declarations(&callee)?;
+            let [declaration] = declarations else {
+                return None;
+            };
+            if program.modules[module].declarations[*declaration].kind != DeclarationKind::Operator
+            {
+                return None;
+            }
+            OperatorRef {
+                module,
+                declaration: *declaration,
+            }
+        };
+        let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let result @ Type::Scalar(_) = public.result.as_ref()? else {
+            return None;
+        };
+        self.selection
+            .candidates(
+                program,
+                self.env.declaration,
+                operator,
+                true,
+                self.env.test_candidates,
+            )
+            .iter()
+            .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
+            .then(|| result.clone())
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
+    /// from its properties.
+    ///
+    /// TYPE-16: "One that is a type of its own is constructed by its
+    /// properties, by name ... A property left out is empty, or null
+    /// for a struct's field, a nullable's `value`, and a list's
+    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
+    /// written as one is."
+    ///
+    /// A delta that is another type the language has, a scalar's, a
+    /// tuple's or a window's, has no constructor: the owner on
+    /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
+    /// `delta.argument_name`, the empty form included". Each property
+    /// it names is reported, or the constructor where it names none. The
+    /// constructor of a delta not known yet, a generic parameter's, is
+    /// not read. `None` where the call constructs no delta: the caller
+    /// reads its arguments for what they report themselves.
+    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
+        // TYPE-16, ERR-9: recovery inserts a missing positional input
+        // when the entire argument list is absent. Only a written `()`
+        // asks the constructor to check an empty set of properties.
+        if node.inputs().iter().any(|input| {
+            input.role == crate::body::terms::Role::Positional
+                && !node.body().origin(input.at).is_written()
+        }) {
+            return Some((ExprKind::Unread, Type::Unknown));
+        }
+        let written = self.written_type_at(node.owner, node.used);
+        let properties = match written.as_deref() {
+            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+            _ => None,
+        };
+        if let Some(ty) = written.as_deref()
+            && !matches!(ty, Type::Delta(_))
+            && !open(ty)
+        {
+            let ty = ty.clone();
+            self.no_delta_constructor(node, &ty);
+            return None;
+        }
+        let (Some(ty), Some(properties)) = (written, properties) else {
+            return None;
+        };
+        let ty = ty.into_owned();
+        // TYPE-16/18: a delta of a Type-holding operand has been rejected
+        // at the operand (`delta.unsupported_shape`). Its property types
+        // cannot be used, so no argument is fitted against them: a type
+        // mismatch there would cascade from that rejection (ERR-9).
+        let forbidden = matches!(&ty, Type::Delta(of)
+            if self.env.program.holds_type_value(of) == Ok(true));
+        let mut given = vec![false; properties.len()];
+        let mut arguments = Vec::new();
+        // Each property given, with its value as written and its type,
+        // for the constants among its entries.
+        let mut written = Vec::new();
+        for (name, value) in self.supplied(node) {
+            let position = name.as_ref().and_then(|name| {
+                properties
+                    .iter()
+                    .position(|(property, _)| property == name.text.as_ref())
+            });
+            let Some(position) = position else {
+                // A name that is no property of the delta. An argument
+                // with no name has none to report.
+                if let Some(name) = &name {
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::DELTA_ARGUMENT_NAME,
+                            Location::new(self.env.file, name.span),
+                            format!("`{ty}` has no property `{}`", name.text.as_ref()),
+                            "TYPE-16",
+                        )
+                        .with_note(format!("it has {}", listed(&properties))),
+                    );
+                }
+                arguments.push(hir::Argument {
+                    parameter: None,
+                    pack: None,
+                    value: self.expression_use(value, Some(&Type::Unknown)),
+                });
+                continue;
+            };
+            if std::mem::replace(&mut given[position], true)
+                && let Some(name) = &name
+            {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::DELTA_DUPLICATE_ARGUMENT,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` is given twice", name.text.as_ref()),
+                    "TYPE-16",
+                ));
+            }
+            let (property, expected) = &properties[position];
+            let read = self.expression_use(value, Some(expected));
+            let place = format!("the property `{property}`");
+            let before = self.results.diagnostics.len();
+            let fitted = self.fit(read, expected, &place);
+            if forbidden {
+                // The operand is already rejected; what the property's
+                // type reports of the argument is not kept.
+                self.results.drop_diagnostics(before);
+            }
+            arguments.push(hir::Argument {
+                parameter: Some(position),
+                pack: None,
+                value: fitted,
+            });
+            written.push((position, value, expected.clone()));
+        }
+        self.delta_overlap(&ty, &written);
+        self.delta_bounds(node, &ty, &written);
+        Some((ExprKind::Delta { arguments }, ty))
     }
 }

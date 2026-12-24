@@ -3,7 +3,16 @@
 //! (GEN-2, GEN-5, GEN-6). Part of the typing pass ([`super`]): a symbol
 //! and a call of an operator by its name both select here.
 
+use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::modes::Modes;
+use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::declared::{
+    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+};
+use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::program::{
+    Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Program, Role,
+};
 use crate::program_tables::InstanceTagTest;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
@@ -11,15 +20,20 @@ use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::program::Program;
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod report;
 mod sequence_readings;
+mod success;
+pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+mod trial_values;
+mod unselected;
 use super::nullable_ties::CandidateTrial;
 use super::read_state::TieFrame;
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
+pub(super) use unselected::{DictionaryFallback, unreadable, written_tuple};
+use unselected::{UNSETTLED, core_dictionary_fallback, dictionary_fallback_type};
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
@@ -46,35 +60,30 @@ impl Failure {
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::arguments::Takes;
-use super::callback_evidence::{CallbackEvidence, ResultRequirement};
+use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{
     InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
     specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, lifted_value, negated, not_null, placed, whole,
+    fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
+    operator_callback_type, placed, whole,
 };
-use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
-    bare_parameter, default_fails, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, type_pack, unsaid, widening_input,
+    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
+    widening_input,
 };
-use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
-use super::operands::{constant_text, default_at, generic_default};
-use super::operands::{takes_its_type, written_null};
-use super::operators::{
-    ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
-    unreadable,
-};
+use super::operators::ReflectedCall;
 use super::read_results::Event;
+use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Unjudged};
-use super::requirements::holds;
-use super::requirements::{Condition, Unvalued, passes_value_on};
+use super::requirements::{Condition, Unvalued, holds, passes_value_on};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
+use super::slots::Takes;
+use super::unification::{bare_parameter, infer, type_pack};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -84,11 +93,6 @@ use crate::body::{
     },
 };
 use crate::constant::Fault;
-use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
-};
-use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -1095,9 +1099,10 @@ impl<'a> Typer<'a> {
                     }
                 }
                 if let Some(result) = success
-                    && !candidate.kind.candidate().is_some_and(|(role, _)| {
-                        super::candidate_contracts::guarantees_success(public, &taken, role, result)
-                    })
+                    && !candidate
+                        .kind
+                        .candidate()
+                        .is_some_and(|(role, _)| guarantees_success(public, &taken, role, result))
                 {
                     continue;
                 }
@@ -2363,7 +2368,7 @@ impl<'a> Typer<'a> {
         // expressions before the provisional candidate fits them. In
         // particular, an implicit result read here must not decide the
         // types used for the next selection (GEN-5, ERR-15).
-        let mut checked = super::call_checks::CheckedArguments::new(program, module, declaration);
+        let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = given
             .into_iter()
             .enumerate()
@@ -3755,7 +3760,7 @@ impl<'a> Typer<'a> {
             typer.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]))
         };
         let unsettled = |typer: &Self| {
-            let report = unresolved(typer).with_note(super::operators::UNSETTLED);
+            let report = unresolved(typer).with_note(UNSETTLED);
             if uses_member {
                 report.with_note(
                     "state a reflected member's type or finite alternatives, for example \
@@ -3775,7 +3780,7 @@ impl<'a> Typer<'a> {
         let can_try = given.iter().all(|given| {
             !given.by_place
                 || given.source().ungrouped().sequence()
-                || super::symbols::written_tuple(given.source())
+                || written_tuple(given.source())
                 || !matches!(
                     self.source_constant(given.source(), None),
                     Err(Fault::NotConstant)
@@ -4378,21 +4383,6 @@ pub(super) enum AtInstance<'a> {
     Untold,
 }
 
-impl Selecting {
-    /// Its arguments, as the call gives them.
-    pub(super) fn given(&self) -> &[Given] {
-        &self.arguments
-    }
-
-    /// The written argument that fills this parameter before selection.
-    pub(crate) fn argument_for(&self, signature: &Signature, slot: usize) -> Option<&Expr> {
-        self.arguments
-            .iter()
-            .find(|given| given.key.public_parameter(signature) == Some(slot))
-            .map(|given| &given.value)
-    }
-}
-
 /// ERR-3 checks the selected result without choosing its candidate.
 /// Retain tag tests of calls and of directly initialized `let` bindings.
 pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
@@ -4753,7 +4743,7 @@ fn stated_member_types(
     let key = type_packs[literal.slot]
         .keys
         .get(literal.entry)
-        .and_then(super::forwarded_packs::pack_key_argument)?;
+        .and_then(super::pack_entries::pack_key_argument)?;
     let Argument::Constant(Constant {
         value: key_value, ..
     }) = &key
@@ -4877,15 +4867,6 @@ impl Given {
         Some(program.operand_use(node.owner, node.used))
     }
 
-    fn reads_child(&self) -> bool {
-        !self.by_place
-            && self.explicit.is_none()
-            && matches!(
-                self.value.kind,
-                ExprKind::CheckedChild { result: false, .. }
-            )
-    }
-
     /// The type the candidate sees. For example an explicit `i64?`
     /// stays nullable even when its argument is an `i64` value.
     pub(super) fn ty(&self) -> &Type {
@@ -4903,119 +4884,6 @@ impl Given {
         } else {
             &Type::Unknown
         }
-    }
-
-    /// An operand of a symbol, which is read before the symbol's
-    /// candidates are: in the place `position`, with the value it has.
-    pub(super) fn read(position: usize, node: SourceUse, value: Expr) -> Given {
-        Given {
-            node: Some(node),
-            ..Self::witness(Key::Position(position), value)
-        }
-    }
-
-    /// GEN-6: a local with the supplied type and no source expression.
-    pub(super) fn witness(key: Key, value: Expr) -> Given {
-        Given {
-            key,
-            node: None,
-            by_place: false,
-            by_function: false,
-            type_evidence: true,
-            dependent_callback: None,
-            value,
-            explicit: None,
-            retried: false,
-            spelled: None,
-        }
-    }
-}
-
-impl Key {
-    /// The name written in either argument list.
-    pub(super) fn name(&self) -> Option<&str> {
-        match self {
-            Self::Position(_) | Self::ForwardedPosition(_) => None,
-            Self::Name(name)
-            | Self::Callback(name)
-            | Self::Brace(name)
-            | Self::Configuration(name)
-            | Self::Generic(name) => Some(name),
-        }
-    }
-
-    /// True for an entry in the call's braces (EXPR-10).
-    fn braced(&self) -> bool {
-        matches!(self, Self::Brace(_) | Self::Configuration(_))
-    }
-
-    /// The index of this option in a signature's generic value parameters.
-    pub(super) fn generic_parameter(&self, signature: &Signature) -> Option<usize> {
-        let Self::Generic(name) = self else {
-            return None;
-        };
-        signature.generics.iter().position(|generic| {
-            matches!(generic.kind, GenericKind::Value(_)) && generic.name == *name
-        })
-    }
-
-    /// The index of a public parameter, if this entry names one.
-    pub(super) fn public_parameter(&self, signature: &Signature) -> Option<usize> {
-        match self {
-            Self::Callback(_) | Self::Generic(_) => None,
-            Self::ForwardedPosition(index) => *index,
-            Self::Position(position) => signature
-                .positional_parameters()
-                .nth(*position)
-                .map(|(index, _)| index),
-            Self::Name(name) | Self::Brace(name) | Self::Configuration(name) => {
-                let configuration = matches!(self, Self::Configuration(_));
-                signature.parameters.iter().position(|parameter| {
-                    parameter.configuration == configuration
-                        && parameter.pack.is_none()
-                        && parameter.name == *name
-                })
-            }
-        }
-    }
-
-    /// A braced entry prefers a configuration parameter of this candidate
-    /// (EXPR-10). Otherwise a public name maps to its candidate slot, and
-    /// a candidate-only option uses its own name (GEN-6).
-    pub(super) fn named_candidate_parameter(
-        &self,
-        signature: &Signature,
-        public: &Signature,
-        mapping: &[usize],
-    ) -> Option<usize> {
-        let name = match self {
-            Self::Name(name) | Self::Brace(name) | Self::Configuration(name) => name,
-            _ => return None,
-        };
-        if matches!(self, Self::Configuration(_))
-            && let Some(index) = signature
-                .parameters
-                .iter()
-                .position(|parameter| parameter.configuration && parameter.name == *name)
-        {
-            return Some(index);
-        }
-        let matches = |parameter: &crate::types::Parameter| {
-            !parameter.configuration && parameter.pack.is_none() && parameter.name == *name
-        };
-        public
-            .parameters
-            .iter()
-            .position(matches)
-            .map(|index| mapping[index])
-            .or_else(|| {
-                signature
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .find(|(index, option)| !mapping.contains(index) && matches(option))
-                    .map(|(index, _)| index)
-            })
     }
 }
 
@@ -5039,49 +4907,6 @@ enum Admits {
     Unknown(Option<Unjudged>),
 }
 
-/// What a call asks of a candidate's result (GEN-5: "the requested
-/// output before inputs").
-pub(super) struct Wanted<'w> {
-    /// The type the call's place expects, or the one the call's generic
-    /// arguments make of the operator's result.
-    pub(super) place: Option<&'w Type>,
-    /// The types the operator's own requirement admits for its result,
-    /// when it states them and they are known: for
-    /// `operator convert<T, V, O>(value: V) -> O
-    ///     requires O in {T, result<T, error>}`
-    /// called as `convert<f64>(count)`, an `f64` and a
-    /// `result<f64, error>`.
-    pub(super) among: Option<Vec<Type>>,
-    /// True where `place` is the type the call writes for an operator's
-    /// result that is its type parameter and nothing more, which a
-    /// candidate is given whole (GEN-8; see `infer_from_place`).
-    pub(super) explicit_result: bool,
-    /// What the call writes for each of the operator's generic parameters,
-    /// a pack's types as a tuple (GEN-8b): its requirement may name one that
-    /// neither its result nor an input does (GEN-3).
-    pub(super) said: Option<&'w [Option<Argument>]>,
-    /// The exact signature and options of an explicit operator callback (FN-17).
-    pub(super) callback: Option<CallbackRequest<'w>>,
-}
-
-/// A callback must have the template's actual types before ranking (FN-17).
-pub(super) struct CallbackRequest<'w> {
-    /// The operator's compile-time options taken by a candidate that uses them.
-    pub(super) values: &'w [CallbackOption<'w>],
-    /// A reflected callback can leave these parameters for its caller (FN-8).
-    pub(super) reflected: Option<&'w [&'w str]>,
-    /// Result shapes that the enclosing call independently established (GEN-3).
-    pub(super) result_shapes: &'w [&'w Type],
-    /// Enclosing requirements that can be checked with the chosen result (GEN-3).
-    pub(super) result_requirements: &'w [ResultRequirement],
-    /// Prefer a proven receiver in the first complete reflected trial (GEN-3).
-    pub(super) require_receiver_proof: bool,
-    /// The original expressions in the enclosing call's dependent pack (GEN-17).
-    pub(super) supplied: &'w [(Option<&'w str>, &'w Expr)],
-    /// Other known static arguments the receiving declarations query (GEN-18).
-    pub(super) law_inputs: &'w [CallbackLawInput],
-}
-
 /// IDX-4 (hgl_core) requires a supplied fallback with the dictionary's
 /// exact value type. A literal can take its expected type under EXPR-5.
 fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Place]) -> bool {
@@ -5090,32 +4915,6 @@ fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Pl
             && !argument.node.as_ref().is_some_and(written_null)
             && dictionary_fallback_type(argument, &signature.parameters[2].ty)
     })
-}
-
-/// A public option that a candidate may take under the same name.
-pub(super) struct CallbackOption<'w> {
-    /// Its name in the public operator and its candidates.
-    pub(super) name: &'w str,
-    /// Its value as read for the public operator.
-    pub(super) value: &'w Constant,
-    /// The resolved type of the operator's value parameter.
-    pub(super) ty: Type,
-    /// The expression, if available, that gave the public option its value.
-    pub(super) source: CallbackOptionSource<'w>,
-}
-
-/// Where an explicit callback's public option gets its value (GEN-8).
-pub(super) enum CallbackOptionSource<'w> {
-    /// A value written at the reference.
-    Written(SourceUse),
-    /// The operator's default, read in the file that declares it.
-    Default {
-        node: SourceUse,
-        generics: &'w [GenericParameter],
-        arguments: &'w [Argument],
-    },
-    /// A value inferred from the callback's template.
-    Resolved,
 }
 
 impl CallbackOption<'_> {
@@ -5247,21 +5046,6 @@ fn keeps_function_read(value: &Expr, template: &FunctionType) -> bool {
         && template.parameters.iter().all(|input| whole(input.ty()))
         && template.result.as_ref().is_none_or(whole)
         && matches_template(template, actual)
-}
-
-/// What an argument of a call is given to in a candidate.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Place {
-    /// The parameter at this position of the candidate's.
-    Parameter(usize),
-    /// The parameter and position in a pack (FN-8, GEN-10).
-    Pack(usize, usize),
-    /// The generic value parameter at this position of the candidate's
-    /// generic parameters: an option that selects (GEN-6).
-    Generic(usize),
-    /// An operator-wide generic value, already checked and used for
-    /// the requested type, which this candidate does not redeclare.
-    OperatorGeneric,
 }
 
 impl Place {

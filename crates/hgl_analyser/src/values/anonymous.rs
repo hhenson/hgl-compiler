@@ -6,15 +6,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::SourceUse;
-use crate::body::{Term, TokenSite, Use, terms::Head};
+use crate::body::{Term, TokenSite, terms::Head};
 use hgl_diagnostics::Location;
 
 use super::Typer;
-use super::arguments::{Slot, Takes};
 use super::fit::whole;
 use super::lifting::ImmediateValues;
 use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
-use crate::declared::substitute_within;
+use super::slots::{Slot, Takes};
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
     LocalId, Node, PackKey, ValueCategory, walk_statement_nodes, walk_statements_mut,
@@ -95,27 +94,6 @@ impl Typer<'_> {
         }
     }
 
-    /// The parameters of the anonymous function, each with its written
-    /// type if it has one (FN-7).
-    pub(super) fn anonymous_parameters(
-        &mut self,
-        function: &SourceUse,
-    ) -> Vec<(TokenSite, Option<Type>)> {
-        let Term::Lambda { params, .. } = function.term() else {
-            return Vec::new();
-        };
-        params
-            .iter()
-            .filter_map(|parameter| {
-                let name = parameter.name.clone()?;
-                let ty = parameter
-                    .annotation
-                    .and_then(|annotation| self.anonymous_type(function, annotation));
-                Some((name, ty))
-            })
-            .collect()
-    }
-
     /// FN-7: an explicit result supplies the body's context.
     pub(super) fn anonymous_result(&mut self, function: &SourceUse) -> Option<Type> {
         let Term::Lambda {
@@ -126,29 +104,6 @@ impl Typer<'_> {
             return None;
         };
         self.anonymous_type(function, *result)
-    }
-
-    /// The type written on an anonymous parameter or result (FN-7).
-    fn anonymous_type(&mut self, function: &SourceUse, annotation: Use) -> Option<Type> {
-        let written = function.to(annotation);
-        if !written.source_type() {
-            return None;
-        }
-        let resolved = self.written_type_at(written.owner, written.used);
-        let ty = resolved.as_deref().unwrap_or(&Type::Unknown);
-        let ty = self.project_pack_pass_type(ty, written.at());
-        if self.env.instance().is_empty() {
-            return Some(ty);
-        }
-        // GEN-7: a callback tested in a concrete instance reads its
-        // written annotations with the enclosing instance's types.
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        Some(substitute_within(&ty, &map))
     }
 
     /// The body of the anonymous function, read where it is written,

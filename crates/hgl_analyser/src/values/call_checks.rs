@@ -5,11 +5,12 @@
 //! asked for with (FN-1, FN-9, FN-15, TIME-8, TIME-12, TST-3, TYPE-12). Part of
 //! the typing pass ([`super`]).
 
+use super::arguments::CheckedArguments;
 use hgl_diagnostics::{Category, Location};
 
-use super::arguments::Takes;
-use super::evals::holds_trace;
 use super::fit::{placed, whole};
+use super::held::holds_trace;
+use super::slots::Takes;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -17,46 +18,6 @@ use crate::hir::{Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
-
-/// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
-/// through the call checks.
-#[derive(Default)]
-pub(super) enum CheckedArguments {
-    /// No source check on this call.
-    #[default]
-    Skip,
-    /// Each bound argument and its original written occurrence.
-    Bound(Vec<Option<Site>>),
-    /// GEN-12: only typed arguments remain after graph inference.
-    Settled,
-}
-
-impl CheckedArguments {
-    /// Only native renderers, schedule and a service have a source-based
-    /// call check.
-    pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
-        let declared = &program.modules[module].declarations[declaration];
-        let checked = declared.kind.interface().is_some()
-            || Some(module) == program.core()
-                && matches!(
-                    declared.name.as_str(),
-                    "schedule" | "format" | "_format" | "_format_value"
-                );
-        if checked {
-            Self::Bound(Vec::new())
-        } else {
-            Self::Skip
-        }
-    }
-
-    /// Keep the position of an unwritten witness too (GEN-6).
-    pub(super) fn push(&mut self, node: Option<&SourceUse>) {
-        if let Self::Bound(sites) = self {
-            sites.push(node.map(SourceUse::site));
-        }
-    }
-}
 
 impl<'e> Selected<'e> {
     /// The selected callee and the argument slots the call gives it.

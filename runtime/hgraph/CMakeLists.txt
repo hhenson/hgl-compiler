@@ -348,8 +348,11 @@ if(BUILD_TESTING)
 
     add_executable(hglrt_tests
         tests/main.cpp
+        tests/any_diamond_tests.cpp
+        tests/any_equality_tests.cpp
         tests/any_tests.cpp
         tests/application_tests.cpp
+        tests/arrivals_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp
@@ -362,18 +365,38 @@ if(BUILD_TESTING)
         tests/failure_tests.cpp
         tests/generator_tests.cpp
         tests/host_tests.cpp
+        tests/keyed_dictionary_replay_tests.cpp
+        tests/keyed_entries_tests.cpp
+        tests/keyed_evaluation_tests.cpp
+        tests/keyed_replay_tests.cpp
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
+        tests/list_positions_tests.cpp
+        tests/list_replay_tests.cpp
         tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
+        tests/publish_crossing_deep_dicts_tests.cpp
+        tests/publish_crossing_dict_tuples_tests.cpp
+        tests/publish_crossing_dicts_tests.cpp
+        tests/publish_crossing_growing_lists_tests.cpp
+        tests/publish_crossing_list_dicts_tests.cpp
+        tests/publish_crossing_lists_tests.cpp
+        tests/publish_crossing_nested_dicts_tests.cpp
         tests/publish_crossing_tests.cpp
+        tests/publish_crossing_tuple_dicts_tests.cpp
+        tests/publish_crossing_tuples_tests.cpp
         tests/publish_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp
+        tests/service_channels_calls_tests.cpp
+        tests/service_channels_sites_tests.cpp
         tests/service_channels_tests.cpp
+        tests/services_streams_tests.cpp
         tests/services_tests.cpp
+        tests/structs_nullable_tests.cpp
+        tests/structs_window_tests.cpp
         tests/structs_tests.cpp
         tests/sources_tests.cpp
         tests/store_tests.cpp
@@ -383,16 +406,24 @@ if(BUILD_TESTING)
         tests/text_tests.cpp
         tests/timing_tests.cpp
         tests/traces_tests.cpp
+        tests/traces_window_tests.cpp
         tests/window_tests.cpp
     )
     target_link_libraries(hglrt_tests PRIVATE hglrt doctest::doctest)
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-    # What runs in real time, apart from the unit tests: `ctest -L integration`
-    # runs it alone, and `ctest -LE integration` leaves it out.
+    # What joins units in a run of the graph, much of it in real time, apart from
+    # the unit tests: `ctest -L integration` runs it alone, and
+    # `ctest -LE integration` leaves it out.
     add_executable(hglrt_integration_tests
         tests/main.cpp
+        tests/arrivals_merge_dicts_tests.cpp
+        tests/arrivals_merge_lists_tests.cpp
+        tests/arrivals_merge_nested_tests.cpp
+        tests/arrivals_merge_tests.cpp
+        tests/connector_dict_run_tests.cpp
+        tests/connector_calls_run_tests.cpp
         tests/connector_run_tests.cpp
         tests/services_integration_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)

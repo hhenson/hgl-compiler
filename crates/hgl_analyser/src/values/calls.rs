@@ -4,7 +4,12 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use crate::body::{Site, TokenSite};
+use super::operands::{generic_default, has_ordered_block};
+use super::shared_packs::{
+    bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
+    supplies_pack, waiting_for_part, without_packs,
+};
+use crate::body::TokenSite;
 use crate::values::SourceUse;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -12,28 +17,23 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
-use super::arguments::{Slot, Takes};
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
 use super::fit::{
     display_sized_type, not_null, open, placed, removes, unsized_at_sized_pattern, whole,
 };
-use super::forwarded_packs::spread_operands;
+use super::held::{trace_input_type, trace_pack_type};
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
     infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
-    tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
+    widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
-use super::operands::generic_default;
-use super::operands::has_ordered_block;
+use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::shared_packs::{
-    bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
-    waiting_for_part, without_packs,
-};
+use super::slots::{Slot, Takes};
+use super::unification::{tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
@@ -69,11 +69,6 @@ impl PairPhases {
             independent_value_results: HashMap::new(),
             local_reads: OnceCell::new(),
         }
-    }
-
-    /// The occurrence that started this pair probe.
-    pub(super) fn scope(&self) -> Site {
-        self.call.site()
     }
 
     /// Whether a local's declaration is in this pair root. A local is
@@ -771,7 +766,7 @@ impl<'a> Typer<'a> {
             arguments: Vec::new(),
             kind: NamedKind::Enum,
         };
-        if let Some(spread) = super::forwarded_packs::spread_operands(list).next() {
+        if let Some(spread) = super::pack_entries::spread_operands(list).next() {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
@@ -804,33 +799,6 @@ impl<'a> Typer<'a> {
             self.enum_from_value(&ty, value, Some(&argument))
         };
         (kind, ty)
-    }
-
-    /// The arguments of the call `list` is the list of. For the call a
-    /// `capture` names, they are what follows the callable's name:
-    /// `capture(required, value)` gives `required` the argument
-    /// `value` (ERR-7).
-    pub(super) fn call_arguments(&self, list: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
-        arguments_of(list)
-            .into_iter()
-            .filter(|(_, value)| self.modes.callable() != Some(value.site()))
-            .collect()
-    }
-
-    /// Entries of a call, in written order (EXPR-2, EXPR-10). The flag
-    /// says whether the name is in the braces.
-    pub(super) fn call_entries(
-        &self,
-        list: &SourceUse,
-    ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
-        list.configuration()
-            .map(|(name, value)| (true, Some(name), value))
-            .chain(
-                self.call_arguments(list)
-                    .into_iter()
-                    .map(|(name, value)| (false, name, value)),
-            )
-            .collect()
     }
 
     /// During a tentative role probe, an inner pair call whose role is
@@ -1604,8 +1572,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
             let reported = self.results.diagnostics.len();
-            let mut checked =
-                super::call_checks::CheckedArguments::new(program, module, declaration);
+            let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
             let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
             let ty = signature.result.as_ref().map_or(Type::Unknown, known);
             if computed {
@@ -2665,7 +2632,7 @@ impl<'a> Typer<'a> {
         self.finished_call(
             &mut call.kind,
             false,
-            super::call_checks::CheckedArguments::Settled,
+            super::arguments::CheckedArguments::Settled,
         );
         true
     }
@@ -2806,57 +2773,6 @@ impl<'a> Typer<'a> {
                 &given_types(arguments),
             );
         }
-    }
-
-    /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
-    /// `generics`, whose requirements `requirements` answer: each
-    /// structural `==` that answers one has an equality for each part.
-    /// Not for a call rejected, its report left out as a repeat or not:
-    /// no part is reported beside the rejection, one its answers'
-    /// candidates reach included (GEN-3, ERR-9).
-    pub(super) fn check_call_parts(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, arguments): (&[Argument], &[Type]),
-        requirements: &[hir::Answer],
-    ) {
-        if !super::requirements::rejected_reading(
-            self.env.program,
-            (callee, at),
-            (generics, &[]),
-            arguments,
-            self.results.diagnostics,
-        ) {
-            self.check_answers(requirements, at);
-        }
-    }
-
-    /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
-    /// a type pack, at `at`, with `generics` and `type_packs` settled and
-    /// its `requires` judged: its scalar requirements and those it states
-    /// of every member of a pack are answered for this check alone
-    /// ([`Typer::member_answers`]), and each structural `==` that
-    /// answers one has an equality for each part (#1779). Not for a call
-    /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
-    pub(super) fn check_pack_call_parts(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        arguments: &[Type],
-    ) {
-        if super::requirements::rejected_reading(
-            self.env.program,
-            (callee, at),
-            (generics, type_packs),
-            arguments,
-            self.results.diagnostics,
-        ) {
-            return;
-        }
-        let answers = self.pack_answers(callee, generics, type_packs);
-        self.check_answers(&answers, at);
     }
 
     /// EXPR-9: the expression kept for an argument that waits for its place.
@@ -3806,31 +3722,6 @@ fn function_pair(
     (value, temporal)
 }
 
-/// EXPR-2, TYPE-5: parentheses supply arguments and keyed braces supply fields.
-pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
-    if call.view().keyed() {
-        return call
-            .view()
-            .entries()
-            .filter_map(|pair| {
-                let mut parts = pair.entries();
-                let key = parts.next()?.retain();
-                let name = key.field_name();
-                let value = if name.is_some() {
-                    parts.next()?.retain()
-                } else {
-                    key
-                };
-                Some((name, value))
-            })
-            .collect();
-    }
-    call.view()
-        .arguments()
-        .map(|(label, value)| (label.cloned(), value.retain()))
-        .collect()
-}
-
 /// GEN-29a (proposed), condition 3: where the types a call writes for the
 /// callee's pack expand a pack of the caller's, the least and the greatest
 /// number of types they stand for, for the packs the caller may be given.
@@ -3871,20 +3762,6 @@ pub(super) fn call_pack_bounds(
         Some(caller) => (pack_bounds(parameter, generics, None), Some(caller)),
         None => (pack_bounds(parameter, generics, written), None),
     }
-}
-
-/// GEN-29a (proposed): whether the types a call writes for a pack expand a
-/// type pack of `enclosing`, the declaration the call is written in.
-pub(super) fn forwards_caller_pack(
-    types: &[Type],
-    enclosing: &[crate::types::GenericParameter],
-) -> bool {
-    types.iter().any(|ty| {
-        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
-            if enclosing.iter().any(|generic| {
-            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-        }))
-    })
 }
 
 #[cfg(test)]

@@ -560,6 +560,69 @@ bool has_delta(const E& endpoint) {
     }
 }
 
+namespace detail {
+
+/// Whether the child endpoint `child` lost its value in the current cycle
+/// (END-4). hgraph's `modified` is false of one that did.
+template <class E>
+bool cleared_in_cycle(const E& child) {
+    if (!present(child)) {
+        return false;
+    }
+    const auto& view = viewed(child);
+    const auto cleared = [&](const auto& data) {
+        return data.valid() && data.tracking().cleared_at(view.evaluation_time());
+    };
+    if constexpr (requires { view.base().data_view(); }) {
+        return cleared(view.base().data_view());
+    } else {
+        return cleared(view.data_view());
+    }
+}
+
+/// Whether `endpoint` ticks in the cycle for one reason alone: values left a
+/// window it is or holds (TYPE-11, END-9). It was valid before, and its delta
+/// names no change. A form that is or can hold a window has the
+/// `endpoint_read::only_departures` this asks.
+template <class E>
+bool only_departures(const E& endpoint) {
+    if constexpr (requires { endpoint_read<schema_of<E>>::only_departures(endpoint); }) {
+        return present(endpoint) && endpoint_read<schema_of<E>>::only_departures(endpoint);
+    } else {
+        return false;
+    }
+}
+
+/// `only_departures` of the parts of an endpoint that holds a window, asked
+/// one part at a time: some part ticks for that reason, and no other changed.
+class Departures {
+  public:
+    /// Take the next part. False where it changed in another way.
+    template <class E>
+    bool take(const E& part) {
+        if (only_departures(part)) {
+            some_ = true;
+            return true;
+        }
+        return !present(part) || (!viewed(part).modified() && !cleared_in_cycle(part));
+    }
+
+    [[nodiscard]] bool some() const { return some_; }
+
+  private:
+    bool some_ = false;
+};
+
+/// Whether its parent's delta has an update for the child `child` (TIME-7,
+/// TYPE-16c, core's END-5): it "ends valid and has a delta in the cycle", and
+/// "that delta must name a change, or the child must have become valid".
+template <class E>
+bool has_update(const E& child) {
+    return has_delta(child) && !only_departures(child);
+}
+
+} // namespace detail
+
 /// `delta_value<T>(input: endpoint<T>) -> delta<T>` (END-3), read where its
 /// place is no `result`: what the endpoint published in the current cycle,
 /// as the form's `endpoint_read` gives it. ERR-14: "elsewhere it gives the

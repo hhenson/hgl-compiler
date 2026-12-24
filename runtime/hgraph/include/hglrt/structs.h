@@ -262,6 +262,17 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
                                                                     std::move(children))};
 }
 
+namespace detail {
+/// `only_departures` of a struct or a tuple, asked of each field in order.
+template <class E>
+bool bundle_only_departures(const E& view) {
+    Departures parts;
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return (parts.take(child<I>(view)) && ...);
+    }(std::make_index_sequence<field_count<schema_of<E>>>{}) && parts.some();
+}
+} // namespace detail
+
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
 /// whole value is the aggregate `T`.
 template <class T, class... F>
@@ -322,7 +333,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                 [&] {
                     const auto part = child<I>(view);
                     // TYPE-11, CTRL-2: a window can tick with no arrival.
-                    if (has_delta(part)) {
+                    if (detail::has_update(part)) {
                         change.*std::get<I>(detail::members_of<delta_type>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
                     }
@@ -330,6 +341,12 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                 ...);
         }(std::index_sequence_for<F...>{});
         return change;
+    }
+
+    /// TIME-7: the struct ticks for what left a window in it alone.
+    template <class E>
+    static bool only_departures(const E& view) {
+        return detail::bundle_only_departures(view);
     }
 
     /// The whole value the struct holds, where it can be read whole, and
@@ -392,12 +409,18 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
             return delta_type{[&]() -> std::tuple_element_t<I, delta_type> {
                 const auto part = child<I>(view);
                 // TYPE-11: a window can tick with no arrival.
-                if (!has_delta(part)) {
+                if (!detail::has_update(part)) {
                     return std::nullopt;
                 }
                 return endpoint_read<schema_of<decltype(part)>>::delta(part);
             }()...};
         }(std::index_sequence_for<F...>{});
+    }
+
+    /// TIME-7: the tuple ticks for what left a window in it alone.
+    template <class E>
+    static bool only_departures(const E& view) {
+        return detail::bundle_only_departures(view);
     }
 
     /// The whole value the tuple holds, or none where a part is not valid.

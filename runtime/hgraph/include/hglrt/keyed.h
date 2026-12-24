@@ -433,7 +433,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             delta_type change;
             for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
                 // TYPE-11, CTRL-2: a window can tick with no arrival.
-                if (has_delta(child)) {
+                if (detail::has_update(child)) {
                     change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
                 }
             }
@@ -442,6 +442,31 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             });
             return change;
         }
+    }
+
+    /// TIME-7: no key came or went, and each entry that ticks does so for
+    /// what left a window in it alone.
+    template <class E>
+    static bool only_departures(const E& endpoint)
+        requires(!requires { endpoint.staged_delta(); })
+    {
+        const auto& view = detail::viewed(endpoint);
+        const auto data = view.data_view();
+        if (data.structural_delta_current(view.evaluation_time())) {
+            const auto added = data.added_keys();
+            const auto removed = data.removed_keys();
+            if (added.begin() != added.end() || removed.begin() != removed.end()) {
+                return false;
+            }
+        }
+        detail::Departures parts;
+        for (const auto& [key, child] : view.modified_items()) {
+            static_cast<void>(key);
+            if (!parts.take(child)) {
+                return false;
+            }
+        }
+        return parts.some();
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
@@ -585,8 +610,8 @@ struct ClearRestoredEntries<hgraph::TSD<K, V>> {
             }
             const auto child = out.at(key);
             if (!held && holds(child)) {
-                detail::invalidated(child);
                 detail::renewed_child(child);
+                detail::invalidated(child);
             }
             if constexpr (ClearRestoredEntries<V>::needed) {
                 ClearRestoredEntries<V>::apply(child, change);
@@ -831,9 +856,10 @@ auto added_entry(const O& out, const typename O::key_type& key) {
     const bool held = out.contains(key);
     auto child = out.at(key);
     if (!held && ClearRestoredEntries<schema_of<O>>::holds(child)) {
-        detail::invalidated(child);
         // What `invalidate` leaves in an entry that is not valid.
         detail::renewed_child(child);
+        // What `renewed_child` leaves: an entry that is an empty list.
+        detail::invalidated(child);
     }
     return child;
 }

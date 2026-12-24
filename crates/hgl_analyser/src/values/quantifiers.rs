@@ -9,7 +9,7 @@ use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
 
 use super::dependent_packs::PackTypes;
-use super::inference::infer;
+use super::unification::infer;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Declaration, Program};

@@ -27,10 +27,11 @@ use crate::{ConstantValue, Type};
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::candidates::{Given, Place, Wanted};
+use super::call_terms::{Place, Wanted};
+use super::candidates::Given;
 use super::dependent_packs::PackTypes;
 use super::fit::placed;
-use super::inference::{infer, infer_from_place, mentions, type_pack};
+use super::inference::{infer_from_place, mentions};
 use super::operands::SourceUse;
 use super::read_state::{
     AsRead, Ask, Asking, AtRead, NullableTies, OuterReads, PackAsRead, PackEntry, ReadCall,
@@ -38,6 +39,7 @@ use super::read_state::{
 };
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
+use super::unification::{infer, type_pack};
 
 /// Whether `ty` is a `T?` or holds one, as `list<str?>` does. A read of
 /// a `T?` argument can change such an operand of a requirement.
@@ -1967,12 +1969,7 @@ impl Typer<'_> {
         // guarantee it at the read too.
         if let Some(result) = &at_read.success
             && !candidate.kind.candidate().is_some_and(|(role, _)| {
-                super::candidate_contracts::guarantees_success(
-                    trial.public,
-                    &at_read.taken,
-                    role,
-                    result,
-                )
+                super::candidates::guarantees_success(trial.public, &at_read.taken, role, result)
             })
         {
             return false;

@@ -136,7 +136,7 @@ struct whole<hgraph::TSL<C, N>> {
     template <class E>
     static std::optional<schema_value_t<hgraph::TSL<C, N>>> read(const E& endpoint) {
         if constexpr (Shape::growing) {
-            if (!endpoint.valid()) {
+            if (!fn_valid(endpoint)) {
                 return std::nullopt;
             }
             const auto& view = detail::viewed(endpoint);
@@ -295,13 +295,63 @@ auto delta_taken(const P& child, taking mode) {
 
 } // namespace detail
 
-/// A temporal list. `valid` is hgraph's own, as TIME-9 has it: "`valid` of a
-/// collection is true where any element ... is valid", and "A published empty
-/// list ... is valid".
+/// A temporal list.
 template <class C, auto N>
 struct endpoint_read<hgraph::TSL<C, N>> {
     using Shape = detail::list_schema<hgraph::TSL<C, N>>;
     using delta_type = list_delta<schema_value_t<hgraph::TSL<C, N>>, typename endpoint_read<C>::delta_type>;
+
+    /// END-7, TIME-9: "`valid` of a collection is true where any element ... is
+    /// valid", and "A published empty list ... is valid". hgraph takes a struct
+    /// or a tuple for valid once a write reached it, so each element is asked by
+    /// its own form.
+    template <class E>
+    static bool valid(const E& endpoint) {
+        if (!endpoint.valid()) {
+            return false;
+        }
+        if constexpr (requires(const decltype(detail::viewed(endpoint)[0])& child) {
+                          endpoint_read<C>::valid(child);
+                      }) {
+            const auto& view = detail::viewed(endpoint);
+            const std::size_t size = view.size();
+            for (std::size_t index = 0; index < size; ++index) {
+                if (fn_valid(view[index])) {
+                    return true;
+                }
+            }
+            return size == 0;
+        } else {
+            return true;
+        }
+    }
+
+    /// TIME-7: the list ticks for what left a window in it alone: it keeps its
+    /// size and its values, and no other position changed.
+    template <class E>
+    static bool only_departures(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        if (!view.modified()) {
+            return false;
+        }
+        if constexpr (Shape::growing) {
+            if (view.size_modified().has_value()) {
+                return false;
+            }
+        }
+        const auto removed = view.removed_positions();
+        if (removed.begin() != removed.end()) {
+            return false;
+        }
+        detail::Departures parts;
+        for (const auto& [index, element] : view.modified_items()) {
+            static_cast<void>(element);
+            if (!parts.take(view[index])) {
+                return false;
+            }
+        }
+        return parts.some();
+    }
 
     /// END-7, TIME-9: "`all_valid` is true where every one is, by its own
     /// `valid`, one level deep, an optional child aside ... It is true of a
@@ -309,7 +359,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// is false."
     template <class E>
     static bool all_valid(const E& endpoint) {
-        if (!endpoint.valid()) {
+        if (!valid(endpoint)) {
             return false;
         }
         if constexpr (detail::nullable_schema<C>::value) {
@@ -317,7 +367,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         } else {
             const auto& view = detail::viewed(endpoint);
             for (std::size_t index = 0; index < view.size(); ++index) {
-                if (!view[index].valid()) {
+                if (!fn_valid(view[index])) {
                     return false;
                 }
             }
@@ -372,7 +422,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             static_cast<void>(element);
             const auto child = view[index];
             // TYPE-11: a window can tick with no arrival.
-            if (has_delta(child)) {
+            if (detail::has_update(child)) {
                 change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
             }
         }
@@ -499,9 +549,11 @@ void invalidated(const O& child) {
 /// Clears what `part` still holds of a position or an entry that was dropped
 /// and is given again in one evaluation (TIME-7: it is a new one). hgraph's
 /// `invalidate` leaves alone a fixed list that is not valid, though a growing
-/// list in it that lost every value still has its size (TYPE-16), so the parts
-/// are cleared one by one. An empty collection holds nothing to clear, and
-/// stays as it is: an empty value given again changes nothing (END-5).
+/// list in it that lost every value still has its size (TYPE-16), so that size
+/// is cleared apart. An empty collection, a `list<V, 0>` among them, holds
+/// nothing to clear, and stays as it is: an empty value given again changes
+/// nothing (END-5). A part that held no value lost none, and its parent's
+/// `removed` does not name it (TIME-7).
 void renewed(const hgraph::TSOutputView& part);
 
 /// The same of a child of any form: one with parts by its schema, through its
