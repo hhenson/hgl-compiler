@@ -19,13 +19,10 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use crate::body::terms::{Head, Hook, Primitive};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, Use};
-use crate::declared::substitute_within;
 use crate::forms::native_hooks;
-use crate::program::{
-    Binding, Declaration, DeclarationKind, InterfaceKind, Module, Program, Served,
-};
+use crate::program::{Binding, Declaration, InterfaceKind, Module, Program, Served};
 use crate::services::{Shape, kind_of, reported, sent, signature_of};
-use crate::types::{Argument, Signature, Type};
+use crate::types::{Signature, Type};
 use crate::{codes, error, local_error};
 
 /// A declaration: its module and its place there.
@@ -282,52 +279,6 @@ pub(crate) fn native(
             ),
         );
     }
-}
-
-/// The two types of the channel a native adaptor serves, with the generic
-/// arguments its `serves` writes in place: what "the typed interface the
-/// target code implements is derived from" (SVC-30 item 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdaptorChannel {
-    /// The type of the channel's parameter: what a call sends.
-    pub sent: Option<Type>,
-    /// The channel's result type: what arrives is a delta of it.
-    pub result: Option<Type>,
-}
-
-/// The channel that native adaptor `declaration` of `module` serves. `None`
-/// for any other declaration, and where what it serves is no channel, which
-/// has been reported.
-pub fn adaptor_channel(
-    program: &Program,
-    module: usize,
-    declaration: usize,
-) -> Option<AdaptorChannel> {
-    let unit = &program.modules[module];
-    if unit.declarations[declaration].kind != DeclarationKind::NativeAdaptor {
-        return None;
-    }
-    let served = unit.served.get(declaration)?.first()?;
-    let channel = served.interface?;
-    if kind_of(program, channel) != Some(InterfaceKind::Channel) {
-        return None;
-    }
-    let signature = signature_of(program, channel)?;
-    // SVC-35: "one with none writes every argument", so none is left out.
-    let map: Vec<(Location, &Argument)> = signature
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(served.arguments.iter().map(|(_, argument)| argument))
-        .collect();
-    let given = |part: Carried| {
-        part.of(signature)
-            .map(|written| substitute_within(written, &map))
-    };
-    Some(AdaptorChannel {
-        sent: given(Carried::Sent),
-        result: given(Carried::Received),
-    })
 }
 
 /// SVC-30 item 3: what the implementation of a native adaptor lists.

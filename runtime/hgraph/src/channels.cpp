@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <format>
 #include <ranges>
+#include <stdexcept>
 
 namespace hglrt::channels {
 
@@ -450,6 +451,14 @@ hgraph::Port<hgraph::TS<channel_status>> status(hgraph::Wiring& wiring,
 hgraph::Port<hgraph::TS<error>> status_error(hgraph::Wiring& wiring,
                                              const hgraph::Port<hgraph::TS<i64>>& wake, Instance& instance) {
     return hgraph::wire<StatusError>(wiring, wake, Handle<Instance>{&instance});
+}
+
+void no_field_removed(const set<str>& removed, std::string_view name) {
+    if (!removed.empty()) {
+        throw std::invalid_argument(std::format("hglrt: an offer that removes the field `{}` of {}, which is not "
+                                                "written yet (hgl-compiler#2024)",
+                                                *std::ranges::min_element(removed), name));
+    }
 }
 
 // ---- The instances of a run, by name ---------------------------------------------

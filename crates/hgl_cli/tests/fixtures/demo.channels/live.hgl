@@ -1,6 +1,7 @@
 application demo.channels.live
 
 use demo.channels as channels
+use demo.channels.shapes as shapes
 
 inject run_config{length: 30s}
 
@@ -9,6 +10,7 @@ bind{max_pending: 3} channels::socket{count: 2}
 bind channels::hearing
 bind channels::ear{answers: "3"}
 bind channels::rest
+bind shapes::sink
 
 run channels::listened()
 # eval-run: compiler, 0 tests: An emitted application that binds a native adaptor (SVC-11, #2001)
