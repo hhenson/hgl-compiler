@@ -1618,9 +1618,8 @@ impl<'a> Typer<'a> {
             // generic parameters this pass does not resolve.
             if generics.is_empty() && self.results.diagnostics.len() == reported {
                 let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
-                if !self.function_laws_met(at, (module, declaration), &[], &[], &arguments) {
-                    self.requires_met(at, (module, declaration), &[]);
-                }
+                let laws = self.function_laws((module, declaration), &arguments);
+                self.requires_met_with_laws(at, (module, declaration), &[], &laws);
             }
             let requirements = if generics.is_empty() {
                 self.answers(module, declaration, &[])
@@ -2086,19 +2085,15 @@ impl<'a> Typer<'a> {
                 &map,
             ) {
                 self.pack_member_fault(at, &missing);
-            } else if self.function_laws_met(
-                at,
-                (module, declaration),
-                &resolved,
-                &type_packs,
-                &arguments,
-            ) {
-                // GEN-18 handled the condition with its function identity.
-            } else if first_pack.is_none() {
-                defer_pack_members = !self.requires_met(at, (module, declaration), &resolved);
             } else {
-                defer_pack_members =
-                    !self.pack_requires_met(at, (module, declaration), &resolved, &type_packs);
+                // GEN-18: the laws of the functions this call gives.
+                let callee = (module, declaration);
+                let laws = self.function_laws(callee, &arguments);
+                defer_pack_members = if first_pack.is_none() {
+                    !self.requires_met_with_laws(at, callee, &resolved, &laws)
+                } else {
+                    !self.pack_requires_met_with_laws(at, callee, &resolved, &type_packs, &laws)
+                };
             }
         }
         // Named operator requirements over pack members still need to
@@ -2625,14 +2620,15 @@ impl<'a> Typer<'a> {
                 pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
             {
                 self.pack_member_fault(call.at, &missing);
-            } else if pending
-                && self.function_laws_met(call.at, callee, &resolved, &packs, arguments)
-            {
-                // GEN-18 checked the condition with the settled function identities.
-            } else if packs.is_empty() {
-                *defer_pack_members = !self.requires_met(call.at, callee, &resolved);
             } else {
-                *defer_pack_members = !self.pack_requires_met(call.at, callee, &resolved, &packs);
+                // GEN-18: with the laws of the functions as they settled, of
+                // a call with no type pack too.
+                let laws = self.function_laws(callee, arguments);
+                *defer_pack_members = if packs.is_empty() {
+                    !self.requires_met_with_laws(call.at, callee, &resolved, &laws)
+                } else {
+                    !self.pack_requires_met_with_laws(call.at, callee, &resolved, &packs, &laws)
+                };
             }
         }
         if packs.is_empty() {

@@ -88,7 +88,8 @@ reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
 the compiler bounds nesting. The analyser lists its local codes in
-`hgl_analyser::codes::local`. They are `schemas.form` (GEN-10), `generic.choice_limit` (GEN-14),
+`hgl_analyser::codes::local`. They are `schemas.form` (GEN-10), `requirement.callee` (GEN-3, GEN-16),
+`generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
 (hhenson/hgl_spec#479) and `application.value` (UNIT-14).
@@ -133,7 +134,7 @@ error, `error: invalid value 'unknown'
 for '--target <TARGET>'` with the values it takes, status 2, and nothing
 is read.
 
-`hgl_lower::lower(program, limits, diagnostics)` makes one `Lowered` from
+`hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
 the analysed program under the target's callable limits (FN-17), and a
 transpiler takes it in place of the program. A target's driver makes it
 and hands it over; the transpiler does not make instances or readers

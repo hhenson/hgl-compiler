@@ -10,7 +10,7 @@ use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use super::{analysed, body, declaration};
+use super::{PASSES, analysed, body, declaration};
 use crate::Lowered;
 use crate::instances::CallableLimits;
 use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
@@ -64,7 +64,7 @@ pub(super) fn failures(files: &[(&str, &str)]) -> Vec<String> {
 /// [`failures`], of the lowering of `files`.
 pub(super) fn reports(files: &[(&str, &str)]) -> Vec<String> {
     reported(files, |program, diagnostics| {
-        crate::lower(program, LIMITS, diagnostics);
+        crate::lower(program, LIMITS, PASSES, diagnostics);
     })
 }
 
@@ -94,7 +94,7 @@ fn reported(files: &[(&str, &str)], stage: impl FnOnce(&Program, &mut Diagnostic
 fn golden(name: &str, files: &[(&str, &str)]) {
     let (sources, program) = analysed(files);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -112,7 +112,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
 fn planned(files: &[(&str, &str)], check: impl FnOnce(&Lowered)) {
     let program = super::program(files);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     check(&lowered);
 }

@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::fit::{not_null, open, whole};
 use super::operands::{Read, SourceUse, written_generic_default};
-use crate::constant::{Fault, Scope, Typed};
+use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
 use crate::pack_types::tuple_element;
@@ -26,6 +26,39 @@ use crate::{codes, error};
 
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
+
+/// The type of the generic value parameter declared at `at`, one of
+/// `generics`, with the arguments `given` in place (GEN-13).
+fn given_value_type(
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    at: Location,
+) -> Option<Type> {
+    match &generics.iter().find(|generic| generic.at == at)?.kind {
+        GenericKind::Value(ty) => Some(substitute_within(ty, given)),
+        _ => None,
+    }
+}
+
+/// GEN-3: whether two operands of the `requires` of a declaration with
+/// these generic parameters are equal constants, `given` in their place
+/// ([`crate::constant::equal`]).
+pub(super) fn equal_operands(
+    (left, right): (&SourceUse, &SourceUse),
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    (program, constants): (&Program, &Constants),
+) -> Option<bool> {
+    let scope = Scope {
+        program,
+        file: left.at().file,
+        parameter: &|at| given_value_type(generics, given, at),
+        arguments: given,
+        type_packs: &[],
+        constants,
+    };
+    crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+}
 
 impl<'a> Typer<'a> {
     /// ERR-9: "Required constant failures reject where specified": reports
@@ -254,13 +287,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
-        let generic_type = |at: Location| {
-            let generic = generics.iter().find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(substitute_within(ty, &map)),
-                _ => None,
-            }
-        };
+        let generic_type = |at| given_value_type(generics, &map, at);
         let expected = parameter_default_type(&parameter.ty, written.null());
         if self
             .typed_in_scope(written, Some(expected), &generic_type, &map)
@@ -337,13 +364,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
-        let parameter = |at: Location| {
-            let generic = generics.iter().find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(substitute_within(ty, &map)),
-                _ => None,
-            }
-        };
+        let parameter = |at| given_value_type(generics, &map, at);
         let expected = whole(expected).then_some(expected);
         let read = self.typed_in_scope(node, expected, &parameter, &[])?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
@@ -439,7 +460,7 @@ impl<'a> Typer<'a> {
             return ty.clone();
         }
         let resolved = self.resolve_deferred_in_type_inner(at, ty);
-        self.check_resolved_struct_applications(at, &resolved);
+        self.check_struct_applications(at, &resolved);
         resolved
     }
 

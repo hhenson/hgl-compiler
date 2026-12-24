@@ -42,9 +42,8 @@
 //! Lowering decides the child graphs, their boundaries, continuations and
 //! composition timing (`hgl_lower::selection`), and what the arms of an `if`
 //! or a `switch` over an ordinary value and a block hold
-//! (`hgl_lower::choice`). This module prints them. A graph's body, a child's
-//! and a loop's pass still come from the typed tree: `Emitter::walk` asks
-//! lowering for each statement (#1657).
+//! (`hgl_lower::choice`). This module prints them, and the statements of a
+//! graph's own body with them (`hgl_lower::body`, #1657).
 //!
 //! An `if` over an ordinary value whose value is a connection is C++'s
 //! `if`, where the graph is built (CTRL-1).
@@ -58,12 +57,13 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Site, Step, bind_statement};
+use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
+use hgl_lower::wire::Operand;
 
 use super::Emitter;
-use super::graphs::{Ports, WIRING};
+use super::graphs::{HeldInputs, Ports, Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
 use super::services::Holds;
@@ -112,13 +112,6 @@ pub(super) fn composer(
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
 pub(super) struct State {
-    /// The locals of the graph being written that have a value where the
-    /// statement being written stands: what a child graph written there
-    /// may take of it (`hgl_lower::graphs::taken`).
-    pub(super) bound: Vec<usize>,
-    /// How many loops unrolled while the graph is built enclose what is
-    /// written.
-    unrolling: usize,
     /// What wires of the value code being written.
     inside: Vec<Inside>,
 }
@@ -163,42 +156,6 @@ impl<'i> Alternatives<'i> for &'i Choice {
 }
 
 impl Emitter<'_> {
-    /// The statements of a graph's own body, whose parameters have values.
-    pub(super) fn graph_body(
-        &mut self,
-        scope: &mut Scope,
-        statements: &[Stmt],
-        depth: usize,
-        text: &mut String,
-    ) {
-        self.control = State {
-            bound: (0..scope.body.locals.len())
-                .filter(|&local| scope.body.locals[local].kind == LocalKind::Parameter)
-                .collect(),
-            ..State::default()
-        };
-        self.walk(scope, statements, depth, text);
-    }
-
-    /// Writes `statements`, a run of the typed tree, each lowered where it
-    /// stands. A `return` in a branch selected at runtime needs what follows
-    /// it (CTRL-14), and a branch takes what has a value where it is written
-    /// (CTRL-7).
-    fn walk(&mut self, scope: &mut Scope, statements: &[Stmt], depth: usize, text: &mut String) {
-        for (index, statement) in statements.iter().enumerate() {
-            let rest = &statements[index + 1..];
-            let in_value = scope.conditional != 0;
-            let lowered = self.at_site(scope, |site| {
-                hgl_lower::statement::lower(site, statement, rest, in_value)
-            });
-            self.lowered(scope, &lowered, depth, text);
-            if lowered.ends {
-                break;
-            }
-            bind_statement(self.program, &mut self.control.bound, statement);
-        }
-    }
-
     /// Writes `statements`, a run lowering gave, `depth` levels in.
     pub(super) fn body(
         &mut self,
@@ -273,96 +230,36 @@ impl Emitter<'_> {
         (self.kind() == Some(Kind::Graph)).then(|| inside.body.clone())
     }
 
-    /// Writes a loop's passes with `names`, the locals each binds, among what
-    /// has a value where the loop stands (CTRL-7, CTRL-15, EXPR-17).
-    pub(super) fn with_unrolled_bindings<T>(
-        &mut self,
-        bound: &[usize],
-        names: &[usize],
-        write: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        self.control.unrolling += 1;
-        let result = self.with_bound([bound, names].concat(), write);
-        self.control.unrolling -= 1;
-        result
-    }
-
-    /// Lowers what is still of the typed tree at a place where `bound` have
-    /// a value (#1657).
-    pub(super) fn with_bound<T>(
-        &mut self,
-        bound: Vec<usize>,
-        write: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let outer = std::mem::replace(&mut self.control.bound, bound);
-        let result = write(self);
-        self.control.bound = outer;
-        result
-    }
-
-    /// Lowers what stands where the graph being written is, with `lower`
-    /// given the [`Site`]: the locals with a value there, those that hold
-    /// a connection, and the result a `return` gives.
-    pub(super) fn at_site<T>(&self, scope: &Scope, lower: impl FnOnce(&Site) -> T) -> T {
-        let locals = &scope.body.locals;
-        let site = Site {
-            program: self.program,
-            instances: self.instances,
-            locals,
-            statements: &scope.body.statements,
-            hoisted: &scope.hoisted,
-            bound: &self.control.bound,
-            is_connection: &|local| self.role(local) == Role::Connection,
-            readers: self.readers,
-            unrolled: self.control.unrolling > 0,
-            result: self
-                .temporal
-                .as_ref()
-                .and_then(|context| context.result.as_ref()),
+    /// Writes the steps of one statement: the producers of what its last step
+    /// takes, and that step.
+    fn write_steps(&mut self, scope: &mut Scope, steps: &[Step], depth: usize, text: &mut String) {
+        let Some((last, producers)) = steps.split_last() else {
+            return;
         };
-        lower(&site)
+        match last {
+            Step::Wire(wire) => self.wire_statement(scope, producers, wire, depth, text),
+            last => {
+                let mut printer = Printer::run(producers, HeldInputs::default());
+                self.write_step(scope, &mut printer, last, depth, text);
+            }
+        }
     }
 
-    /// Writes the steps of one statement, a branch or a pass. Adjacent
-    /// statements of the typed tree are walked together so a return can see
-    /// its continuation in a branch or composition pass (CTRL-5, CTRL-14).
-    pub(super) fn write_steps(
+    /// Prints a step already decided by lowering, whose operands `printer`
+    /// has.
+    fn write_step(
         &mut self,
         scope: &mut Scope,
-        steps: &[Step],
+        printer: &mut Printer,
+        step: &Step,
         depth: usize,
         text: &mut String,
     ) {
-        let mut run = Vec::new();
-        let mut producers = Vec::new();
-        for step in steps {
-            match step {
-                Step::Hir(statement) => run.push(statement.clone()),
-                step => {
-                    self.walk(scope, &run, depth, text);
-                    run.clear();
-                    if step.temp().is_some() {
-                        producers.push(step.clone());
-                    } else if let Step::Wire(wire) = step {
-                        let producers = std::mem::take(&mut producers);
-                        self.wire_statement(scope, producers, wire, depth, text);
-                    } else {
-                        self.write_step(scope, step, depth, text);
-                    }
-                }
-            }
-        }
-        self.walk(scope, &run, depth, text);
-    }
-
-    /// Prints a step already decided by lowering.
-    fn write_step(&mut self, scope: &mut Scope, step: &Step, depth: usize, text: &mut String) {
         let indent = INDENT.repeat(depth);
         match step {
             Step::Wire(_) => unreachable!("a wire is written with its producers"),
             Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
-            Step::Hir(_) => unreachable!("a run's typed-tree statements are written together"),
-            Step::Each(each) => self.composition_loop(scope, each.clone(), depth, text),
+            Step::Each(each) => self.composition_loop(scope, printer, each, depth, text),
             Step::Evaluate(Evaluate { statement, inside }) => {
                 self.with_inside(inside, |emitter| {
                     emitter.statement_text(scope, statement, depth, text);
@@ -386,7 +283,7 @@ impl Emitter<'_> {
                 self.unwritten_wire(error);
             }
             Step::Selection(selection) => {
-                if let Some(call) = self.selection(scope, selection.clone()) {
+                if let Some(call) = self.selection(scope, printer, selection) {
                     text.push_str(&format!("{indent}{call};\n"));
                 }
             }
@@ -532,15 +429,27 @@ impl Emitter<'_> {
                     self.missing_reason(last.at, &lowering::CONNECTION_HERE);
                 }
             } else {
-                let mut written = String::new();
-                self.with_statement_prelude(scope, 2, &mut written, |emitter, scope, text| {
-                    emitter.returned_from(scope, &last.steps, from, 2, text);
-                });
-                self.push_stamped(scope, last.at, &written, &mut text);
+                self.returned_last(scope, (last, from), 2, &mut text);
             }
         }
         text.push_str(&format!("{INDENT}}}\n}}()"));
         text
+    }
+
+    /// Writes the `return` of `from`, which `last`, the last statement of an
+    /// arm or a branch, gives: a statement of its own, at the line of the value.
+    fn returned_last(
+        &mut self,
+        scope: &mut Scope,
+        (last, from): (&Statement, &Operand),
+        depth: usize,
+        text: &mut String,
+    ) {
+        let mut written = String::new();
+        self.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
+            emitter.returned_from(scope, &last.steps, from, depth, text);
+        });
+        self.push_stamped(scope, last.at, &written, text);
     }
 
     /// Emits a wiring-time `if` that keeps both value and reference routes in
@@ -573,12 +482,7 @@ impl Emitter<'_> {
             if arm.silent() {
                 return (body, None);
             }
-            let mut printer = super::graphs::Printer::run(
-                self,
-                &mut branch_scope,
-                last.steps.clone(),
-                super::graphs::HeldInputs::default(),
-            );
+            let mut printer = Printer::run(&last.steps, HeldInputs::default());
             let pair = printer
                 .operand_with_demand(self, &mut branch_scope, from, demand)
                 .unwrap_or_else(|| Ports::single("0".into()));
@@ -677,11 +581,17 @@ impl Emitter<'_> {
     /// given to `switch_` whole (CTRL-7); each ordinary value is its
     /// configuration, an `hgraph::Scalar`, given where it is compiled. A
     /// branch that needs the live store or can fail during composition
-    /// is compiled by its callback on activation (FN-9, ERR-5).
-    pub(super) fn selection(&mut self, scope: &mut Scope, selection: Selection) -> Option<String> {
+    /// is compiled by its callback on activation (FN-9, ERR-5). `printer` has
+    /// the producers of the key.
+    pub(super) fn selection(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        selection: &Selection,
+    ) -> Option<String> {
         let program = self.program;
         let locals = &scope.body.locals;
-        let (key, at, what) = (&selection.key, selection.at, selection.form.keyword());
+        let (at, what) = (selection.at, selection.form.keyword());
         let (inputs, configured) = (&selection.captures.inputs, &selection.captures.configured);
         // Each branch's key as C++: a condition's value, or a `case`'s label.
         let mut labels = Vec::with_capacity(selection.branches.len());
@@ -704,8 +614,8 @@ impl Emitter<'_> {
         // What each is in the C++ written: the key's schema and type, each
         // input's schema, each configuration's type, and the result's
         // schema.
-        let key_schema = self.temporal_schema(&key.ty, key.at)?;
-        let key_type = self.written_type(&key.ty, key.at)?;
+        let key_schema = self.temporal_schema(&selection.key_ty, selection.key_at)?;
+        let key_type = self.written_type(&selection.key_ty, selection.key_at)?;
         let mut ports = Vec::new();
         for &local in inputs {
             let schema = self.temporal_schema(&locals[local].ty, locals[local].at)?;
@@ -753,7 +663,7 @@ impl Emitter<'_> {
         // CTRL-2, TIME-10, FN-16: preserve `REF<S>` on captured inputs that
         // may flow to a `REF` input inside a branch or forwarding graph, and
         // append a separate reference slot when the same input is also projected.
-        let switch_refs = self.preserved_switch_references(scope.body, &selection);
+        let switch_refs = self.preserved_switch_references(scope.body, selection);
         let dual_ports: Vec<(usize, String, String)> = inputs
             .iter()
             .zip(&ports)
@@ -765,9 +675,7 @@ impl Emitter<'_> {
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
-        for (position, (mut branch, case)) in
-            selection.branches.into_iter().zip(&labels).enumerate()
-        {
+        for (position, (branch, case)) in selection.branches.iter().zip(&labels).enumerate() {
             let graph = names::temporary("branch", position);
             let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
             let takes_key = matches!(branch.key, Key::Unmatched);
@@ -821,7 +729,7 @@ impl Emitter<'_> {
             };
             let (body, forwards_result) = self.branch_body(
                 scope,
-                &mut branch,
+                branch,
                 &key_type,
                 output.as_deref(),
                 &schemas,
@@ -990,13 +898,13 @@ impl Emitter<'_> {
         }
         // The call: the key, then each input and each configuration as the
         // graph being written has them.
-        let key_port = self.with_bound(selection.bound.clone(), |emitter| {
-            emitter.connection(scope, key, &key.ty)
-        });
+        let key_port = printer
+            .operand(self, scope, &selection.key)
+            .unwrap_or_else(|| "0".into());
         // C++ call arguments can be evaluated in either order. If computing
         // the key runs statements, take the captured ports after those run.
         let key_arg = if selection.key_assigns {
-            super::graphs::Printer::hold(self, scope, "key", "auto", key_port)
+            Printer::hold(self, scope, "key", "auto", key_port)
         } else {
             key_port
         };
@@ -1101,7 +1009,7 @@ impl Emitter<'_> {
     fn branch_body(
         &mut self,
         scope: &mut Scope,
-        branch: &mut Branch,
+        branch: &Branch,
         key_type: &str,
         output: Option<&str>,
         schemas: &[String],
@@ -1139,18 +1047,9 @@ impl Emitter<'_> {
                 "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
             ));
         }
-        let mut bound: Vec<usize> = branch
-            .body
-            .captures
-            .inputs
-            .iter()
-            .chain(&branch.body.captures.configured)
-            .copied()
-            .collect();
         if branch.body.built.on_activation() {
             for &store in &branch.body.captures.stores {
                 text.push_str(&store_binding(&indent, &scope.local(store)));
-                bound.push(store);
             }
         }
         for &var in &branch.declares {
@@ -1222,34 +1121,40 @@ impl Emitter<'_> {
                 }
             }
         }
-        let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
-            // A lone result uses the usual graph return, including its source
-            // line and the owned terminal of a deferred branch.
-            if let [Some(value)] = branch.sources.as_slice() {
-                branch.body.steps.push(Step::Hir(Stmt::Return {
-                    at: value.at,
-                    value: Some(value.clone()),
-                }));
-            }
             // CTRL-4, CTRL-14: use the same demand as the captures, including
             // every output even when a multi-output tail stays in sources.
             if !branch_ref_ports.is_empty() {
                 branch_scope.demands.clone_from(demand);
             }
-            emitter.write_steps(&mut branch_scope, &branch.body.steps, 3, &mut text);
-            if let Some(schema) = output {
-                emitter.with_statement_prelude(
+            let body = branch.body.body.as_slice();
+            let (Some(schema), Some((last, statements))) = (
+                output.filter(|_| !branch.sources.is_empty()),
+                body.split_last(),
+            ) else {
+                return emitter.body(&mut branch_scope, body, 3, &mut text);
+            };
+            emitter.body(&mut branch_scope, statements, 3, &mut text);
+            match branch.sources.as_slice() {
+                // CTRL-3: an omitted branch gives a connection that never ticks.
+                [source] if last.silent(source) => text.push_str(&format!(
+                    "{indent}return ::hglrt::never<{schema}>({WIRING});\n"
+                )),
+                // A lone result uses the usual graph return, including its
+                // source line and the owned terminal of a deferred branch.
+                [source] => {
+                    emitter.returned_last(&mut branch_scope, (last, source), 3, &mut text);
+                }
+                _ => emitter.with_statement_prelude(
                     &mut branch_scope,
                     3,
                     &mut text,
                     |emitter, scope, text| {
-                        emitter.branch_outputs(scope, branch, schema, schemas, text);
+                        emitter.branch_outputs(scope, (branch, last), schema, schemas, text);
                     },
-                );
+                ),
             }
         });
-        self.control.bound = before;
         // What the branch wires that is a struct of its own, a lifted
         // call's node or another `switch_`'s, is written in the graph's
         // struct with the rest.
@@ -1259,37 +1164,29 @@ impl Emitter<'_> {
         Some((text, context.forwards_result))
     }
 
-    /// CTRL-3, CTRL-4: emit a silent value or assemble a multi-output
-    /// boundary. The braced children evaluate in order, so a nested value
-    /// expression finishes rebinding locals before their ports are taken.
+    /// CTRL-3, CTRL-4: assemble a multi-output boundary of what the `last`
+    /// statement of `branch` gives. The braced children evaluate in order, so
+    /// a nested value expression finishes rebinding locals before their ports
+    /// are taken.
     fn branch_outputs(
         &mut self,
         scope: &mut Scope,
-        branch: &Branch,
+        (branch, last): (&Branch, &Statement),
         schema: &str,
         fields: &[String],
         text: &mut String,
     ) {
         let indent = INDENT.repeat(3);
-        match branch.sources.as_slice() {
-            [] | [Some(_)] => return,
-            [None] => {
-                text.push_str(&format!(
-                    "{indent}return ::hglrt::never<{schema}>({WIRING});\n"
-                ));
-                return;
-            }
-            _ => {}
-        }
+        let mut printer = Printer::run(&last.steps, HeldInputs::default());
         let mut children = Vec::new();
-        let outputs = branch.sources.iter().zip(&branch.body.gives).zip(fields);
-        for (index, ((source, output), field)) in outputs.enumerate() {
-            let port = match source {
-                Some(expr) => {
-                    let port = self.connection(scope, expr, output.ty(&scope.body.locals));
-                    super::graphs::Printer::hold(self, scope, "output", "auto", port)
-                }
-                None => format!("::hglrt::never<{field}>({WIRING})"),
+        for (index, (source, field)) in branch.sources.iter().zip(fields).enumerate() {
+            let port = if last.silent(source) {
+                format!("::hglrt::never<{field}>({WIRING})")
+            } else {
+                let port = printer
+                    .operand(self, scope, source)
+                    .unwrap_or_else(|| "0".into());
+                Printer::hold(self, scope, "output", "auto", port)
             };
             children.push(format!(
                 "::hglrt::selection_reference(::hglrt::branch_result({WIRING}, {port}, {index})).erased()"

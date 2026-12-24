@@ -2417,7 +2417,10 @@ fn angle_reading_keeps_unrelated_diagnostics_in_order() {
 #[test]
 fn angle_reading_keeps_contextual_domains() {
     for (body, codes) in [
-        ("requires each U in types(a<b,c>(d)) { U == T } {}", &[][..]),
+        (
+            "requires each U in types(a<b,c>(d)) { U == T } {}",
+            &["type/type.mismatch"][..],
+        ),
         (
             "requires each U in field_types(a<b,c>(d)) { U == T } {}",
             &["type/field_types.form"][..],

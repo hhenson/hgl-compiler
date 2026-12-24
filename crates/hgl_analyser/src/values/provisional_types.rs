@@ -76,10 +76,21 @@ impl Typer<'_> {
     /// gives to each instance, which reads it with the type its selected
     /// candidate gives.
     pub(super) fn leave_result_use(&self, source: &super::SourceUse, at: Location) {
+        self.defer_use(source, crate::program_tables::Entry::ResultUse, at);
+    }
+
+    /// GEN-7e: leaves `source` to each instance, which reads the body
+    /// again with its own types.
+    pub(super) fn defer_use(
+        &self,
+        source: &super::SourceUse,
+        entry: crate::program_tables::Entry,
+        at: Location,
+    ) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (source.owner, source.used),
-            crate::obligations::Entry::ResultUse,
+            entry,
             at,
         );
     }

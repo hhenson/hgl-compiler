@@ -243,7 +243,7 @@ fn child_references<'t>(
     let inputs: Vec<_> = inputs.map(|ty| (ty, demand.fresh_node())).collect();
     let nodes: Vec<_> = inputs.iter().map(|(_, node)| Some(*node)).collect();
     let scope = demand.fresh_scope();
-    analysis.collect_steps(&child.steps, scope, &body.locals, &nodes, &mut demand);
+    analysis.collect_call(child, scope, &body.locals, &nodes, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
         DemandNode::Reader,
@@ -371,7 +371,7 @@ pub fn map_split_references(
     let scope = demand.fresh_scope();
     let mut analysis = RefUseAnalysis::new(program, instances);
     analysis.split_entries = true;
-    analysis.collect_steps(&map.child.steps, scope, &body.locals, &inputs, &mut demand);
+    analysis.collect_call(&map.child, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
         DemandNode::Reader,
@@ -958,6 +958,31 @@ enum CalleeKey {
     Anonymous(usize),
 }
 
+/// The steps of one statement or child while their operands are taken. As a
+/// target prints them, a producer is visited where its one reader reaches it
+/// and not before (EXPR-2): it can rebind a local that an earlier operand of
+/// that reader has read.
+struct Taking<'a, 's> {
+    steps: &'a [Step],
+    /// For each step, whether it was visited.
+    taken: Vec<bool>,
+    /// The scope of the temps.
+    scope: usize,
+    /// The nodes of the inputs its parent gives a child.
+    inputs: &'s [Option<DemandNode>],
+}
+
+impl<'a, 's> Taking<'a, 's> {
+    fn new(steps: &'a [Step], scope: usize, inputs: &'s [Option<DemandNode>]) -> Self {
+        Self {
+            steps,
+            taken: vec![false; steps.len()],
+            scope,
+            inputs,
+        }
+    }
+}
+
 /// Computes [`CalleeRefSummary`] values across modules, instances, and
 /// recursive call cycles via monotone fixed-point iteration.
 struct RefUseAnalysis<'a> {
@@ -1070,10 +1095,10 @@ impl<'a> RefUseAnalysis<'a> {
     fn analyse_branch(&mut self, body: &Body, branch: &'a Branch) -> RouteDemands {
         let locals = &body.locals;
         let mut demand = DemandGraph::for_body(body);
-        let scope = demand.fresh_scope();
-        self.collect_steps(&branch.body.steps, scope, locals, &[], &mut demand);
-        for source in branch.sources.iter().flatten() {
-            self.collect_hir_expr(source, None, None, locals, None, false, &mut demand);
+        let mut last = self.collect_statements(&branch.body.body, locals, &mut demand);
+        // What takes the sources is outside the branch.
+        for source in &branch.sources {
+            self.operand_node(source, &mut last, locals, &mut demand);
         }
         demand.solve_uses()
     }
@@ -1348,110 +1373,143 @@ impl<'a> RefUseAnalysis<'a> {
         summary
     }
 
+    /// Visits the steps of `run` that give no temp, each with the producers
+    /// it takes. What a temp gives to a reader after them is visited there.
     fn collect_steps(
         &mut self,
-        steps: &'a [Step],
-        scope: usize,
+        run: &mut Taking<'a, '_>,
         locals: &[Local],
-        inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) {
-        for step in steps {
-            if demand.bindings.stopped {
-                break;
-            }
-            match step {
-                Step::Wire(wire) => self.collect_wire(wire, scope, locals, inputs, demand),
-                Step::Selection(selection) => {
-                    let targets: Vec<Option<DemandNode>> = selection
-                        .gives
-                        .iter()
-                        .map(|output| match output {
-                            // Variable outputs are joined after the alternatives.
-                            Output::Var(_) => None,
-                            _ => output_target(output, scope),
-                        })
-                        .collect();
-                    let entry = demand.bindings.clone();
-                    let mut paths = Vec::new();
-                    for branch in &selection.branches {
-                        demand.bindings.clone_from(&entry);
-                        let branch_scope = demand.fresh_scope();
-                        self.collect_steps(
-                            &branch.body.steps,
-                            branch_scope,
-                            locals,
-                            inputs,
-                            demand,
-                        );
-                        for (source, &target) in branch.sources.iter().zip(&targets) {
-                            if let Some(expr) = source {
-                                self.collect_hir_expr(
-                                    expr, target, target, locals, None, false, demand,
-                                );
-                            }
-                        }
-                        if !matches!(branch.key, crate::selection::Key::Unmatched) {
-                            paths.push(std::mem::take(&mut demand.bindings));
-                        }
-                    }
-                    demand.bindings = demand.merged(paths);
-                }
-                Step::Each(each) => self.collect_each(each, scope, locals, inputs, demand),
-                Step::KeyedMap(map) => {
-                    // A nested split needs its parent's original collection
-                    // to preserve the selected element's designation.
-                    let mapped: Vec<Option<DemandNode>> = map
-                        .inputs
-                        .iter()
-                        .map(|input| match &input.source {
-                            MapSource::Split(_) if !self.split_entries || map.positional => None,
-                            MapSource::Whole(parent) | MapSource::Split(parent) => parent
-                                .binding
-                                .from
-                                .as_ref()
-                                .ok()
-                                .and_then(|op| self.operand_node(op, scope, inputs, demand)),
-                            MapSource::Captured(Ok(op)) => {
-                                self.operand_node(op, scope, inputs, demand)
-                            }
-                            MapSource::Key
-                            | MapSource::Configured(_)
-                            | MapSource::Captured(Err(_)) => None,
-                        })
-                        .collect();
-                    let child_scope = demand.fresh_scope();
-                    self.collect_steps(&map.child.steps, child_scope, locals, &mapped, demand);
-                }
-                Step::Reduction(fold) => {
-                    let mut mapped: Vec<Option<DemandNode>> = vec![None, None];
-                    mapped.extend(fold.captures.iter().map(|binding| {
-                        binding
-                            .from
-                            .as_ref()
-                            .ok()
-                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
-                    }));
-                    let child_scope = demand.fresh_scope();
-                    self.collect_steps(&fold.child.steps, child_scope, locals, &mapped, demand);
-                }
-                Step::Choice(choice) => self.collect_choice(choice, scope, locals, demand),
-                Step::Block(block) => {
-                    let from =
-                        self.collect_statements(&block.body, block.from.as_ref(), locals, demand);
-                    self.give(block.gives.as_ref(), from, scope, demand);
-                }
-                Step::Hir(stmt)
-                | Step::Evaluate(Evaluate {
-                    statement: stmt, ..
-                }) => {
-                    self.collect_hir_stmt(stmt, locals, None, false, demand);
-                }
-                // CTRL-5: nothing after it on this path reads a binding.
-                Step::Leave => demand.bindings = Bindings::stopped(),
-                Step::Reserve(_) | Step::Refused { .. } => {}
+        for (slot, step) in run.steps.iter().enumerate() {
+            if step.temp().is_none() {
+                self.collect_step(slot, run, locals, demand);
             }
         }
+    }
+
+    /// The step at `slot`, once. A path that has stopped reaches it no more
+    /// (CTRL-5).
+    fn collect_step(
+        &mut self,
+        slot: usize,
+        run: &mut Taking<'a, '_>,
+        locals: &[Local],
+        demand: &mut DemandGraph,
+    ) {
+        if demand.bindings.stopped || std::mem::replace(&mut run.taken[slot], true) {
+            return;
+        }
+        let scope = run.scope;
+        match &run.steps[slot] {
+            Step::Wire(wire) => self.collect_wire(wire, run, locals, demand),
+            Step::Selection(selection) => {
+                self.operand_node(&selection.key, run, locals, demand);
+                let targets: Vec<Option<DemandNode>> = selection
+                    .gives
+                    .iter()
+                    .map(|output| match output {
+                        // Variable outputs are joined after the alternatives.
+                        Output::Var(_) => None,
+                        _ => output_target(output, scope),
+                    })
+                    .collect();
+                let entry = demand.bindings.clone();
+                let mut paths = Vec::new();
+                for branch in &selection.branches {
+                    demand.bindings.clone_from(&entry);
+                    let mut last = self.collect_statements(&branch.body.body, locals, demand);
+                    for (source, &target) in branch.sources.iter().zip(&targets) {
+                        let from = self.operand_node(source, &mut last, locals, demand);
+                        if let (Some(from), Some(to)) = (from, target) {
+                            demand.both_edge(from, to);
+                        }
+                    }
+                    if !matches!(branch.key, crate::selection::Key::Unmatched) {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
+                }
+                demand.bindings = demand.merged(paths);
+            }
+            Step::Each(each) => self.collect_each(each, run, locals, demand),
+            Step::KeyedMap(map) => {
+                let mapped = self.mapped_nodes(map, run, locals, demand);
+                let child_scope = demand.fresh_scope();
+                self.collect_call(&map.child, child_scope, locals, &mapped, demand);
+            }
+            Step::Reduction(fold) => {
+                // EXPR-2: as written, and the captures after them.
+                let mut written = [&fold.list, &fold.seed];
+                written.sort_by_key(|parent| parent.position);
+                for parent in written {
+                    self.result_node(&parent.binding.from, run, locals, demand);
+                }
+                let mut mapped = vec![None, None];
+                for capture in &fold.captures {
+                    mapped.push(self.result_node(&capture.from, run, locals, demand));
+                }
+                let child_scope = demand.fresh_scope();
+                self.collect_call(&fold.child, child_scope, locals, &mapped, demand);
+            }
+            Step::Choice(choice) => self.collect_choice(choice, scope, locals, demand),
+            Step::Block(block) => {
+                let last = self.collect_statements(&block.body, locals, demand);
+                let from = (block.from.as_ref(), last);
+                self.give(block.gives.as_ref(), from, scope, locals, demand);
+            }
+            Step::Evaluate(Evaluate { statement, .. }) => {
+                self.collect_hir_stmt(statement, locals, None, false, demand);
+            }
+            // CTRL-5: nothing after it on this path reads a binding.
+            Step::Leave => demand.bindings = Bindings::stopped(),
+            Step::Reserve(_) | Step::Refused { .. } => {}
+        }
+    }
+
+    /// EXPR-2, MAP-9: the arguments of a map in written order, its keys and
+    /// its join among them, and then what its callback captures. Gives the
+    /// node of each callback slot, `None` for one with no route.
+    fn mapped_nodes(
+        &mut self,
+        map: &'a wire::KeyedMap,
+        run: &mut Taking<'a, '_>,
+        locals: &[Local],
+        demand: &mut DemandGraph,
+    ) -> Vec<Option<DemandNode>> {
+        let mut mapped = vec![None; map.inputs.len()];
+        let mut written = Vec::new();
+        let mut captured = Vec::new();
+        for (slot, input) in map.inputs.iter().enumerate() {
+            match &input.source {
+                // A nested split needs its parent's original collection
+                // to preserve the selected element's designation.
+                MapSource::Split(parent) => {
+                    let routed = self.split_entries && !map.positional;
+                    written.push((parent, routed.then_some(slot)));
+                }
+                MapSource::Whole(parent) => written.push((parent, Some(slot))),
+                MapSource::Configured(parent) => written.push((parent, None)),
+                MapSource::Captured(from) => captured.push((slot, from)),
+                MapSource::Key => {}
+            }
+        }
+        written.extend(
+            map.keys
+                .iter()
+                .chain(&map.join)
+                .map(|parent| (parent, None)),
+        );
+        written.sort_by_key(|(parent, _)| parent.position);
+        for (parent, slot) in written {
+            let node = self.result_node(&parent.binding.from, run, locals, demand);
+            if let Some(slot) = slot {
+                mapped[slot] = node;
+            }
+        }
+        for (slot, from) in captured {
+            mapped[slot] = self.result_node(from, run, locals, demand);
+        }
+        mapped
     }
 
     /// CTRL-1, CTRL-6, CTRL-11: one arm is composed, and what follows reads
@@ -1484,8 +1542,9 @@ impl<'a> RefUseAnalysis<'a> {
                 _ => &no,
             };
             demand.bindings.clone_from(entry);
-            let from = self.collect_statements(&arm.body, arm.gives.as_ref(), locals, demand);
-            self.give(choice.gives.as_ref(), from, scope, demand);
+            let last = self.collect_statements(&arm.body, locals, demand);
+            let from = (arm.gives.as_ref(), last);
+            self.give(choice.gives.as_ref(), from, scope, locals, demand);
             paths.push(std::mem::take(&mut demand.bindings));
         }
         if choice.form == Form::If && choice.arms.len() == 1 {
@@ -1494,32 +1553,56 @@ impl<'a> RefUseAnalysis<'a> {
         demand.bindings = demand.merged(paths);
     }
 
-    /// The statements of an arm or a block, and the node of what the last
-    /// of them gives, `from`. Each has temps of its own.
+    /// The statements of a branch, a pass, an arm or a block, which take
+    /// none of the inputs of a child around them. Each has temps of its own:
+    /// gives the run of the last one, in which what they give is taken.
     fn collect_statements(
         &mut self,
         body: &'a [Statement],
-        from: Option<&'a Operand>,
         locals: &[Local],
         demand: &mut DemandGraph,
-    ) -> Option<DemandNode> {
-        let mut last = demand.fresh_scope();
+    ) -> Taking<'a, 'static> {
+        let mut last = Taking::new(&[], demand.fresh_scope(), &[]);
         for statement in body {
-            last = demand.fresh_scope();
-            self.collect_steps(&statement.steps, last, locals, &[], demand);
+            last = Taking::new(&statement.steps, demand.fresh_scope(), &[]);
+            self.collect_steps(&mut last, locals, demand);
+            // CTRL-5: nothing after a `return` on this path reads a binding.
+            if let Some(Step::Wire(wire)) = statement.steps.last()
+                && matches!(wire.gives, Some(Output::Returned(_)))
+            {
+                demand.bindings = Bindings::stopped();
+            }
         }
-        from.and_then(|from| self.operand_node(from, last, &[], demand))
+        last
+    }
+
+    /// The one call of the child of a map, a reduction or a capture, given
+    /// `inputs`.
+    fn collect_call(
+        &mut self,
+        child: &'a crate::selection::Graph,
+        scope: usize,
+        locals: &[Local],
+        inputs: &[Option<DemandNode>],
+        demand: &mut DemandGraph,
+    ) {
+        for statement in &child.body {
+            let mut run = Taking::new(&statement.steps, scope, inputs);
+            self.collect_steps(&mut run, locals, demand);
+        }
     }
 
     /// CTRL-1, CTRL-13, FN-16, TIME-10: a use of what a choice or a block
     /// gives is a use of what each arm gives, by either route.
     fn give(
-        &self,
+        &mut self,
         gives: Option<&Output>,
-        from: Option<DemandNode>,
+        (from, mut last): (Option<&'a Operand>, Taking<'a, '_>),
         scope: usize,
+        locals: &[Local],
         demand: &mut DemandGraph,
     ) {
+        let from = from.and_then(|from| self.operand_node(from, &mut last, locals, demand));
         let Some(gives) = gives else { return };
         if let Output::Value { name, ty } = gives {
             demand
@@ -1548,9 +1631,8 @@ impl<'a> RefUseAnalysis<'a> {
     fn collect_each(
         &mut self,
         each: &'a Each,
-        scope: usize,
+        run: &mut Taking<'a, '_>,
         locals: &[Local],
-        inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) {
         match &each.over {
@@ -1560,27 +1642,26 @@ impl<'a> RefUseAnalysis<'a> {
                 let headers = demand.loop_headers(&each.rebound);
                 let (enter, exit) = self.condition(&condition.value, locals, None, false, demand);
                 demand.bindings = enter;
-                let pass_scope = demand.fresh_scope();
-                self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+                self.collect_statements(&each.pass, locals, demand);
                 if !demand.bindings.stopped {
                     demand.back_edges(&headers);
                 }
                 demand.bindings = exit;
                 return;
             }
-            Over::Positions { list, .. } | Over::Values(Ordinary { value: list, .. }) => {
-                // CTRL-15: fixed-list iteration emits `element_port` on the
-                // sequence, so it requires the value route.
+            Over::Values(Ordinary { value: list, .. }) => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
                 self.collect_hir_expr(list, None, Some(proj), locals, None, false, demand);
             }
-            Over::Children { list: Ok(op), .. } => {
-                if let Some(node) = self.operand_node(op, scope, inputs, demand) {
+            // CTRL-15: an iteration over a fixed list takes its children from
+            // the structural port, so it requires the value route.
+            Over::Positions { list: Ok(op), .. } | Over::Children { list: Ok(op), .. } => {
+                if let Some(node) = self.operand_node(op, run, locals, demand) {
                     demand.seed_proj(node);
                 }
             }
-            Over::Children { list: Err(_), .. } => {}
+            Over::Positions { list: Err(_), .. } | Over::Children { list: Err(_), .. } => {}
             Over::Range { lower, upper } => {
                 for bound in [lower, upper] {
                     self.collect_hir_expr(&bound.value, None, None, locals, None, false, demand);
@@ -1595,10 +1676,9 @@ impl<'a> RefUseAnalysis<'a> {
             Over::While(_) => None,
         };
         demand.passes(count, &each.rebound, |demand| {
-            let pass_scope = demand.fresh_scope();
-            self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+            let mut last = self.collect_statements(&each.pass, locals, demand);
             if let Some(entry) = &each.entry {
-                self.operand_node(&entry.from, pass_scope, inputs, demand);
+                self.operand_node(&entry.from, &mut last, locals, demand);
             }
         });
     }
@@ -1606,11 +1686,11 @@ impl<'a> RefUseAnalysis<'a> {
     fn collect_wire(
         &mut self,
         wire: &'a wire::Wire,
-        scope: usize,
+        run: &mut Taking<'a, '_>,
         locals: &[Local],
-        inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) {
+        let scope = run.scope;
         if let Some(Output::Value { name, ty }) = &wire.gives {
             demand
                 .temp_nullable
@@ -1632,7 +1712,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let Ok(op) = &input.from else {
                         continue;
                     };
-                    let node = self.operand_node(op, scope, inputs, demand);
+                    let node = self.operand_node(op, run, locals, demand);
                     if let Some(node) = node {
                         if self.needs_reference(&summary, input.parameter) {
                             demand.seed_ref(node);
@@ -1652,13 +1732,13 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Alias { of: Ok(op), .. } => {
-                let node = self.operand_node(op, scope, inputs, demand);
+                let node = self.operand_node(op, run, locals, demand);
                 if let (Some(dst), Some(src)) = (target, node) {
                     demand.both_edge(src, dst);
                 }
             }
             Wired::View { of: Ok(op), ty, .. } => {
-                let node = self.operand_node(op, scope, inputs, demand);
+                let node = self.operand_node(op, run, locals, demand);
                 let widens = is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand);
                 if let Some(src) = node {
                     if widens {
@@ -1674,56 +1754,89 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Capture { capture, .. } => {
-                let mapped: Vec<Option<DemandNode>> = capture
-                    .inputs
-                    .iter()
-                    .map(|input| {
-                        input
-                            .from
-                            .as_ref()
-                            .ok()
-                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
-                    })
-                    .collect();
+                let mut mapped = Vec::with_capacity(capture.inputs.len());
+                for input in &capture.inputs {
+                    mapped.push(self.result_node(&input.from, run, locals, demand));
+                }
                 let child_scope = demand.fresh_scope();
-                self.collect_steps(&capture.child.steps, child_scope, locals, &mapped, demand);
+                self.collect_call(&capture.child, child_scope, locals, &mapped, demand);
             }
             Wired::Lifted { lifted, .. } => {
                 for (_, input) in lifted.call.evaluation_order() {
                     if let Ok(op) = &input.from {
-                        self.operand_node(op, scope, inputs, demand);
+                        self.operand_node(op, run, locals, demand);
                     }
                 }
             }
             Wired::Child { parent, of, by } => {
                 if let Ok(op) = of
-                    && let Some(node) = self.operand_node(op, scope, inputs, demand)
+                    && let Some(node) = self.operand_node(op, run, locals, demand)
                 {
                     demand.seed_proj(node);
                     if let Some(dst) = self.split_parent_reference(parent, target) {
                         demand.ref_edge(node, dst);
                     }
                 }
-                if let wire::Selector::At(index) = by.as_ref() {
-                    self.collect_hir_expr(&index.value, None, None, locals, None, false, demand);
+                match by.as_ref() {
+                    wire::Selector::At(index) => {
+                        self.collect_hir_expr(
+                            &index.value,
+                            None,
+                            None,
+                            locals,
+                            None,
+                            false,
+                            demand,
+                        );
+                    }
+                    wire::Selector::Followed { key, .. } => {
+                        self.result_node(key, run, locals, demand);
+                    }
+                    wire::Selector::Member { .. } => {}
                 }
             }
-            Wired::Read { of, other, .. } => {
-                if let Ok(op) = of {
-                    self.operand_node(op, scope, inputs, demand);
+            Wired::Read { of, other, reads } => {
+                if let Ok(op) = of
+                    && let Some(node) = self.operand_node(op, run, locals, demand)
+                    // ERR-12: a refined local is still the connection it
+                    // names, on either route.
+                    && let ([read], Some(dst)) = (reads.as_slice(), target)
+                    && read.kind == wire::ReadKind::Present
+                {
+                    demand.both_edge(node, dst);
                 }
                 if let Some(Ok(op)) = other {
-                    self.operand_node(op, scope, inputs, demand);
+                    self.operand_node(op, run, locals, demand);
                 }
             }
             Wired::Captured { capture, .. } => {
-                self.operand_node(capture, scope, inputs, demand);
+                self.operand_node(capture, run, locals, demand);
             }
             Wired::Constant { value, .. } => {
-                self.operand_node(value, scope, inputs, demand);
+                self.operand_node(value, run, locals, demand);
             }
-            Wired::Made { .. }
-            | Wired::Alias { of: Err(_), .. }
+            Wired::Made { parts, .. } => match &**parts {
+                wire::Parts::Entries(entries) => {
+                    for entry in entries {
+                        self.result_node(entry, run, locals, demand);
+                    }
+                }
+                wire::Parts::Compound { part, .. } => {
+                    self.result_node(part, run, locals, demand);
+                }
+                // EXPR-15, GEN-21e.2: the parts beside the replaced one are
+                // children of the connection that the part's value leaves.
+                wire::Parts::Replaced { place, part } => {
+                    self.result_node(part, run, locals, demand);
+                    if let Ok(replacement) = place
+                        && let Some(node) =
+                            self.operand_node(&replacement.root, run, locals, demand)
+                    {
+                        demand.seed_proj(node);
+                    }
+                }
+            },
+            Wired::Alias { of: Err(_), .. }
             | Wired::View { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
@@ -1732,23 +1845,43 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
+    /// The node of an operand its reader has reached (EXPR-2). Its producer
+    /// is visited now, so a local taken before it was read with the bindings
+    /// it had there.
     fn operand_node(
         &mut self,
         operand: &'a Operand,
-        scope: usize,
-        inputs: &[Option<DemandNode>],
+        run: &mut Taking<'a, '_>,
+        locals: &[Local],
         demand: &mut DemandGraph,
     ) -> Option<DemandNode> {
+        // CTRL-5: an earlier operand may have left the graph on every path.
+        if demand.bindings.stopped {
+            return None;
+        }
         match operand {
             Operand::Local { local, .. } => Some(demand.read(*local)),
-            Operand::Temp { name, .. } => Some(DemandNode::Temp(scope, name.0)),
-            Operand::Input { index, .. } => inputs.get(*index).copied().flatten(),
+            Operand::Temp { name, .. } => {
+                self.collect_step(name.0 as usize, run, locals, demand);
+                Some(DemandNode::Temp(run.scope, name.0))
+            }
+            Operand::Input { index, .. } => run.inputs.get(*index).copied().flatten(),
             Operand::Value { value, .. } => {
-                self.collect_hir_expr(&value.value, None, None, &[], None, false, demand);
+                self.collect_hir_expr(&value.value, None, None, locals, None, false, demand);
                 None
             }
             Operand::Default { .. } | Operand::Null { .. } => None,
         }
+    }
+
+    fn result_node(
+        &mut self,
+        from: &'a Result<Operand, wire::Unwritten>,
+        run: &mut Taking<'a, '_>,
+        locals: &[Local],
+        demand: &mut DemandGraph,
+    ) -> Option<DemandNode> {
+        self.operand_node(from.as_ref().ok()?, run, locals, demand)
     }
 
     fn collect_hir_stmts(

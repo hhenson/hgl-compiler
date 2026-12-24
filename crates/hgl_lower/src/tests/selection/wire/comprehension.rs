@@ -1,6 +1,6 @@
 //! Check EXPR-17 in the enclosing graph and in the run of a single pass.
 
-use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
+use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps};
 use crate::each::{Entry, Over};
 
 const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
@@ -11,7 +11,7 @@ const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
 fn comprehension_has_separate_source_and_entry_runs() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
     let at = At::new(&program, "nested", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     let [
         source,
         Step::Each(each),
@@ -32,15 +32,22 @@ fn comprehension_has_separate_source_and_entry_runs() {
         }
     ));
     assert_eq!(each.names, at.locals(&["item"]));
-    let [Step::Hir(_), Step::Selection(selection)] = each.pass.as_slice() else {
-        panic!("expected the declaration and the temporal choice")
+    let [declared, last] = each.pass.as_slice() else {
+        panic!("expected the declaration and the entry")
+    };
+    assert!(matches!(
+        declared.steps.last(),
+        Some(Step::Wire(Wire { gives: Some(Output::Var(local)), .. })) if *local == at.local("saved")
+    ));
+    let [Step::Selection(selection)] = last.steps.as_slice() else {
+        panic!("expected the temporal choice")
     };
     assert_eq!(selection.captures.inputs, at.locals(&["item", "saved"]));
-    assert_eq!(each.pass[1].temp(), Some(Temp(1)));
+    assert_eq!(last.steps[0].temp(), Some(Temp(0)));
     assert!(matches!(
         each.entry,
         Some(Entry {
-            from: Operand::Temp { name: Temp(1) },
+            from: Operand::Temp { name: Temp(0) },
             gives: Output::Value { name: Temp(1), .. },
             count: 2,
         })
@@ -64,8 +71,12 @@ fn tail_selection_captures_the_case_binding() {
         let [Step::Each(each)] = run.as_slice() else {
             panic!("expected a comprehension")
         };
-        let [Step::Hir(_), Step::Selection(selection)] = each.pass.as_slice() else {
-            panic!("expected the ordinary switch and the temporal choice")
+        let [switched, last] = each.pass.as_slice() else {
+            panic!("expected the ordinary switch and the entry")
+        };
+        assert!(matches!(switched.steps.as_slice(), [Step::Choice(_)]));
+        let [Step::Selection(selection)] = last.steps.as_slice() else {
+            panic!("expected the temporal choice")
         };
         assert_eq!(
             selection.captures.inputs,
@@ -82,7 +93,7 @@ fn comprehension_preserves_binding_category_and_zero_extent() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
     let each = |name| {
         let at = At::new(&program, name, 0);
-        let mut run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+        let mut run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
         let Step::Each(each) = run.steps.pop().unwrap() else {
             panic!("expected a comprehension")
         };
@@ -90,7 +101,7 @@ fn comprehension_preserves_binding_category_and_zero_extent() {
     };
     let constants = each("constants");
     assert!(matches!(
-        constants.pass.as_slice(),
+        constants.pass[0].steps.as_slice(),
         [Step::Wire(Wire {
             what: Wired::Constant { .. },
             ..
@@ -119,7 +130,7 @@ fn a_choice_and_a_block_are_steps_of_a_run() {
         [Step::Wire(Wire {what: Wired::Alias {of: Err(error)}, ..})]
             if error.reason == &crate::reasons::UNSIZED_COMPOSED_LIST));
     let at = At::new(&program, "choose", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     assert!(matches!(run.steps.as_slice(), [Step::Choice(_)]));
     assert!(matches!(run.result, Operand::Temp { name: Temp(0) }));
     assert!(matches!(steps(&program, "wrapped").as_slice(),

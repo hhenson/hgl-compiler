@@ -516,7 +516,12 @@ fn a_build_asks_for_an_adaptors_make() {
          native adaptor socket serves ticks\n\
          test nothing { assert true }\n",
     )]);
-    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let name = |_| "m.hgl".to_string();
     let root = |_| Ok("/lib".to_string());
     let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
@@ -599,7 +604,12 @@ fn a_call_is_of_the_providers_function() {
         ),
     ]);
     let before = diagnostics.as_slice().len();
-    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let name = |_| "m.hgl".to_string();
     let root = |_| Ok("/lib/native/hgraph".to_string());
     let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
@@ -658,7 +668,12 @@ fn a_call_with_no_provider_says_why() {
         (false, "`flags` (a value of `set<i64>`) yet"),
     ] {
         let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
-        let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
         let root = |at| {
             if given {
                 no_provider(at)

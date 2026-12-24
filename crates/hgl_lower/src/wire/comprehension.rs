@@ -5,6 +5,7 @@ use super::{Builder, Operand, Unwritten};
 use crate::each::{Each, Entry, Over};
 use crate::reasons;
 use crate::selection::{self, Output, Site, Step};
+use crate::statement::{self, Statement};
 use crate::types::fixed_list_size;
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, ValueCategory};
 use hgl_analyser::{ConstantValue, Type};
@@ -56,41 +57,44 @@ impl Builder<'_, '_> {
             );
         };
 
-        // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
-        // alternative in the tail can also capture a binding of this pass.
-        selection::bind_expression(&mut self.bound, sequence);
-        let after = self.bound.to_vec();
-        let mut bound = [after.as_slice(), names].concat();
+        // The leading statements of the entry and its tail are one pass.
         let rebound = crate::graphs::assigned_outside(&[], Some(entry));
-        let mut pass = Vec::new();
+        let mut leading = Vec::new();
         while let ExprKind::Block {
             statements,
             value: Some(tail),
         } = &entry.kind
         {
-            for statement in statements {
-                selection::bind_statement(self.site.program, &mut bound, statement);
-                pass.push(Step::Hir(statement.clone()));
-            }
+            leading.extend_from_slice(statements);
             entry = tail;
         }
+        // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
+        // alternative in the tail can also capture a binding of this pass.
+        selection::bind_expression(&mut self.bound, sequence);
+        let bound = [&self.bound, names].concat();
         let site = Site {
             bound: &bound,
             unrolled: true,
             ..*self.site
         };
-        let mut body = Builder::new(&site);
-        body.steps = pass;
-        let from = body
-            .connection(entry, element)
-            .unwrap_or_else(|error| body.refused(entry, error));
+        let (mut pass, bound) = statement::run(&site, &leading, true);
+        let site = Site {
+            bound: &bound,
+            ..site
+        };
+        let mut last = Builder::new(&site);
+        let from = last.taken(entry, element);
+        pass.push(Statement {
+            at: entry.at,
+            steps: last.steps,
+            ends: false,
+        });
         let name = self.next();
         self.steps.push(Step::Each(Each {
             at: value.at,
             over,
             names: names.to_vec(),
-            bound: after,
-            pass: body.steps,
+            pass,
             rebound,
             entry: Some(Entry {
                 from,

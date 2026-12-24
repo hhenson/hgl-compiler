@@ -1706,7 +1706,7 @@ impl<'a> Typer<'a> {
         };
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
-        let (((mut selected, untold), _), excluded) =
+        let ((((mut selected, untold), _), excluded), unjudged) =
             self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
@@ -1733,6 +1733,7 @@ impl<'a> Typer<'a> {
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
+        let mut untold = untold;
         {
             let written = given
                 .iter()
@@ -1757,6 +1758,7 @@ impl<'a> Typer<'a> {
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
+                Settled::Provisional => untold = false,
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")
@@ -1786,8 +1788,9 @@ impl<'a> Typer<'a> {
         // (`REREADS`): the symbol is then not judged.
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
-            if untold {
-                self.report_past_requiring(past_requiring, symbol.at);
+            // GEN-3: so is a condition this compiler cannot judge.
+            if untold && !self.report_past_requiring(past_requiring, symbol.at) {
+                self.report_unjudged(unjudged, symbol.at);
             }
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }

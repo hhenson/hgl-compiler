@@ -4,6 +4,7 @@
 
 use hgl_analyser::Signature;
 use hgl_analyser::hir::{AnonymousFunction, Argument};
+use hgl_lower::body::Lowering;
 
 use super::Emitter;
 use super::names;
@@ -14,13 +15,15 @@ impl Emitter<'_> {
     /// piece. Each invocation binds its lexical captures as extra
     /// ordinary parameters, without a runtime callable object. The helper
     /// is its one call's own, so a graph's is written in the one form that
-    /// call uses: with `split`, the `*_refs_` form, which takes a separate
+    /// call uses. `graph` has a graph's body, which its call holds, and
+    /// whether that is the `*_refs_` form, which takes a separate
     /// designation of each parameter `graph_routes` names (FN-16, EXPR-7).
+    /// It is `None` for a value function.
     pub(super) fn anonymous_helper(
         &mut self,
         function: &AnonymousFunction,
         signature: &Signature,
-        split: bool,
+        graph: Option<(&Lowering, bool)>,
     ) -> Option<String> {
         let name = names::temporary("anonymous", self.anonymous_number);
         self.anonymous_number += 1;
@@ -28,9 +31,7 @@ impl Emitter<'_> {
         // graph, or test resumes its own emission after the helper.
         let outer = self.temporal.take();
         let control = std::mem::take(&mut self.control);
-        let definition = if function.template.value {
-            self.anonymous_value(function, signature, &name)
-        } else {
+        let definition = if let Some((lowered, split)) = graph {
             // An anonymous function has no `expect` lines (FN-20).
             let routes = split.then(|| {
                 hgl_lower::references::graph_routes(
@@ -44,20 +45,22 @@ impl Emitter<'_> {
             self.graph_definition(
                 &name,
                 signature,
-                &function.body,
+                (&function.body, lowered),
                 function.at,
                 function.at.span.end,
                 routes.as_ref(),
             )
+        } else {
+            self.anonymous_value(function, signature, &name)
         };
         self.temporal = outer;
         self.control = control;
         self.ahead
             .push(format!("namespace {{\n{}}}\n", definition?));
-        if function.template.value {
-            Some(name)
-        } else {
+        if graph.is_some() {
             Some(format!("{name}::compose"))
+        } else {
+            Some(name)
         }
     }
 

@@ -37,14 +37,16 @@ use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
-use crate::body::terms::{Aggregate, Head, Literal, Predicate, Primitive, TypeConstructor};
+use crate::body::terms::{
+    Aggregate, Head, Literal, Passing, Predicate, Primitive, TypeConstructor,
+};
 use crate::body::walk::{self, own};
 use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermKey, TokenSite, Use,
     WrittenForm,
 };
 use crate::constant::Constants;
-use crate::program::{Binding, DependentPack, Module, OperatorRef, Program, Served};
+use crate::program::{Binding, DependentPack, Module, Program, Served};
 use crate::types::{
     CallArguments, DeltaInput, Detail, GenericParameter, InstantiationCheck, KeyTypeInput, Type,
     WrittenType,
@@ -163,6 +165,25 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// and its own in that module's `declarations`.
 type Id = (usize, usize);
 
+/// The note where a constraint names the parameter declared at `at`:
+/// what it may read instead (GEN-3). One marked `const` is fixed only when
+/// the graph is built (FN-1), and the note says how to test it.
+pub(crate) fn parameter_note(body: &OwnerBody, at: Location) -> String {
+    let reads = "a `requires` reads generic parameters and constants, and no other parameter";
+    let constant = declarations::parameters(body)
+        .filter(|(parameter, _)| parameter.passing == Passing::Const)
+        .filter_map(|(parameter, _)| parameter.parameter_name())
+        .find(|name| name.span.start == at.span.start);
+    match constant {
+        Some(name) => format!(
+            "{reads}: to test `{name}`, declare it as a generic value parameter, \
+             `<const {name}: ...>`, or check it in the body (GEN-3, FN-1)",
+            name = name.text
+        ),
+        None => format!("{reads} (GEN-3)"),
+    }
+}
+
 /// What the place a type is written in admits.
 ///
 /// `#[derive(Clone, Copy)]` makes a `Position` a plain value, passed
@@ -239,6 +260,13 @@ impl Position {
         bare: true,
     };
 
+    /// One type of a constraint: open but for a type pack, which is a
+    /// sequence of types and no type (GEN-10d).
+    const OPERAND: Position = Position {
+        pack: false,
+        ..Position::OPEN
+    };
+
     /// A place for an ordinary value type only.
     fn value(what: &'static str, rule: &'static str) -> Position {
         Position {
@@ -288,10 +316,6 @@ struct Reader<'a> {
     /// True while a value function is read: a `const fn` or a native
     /// one (FN-1).
     value_function: bool,
-    /// The operator a value candidate being read names (GEN-4). The
-    /// candidate writes that operator's const options with no marker
-    /// (GEN-6).
-    option_owner: Option<OperatorRef>,
     /// True while a generic argument is read that is given to a
     /// parameter of a known struct whose kind is not settled.
     unsettled_target: bool,
@@ -347,7 +371,6 @@ impl<'a> Reader<'a> {
             expanding: Vec::new(),
             reading_struct: false,
             value_function: false,
-            option_owner: None,
             unsettled_target: false,
             read: HashMap::new(),
             written: Vec::new(),

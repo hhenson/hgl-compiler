@@ -2,12 +2,12 @@
 //! of them").
 //!
 //! ```text
-//! a place --[wire, selection]--> Run, Step --[check]--> Ok, or the rules broken
+//! a place --[wire, statement]--> Run, Statement --[check]--> Ok, or the rules broken
 //! ```
 //!
 //! Lowering gives a run of steps for each place a target asks about.
-//! Each run, and each child graph and pass inside one, has its own temp
-//! space. This module checks, in each space:
+//! Each run, and each statement of a graph, a child or a pass inside one,
+//! has its own temp space. This module checks, in each space:
 //!
 //! * **One writer** (#1042 rule 3): a temp is given by one step, and
 //!   its number is that step's position ([`wire::Temp`]).
@@ -27,11 +27,12 @@
 //!   its last statement, where the choice gives one, and none otherwise. A
 //!   [`Block`] too. A choice's keys are those of its form, and nothing
 //!   follows a statement that ends its run (CTRL-5).
-//! * **Typed tree where #1657 leaves it**: [`Step::Hir`] stands only
-//!   before the lowered steps of a selection's branch or a composition
-//!   pass.
-//! * **A selection's value**: one [`selection::value`] gives is `%0`,
-//!   taken once by the run around it.
+//! * **A branch gives** a source for each output of its [`Selection`]
+//!   (CTRL-4), taken in its last statement, but for the graph's own result,
+//!   which its statements return, and for a branch that fails (CTRL-6).
+//! * **A called child is its call**: the graph of a map, a reduction or a
+//!   capture is one statement, whose last step is the call (MAP-1, RED-5,
+//!   ERR-7).
 //! * **A run's plan** ([`RunPlan`], #1950): its call takes each
 //!   input the plan gives exactly once, and no two plans of a test
 //!   stand at one place.
@@ -49,11 +50,11 @@ use crate::choice::{Block, Choice};
 use crate::each::{Each, Over};
 use crate::graphs::{returning, value_statements};
 use crate::runs::RunPlan;
-use crate::selection::{self, Form, Graph, Key, Output, Selection, Site, Step};
+use crate::selection::{Form, Graph, Key, Output, Selection, Site, Step};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Reduction, Run, Selector,
-    Temp, Unwritten, Wire, Wired,
+    Unwritten, Wire, Wired,
 };
 
 /// What a temp space may name, beyond the temps of its own steps.
@@ -98,14 +99,13 @@ pub enum Rule {
     /// A child graph's boundary does not number each input its parent
     /// supplies exactly once ([`Captures`](crate::selection::Captures)).
     Boundary,
-    /// A typed-tree statement stands where a step is drawn (#1657).
-    HirStep,
+    /// The child of a map, a reduction or a capture is not one call.
+    Called,
     /// A step that is a statement whole stands in a run of steps.
     Whole,
     /// What is evaluated is no ordinary statement, or holds a connection.
     Evaluated,
-    /// An arm or a block gives a connection where its step does not, or none
-    /// where it does.
+    /// An arm, a block or a branch does not give what its step does.
     Gives,
     /// An arm's key is none its choice's form has, or follows the last one.
     ArmKey,
@@ -130,10 +130,12 @@ impl fmt::Display for Violation {
             Rule::NoLocal(local) => format!("names local #{local}, which the body lacks"),
             Rule::NoInput(index) => format!("takes in#{index}, which is not supplied"),
             Rule::Boundary => "has a child whose boundary is not its parent's inputs".to_string(),
-            Rule::HirStep => "is a typed-tree statement where a step is drawn".to_string(),
+            Rule::Called => "has a called child that is not one call".to_string(),
             Rule::Whole => "is a whole statement in a run of steps".to_string(),
             Rule::Evaluated => "evaluates no ordinary statement".to_string(),
-            Rule::Gives => "has an arm or a block that gives other than it does".to_string(),
+            Rule::Gives => {
+                "has an arm, a block or a branch that gives other than it does".to_string()
+            }
             Rule::ArmKey => "has an arm for a key its form has not".to_string(),
             Rule::Ended => "is after the statement that ends its run".to_string(),
             Rule::SharedInside => "has two places that wire at one location".to_string(),
@@ -147,12 +149,20 @@ impl fmt::Display for Violation {
 /// Checks a run lowering gives.
 pub fn run(run: &Run, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
-    checker.space("run", &run.steps, &[&run.result], scope, false);
+    checker.space("run", &run.steps, &[&run.result], scope);
     checker.finish()
 }
 
-/// Checks a statement [`statement::lower`](crate::statement::lower)
-/// gives: a run of steps, or one step that is the statement whole.
+/// Checks a graph's body, whole ([`GraphBody`](crate::body::GraphBody)): an
+/// anonymous function's is checked where it is lowered.
+pub fn graph(graph: &Graph, scope: Scope) -> Result<(), Vec<Violation>> {
+    let mut checker = Checker::default();
+    checker.body("graph".to_string(), &graph.body, &[], scope);
+    checker.finish()
+}
+
+/// Checks one statement of a graph: a run of steps, or one step that is the
+/// statement whole.
 pub fn statement(statement: &Statement, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
     checker.statement(statement, &[], scope);
@@ -194,28 +204,6 @@ fn ordinary(statements: &[Stmt], value: Option<&Expr>, inside: &[Inside]) -> boo
     !connection
 }
 
-/// Checks a selection [`selection::value`] gives: the one step of a
-/// run whose result is its `%0`, beside any locals it rebinds (CTRL-4),
-/// and each branch's graph.
-pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violation>> {
-    let mut checker = Checker::default();
-    checker.path.push("selection".to_string());
-    let mut space = Space {
-        scope,
-        written: vec![false],
-        reads: vec![0],
-        inputs: vec![0; scope.inputs],
-        step: 0,
-    };
-    checker.selection(selection, scope);
-    checker.give(&mut space, &selection.gives);
-    space.step = 1;
-    checker.operand(&mut space, &Operand::Temp { name: Temp(0) });
-    checker.unread(&space);
-    checker.path.pop();
-    checker.finish()
-}
-
 /// Checks a run's plan, read in a body with `locals` locals: its call,
 /// whose inputs are the plan's `given`, each taken exactly once. A
 /// call lowering refuses, a native one with no provider's body
@@ -230,7 +218,7 @@ pub fn plan(plan: &RunPlan, locals: usize) -> Result<(), Vec<Violation>> {
         inputs: plan.given.len(),
     };
     if let Ok(run) = &plan.call {
-        checker.space("run", &run.steps, &[&run.result], scope, false);
+        checker.space("run", &run.steps, &[&run.result], scope);
         let refused = run.steps.iter().any(|step| {
             matches!(
                 step,
@@ -315,29 +303,14 @@ pub(crate) fn debug_run(result: &Result<Run, Unwritten>, site: &Site, inputs: us
     }
 }
 
-/// In a debug build, panics where a statement breaks a rule.
-pub(crate) fn debug_statement(value: &Statement, site: &Site) {
+/// In a debug build, panics where a graph's body breaks a rule.
+pub(crate) fn debug_graph(value: &Graph, site: &Site) {
     if cfg!(debug_assertions) {
-        fail(statement(value, scope(site, 0)), || {
+        fail(graph(value, scope(site, 0)), || {
             crate::print::Printer::new(site.program)
+                .with_instances(site.instances)
                 .with_locals(site.locals)
-                .statement(value)
-        });
-    }
-}
-
-/// In a debug build, panics where a selection breaks a rule.
-pub(crate) fn debug_selection(
-    result: &Option<Result<Selection, selection::Unwritten>>,
-    site: &Site,
-) {
-    if cfg!(debug_assertions)
-        && let Some(Ok(value)) = result
-    {
-        fail(selection(value, scope(site, 0)), || {
-            crate::print::Printer::new(site.program)
-                .with_locals(site.locals)
-                .selection(value)
+                .graph(value)
         });
     }
 }
@@ -411,12 +384,13 @@ impl Checker {
         };
         self.path.pop();
         if !whole {
-            self.space("statement", &statement.steps, tail, scope, false);
+            self.space("statement", &statement.steps, tail, scope);
         }
     }
 
-    /// Checks `body`, a run of statements, of which the last gives `from`.
-    fn body(&mut self, label: String, body: &[Statement], from: Option<&Operand>, scope: Scope) {
+    /// Checks `body`, a run of statements, in the last of which `from` are
+    /// taken.
+    fn body(&mut self, label: String, body: &[Statement], from: &[&Operand], scope: Scope) {
         self.path.push(label);
         for (index, statement) in body.iter().enumerate() {
             let last = index + 1 == body.len();
@@ -424,8 +398,7 @@ impl Checker {
                 self.report(index + 1, Rule::Ended);
             }
             self.path.push(index.to_string());
-            let tail: Vec<_> = from.filter(|_| last).into_iter().collect();
-            self.statement(statement, &tail, scope);
+            self.statement(statement, if last { from } else { &[] }, scope);
             self.path.pop();
         }
         self.path.pop();
@@ -437,7 +410,7 @@ impl Checker {
             if inside[..index].iter().any(|other| other.at == entry.at) {
                 self.report(step, Rule::SharedInside);
             }
-            self.body(format!("inside {index}"), &entry.body, None, scope);
+            self.body(format!("inside {index}"), &entry.body, &[], scope);
         }
     }
 
@@ -484,7 +457,7 @@ impl Checker {
                 space,
                 format!("arm {number}"),
                 &arm.body,
-                arm.gives.as_ref(),
+                &Vec::from_iter(&arm.gives),
             );
         }
     }
@@ -493,13 +466,14 @@ impl Checker {
         if block.from.is_some() != block.gives.is_some() {
             self.report(space.step, Rule::Gives);
         }
-        self.within(space, "body".to_string(), &block.body, block.from.as_ref());
+        let from = Vec::from_iter(&block.from);
+        self.within(space, "body".to_string(), &block.body, &from);
     }
 
     /// The statements `body` of the step at `space.step`. They share its
     /// graph's locals, and none of its inputs or temps.
-    fn within(&mut self, space: &Space, label: String, body: &[Statement], from: Option<&Operand>) {
-        if from.is_some() && body.is_empty() {
+    fn within(&mut self, space: &Space, label: String, body: &[Statement], from: &[&Operand]) {
+        if !from.is_empty() && body.is_empty() {
             self.report(space.step, Rule::Gives);
         }
         self.path.push(format!("step {}", space.step));
@@ -512,9 +486,8 @@ impl Checker {
     }
 
     /// Checks `steps` as one temp space whose `tail` operands take what
-    /// they give after the last step. `hir` allows [`Step::Hir`] before
-    /// the first lowered step, where the walk writes it first.
-    fn space(&mut self, label: &str, steps: &[Step], tail: &[&Operand], scope: Scope, hir: bool) {
+    /// they give after the last step.
+    fn space(&mut self, label: &str, steps: &[Step], tail: &[&Operand], scope: Scope) {
         self.path.push(label.to_string());
         let mut space = Space {
             scope,
@@ -523,18 +496,8 @@ impl Checker {
             inputs: vec![0; scope.inputs],
             step: 0,
         };
-        // The walk writes only the typed-tree statements that lead a
-        // pass or a branch (`emit/graphs.rs`), so none may follow a step.
-        let mut leading = hir;
         for (index, step) in steps.iter().enumerate() {
             space.step = index;
-            if matches!(step, Step::Hir(_)) {
-                if !leading {
-                    self.report(index, Rule::HirStep);
-                }
-            } else {
-                leading = false;
-            }
             self.step(&mut space, step);
             self.give(&mut space, outputs(step));
         }
@@ -583,18 +546,13 @@ impl Checker {
             Step::Wire(wire) => self.wire(space, wire),
             Step::KeyedMap(map) => self.keyed_map(space, map),
             Step::Reduction(reduction) => self.reduction(space, reduction),
-            Step::Selection(selection) => {
-                self.path.push(format!("step {at}"));
-                self.selection(selection, space.scope);
-                self.path.pop();
-            }
+            Step::Selection(selection) => self.selection(space, selection),
             Step::Each(each) => self.each(space, each),
             Step::Choice(choice) => self.choice(space, choice),
             Step::Block(block) => self.block(space, block),
             Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => {
                 self.report(at, Rule::Whole);
             }
-            Step::Hir(_) => {}
         }
     }
 
@@ -684,32 +642,38 @@ impl Checker {
         self.child(space, "child", &reduction.child, inputs);
     }
 
-    fn selection(&mut self, selection: &Selection, scope: Scope) {
+    fn selection(&mut self, space: &mut Space, selection: &Selection) {
+        self.operand(space, &selection.key);
+        let given = selection
+            .gives
+            .iter()
+            .filter(|output| !matches!(output, Output::Returned(_)))
+            .count();
         for (number, branch) in selection.branches.iter().enumerate() {
-            self.path.push(format!("branch {number}"));
-            self.graph("body", &branch.body, Scope { inputs: 0, ..scope }, true);
-            self.path.pop();
+            // CTRL-6: an unmatched selector fails, and gives nothing.
+            let sources = match branch.key {
+                Key::Unmatched => 0,
+                _ => given,
+            };
+            if branch.sources.len() != sources {
+                self.report(space.step, Rule::Gives);
+            }
+            let from = Vec::from_iter(&branch.sources);
+            self.within(space, format!("branch {number}"), &branch.body.body, &from);
         }
     }
 
     fn each(&mut self, space: &mut Space, each: &Each) {
         match &each.over {
-            Over::Children { list, .. } => self.result(space, list),
+            Over::Positions { list, .. } | Over::Children { list, .. } => self.result(space, list),
             Over::Range { lower, upper } => {
                 self.value(space, lower);
                 self.value(space, upper);
             }
             Over::Values(value) | Over::While(value) => self.value(space, value),
-            Over::Positions { .. } => {}
         }
-        let tail: Vec<_> = each.entry.iter().map(|entry| &entry.from).collect();
-        self.path.push(format!("step {}", space.step));
-        let scope = Scope {
-            inputs: 0,
-            ..space.scope
-        };
-        self.space("pass", &each.pass, &tail, scope, true);
-        self.path.pop();
+        let from: Vec<_> = each.entry.iter().map(|entry| &entry.from).collect();
+        self.within(space, "pass".to_string(), &each.pass, &from);
     }
 
     /// A child graph of the step at `space.step`, with its own temps,
@@ -727,18 +691,20 @@ impl Checker {
         if !numbered.iter().copied().eq(0..inputs) {
             self.report(space.step, Rule::Boundary);
         }
+        let [Statement { steps, .. }] = graph.body.as_slice() else {
+            return self.report(space.step, Rule::Called);
+        };
+        if !matches!(steps.last(), Some(Step::Wire(_))) {
+            self.report(space.step, Rule::Called);
+        }
         self.path.push(format!("step {}", space.step));
         let scope = Scope {
             inputs,
             ..space.scope
         };
-        self.graph(label, graph, scope, false);
-        self.path.pop();
-    }
-
-    fn graph(&mut self, label: &str, graph: &Graph, scope: Scope, hir: bool) {
         // A graph's outputs are its parent's names; its steps give them.
-        self.space(label, &graph.steps, &[], scope, hir);
+        self.space(label, steps, &[], scope);
+        self.path.pop();
     }
 
     fn parent(&mut self, space: &mut Space, parent: &Parent) {
@@ -795,10 +761,6 @@ fn outputs(step: &Step) -> &[Output] {
             .map_or(&[], |entry| std::slice::from_ref(&entry.gives)),
         Step::Choice(choice) => choice.gives.as_slice(),
         Step::Block(block) => block.gives.as_slice(),
-        Step::Evaluate(_)
-        | Step::Reserve(_)
-        | Step::Leave
-        | Step::Refused { .. }
-        | Step::Hir(_) => &[],
+        Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => &[],
     }
 }

@@ -48,7 +48,7 @@ pub struct Lifted {
 
 /// FN-6, TST-8: lift a call with replayed or child inputs. Positions
 /// refer to written arguments, and a missing type denotes configuration.
-pub fn lifted(
+pub(crate) fn lifted(
     site: &Site,
     value: &Expr,
     given: &[(usize, Option<Type>)],
@@ -391,6 +391,7 @@ impl Builder<'_, '_> {
             publishes,
             path: None,
             received: None,
+            graph: None,
         };
         let lifted = Box::new(Lifted {
             call,

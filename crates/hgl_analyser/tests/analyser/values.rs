@@ -2613,53 +2613,6 @@ fn an_operators_generic_arguments_request_its_output() {
 
 // ---- Options a candidate declares ----
 
-/// GEN-6: "An operator declares the parameters every candidate takes. A
-/// candidate's shape honors them ... and it may declare further const
-/// options of its own, each with a default or without. A call is
-/// matched against each candidate's own signature. One that names an
-/// option admits only the candidates that declare it. An option the
-/// call omits takes its candidate's default, and a candidate whose
-/// option has none is admitted only when the call gives it ... A call
-/// admits the candidate only where that holds for the option's value at
-/// the call, a default included."
-#[test]
-fn a_call_selects_by_the_options_its_candidates_declare() {
-    let checked = module(concat!(
-        "enum Zero { ieee, nan, error }\n",
-        "operator ratio<L, R, O>(lhs: L, rhs: R) -> O\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, zero: Zero = .ieee) -> f64\n",
-        "    requires zero in {.ieee, .nan} => lhs\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, zero: Zero) -> result<f64, error>\n",
-        "    requires zero == .error => ok(lhs)\n",
-        "impl const fn ratio(lhs: str, rhs: i64) -> str => lhs\n",
-        "const fn uses(a: f64, b: f64, n: i64, text: str) {\n",
-        // The default fills `zero`, and the first candidate's
-        // condition holds for it.
-        "    let plain = ratio(a, b)\n",
-        "    let nan = ratio(a, b, zero: .nan)\n",
-        // Only the second is for `.error`; it has no default, and is
-        // admitted because the call gives the option.
-        "    let checked = ratio(a, b, zero: .error)\n",
-        // An argument with no name is given to the candidate's
-        // parameter in that position.
-        "    let placed = ratio(a, b, .error)\n",
-        // A candidate that declares no option.
-        "    let texts = ratio(text, n)\n",
-        "}\n",
-    ));
-    assert_eq!(checked.summary(), NONE);
-    assert_eq!(
-        locals(&checked, "uses")[4..],
-        [
-            "plain: f64",
-            "nan: f64",
-            "checked: result<f64, error>",
-            "placed: result<f64, error>",
-            "texts: str",
-        ]
-    );
-}
-
 /// GEN-6: a call "that names an option admits only the candidates that
 /// declare it". EXPR-2: a name that neither the operator nor any
 /// candidate declares is unknown.
@@ -2668,7 +2621,7 @@ fn an_option_no_candidate_for_the_operands_declares_is_rejected() {
     let checked = module(concat!(
         "enum Zero { ieee, nan, error }\n",
         "operator ratio<L, R, O>(lhs: L, rhs: R) -> O\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, zero: Zero = .ieee) -> f64\n",
+        "impl const fn ratio<const zero: Zero = .ieee>(lhs: f64, rhs: f64) -> f64\n",
         "    requires zero in {.ieee, .nan} => lhs\n",
         "impl const fn ratio(lhs: str, rhs: i64) -> str => lhs\n",
         "const fn uses(a: f64, b: f64, n: i64, text: str) {\n",
@@ -2711,9 +2664,9 @@ fn an_operators_requirement_says_what_its_result_may_be() {
         "    requires O in {T, result<T, error>}\n",
         "impl const fn change(value: i64) -> f64 => 1.0\n",
         "impl const fn change(value: i64) -> str => \"x\"\n",
-        "impl const fn change(value: str, invalid: Invalid = .error) -> result<i64, error>\n",
+        "impl const fn change<const invalid: Invalid = .error>(value: str) -> result<i64, error>\n",
         "    requires invalid == .error => ok(1)\n",
-        "impl const fn change(value: str, invalid: Invalid) -> i64\n",
+        "impl const fn change<const invalid: Invalid>(value: str) -> i64\n",
         "    requires invalid == .fail => 1\n",
         "const fn uses(n: i64, text: str) {\n",
         "    let real = change<f64>(n)\n",
@@ -2773,49 +2726,26 @@ fn an_operators_joined_requirements_of_its_result_all_hold() {
 
 /// EXPR-12: "Resolve configuration that selects an expression's source
 /// result type during source checking. A runtime-varying selector
-/// cannot change that type." An option a candidate's condition reads is
-/// given as no constant: which candidate is for it cannot be told. The
-/// catalogue has no row for it, so the call is not judged here.
+/// cannot change that type." An option a candidate's condition reads is a
+/// generic value parameter (GEN-6e), and is given a constant (GEN-8).
 #[test]
-fn an_option_that_is_no_constant_is_not_judged() {
+fn an_option_that_is_no_constant_is_rejected() {
     let checked = module(concat!(
         "enum Zero { ieee, nan, error }\n",
         "operator ratio<L, R, O>(lhs: L, rhs: R) -> O\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, zero: Zero = .ieee) -> f64\n",
+        "impl const fn ratio<const zero: Zero = .ieee>(lhs: f64, rhs: f64) -> f64\n",
         "    requires zero in {.ieee, .nan} => lhs\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, zero: Zero) -> result<f64, error>\n",
+        "impl const fn ratio<const zero: Zero>(lhs: f64, rhs: f64) -> result<f64, error>\n",
         "    requires zero == .error => ok(lhs)\n",
         "const fn uses(a: f64, b: f64, policy: Zero) {\n",
         "    let untold = ratio(a, b, zero: policy)\n",
         "}\n",
     ));
-    assert_eq!(checked.summary(), NONE);
-    assert_eq!(locals(&checked, "uses")[3], "untold: _");
-}
-
-/// GEN-6: "The operator owns the defaults of the parameters it
-/// declares." A candidate that takes such a parameter with no default
-/// of its own is admitted for a call that leaves it out, and its
-/// condition is checked against the operator's default.
-#[test]
-fn an_operators_default_is_the_options_value_for_a_candidates_condition() {
-    let checked = module(concat!(
-        "enum Zero { ieee, nan, error }\n",
-        "operator ratio<L, R, O>(lhs: L, rhs: R, const zero: Zero = .ieee) -> O\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, const zero: Zero) -> f64\n",
-        "    requires zero in {.ieee, .nan} => lhs\n",
-        "impl const fn ratio(lhs: f64, rhs: f64, const zero: Zero) -> result<f64, error>\n",
-        "    requires zero == .error => ok(lhs)\n",
-        "const fn uses(a: f64, b: f64) {\n",
-        "    let plain = ratio(a, b)\n",
-        "    let checked = ratio(a, b, zero: .error)\n",
-        "}\n",
-    ));
-    assert_eq!(checked.summary(), NONE);
     assert_eq!(
-        locals(&checked, "uses")[2..],
-        ["plain: f64", "checked: result<f64, error>"]
+        checked.summary(),
+        ["m.hgl:9:36 type/generic.argument_constant GEN-8"]
     );
+    assert_eq!(locals(&checked, "uses")[3], "untold: _");
 }
 
 /// GEN-6: "A call is matched against each candidate's own signature."
@@ -2858,24 +2788,24 @@ fn an_option_given_in_position_is_each_candidates_own() {
 fn an_options_value_is_compared_as_a_value() {
     let checked = module(concat!(
         "operator mark<V>(value: V) -> str\n",
-        "impl const fn mark(value: i64, mode: str = \"ab\") -> str\n",
+        "impl const fn mark<const mode: str = \"ab\">(value: i64) -> str\n",
         "    requires mode == \"ab\" => \"exact\"\n",
-        "impl const fn mark(value: i64, mode: str) -> str\n",
+        "impl const fn mark<const mode: str>(value: i64) -> str\n",
         "    requires mode == \"a b\" => \"spaced\"\n",
         "operator sized<V>(value: V) -> i64\n",
-        "impl const fn sized(value: i64, limit: i64 = 1000) -> i64\n",
+        "impl const fn sized<const limit: i64 = 1000>(value: i64) -> i64\n",
         "    requires limit == 1_000 => 1\n",
-        "impl const fn sized(value: i64, limit: i64) -> i64\n",
+        "impl const fn sized<const limit: i64>(value: i64) -> i64\n",
         "    requires limit in {-1, 2} => 2\n",
         "operator near<V>(value: V) -> i64\n",
-        "impl const fn near(value: f64, within: f64 = 0.0) -> i64\n",
+        "impl const fn near<const within: f64 = 0.0>(value: f64) -> i64\n",
         "    requires within == 1.0 => 1\n",
         // A number under a minus: the least `i64`, whose magnitude is
         // no `i64` (LEX-7), and a duration.
         "operator floor<V>(value: V) -> i64\n",
-        "impl const fn floor(value: i64, least: i64 = 0) -> i64\n",
+        "impl const fn floor<const least: i64 = 0>(value: i64) -> i64\n",
         "    requires least == -9223372036854775808 => 1\n",
-        "impl const fn floor(value: f64, offset: duration = 0s) -> i64\n",
+        "impl const fn floor<const offset: duration = 0s>(value: f64) -> i64\n",
         "    requires offset == -1s => 2\n",
         "const fn uses(x: f64) {\n",
         "    let least = floor(1, least: -9223372036854775808)\n",
@@ -3439,8 +3369,7 @@ fn a_default_is_read_where_its_candidate_is_declared() {
                 "    requires zero == .ieee => lhs\n",
                 // An option that is a parameter, under a name of its
                 // own (GEN-6).
-                "impl const fn ratio(lhs: i64, rhs: i64, mode: Zero = Zero.nan) -> i64\n",
-                "    requires mode == .nan => lhs\n",
+                "impl const fn ratio(lhs: i64, rhs: i64, mode: Zero = Zero.nan) -> i64 => lhs\n",
                 // TYPE-14: an optional enum's default may be a member.
                 "impl const fn ratio<const zero: Zero? = Zero.error>(lhs: str, rhs: str) -> str\n",
                 "    requires zero == .error => lhs\n",
@@ -4618,9 +4547,9 @@ fn an_enum_is_constructed_from_a_number_or_a_name() {
         "enum Side { buy, sell }\n",
         "const fn priced<const side: Side>() -> i64 => 1\n",
         "operator quoted<L, O>(lhs: L) -> O\n",
-        "impl const fn quoted(lhs: f64, side: Side = Side(0)) -> str\n",
+        "impl const fn quoted<const side: Side = Side(0)>(lhs: f64) -> str\n",
         "    requires side == .buy => \"bid\"\n",
-        "impl const fn quoted(lhs: f64, side: Side) -> f64\n",
+        "impl const fn quoted<const side: Side>(lhs: f64) -> f64\n",
         "    requires side == .sell => lhs\n",
         "const fn given<const N: i64>(code: i64, price: f64) -> i64 {\n",
         "    let member = priced(side: Side.sell)\n",
@@ -4656,9 +4585,10 @@ fn an_enum_is_constructed_from_a_number_or_a_name() {
                 "export enum Side { buy, sell }\n",
                 "const fn choose(code: i64) -> Side => Side.sell\n",
                 "export operator quoted<L, O>(lhs: L) -> O\n",
-                "impl const fn quoted(lhs: f64, side: Side = Side(0)) -> str\n",
+                "impl const fn quoted<const side: Side = Side(0)>(lhs: f64) -> str\n",
                 "    requires side == .buy => \"bid\"\n",
-                "impl const fn quoted(lhs: i64, side: Side = choose(0)) -> str\n",
+                "export operator counted<L, O>(lhs: L) -> O\n",
+                "impl const fn counted<const side: Side = choose(0)>(lhs: i64) -> str\n",
                 "    requires side == .buy => \"bid\"\n",
             ),
         ),
@@ -4666,10 +4596,10 @@ fn an_enum_is_constructed_from_a_number_or_a_name() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "use lib::{quoted}\n",
+                "use lib::{counted, quoted}\n",
                 "const fn uses(price: f64, count: i64) {\n",
                 "    let constructed = quoted(price)\n",
-                "    let called = quoted(count)\n",
+                "    let called = counted(count)\n",
                 "}\n",
             ),
         ),

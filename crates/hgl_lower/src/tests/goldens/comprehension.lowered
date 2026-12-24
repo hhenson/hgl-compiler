@@ -405,17 +405,17 @@
     (false, None)
 === readers
 === runs 0
-=== places
+=== graphs 8
 --- m graph `pair` @0:157..161 line 5
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       return: list<i64, 2> = made list<i64, 2> entries [x#0, x#0] @0:189..195
 --- m graph `copy` @0:199..203 line 6
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = alias x#0 @0:222..223
 --- m graph `first` @0:227..232 line 7
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:261..266
           [0] index:
@@ -427,7 +427,7 @@
               widened: false,
             }
 --- m graph `nested` @0:270..276 line 8
-  statement 0
+  graph inputs [x#0, flag#1] configured [] stores [] built gives [return: i64]
     steps
       %0: list<i64, 2> = call m.pair [0] (p0@0 x#0) @0:330..337
           [0] callee:
@@ -442,62 +442,30 @@
               test_candidates: None,
               options: None,
             }
-      %1: list<i64, 2> = each children %0 count 2 names [item#2] entry %1 count 2 @0:317..418
+      %1: list<i64, 2> = each children %0 count 2 names [item#2] entry %0 count 2 @0:317..418
         pass
-          hir [0]
-              [0] statement:
-                Declare {
-                  local: 3,
-                  value: Some(
-                    Expr {
-                      kind: Call {
-                        callee: Function {
-                          module: 1,
-                          declaration: 1,
-                          generics: [],
-                          type_packs: [],
-                          requirements: [],
-                          defer_pack_members: false,
-                          contextual: [],
-                          test_candidates: None,
-                          options: None,
-                        },
-                        arguments: [
-                          Argument {
-                            parameter: Some(0),
-                            pack: None,
-                            value: Expr {
-                              kind: Local(2),
-                              ty: Scalar(I64),
-                              at: @0:366..370,
-                              category: Connection,
-                              widened: false,
-                            },
-                          },
-                        ],
-                        form: Named,
-                        text: None,
-                        braced: [],
-                        lifted: false,
-                      },
-                      ty: Scalar(I64),
-                      at: @0:361..371,
-                      category: Connection,
-                      widened: false,
-                    },
-                  ),
-                }
-          %1: i64 = selection if [0] inputs [item#2, saved#3] configured [] stores [] @0:380..411
-              [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:383..387, category: Connection, widened: false }
-            branch true declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:390..395, category: Connection, widened: false }
-              body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
-            branch false declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:405..409, category: Connection, widened: false }
-              body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
+          steps
+            saved#3 = call m.copy [0] (p0@0 item#2) declares Let @0:361..371
+                [0] callee:
+                  Function {
+                    module: 1,
+                    declaration: 1,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    defer_pack_members: false,
+                    contextual: [],
+                    test_candidates: None,
+                    options: None,
+                  }
+          steps
+            %0: i64 = selection if flag#1: bool @0:383..387 inputs [item#2, saved#3] configured [] stores [] @0:380..411
+              branch true declares [] sources [saved#3]
+                body inputs [item#2, saved#3] configured [] stores [] built gives [%0: i64]
+                  steps
+              branch false declares [] sources [item#2]
+                body inputs [item#2, saved#3] configured [] stores [] built gives [%0: i64]
+                  steps
       return: i64 = call m.first [0] (p0@0 %1) sequenced @0:311..419
           [0] callee:
             Function {
@@ -512,22 +480,23 @@
               options: None,
             }
 --- m graph `constants` @0:502..511 line 15
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#1] entry %0 count 2 @0:549..568
         pass
-          %0: i64 = constant value [0]: i64 @0:566..567
-              [0] value:
-                Expr {
-                  kind: Literal(Int(7)),
-                  ty: Scalar(I64),
-                  at: @0:566..567,
-                  category: Value,
-                  widened: false,
-                }
+          steps
+            %0: i64 = constant value [0]: i64 @0:566..567
+                [0] value:
+                  Expr {
+                    kind: Literal(Int(7)),
+                    ty: Scalar(I64),
+                    at: @0:566..567,
+                    category: Value,
+                    widened: false,
+                  }
       return: list<i64, 2> = alias %0 @0:549..568
 --- m graph `configured` @0:572..582 line 16
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each range [0]..<[1] names [i#1] entry %0 count 2 @0:610..633
           [0] lower:
@@ -547,89 +516,90 @@
               widened: false,
             }
         pass
-          %0: i64 = lifted core.add_ [0] (p0@0 x#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:627..632
-              [0] callee:
-                Candidate {
-                  operator: (0, 23),
-                  operator_generics: [],
-                  operator_type_packs: [],
-                  module: 0,
-                  declaration: 285,
-                  generics: [],
-                  type_packs: [],
-                  requirements: [],
-                  test_candidates: None,
-                }
-              [1] value:
-                Expr { kind: Local(1), ty: Scalar(I64), at: @0:631..632, category: Value, widened: false }
-              [2] body:
-                Body {
-                  locals: [
-                    Local { name: "lhs", at: @0:627..628, kind: Parameter, ty: Scalar(I64), category: Value },
-                    Local { name: "rhs", at: @0:631..632, kind: Parameter, ty: Scalar(I64), category: Value },
-                  ],
-                  statements: [
-                    Return {
-                      value: Some(
-                        Expr {
-                          kind: Call {
-                            callee: Candidate {
-                              operator: (0, 23),
-                              operator_generics: [],
-                              operator_type_packs: [],
-                              module: 0,
-                              declaration: 285,
-                              generics: [],
-                              type_packs: [],
-                              requirements: [],
-                              test_candidates: None,
+          steps
+            %0: i64 = lifted core.add_ [0] (p0@0 x#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:627..632
+                [0] callee:
+                  Candidate {
+                    operator: (0, 23),
+                    operator_generics: [],
+                    operator_type_packs: [],
+                    module: 0,
+                    declaration: 285,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    test_candidates: None,
+                  }
+                [1] value:
+                  Expr { kind: Local(1), ty: Scalar(I64), at: @0:631..632, category: Value, widened: false }
+                [2] body:
+                  Body {
+                    locals: [
+                      Local { name: "lhs", at: @0:627..628, kind: Parameter, ty: Scalar(I64), category: Value },
+                      Local { name: "rhs", at: @0:631..632, kind: Parameter, ty: Scalar(I64), category: Value },
+                    ],
+                    statements: [
+                      Return {
+                        value: Some(
+                          Expr {
+                            kind: Call {
+                              callee: Candidate {
+                                operator: (0, 23),
+                                operator_generics: [],
+                                operator_type_packs: [],
+                                module: 0,
+                                declaration: 285,
+                                generics: [],
+                                type_packs: [],
+                                requirements: [],
+                                test_candidates: None,
+                              },
+                              arguments: [
+                                Argument {
+                                  parameter: Some(0),
+                                  pack: None,
+                                  value: Expr {
+                                    kind: Local(0),
+                                    ty: Scalar(I64),
+                                    at: @0:627..628,
+                                    category: Value,
+                                    widened: false,
+                                  },
+                                },
+                                Argument {
+                                  parameter: Some(1),
+                                  pack: None,
+                                  value: Expr {
+                                    kind: Local(1),
+                                    ty: Scalar(I64),
+                                    at: @0:631..632,
+                                    category: Value,
+                                    widened: false,
+                                  },
+                                },
+                              ],
+                              form: Binary(Add),
+                              text: None,
+                              braced: [],
+                              lifted: false,
                             },
-                            arguments: [
-                              Argument {
-                                parameter: Some(0),
-                                pack: None,
-                                value: Expr {
-                                  kind: Local(0),
-                                  ty: Scalar(I64),
-                                  at: @0:627..628,
-                                  category: Value,
-                                  widened: false,
-                                },
-                              },
-                              Argument {
-                                parameter: Some(1),
-                                pack: None,
-                                value: Expr {
-                                  kind: Local(1),
-                                  ty: Scalar(I64),
-                                  at: @0:631..632,
-                                  category: Value,
-                                  widened: false,
-                                },
-                              },
-                            ],
-                            form: Binary(Add),
-                            text: None,
-                            braced: [],
-                            lifted: false,
+                            ty: Scalar(I64),
+                            at: @0:627..632,
+                            category: Value,
+                            widened: false,
                           },
-                          ty: Scalar(I64),
-                          at: @0:627..632,
-                          category: Value,
-                          widened: false,
-                        },
-                      ),
-                      at: @0:627..632,
-                    },
-                  ],
-                }
+                        ),
+                        at: @0:627..632,
+                      },
+                    ],
+                  }
       return: list<i64, 2> = alias %0 @0:610..633
 --- m graph `empty` @0:706..711 line 19
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 0>]
     steps
       return: list<i64, 0> = alias xs#0 @0:749..751
 --- m graph `none` @0:755..759 line 20
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 0>]
     steps
       %0: list<i64, 0> = call m.empty [0] (p0@0 xs#0) @0:810..819
           [0] callee:
@@ -646,17 +616,18 @@
             }
       %1: list<i64, 0> = each children %0 count 0 names [item#1] entry %0 count 0 @0:797..832
         pass
-          %0: i64 = call m.copy [0] (p0@0 item#1) @0:821..831
-              [0] callee:
-                Function {
-                  module: 1,
-                  declaration: 1,
-                  generics: [],
-                  type_packs: [],
-                  requirements: [],
-                  defer_pack_members: false,
-                  contextual: [],
-                  test_candidates: None,
-                  options: None,
-                }
+          steps
+            %0: i64 = call m.copy [0] (p0@0 item#1) @0:821..831
+                [0] callee:
+                  Function {
+                    module: 1,
+                    declaration: 1,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    defer_pack_members: false,
+                    contextual: [],
+                    test_candidates: None,
+                    options: None,
+                  }
       return: list<i64, 0> = alias %1 @0:797..832

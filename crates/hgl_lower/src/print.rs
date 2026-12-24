@@ -23,6 +23,9 @@
 //!   that declares a service, its instances by number, what each body
 //!   calls of them, and what serves them in each run (`=== services`,
 //!   SVC-3, SVC-11, #1997).
+//! * [`graphs`] writes the body of each graph under `=== graphs`: its
+//!   parameters, what it gives, and each of its statements (#1657). An
+//!   anonymous function's graph follows the call that is made of it.
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -45,15 +48,17 @@ use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Callee, Local};
+use hgl_analyser::hir::{Body, Callee, Local};
 use hgl_diagnostics::Location;
 
 use crate::Lowered;
+use crate::body::Lowering;
 use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::services::BodyId;
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
@@ -181,6 +186,48 @@ pub fn lowered(lowered: &Lowered) -> String {
         out.push_str(&printer.plan(plan));
     }
     services::services(&mut out, lowered);
+    out
+}
+
+/// The body of each graph of `lowered`, whole, as text: by module,
+/// declaration and suffix, or those of the module at `only` (#1657).
+pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
+    let program = lowered.program;
+    let mut found = Vec::new();
+    for (id, body) in lowered.graphs.bodies() {
+        let suffix = match id {
+            BodyId::Instance(position) => lowered.instances.at(position),
+            BodyId::Declared(_) => None,
+        };
+        let suffix = suffix.map(|instance| instance.suffix.as_str());
+        let Some((declared, _, typed)) = lowered.graphs.typed(program, &lowered.instances, id)
+        else {
+            continue;
+        };
+        if only.is_none_or(|module| module == declared.0) {
+            found.push((declared, suffix, typed, body));
+        }
+    }
+    found.sort_by_key(|&(declared, suffix, ..)| (declared, suffix));
+    let mut out = String::new();
+    let _ = writeln!(out, "=== graphs {}", found.len());
+    for ((module, declaration), suffix, typed, body) in found {
+        let written = &program.modules[module].declarations[declaration];
+        let label = suffix.map_or_else(
+            || "graph".to_string(),
+            |suffix| format!("graph of `{suffix}`"),
+        );
+        out.push_str(&hgl_analyser::dump_owner(
+            program,
+            module,
+            &label,
+            &written.name,
+            written.at,
+        ));
+        Printer::new(program)
+            .with_instances(&lowered.instances)
+            .whole(&mut out, INDENT, body, typed);
+    }
     out
 }
 
@@ -328,7 +375,14 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A statement as [`statement::lower`](crate::statement::lower) gives it.
+    /// A graph's body, whole ([`GraphBody`](crate::body::GraphBody)).
+    pub fn graph(&self, graph: &Graph) -> String {
+        let mut out = String::new();
+        self.graph_at(&mut out, 0, "graph", graph, Names::Locals);
+        out
+    }
+
+    /// One statement of a graph.
     pub fn statement(&self, statement: &Statement) -> String {
         let mut out = String::new();
         self.statement_at(&mut out, 0, statement);
@@ -347,13 +401,6 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A selection as [`selection::value`] gives it.
-    pub fn selection(&self, selection: &Selection) -> String {
-        let mut out = String::new();
-        self.selection_step(&mut out, 0, selection);
-        out
-    }
-
     fn steps(&self, out: &mut String, indent: usize, steps: &[Step]) {
         for step in steps {
             self.step(out, indent, step);
@@ -365,7 +412,7 @@ impl<'a> Printer<'a> {
             Step::Wire(wire) => self.wire(out, indent, wire),
             Step::KeyedMap(map) => self.keyed_map(out, indent, map),
             Step::Reduction(reduction) => self.reduction(out, indent, reduction),
-            Step::Selection(selection) => self.selection_step(out, indent, selection),
+            Step::Selection(selection) => self.selection(out, indent, selection),
             Step::Each(each) => self.each(out, indent, each),
             Step::Evaluate(evaluate) => {
                 let mut line = Line::default();
@@ -390,12 +437,6 @@ impl<'a> Printer<'a> {
                     let _ = write!(text, " after {k}");
                 }
                 line.text = text;
-                self.flush(out, indent, line);
-            }
-            Step::Hir(statement) => {
-                let mut line = Line::default();
-                let k = line.payload("statement", statement);
-                line.text = format!("hir {k}");
                 self.flush(out, indent, line);
             }
         }
@@ -501,6 +542,27 @@ impl<'a> Printer<'a> {
         self.flush(out, indent, line);
         if let Wired::Capture { capture } = &wire.what {
             self.graph_at(out, indent + INDENT, "child", &capture.child, Names::Inputs);
+        }
+        if let Wired::Call { call } = &wire.what
+            && let Callee::Anonymous(function) = &call.callee
+            && let Some(graph) = &call.graph
+        {
+            self.whole(out, indent + INDENT, graph, &function.body);
+        }
+    }
+
+    /// A graph's body, lowered from `typed`, whose locals are its own.
+    fn whole(&self, out: &mut String, indent: usize, body: &Lowering, typed: &Body) {
+        match body {
+            Ok(body) => Printer {
+                locals: &body.body(typed).locals,
+                ..*self
+            }
+            .graph_at(out, indent, "graph", &body.graph, Names::Locals),
+            Err(error) => {
+                let refused = Unwritten::new(error.at, error.reason);
+                let _ = writeln!(out, "{}{}", pad(indent), unwritten(&refused));
+            }
         }
     }
 
@@ -815,13 +877,15 @@ impl<'a> Printer<'a> {
         )
     }
 
-    fn selection_step(&self, out: &mut String, indent: usize, selection: &Selection) {
+    fn selection(&self, out: &mut String, indent: usize, selection: &Selection) {
         let mut line = Line::default();
-        let key = line.payload("key", &selection.key);
+        let key = self.operand(&mut line, &selection.key);
         let gives = self.outputs(&selection.gives);
         line.text = format!(
-            "{gives} = selection {} {key}{} {} {}",
+            "{gives} = selection {} {key}: {} {}{} {} {}",
             selection.form.keyword(),
+            self.ty(&selection.key_ty),
+            at(selection.key_at),
             if selection.key_assigns {
                 " key_assigns"
             } else {
@@ -847,11 +911,7 @@ impl<'a> Printer<'a> {
         let sources: Vec<_> = branch
             .sources
             .iter()
-            .map(|source| {
-                source
-                    .as_ref()
-                    .map_or_else(|| "silent".to_string(), |s| line.payload("source", s))
-            })
+            .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
             "branch {key} declares [{}] sources [{}]",
@@ -865,8 +925,8 @@ impl<'a> Printer<'a> {
     fn each(&self, out: &mut String, indent: usize, each: &Each) {
         let mut line = Line::default();
         let over = match &each.over {
-            Over::Positions { list, count, .. } => {
-                format!("positions {} count {count}", line.payload("list", list))
+            Over::Positions { list, count } => {
+                format!("positions {} count {count}", self.result(&mut line, list))
             }
             Over::Children { list, count } => {
                 format!("children {} count {count}", self.result(&mut line, list))
@@ -902,7 +962,7 @@ impl<'a> Printer<'a> {
         );
         self.flush(out, indent, line);
         let _ = writeln!(out, "{}pass", pad(indent + INDENT));
-        self.steps(out, indent + 2 * INDENT, &each.pass);
+        self.statements(out, indent + 2 * INDENT, &each.pass);
     }
 
     fn graph_at(&self, out: &mut String, indent: usize, label: &str, graph: &Graph, names: Names) {
@@ -914,7 +974,7 @@ impl<'a> Printer<'a> {
             built(&graph.built),
             self.outputs(&graph.gives)
         );
-        self.steps(out, indent + INDENT, &graph.steps);
+        self.statements(out, indent + INDENT, &graph.body);
     }
 
     fn captures(&self, captures: &Captures, names: Names) -> String {
