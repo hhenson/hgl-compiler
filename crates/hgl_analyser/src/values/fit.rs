@@ -9,9 +9,9 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::arguments::Takes;
 use super::forms::received_type;
 use super::held::ordinary_place;
+use super::slots::Takes;
 use super::{Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};

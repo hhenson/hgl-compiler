@@ -21,8 +21,8 @@ use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
 use super::forms::{index_collection, index_result, received_type};
 use super::held::held_type;
-use super::inference::type_pack;
 use super::read_state::BoundPack;
+use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::results::proof_binding;

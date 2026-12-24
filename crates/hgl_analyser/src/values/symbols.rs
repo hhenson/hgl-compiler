@@ -14,7 +14,8 @@ use crate::body::{
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
-use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
+use super::call_terms::Wanted;
+use super::candidates::{Given, Key, Settled, typed_by_place};
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
 use super::operators::{
@@ -424,7 +425,7 @@ impl<'a> Typer<'a> {
                 (right, left)
             };
             let mut found = vec![None; candidate.generics.len()];
-            super::inference::infer(&given.ty, actual, &candidate.generics, &mut found);
+            super::unification::infer(&given.ty, actual, &candidate.generics, &mut found);
             let bindings: Vec<_> = candidate
                 .generics
                 .iter()

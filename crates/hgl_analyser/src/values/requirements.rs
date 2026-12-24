@@ -61,7 +61,8 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severit
 use hgl_source::FileId;
 
 use super::Typer;
-use super::candidates::{AtInstance, Given, Wanted};
+use super::call_terms::Wanted;
+use super::candidates::{AtInstance, Given};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
 use super::fit::{open, placed, whole};

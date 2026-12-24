@@ -1,7 +1,7 @@
 //! Compare the list and set readings an operator's admitted candidates
 //! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
 
-use super::{AdmissionOptions, Candidate, Given, Place, Typer, Wanted, not_null, parameter_type};
+use super::{AdmissionOptions, Candidate, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
     terms::{Aggregate, CollectionMode, Literal},
@@ -9,6 +9,7 @@ use crate::body::{
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
 use crate::types::{Scalar, Signature, Type};
+use crate::values::call_terms::{Place, Wanted};
 use crate::values::fit::whole;
 use crate::values::requirements::each_member_sets;
 use crate::values::results::tagged_side;

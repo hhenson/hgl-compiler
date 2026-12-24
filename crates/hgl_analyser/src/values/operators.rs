@@ -12,11 +12,10 @@ use super::operands::Read;
 use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
-use super::arguments::Takes;
+use super::call_terms::{Place, Wanted};
 use super::callback_evidence::CallbackEvidence;
 use super::candidates::{
-    Chosen, DependentCallback, Given, Key, Place, Settled, Wanted, bound, contains_sequence,
-    typed_by_place,
+    Chosen, DependentCallback, Given, Key, Settled, bound, contains_sequence, typed_by_place,
 };
 use super::dependent_packs::{
     MemberFault, PackTypes, callback_slot, dependent_slot, named_packs, operator_packs,
@@ -25,14 +24,16 @@ use super::dependent_packs::{
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, placed, whole};
 use super::function_arguments::CallbackInputs;
 use super::inference::{
-    ExplicitGenerics, bare_parameter, default_fails, defaulted_argument, failing_default, infer,
-    infer_from_place, mentions, type_pack, unsaid, widening_input,
+    ExplicitGenerics, default_fails, defaulted_argument, failing_default, infer_from_place,
+    mentions, unsaid, widening_input,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
 use super::operands::ungrouped;
 use super::reports::ResultOrigins;
 use super::requirements::{cycle_reported, result_sets};
+use super::slots::Takes;
+use super::unification::{bare_parameter, infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -1407,7 +1408,7 @@ impl<'a> Typer<'a> {
                 ));
                 return Err(Vec::new());
             }
-            let wanted = super::candidates::Wanted {
+            let wanted = super::call_terms::Wanted {
                 said: None,
                 place: None,
                 among: None,
