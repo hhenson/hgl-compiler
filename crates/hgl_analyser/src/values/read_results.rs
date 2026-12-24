@@ -72,7 +72,7 @@ pub(super) struct Results<'a> {
     /// look at it, not take a report out: that changes what an enclosing
     /// mark counts, and is a method here ([`Results::drop_diagnostics`],
     /// [`Results::retract_diagnostics`], [`Results::take_diagnostic`]).
-    /// One exception: `drop_forwarded_repeats` in `requirements.rs`, where
+    /// One exception: `drop_forwarded_repeats` in `requirements/instances.rs`, where
     /// the instance pass tidies its own reports with no mark open.
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
