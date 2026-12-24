@@ -289,6 +289,22 @@ impl Typer<'_> {
         }
     }
 
+    /// The declared type of the temporal input that `value`, a read of an
+    /// entry of an argument pack, names (FN-19): none where the pack is no
+    /// temporal input, and unknown where only an instance says which it is.
+    pub(super) fn packed_input(&self, value: &Expr) -> Option<Type> {
+        if let ExprKind::PackEntry { pack, .. } = &value.kind
+            && !self.is_temporal_input(*pack)
+        {
+            return None;
+        }
+        Some(
+            self.packed_read_type(value)
+                .cloned()
+                .unwrap_or(Type::Unknown),
+        )
+    }
+
     /// The selected pack entry whose fitted type must supply the projection's
     /// shape (FN-19, GEN-7).
     pub(super) fn deferred_pack_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {

@@ -2298,7 +2298,7 @@ fn marks_invalidation(
     let is_out = |local: usize| roles.get(local) == Some(&Role::Out);
     let (mut invalidates, mut writes) = (false, false);
     for handler in running {
-        walk_statement_nodes(handler.body, &mut |node| match node {
+        let mut look = |node: Node<'_>| match node {
             Node::Statement(statement) => {
                 writes |= match statement {
                     Stmt::Return { value, .. } => value.is_some(),
@@ -2319,7 +2319,13 @@ fn marks_invalidation(
                 } => writes |= lends_out(program, callee, arguments, &is_out),
                 _ => {}
             },
-        });
+        };
+        // The condition runs before the body, and may invalidate `out`
+        // (CTRL-9).
+        for condition in &handler.conditions {
+            condition.walk_nodes(&mut look);
+        }
+        walk_statement_nodes(handler.body, &mut look);
     }
     invalidates && writes
 }

@@ -414,6 +414,7 @@ impl<'a> Typer<'a> {
             Some(ConstantValue::Int(size)) => Some(*size),
             _ => None,
         };
+        let mut constants = Vec::new();
         // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
         // written for `size_modified` gives, when it is no reduction.
         let given = written
@@ -422,6 +423,8 @@ impl<'a> Typer<'a> {
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
+                constants.push((value.at(), constant.clone()));
+                constants.push((value.ungrouped().at(), constant.clone()));
                 match constant {
                     ConstantValue::Int(size) if size >= 0 => Some(size),
                     _ => None,
@@ -433,6 +436,7 @@ impl<'a> Typer<'a> {
         for position in [0, 1] {
             for (at, value) in self.delta_entries(written, position) {
                 note_symbolic(&value, at);
+                constants.push((at, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
                 };
@@ -452,6 +456,12 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 outside.push((at, value, bound));
+            }
+        }
+        for (at, value) in constants {
+            if let ConstantValue::Int(value) = value {
+                let known = self.delta_constants.entry(at).or_insert(Some(value));
+                *known = known.filter(|known| *known == value);
             }
         }
         let rejected = !outside.is_empty();

@@ -609,11 +609,12 @@ hgraph: partial
 - Withdrawing a window discards its history (END-3, END-9, #2035).
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
-- Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
-  then invalidating an unset output wakes no subscriber (TIME-7, #1812).
+- `invalidate(out)` clears at once what the output holds and what the evaluation has staged, and
+  marks the evaluation. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
-- A write after an invalidation in one evaluation fails with `value.write_after_invalidate` (TIME-7).
+- A write that gives the result a value after an invalidation in one evaluation fails with
+  `value.write_after_invalidate`, read with what the result then holds (TIME-7).
 - Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
 ## END-5
@@ -1362,9 +1363,9 @@ hgraph: partial
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
-  cancels or a clear or invalidation restores the same membership (#1812).
-- Direct invalidation and restoration of a dictionary with the same keys
-  leaves a key-set subscriber silent (hgraph#2198).
+  cancels or a clear restores the same membership (#1812).
+- An invalidation is not restored in its evaluation (TIME-7). A dictionary
+  published again in a later cycle is a fresh publication, its keys among it.
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 

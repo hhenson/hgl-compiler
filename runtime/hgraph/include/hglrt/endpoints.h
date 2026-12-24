@@ -287,18 +287,23 @@ void publish_as_form(const O& out, const V& value, std::source_location where) {
 }
 
 /// Whether what a node publishes to an endpoint of the schema `S` that is not
-/// valid makes it valid (TIME-7): `of(value)`, for a value or a delta. A
-/// complete value does, and so does the delta of a form that publishes whole
-/// and of a set or a dictionary, which one that names no change makes valid
-/// and empty. A form whose delta can leave it without a value specializes this
-/// beside its `publisher`.
+/// valid makes it valid (TIME-7): `of(endpoint, value)`, for a value or a
+/// delta. A complete value does, and so does the delta of a form that
+/// publishes whole and of a set or a dictionary, which one that names no
+/// change makes valid and empty. A form whose delta can leave it without a
+/// value specializes this beside its `publisher`. `endpoint` is what the value
+/// is about to be published to, or `not_held`.
 template <class S>
 struct gives_value {
-    template <class V>
-    static bool of(const V&) {
+    template <class E, class V>
+    static bool of(const E&, const V&) {
         return true;
     }
 };
+
+/// The endpoint of a position that a list does not have yet, for
+/// `gives_value`: it holds nothing.
+struct not_held {};
 
 /// `valid<T>(input: endpoint<T>) -> bool` (END-1, END-7, END-9, END-10):
 /// whether the endpoint holds a payload, of a collection whether any child
@@ -655,8 +660,8 @@ class Invalidation {
     /// `value`, a value or a delta that is about to be published to `out`, the
     /// result or a part of it. Fails where it would give that a value.
     template <class E, class V>
-    V&& admit(const E&, V&& value, std::source_location where = std::source_location::current()) const {
-        if (marked_ && gives_value<schema_of<E>>::of(static_cast<const std::remove_cvref_t<V>&>(value))) {
+    V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
+        if (marked_ && gives_value<schema_of<E>>::of(out, static_cast<const std::remove_cvref_t<V>&>(value))) {
             refuse(where);
         }
         return std::forward<V>(value);

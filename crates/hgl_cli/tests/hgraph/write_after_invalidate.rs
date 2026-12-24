@@ -195,6 +195,154 @@ test a_designation_fails {
 test a_designation_before_the_invalidate_is_no_error {
     assert eval see_dropped(flag: [false, true, false], a: [7, _, _]) == [7, _, 7]
 }
+
+# CTRL-9: the condition runs before the body.
+fn conditioned(clear: bool) -> i64 {
+    inject out
+    when (if clear {
+        invalidate(out)
+        true
+    } else { true }) { return 7 }
+}
+
+test an_invalidate_in_a_condition_precedes_the_body {
+    assert eval conditioned(clear: [false]) == [7]
+    assert raises("value.write_after_invalidate") { eval conditioned(clear: [false, true]) }
+}
+
+# An index or a key is read before the result is designated.
+fn at_fixed(items: list<i64, 2>, clear: bool) -> ref i64 {
+    inject out
+    when modified(clear) {
+        return items[if clear {
+            invalidate(out)
+            0
+        } else { 1 }]
+    }
+}
+
+fn at_growing(items: list<i64>, clear: bool) -> ref i64 {
+    inject out
+    when modified(clear) {
+        out = items[if clear {
+            invalidate(out)
+            0
+        } else { 1 }]
+    }
+}
+
+fn at_key(items: dict<str, i64>, clear: bool) -> ref i64 {
+    inject out
+    when modified(clear) {
+        return items[if clear {
+            invalidate(out)
+            "a"
+        } else { "b" }]
+    }
+}
+
+fn see_fixed(items: list<i64, 2>, clear: bool) -> i64 => seen(at_fixed(items, clear))
+fn see_growing(items: list<i64>, clear: bool) -> i64 => seen(at_growing(items, clear))
+fn see_key(items: dict<str, i64>, clear: bool) -> i64 => seen(at_key(items, clear))
+
+test an_invalidate_in_an_index_precedes_the_designation {
+    assert eval see_fixed(items: [[5, 6]], clear: [false]) == [6]
+    assert eval see_growing(items: [[5, 6]], clear: [false]) == [6]
+    assert eval see_key(items: [["a": 5, "b": 6]], clear: [false]) == [6]
+    assert raises("value.write_after_invalidate") { eval see_fixed(items: [[5, 6]], clear: [true]) }
+    assert raises("value.write_after_invalidate") { eval see_growing(items: [[5, 6]], clear: [true]) }
+    assert raises("value.write_after_invalidate") { eval see_key(items: [["a": 5, "b": 6]], clear: [true]) }
+}
+
+# TYPE-16e: a list's size is what the earlier write left.
+fn resized(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 0 { return [1, 2] }
+        invalidate(out)
+        if step != 4 { out = delta<list<i64>>(size_modified: 2) }
+        if step == 2 { out = delta<list<i64>>(size_modified: -1) }
+        if step == 3 { out = delta<list<i64>>(size_modified: -2) }
+        out = delta<list<i64>>()
+    }
+}
+
+fn holds_resized(step: i64) -> bool => holds_items(resized(step))
+
+fn resized_inside(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { return [[1, 2]] }
+        invalidate(out)
+        if step == 1 { out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)]) }
+        out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>()])
+    }
+}
+
+fn holds_rows(rows: list<list<i64>>) -> bool { when valid([]) { return valid(rows) } }
+fn holds_inside(step: i64) -> bool => holds_rows(resized_inside(step))
+
+test a_list_delta_is_read_with_the_size_the_list_has {
+    assert eval holds_resized(step: [0, 1, 0, 2]) == [true, false, true, false]
+    assert raises("value.write_after_invalidate") { eval resized(step: [0, 3]) }
+    assert raises("value.write_after_invalidate") { eval resized(step: [0, 4]) }
+    assert eval holds_inside(step: [0, 1]) == [true, false]
+    assert raises("value.write_after_invalidate") { eval resized_inside(step: [0, 2]) }
+}
+
+# TYPE-9, TYPE-16g: one endpoint, which a delta that sets no field leaves.
+fn optional(step: i64) -> Quote? {
+    inject out
+    when {
+        if step == 0 { return Quote(bid: 1.0, ask: 2.0) }
+        if step != 1 { invalidate(out) }
+        if step < 3 { return delta<Quote>() }
+        if step == 3 { return delta<Quote?>(value: delta<Quote>()) }
+        if step == 4 { return delta<Quote>(bid: 4.0) }
+        return delta<Quote?>()
+    }
+}
+
+fn holds_optional_input(q: Quote?) -> bool { when valid([]) { return valid(q) } }
+fn holds_optional(step: i64) -> bool => holds_optional_input(optional(step))
+
+test a_nullable_struct_write_fails_where_it_sets_a_field_or_a_null {
+    assert eval holds_optional(step: [0, 1, 2, 0, 3]) == [true, _, false, true, false]
+    assert raises("value.write_after_invalidate") { eval optional(step: [0, 4]) }
+    assert raises("value.write_after_invalidate") { eval optional(step: [0, 5]) }
+}
+
+# EXPR-9: the last entry of a key counts.
+fn replaced(i: i64) -> list<Quote, 2> {
+    inject out
+    when {
+        invalidate(out)
+        out = delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 1.0), i: delta<Quote>()])
+    }
+}
+
+test a_replaced_entry_gives_nothing {
+    assert eval replaced(i: [0]) == [_]
+    assert raises("value.write_after_invalidate") { eval replaced(i: [1]) }
+    assert raises("value.index_out_of_range") { eval replaced(i: [2]) }
+}
+
+# FN-19: an entry of a pack is an input. One that received nothing writes
+# nothing where it is passed on, which is hgl-compiler#2417's.
+fn first(clear: bool, xs: ...set<i64>) -> set<i64> {
+    inject out
+    when {
+        if clear { invalidate(out) }
+        return xs[0]
+    }
+}
+
+fn first_of(clear: bool, a: set<i64>, b: set<i64>) -> set<i64> => first(clear, a, b)
+
+test an_entry_of_a_pack_passed_on_fails_where_it_received_a_value {
+    assert eval first_of(clear: [false], a: [[1]], b: [[2]]) == [[1]]
+    assert raises("value.write_after_invalidate") { eval first_of(clear: [true], a: [[1]], b: [[2]]) }
+}
 "#;
 
 /// TIME-7: "Any other violation fails at the write as the program runs".
@@ -210,7 +358,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 15 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

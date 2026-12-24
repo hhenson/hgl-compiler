@@ -199,7 +199,9 @@ hgraph: partial
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
   leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
   or a nullable) with at least two potential writes stages whole
-  and delta assignments, `invalidate(out)` and the final return. Direct writes
+  and delta assignments and the final return. `invalidate(out)` drops what is
+  staged and clears the output at once; no value follows it in the evaluation,
+  and a later cycle's write is a fresh publication. Direct writes
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and

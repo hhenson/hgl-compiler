@@ -667,24 +667,46 @@ struct publisher<hgraph::TSL<C, N>> {
 
 /// A list's delta gives a list that is not valid a value where it leaves the
 /// list with no position, valid and empty, or gives a position one. One that
-/// leaves positions and a value in none of them does not (TIME-7).
+/// leaves positions and a value in none of them does not (TIME-7). The size it
+/// leaves follows from the one the list has, which an earlier write of the
+/// evaluation may have moved (TYPE-16e). One that names a position outside the
+/// list gives nothing: its publication fails (TYPE-16f).
 template <class C, auto N>
 struct gives_value<hgraph::TSL<C, N>> {
-    template <class V>
-    static bool of(const V& value) {
+    template <class E, class V>
+    static bool of(const E& endpoint, const V& value) {
         using Shape = detail::list_schema<hgraph::TSL<C, N>>;
         if constexpr (std::is_same_v<V, typename endpoint_read<hgraph::TSL<C, N>>::delta_type>) {
+            constexpr bool held = !std::is_same_v<E, not_held>;
+            std::size_t size = 0;
+            if constexpr (held) {
+                size = endpoint.size();
+            }
+            std::size_t left = 0;
+            if constexpr (Shape::growing) {
+                left = detail::list_size_after(size, value);
+            } else {
+                left = Shape::size;
+            }
+            if (!value.updated.empty() &&
+                (value.updated.begin()->first < 0 ||
+                 static_cast<std::uint64_t>(value.updated.rbegin()->first) >= left)) {
+                return false;
+            }
             for (const auto& [index, element] : value.updated) {
-                static_cast<void>(index);
-                if (gives_value<C>::of(element)) {
+                if constexpr (held) {
+                    if (static_cast<std::size_t>(index) < size) {
+                        if (gives_value<C>::of(endpoint[static_cast<std::size_t>(index)], element)) {
+                            return true;
+                        }
+                        continue;
+                    }
+                }
+                if (gives_value<C>::of(not_held{}, element)) {
                     return true;
                 }
             }
-            if constexpr (Shape::growing) {
-                return detail::list_size_after(0, value) == 0;
-            } else {
-                return Shape::size == 0;
-            }
+            return left == 0;
         } else {
             return true;
         }

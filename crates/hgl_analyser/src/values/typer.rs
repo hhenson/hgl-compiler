@@ -102,6 +102,11 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// TYPE-16: the whole number each position and size written in a
+    /// list's delta comes to, by where it is written; none where two
+    /// passes of a loop over a pack give two. A reading taken back leaves
+    /// it as it is, for it reads the same constant again.
+    pub(super) delta_constants: HashMap<Location, Option<i64>>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -170,6 +175,7 @@ impl<'a> Typer<'a> {
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            delta_constants: HashMap::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,

@@ -231,42 +231,38 @@ TEST_CASE("invalidation clears an endpoint and wakes its reader once (END-4, END
                               });
 }
 
-/// A native's node that lends its result as a `var` endpoint (FN-15): 0
-/// invalidates it and lends it to a call that leaves it as it is, 1 to one
-/// that writes it, and any other value lends it alone.
-struct Lender {
-    static constexpr auto name = "test::lender";
+/// One output endpoint of an `i64`, with what `lend` asks of it and no graph:
+/// whether it holds a value.
+struct OutputDouble {
+    using schema = hgraph::TS<i64>;
 
-    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<hgraph::TS<i64>> out) {
-        const i64 value = command.value();
-        hglrt::Invalidation invalidated;
-        if (value < 2) {
-            invalidated.mark();
-            hglrt::fn_invalidate(out);
-        }
-        if (value == 0) {
-            CHECK(invalidated.lend(out, [&] { return hglrt::fn_valid(out); }) == false);
-            return;
-        }
-        const auto code = code_raised([&] { invalidated.lend(out, [&] { out.set(value); }); });
-        CHECK(code == (value == 1 ? std::optional<std::string>{hglrt::codes::write_after_invalidate} : std::nullopt));
-        CHECK(hglrt::fn_valid(out) == (value != 1));
-    }
+    struct Mutation {
+        bool* valid;
+        bool invalidate() const { return std::exchange(*valid, false); }
+    };
+
+    bool* held;
+
+    [[nodiscard]] bool valid() const { return *held; }
+    [[nodiscard]] datetime evaluation_time() const { return start; }
+    [[nodiscard]] Mutation begin_mutation(datetime) const { return Mutation{held}; }
+    void set(i64) const { *held = true; }
 };
 
 TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME-7, END-4, FN-15)") {
-    invalidated_seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<WatchAlone>(wiring,
-                                 hgraph::wire<Lender>(wiring, replayed(wiring, Dense<i64>{7, 0, 7, 1, 8})));
-    });
-    CHECK(invalidated_seen == std::vector<Seen<i64>>{
-                                  {start, true, true, 7, start},
-                                  {start + 1us, false, false, std::nullopt, std::nullopt},
-                                  {start + 2us, true, true, 7, start + 2us},
-                                  {start + 3us, false, false, std::nullopt, std::nullopt},
-                                  {start + 4us, true, true, 8, start + 4us},
-                              });
+    bool held = true;
+    const OutputDouble out{&held};
+    hglrt::Invalidation invalidated;
+    // Before an invalidate a call may write it.
+    CHECK_FALSE(code_raised([&] { invalidated.lend(out, [&] { out.set(7); }); }).has_value());
+    CHECK(held);
+    invalidated.mark();
+    hglrt::fn_invalidate(out);
+    // One that leaves it as it is gives what it gives.
+    CHECK(invalidated.lend(out, [&] { return hglrt::fn_valid(out); }) == false);
+    // One that wrote it fails, and the result stays not valid.
+    CHECK(code_raised([&] { invalidated.lend(out, [&] { out.set(8); }); }) == hglrt::codes::write_after_invalidate);
+    CHECK_FALSE(held);
 }
 
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
