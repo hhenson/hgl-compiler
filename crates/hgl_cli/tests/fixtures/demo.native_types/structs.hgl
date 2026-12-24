@@ -1,7 +1,7 @@
 # A struct that holds a native type, in each form that a struct has.
 module demo.wire_structs
 
-# eval-run: compiler, 9 tests: a struct that holds a native type of a provider of this repository, as connections, whole, nullable and generic #2833
+# eval-run: compiler, 11 tests: a struct that holds a native type of a provider of this repository, as connections, whole, nullable, generic, and as a dictionary's entry and a key #2833 #2834
 
 use demo.wires::{Wire, at, number_of}
 
@@ -21,6 +21,13 @@ struct Many {
     all: list<Wire>
     pair: tuple<Wire, i64>
     inner: atomic<Output>
+}
+
+# What a listener of a socket gives (TYPE-9, #2834).
+struct Listener {
+    streams: dict<i64, Wire>
+    seen: set<Wire>
+    failure: error
 }
 
 publish told_of(output: Output)
@@ -53,6 +60,19 @@ fn many(n: i64) -> atomic<Many> {
     }
 }
 
+fn listening(n: i64) -> Listener {
+    when modified(n) {
+        if n == 0 { return delta<Listener>(failure: error(message: "no")) }
+        return delta<Listener>(streams: delta<dict<i64, Wire>>(updated: {n: at(n)}), seen: delta<set<Wire>>(added: {at(n),}))
+    }
+}
+fn number_at(one: Wire) -> i64 => one.number
+fn accepted(n: i64) -> dict<i64, i64> => map(number_at, listening(n).streams)
+fn seen(n: i64) -> set<Wire> => listening(n).seen
+fn listener(n: i64) -> atomic<Listener> {
+    when modified(n) { return Listener(streams: {n: at(n)}, seen: {at(n),}, failure: error(message: "no")) }
+}
+
 test connections {
     assert eval output(n: [1]) == [Output(stream: at(1), data: "d")]
     assert eval stream(n: [1, 2]) == [at(1), at(2)]
@@ -64,6 +84,13 @@ test wholes {
 }
 test from_fields { assert eval joined(stream: [at(1)], data: ["a"]) == [Output(stream: at(1), data: "a")] }
 test in_a_dictionary { assert eval numbers(n: [1, 2]) == [{1: 1}, {1: 1, 2: 2}] }
+test in_a_field {
+    assert eval accepted(n: [0, 1, 0, 2]) == [_, {1: 1}, _, {1: 1, 2: 2}]
+    assert eval seen(n: [1, 2]) == [{at(1),}, {at(1), at(2)}]
+}
+test in_a_field_held_whole {
+    assert eval listener(n: [1]) == [Listener(streams: {1: at(1)}, seen: {at(1),}, failure: error(message: "no"))]
+}
 test nullable_fields {
     assert eval spare(n: [1, 2]) == [Spare(first: at(1), other: null), Spare(first: at(2), other: at(3))]
 }
