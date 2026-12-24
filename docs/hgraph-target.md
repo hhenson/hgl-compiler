@@ -404,8 +404,8 @@ those above:
 | Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
-as a key, the delta of a tuple, a native type that a module declares, `any` and a window are reported
-(#2483).
+as a key, the delta of a tuple, a native type that a module declares, `any` and a
+window are reported (#2483).
 
 A run that calls a channel whose result has a delta of its own is reported at
 the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
