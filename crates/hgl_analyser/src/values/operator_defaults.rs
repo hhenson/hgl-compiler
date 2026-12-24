@@ -4,6 +4,7 @@
 //! checks the expression in its defining scope (UNIT-7). With generic
 //! arguments in place, the selected parameter gives it a type (UNIT-8).
 
+use crate::hir::TypePackArgument;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1079,4 +1080,71 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
             record_field_default_lambda_arguments(&mut function.body, arguments);
         }
     });
+}
+
+impl Program {
+    /// The operator's configuration default inherited by a candidate's parameter
+    /// at `slot` (GEN-6). Candidate-only configuration has its own default.
+    pub fn inherited_configuration_default(
+        &self,
+        callee: &Callee,
+        slot: usize,
+    ) -> Option<&DefaultExpr> {
+        let Callee::Candidate {
+            operator,
+            module,
+            declaration,
+            ..
+        } = callee
+        else {
+            return None;
+        };
+        let owner = self.modules.get(operator.0)?;
+        let Detail::Callable(public) = owner.details.get(operator.1)? else {
+            return None;
+        };
+        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
+        else {
+            return None;
+        };
+        let index = public
+            .candidate_parameters(candidate)
+            .position(|index| index == Some(slot))?;
+        if !public.parameters[index].configuration {
+            return None;
+        }
+        owner.defaults.get(operator.1)?.get(index)?.as_ref()
+    }
+
+    /// GEN-6/10/17: inherited defaults use the public operator's packs,
+    /// preserving reflected keys and falling back to positional tuple arguments.
+    /// This applies even when the selected candidate has no generics.
+    pub(crate) fn operator_default_packs(
+        &self,
+        operator: (usize, usize),
+        generics: &[Argument],
+        reflected: &[TypePackArgument],
+    ) -> Vec<TypePackArgument> {
+        let Detail::Callable(signature) = &self.modules[operator.0].details[operator.1] else {
+            return Vec::new();
+        };
+        signature
+            .generics
+            .iter()
+            .zip(generics)
+            .enumerate()
+            .filter_map(|(index, (generic, argument))| {
+                if !matches!(generic.kind, crate::GenericKind::Pack { .. }) {
+                    return None;
+                }
+                if let Some(pack) = reflected.iter().find(|pack| pack.parameter == index) {
+                    return Some(pack.clone());
+                }
+                let Argument::Type(Type::Tuple(types)) = argument else {
+                    return None;
+                };
+                Some(TypePackArgument::positional(index, types.clone()))
+            })
+            .collect()
+    }
 }

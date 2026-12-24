@@ -32,6 +32,7 @@
 //! not known is reported once, where
 //! it was found, and never again where it is used (ERR-9).
 
+use crate::instance_set::walk_body_calls;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -233,18 +234,6 @@ use {
     requirement_solver::Solver,
     typer::{Mark, REREADS},
 };
-
-/// Walk calls and constructions in a body, including static references
-/// and the independently scoped bodies of anonymous functions.
-pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr)) {
-    forwarded_packs::walk_nested_calls(&body.statements, &mut |value| {
-        if requirements::called_or_referenced(value).is_some()
-            || matches!(value.kind, hir::ExprKind::Construct { .. })
-        {
-            visit(value);
-        }
-    });
-}
 
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(

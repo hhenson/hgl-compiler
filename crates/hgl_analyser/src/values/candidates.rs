@@ -6,6 +6,9 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::modes::Modes;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::declared::{
+    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Program, Role,
@@ -21,6 +24,9 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod report;
 mod sequence_readings;
+mod success;
+pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+mod trial_values;
 mod unselected;
 use super::nullable_ties::CandidateTrial;
 use super::read_state::TieFrame;
@@ -73,8 +79,7 @@ use super::operators::ReflectedCall;
 use super::read_results::Event;
 use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Unjudged};
-use super::requirements::holds;
-use super::requirements::{Condition, Unvalued, passes_value_on};
+use super::requirements::{Condition, Unvalued, holds, passes_value_on};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::slots::Takes;
@@ -88,9 +93,6 @@ use crate::body::{
     },
 };
 use crate::constant::Fault;
-use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
-};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -1097,9 +1099,10 @@ impl<'a> Typer<'a> {
                     }
                 }
                 if let Some(result) = success
-                    && !candidate.kind.candidate().is_some_and(|(role, _)| {
-                        super::candidate_contracts::guarantees_success(public, &taken, role, result)
-                    })
+                    && !candidate
+                        .kind
+                        .candidate()
+                        .is_some_and(|(role, _)| guarantees_success(public, &taken, role, result))
                 {
                     continue;
                 }

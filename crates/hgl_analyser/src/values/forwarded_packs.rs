@@ -18,13 +18,14 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
 use super::read_state::BoundPack;
-use super::requirements::{IndependentSourceBodies, called_or_referenced};
+use super::requirements::IndependentSourceBodies;
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, LocalId, PACK_ENTRY_LOCAL_PREFIX,
     PackInput, PackKey, Stmt, ValueCategory, needs_pack_inputs,
 };
+use crate::instance_set::called_or_referenced;
 use crate::program::{Binding, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
@@ -746,7 +747,7 @@ pub(crate) struct ForwardingInstance {
     pack_inputs: Vec<crate::hir::PackInput>,
     /// The ordinary const inputs a check in the body reads (FN-1, FMT-3),
     /// carried with the entries so the instance is read with both.
-    constants: crate::const_inputs::ReadInputs,
+    constants: crate::program_tables::ReadInputs,
     /// The module's test candidates remain visible through a pack call (TST-1).
     test_candidates: Option<crate::TestCandidateScope>,
 }
@@ -763,7 +764,7 @@ struct ForwardingCheck {
     functions: Vec<(usize, CallableCheck)>,
     type_packs: Vec<crate::hir::TypePackArgument>,
     pack_inputs: Vec<crate::hir::PackInput>,
-    constants: crate::const_inputs::ReadInputs,
+    constants: crate::program_tables::ReadInputs,
     test_candidates: Option<crate::TestCandidateScope>,
     body_calls: Option<Vec<CheckedCall>>,
     body_reports: Vec<hgl_diagnostics::Diagnostic>,
@@ -848,7 +849,7 @@ struct AnonymousCheck {
 }
 
 /// A selected call and the ordinary values its compile-time checks read.
-type CheckedCall = (Location, CallableSource, crate::const_inputs::ReadInputs);
+type CheckedCall = (Location, CallableSource, crate::program_tables::ReadInputs);
 
 fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<CheckedCall> {
     let mut calls = Vec::new();
@@ -858,7 +859,7 @@ fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<Check
                 callee, arguments, ..
             } => (callee, program.known_const_inputs(callee, arguments)),
             ExprKind::StaticCallable(callee) => {
-                (&**callee, crate::const_inputs::ReadInputs::default())
+                (&**callee, crate::program_tables::ReadInputs::default())
             }
             _ => return,
         };
@@ -887,7 +888,7 @@ impl CallableCheck {
                         callee, arguments, ..
                     } => (callee, program.known_const_inputs(callee, arguments)),
                     ExprKind::StaticCallable(callee) => {
-                        (&**callee, crate::const_inputs::ReadInputs::default())
+                        (&**callee, crate::program_tables::ReadInputs::default())
                     }
                     _ => return,
                 };
@@ -1098,7 +1099,7 @@ impl ForwardingInstance {
             constants: if with_constants {
                 program.known_const_inputs(callee, arguments)
             } else {
-                crate::const_inputs::ReadInputs::default()
+                crate::program_tables::ReadInputs::default()
             },
             test_candidates: callee.test_candidates(),
         })
@@ -1278,11 +1279,13 @@ pub(super) fn check_instances(
             let owner = (module, declaration);
             if let Some(body) = source.body(owner).or(body.as_ref()) {
                 let in_forwarding_body = forwarding.contains(&owner);
-                super::walk_body_calls(body, &mut |value| record(value, in_forwarding_body));
+                crate::instance_set::walk_body_calls(body, &mut |value| {
+                    record(value, in_forwarding_body)
+                });
             }
         }
         for body in unit.statement_bodies() {
-            super::walk_body_calls(body, &mut |value| record(value, false));
+            crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
         }
         if let Some(run) = &unit.run_body {
             run.call

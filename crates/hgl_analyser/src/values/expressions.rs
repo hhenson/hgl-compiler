@@ -4,9 +4,11 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use super::deltas::listed;
 use super::modes::Modes;
 use super::read_state::{self, Expected};
 use super::readings::plain;
+use crate::hir;
 use crate::program::OperatorRef;
 use std::borrow::Cow;
 
@@ -2054,5 +2056,123 @@ impl<'a> Typer<'a> {
             .iter()
             .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
             .then(|| result.clone())
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
+    /// from its properties.
+    ///
+    /// TYPE-16: "One that is a type of its own is constructed by its
+    /// properties, by name ... A property left out is empty, or null
+    /// for a struct's field, a nullable's `value`, and a list's
+    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
+    /// written as one is."
+    ///
+    /// A delta that is another type the language has, a scalar's, a
+    /// tuple's or a window's, has no constructor: the owner on
+    /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
+    /// `delta.argument_name`, the empty form included". Each property
+    /// it names is reported, or the constructor where it names none. The
+    /// constructor of a delta not known yet, a generic parameter's, is
+    /// not read. `None` where the call constructs no delta: the caller
+    /// reads its arguments for what they report themselves.
+    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
+        // TYPE-16, ERR-9: recovery inserts a missing positional input
+        // when the entire argument list is absent. Only a written `()`
+        // asks the constructor to check an empty set of properties.
+        if node.inputs().iter().any(|input| {
+            input.role == crate::body::terms::Role::Positional
+                && !node.body().origin(input.at).is_written()
+        }) {
+            return Some((ExprKind::Unread, Type::Unknown));
+        }
+        let written = self.written_type_at(node.owner, node.used);
+        let properties = match written.as_deref() {
+            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+            _ => None,
+        };
+        if let Some(ty) = written.as_deref()
+            && !matches!(ty, Type::Delta(_))
+            && !open(ty)
+        {
+            let ty = ty.clone();
+            self.no_delta_constructor(node, &ty);
+            return None;
+        }
+        let (Some(ty), Some(properties)) = (written, properties) else {
+            return None;
+        };
+        let ty = ty.into_owned();
+        // TYPE-16/18: a delta of a Type-holding operand has been rejected
+        // at the operand (`delta.unsupported_shape`). Its property types
+        // cannot be used, so no argument is fitted against them: a type
+        // mismatch there would cascade from that rejection (ERR-9).
+        let forbidden = matches!(&ty, Type::Delta(of)
+            if self.env.program.holds_type_value(of) == Ok(true));
+        let mut given = vec![false; properties.len()];
+        let mut arguments = Vec::new();
+        // Each property given, with its value as written and its type,
+        // for the constants among its entries.
+        let mut written = Vec::new();
+        for (name, value) in self.supplied(node) {
+            let position = name.as_ref().and_then(|name| {
+                properties
+                    .iter()
+                    .position(|(property, _)| property == name.text.as_ref())
+            });
+            let Some(position) = position else {
+                // A name that is no property of the delta. An argument
+                // with no name has none to report.
+                if let Some(name) = &name {
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::DELTA_ARGUMENT_NAME,
+                            Location::new(self.env.file, name.span),
+                            format!("`{ty}` has no property `{}`", name.text.as_ref()),
+                            "TYPE-16",
+                        )
+                        .with_note(format!("it has {}", listed(&properties))),
+                    );
+                }
+                arguments.push(hir::Argument {
+                    parameter: None,
+                    pack: None,
+                    value: self.expression_use(value, Some(&Type::Unknown)),
+                });
+                continue;
+            };
+            if std::mem::replace(&mut given[position], true)
+                && let Some(name) = &name
+            {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::DELTA_DUPLICATE_ARGUMENT,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` is given twice", name.text.as_ref()),
+                    "TYPE-16",
+                ));
+            }
+            let (property, expected) = &properties[position];
+            let read = self.expression_use(value, Some(expected));
+            let place = format!("the property `{property}`");
+            let before = self.results.diagnostics.len();
+            let fitted = self.fit(read, expected, &place);
+            if forbidden {
+                // The operand is already rejected; what the property's
+                // type reports of the argument is not kept.
+                self.results.drop_diagnostics(before);
+            }
+            arguments.push(hir::Argument {
+                parameter: Some(position),
+                pack: None,
+                value: fitted,
+            });
+            written.push((position, value, expected.clone()));
+        }
+        self.delta_overlap(&ty, &written);
+        self.delta_bounds(node, &ty, &written);
+        Some((ExprKind::Delta { arguments }, ty))
     }
 }

@@ -853,3 +853,21 @@ impl<'a> Typer<'a> {
             .collect()
     }
 }
+
+impl Declaration {
+    /// GEN-3: an incomplete requires clause has an insertion site,
+    /// but no condition for the solver to test.
+    pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
+        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
+        self.owner?;
+        self.requirement(program)
+            .filter(|node| node.store.origin(node.site()).is_written())
+    }
+}
+
+impl SourceUse {
+    /// GEN-3: a written set of alternatives for membership.
+    pub(super) fn constraint_set(&self) -> bool {
+        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
+    }
+}
