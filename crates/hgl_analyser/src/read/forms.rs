@@ -355,7 +355,12 @@ impl Reader<'_> {
     /// condition applies the strip once T is resolved.
     fn strip_null(&mut self, used: Use) -> Type {
         let in_requires = self.body().parents.root(used.term) == Some(Slot::Requires);
-        let inner = self.inner(used, Position::OPERAND);
+        // GEN-13: a generic value parameter is no type to strip.
+        let position = Position {
+            constant: false,
+            ..Position::OPERAND
+        };
+        let inner = self.inner(used, position);
         if !in_requires {
             if let Some(name) = walk::tokens(self.body(), used).next() {
                 self.diagnostics.emit(error(

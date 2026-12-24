@@ -19,11 +19,11 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
-use crate::body::walk::{extras, own, written};
+use crate::body::walk::{extras, own, references, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::{Constants, Fault, Scope};
 use crate::declared::names_parameter;
-use crate::program::{DeclarationKind, Phase, Program, Role};
+use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
 use crate::{codes, error};
 
@@ -644,7 +644,21 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 let generic = generics.iter().find(|generic| generic.name == name);
                 let ordinary_parameter = matches!(module.details.get(index), Some(Detail::Callable(signature))
                     if signature.parameters.iter().any(|parameter| parameter.name == name));
+                let used = Use {
+                    term: term.term,
+                    at: term.site,
+                };
+                // A module's constant is left to the call, which does not
+                // take it as known (UNIT-13).
+                let declared = program.binding_of(owner, used).is_some_and(|binding| {
+                    matches!(binding, Binding::Declarations { module, declarations }
+                    if declarations.iter().all(|&named| {
+                        program.modules[*module].declarations[named].kind
+                            != DeclarationKind::Constant
+                    }))
+                });
                 if ordinary_parameter
+                    || declared
                     || generic.is_some_and(|generic| {
                         !matches!(
                             &generic.kind,
@@ -686,6 +700,51 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     || extras.get(&term.site).is_some_and(|rest| !rest.is_empty())
                 {
                     continue;
+                }
+                // GEN-3: a `requires` "reads no value a program computes
+                // as it runs". A parameter named where a type may stand,
+                // alone or in a set, is reported where types are read;
+                // `type(x)` asks for the type alone (GEN-13).
+                for name in [left, right]
+                    .into_iter()
+                    .flat_map(|operand| references(body, *operand))
+                {
+                    let queried = body
+                        .parents
+                        .ancestors(name.term)
+                        .take_while(|outer| outer.term != term.term)
+                        .any(|outer| {
+                            matches!(
+                                body.term(outer.term),
+                                Term::Apply {
+                                    head: Head::Primitive(Primitive::TypeQuery),
+                                    ..
+                                }
+                            )
+                        });
+                    let Some(Binding::Local {
+                        at,
+                        kind: LocalKind::Parameter,
+                    }) = program.binding_of(owner, name)
+                    else {
+                        continue;
+                    };
+                    if queried || crate::read::type_position(body, name) {
+                        continue;
+                    }
+                    let span = body.origin(name.at).span;
+                    diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::TYPE_NOT_A_TYPE,
+                            Location::new(file, span),
+                            "a `requires` compares types and constants, and this is a parameter"
+                                .to_string(),
+                            "GEN-3",
+                        )
+                        .with_related(*at, "declared here")
+                        .with_note(crate::read::parameter_note(body, *at)),
+                    );
                 }
                 // The generic value parameter a lone name is.
                 let option = |operand: &Use| {

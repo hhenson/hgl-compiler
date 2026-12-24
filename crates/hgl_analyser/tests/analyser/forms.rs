@@ -410,8 +410,9 @@ fn a_public_var_is_reported_only_on_the_operator() {
     );
 }
 
-/// GEN-6: a condition on an option does not restore a missing const
-/// modifier. The value and native candidates reject where declared.
+/// GEN-3, GEN-6: a condition on an option does not restore a missing const
+/// modifier. The value and native candidates reject where the condition
+/// names it, as any that reads a parameter does.
 #[test]
 fn a_candidates_option_condition_does_not_replace_const() {
     let checked = module(concat!(
@@ -429,11 +430,11 @@ fn a_candidates_option_condition_does_not_replace_const() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:48 operator/impl.parameter GEN-6",
-            "m.hgl:6:41 operator/impl.parameter GEN-6",
-            "m.hgl:7:43 operator/impl.parameter GEN-6",
-            "m.hgl:8:41 operator/impl.parameter GEN-6",
-            "m.hgl:10:41 operator/impl.parameter GEN-6",
+            "m.hgl:5:14 type/type.not_a_type UNIT-10",
+            "m.hgl:6:69 type/type.not_a_type UNIT-10",
+            "m.hgl:7:80 type/type.not_a_type UNIT-10",
+            "m.hgl:9:14 type/type.not_a_type UNIT-10",
+            "m.hgl:11:14 type/type.not_a_type UNIT-10",
         ],
         "{}",
         checked.report

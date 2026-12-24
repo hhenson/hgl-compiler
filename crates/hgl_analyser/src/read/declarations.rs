@@ -207,7 +207,6 @@ impl Reader<'_> {
         self.in_signature = false;
         self.reading_struct = false;
         self.value_function = false;
-        self.option_owner = None;
         self.read.clear();
     }
 
@@ -234,10 +233,6 @@ impl Reader<'_> {
         // FN-1: a `const fn` of any form, a value candidate of an
         // operator included (GEN-4).
         self.value_function = declaration.kind.role() == Some(BindingRole::Value);
-        self.option_owner = match declaration.kind.candidate() {
-            Some((BindingRole::Value, operator)) => operator,
-            _ => None,
-        };
         self.generic_parameters();
         let mut detail = match body.declaration.role {
             OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {

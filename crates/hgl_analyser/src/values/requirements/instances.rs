@@ -161,8 +161,8 @@ pub(in crate::values) fn instances_hold(
             // UNIT-14: an application's sees the application's.
             let test_only = module.declarations[position].test_only;
             let scope = crate::TestCandidateScope::of(program, module, test_only);
-            for written in program.owner_annotations(module.declarations[position].typing_owner()) {
-                applied_in(&written.ty, written.at, scope, &mut made);
+            for (at, ty) in program.owner_types(module.declarations[position].typing_owner()) {
+                applied_in(ty, at, scope, &mut made);
             }
             if !declared.is_empty()
                 && values::operator_defaults::selects_configuration(program, module, position)
@@ -257,9 +257,10 @@ pub(in crate::values) fn instances_hold(
         // declaration written in the test is the declaration walk's: its
         // `Outer<T>?` is told for each instance.
         let scope = crate::TestCandidateScope::of(program, module, true);
-        for test in 0..module.tests.len() {
-            for written in program.test_annotations(module, test) {
-                applied_in(&written.ty, written.at, scope, &mut given);
+        // Its helpers have separate owners and check their own types.
+        for test in &module.tests {
+            for (at, ty) in program.owner_types(test.owner) {
+                applied_in(ty, at, scope, &mut given);
             }
         }
         if let Some(run) = &module.run_body {

@@ -447,13 +447,26 @@ impl Program {
         .map(|slot| unit.annotation(slot))
     }
 
-    /// TST-1: a test's helpers have separate owners and check their own annotations.
-    pub(super) fn test_annotations<'a>(
-        &'a self,
-        module: &Module,
-        test: usize,
-    ) -> impl Iterator<Item = &'a crate::types::WrittenType> + use<'a> {
-        self.owner_annotations(module.tests[test].owner)
+    /// GEN-3: the types a declaration or test writes, each where it is
+    /// written: its annotations, then the generic arguments of its calls
+    /// and of the functions it gives by name (GEN-8).
+    pub(super) fn owner_types(&self, owner: OwnerId) -> impl Iterator<Item = (Location, &Type)> {
+        let site = Site {
+            owner,
+            origin: self.body_tree.owner(owner).at,
+        };
+        let unit = super::required(self.module_of(owner));
+        let arguments = self
+            .lexical_slots(site, false)
+            .into_iter()
+            .flat_map(|slot| &unit.application(slot).arguments)
+            .filter_map(|(at, argument)| match argument {
+                Argument::Type(ty) => Some((*at, ty)),
+                _ => None,
+            });
+        self.owner_annotations(owner)
+            .map(|written| (written.at, &written.ty))
+            .chain(arguments)
     }
 
     /// FN-4, FN-17: preserve resolution order across dependent statements.
