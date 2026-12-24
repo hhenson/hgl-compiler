@@ -131,3 +131,36 @@ fn the_dump_shows_a_narrowed_read() {
     assert_eq!(first.matches("kind: Narrowed(0)").count(), 1, "{first}");
     assert!(first.matches("kind: Local(0)").count() >= 2, "{first}");
 }
+
+/// SDOC-9 (#1513): a production dump does not read the documentation
+/// examples, as a production build does not, so one that does not parse
+/// rejects the test view alone.
+#[test]
+fn a_production_dump_skips_the_documentation_examples() {
+    let root = scratch("dump-examples");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "/** Gives one.\n",
+            "\n",
+            "Examples:\n",
+            "    ```hgl\n",
+            "    fn broken( =>\n",
+            "    ```\n",
+            "*/\n",
+            "export const fn one() -> i64 => 1\n",
+        ),
+    );
+    for command in ["dump-typed-bodies", "dump-lowered"] {
+        let tests = hgl(&[command, &argument(&root)]);
+        let reported = text(&tests.stderr);
+        assert_eq!(tests.status.code(), Some(1), "{command}: {reported}");
+        assert!(reported.contains("app.hgl:6:"), "{command}: {reported}");
+
+        let production = hgl(&[command, "--production", &argument(&root)]);
+        assert_eq!(text(&production.stderr), "", "{command}");
+        assert_eq!(production.status.code(), Some(0), "{command}");
+    }
+}
