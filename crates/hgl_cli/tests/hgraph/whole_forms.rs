@@ -83,6 +83,17 @@ fn a_list_position_given_again_is_new_on_the_sdk() {
     runs(
         "demo.resized_lists",
         include_str!("../fixtures/demo.resized_lists.hgl"),
+        12,
+    );
+}
+
+/// TIME-7, TIME-9, TYPE-16: a list asks each position by its own form.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_list_asks_its_positions_by_their_forms_on_the_sdk() {
+    runs(
+        "demo.list_positions",
+        include_str!("../fixtures/demo.list_positions.hgl"),
         9,
     );
 }

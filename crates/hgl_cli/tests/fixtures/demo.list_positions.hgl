@@ -1,0 +1,120 @@
+# TIME-7, TIME-9, TYPE-16, END-7: a list and its reader ask each position by its
+# own form: whether it holds a value, and whether its delta names a change.
+module demo.list_positions
+
+# A list of structs that hold no value is not valid (TIME-9).
+struct Row {
+    a: list<i64>
+}
+
+fn rows(step: i64) -> list<Row, 2> {
+    inject out
+    when {
+        if step == 0 { out = delta<list<Row, 2>>(updated: [0: delta<Row>(a: delta<list<i64>>(updated: [0: 1]))]) }
+        if step == 1 { out = delta<list<Row, 2>>(updated: [0: delta<Row>(a: delta<list<i64>>(removed: [0]))]) }
+        if step == 2 { out = delta<list<Row, 2>>(updated: [1: delta<Row>(a: delta<list<i64>>(updated: [0: 1]))]) }
+    }
+}
+fn probe(rows: list<Row, 2>, step: i64) -> tuple<bool, bool, bool> {
+    when valid([]) && modified(step) { return (valid(rows), valid(rows[0]), all_valid(rows)) }
+}
+fn seen(step: i64) -> tuple<bool, bool, bool> => probe(rows(step), step)
+test lost_child { assert eval seen([0, 1, 2]) == [(true, true, false), (false, false, false), (true, false, false)] }
+
+struct Pair {
+    a: i64
+    b: i64
+}
+fn grows(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { out = delta<list<Pair>>(updated: [0: delta<Pair>()]) }
+        if step == 1 { out = delta<list<Pair>>(updated: [0: delta<Pair>(a: 1)]) }
+        if step == 2 { out = delta<list<Pair>>(updated: [1: delta<Pair>()]) }
+    }
+}
+fn gprobe(rows: list<Pair>, step: i64) -> tuple<bool, bool, bool> {
+    when valid([]) && modified(step) { return (valid(rows), valid(rows[0]), all_valid(rows)) }
+}
+fn gseen(step: i64) -> tuple<bool, bool, bool> => gprobe(grows(step), step)
+test empty_struct { assert eval gseen([0, 1, 2]) == [(false, false, false), (true, true, true), (true, true, false)] }
+
+# A value that leaves a window names no change, in any parent (TIME-7).
+struct Box {
+    readings: rolling_window<i64, 3us, 0s>
+}
+
+fn boxes(x: i64) -> list<Box> {
+    when { return delta<list<Box>>(updated: [0: delta<Box>(readings: x)]) }
+}
+
+fn no_update(bs: list<Box>) -> tuple<bool, bool> {
+    when modified(bs) { return (delta_value(bs).updated == [], valid(bs[0])) }
+}
+
+fn list_changes(x: i64) -> tuple<bool, bool> => no_update(boxes(x))
+
+test window_field_delta {
+    assert eval list_changes(x: [1, 2]) == [
+        (false, true), (false, true), _, _, (true, true), (true, true),
+    ]
+}
+
+fn empty_box(bs: list<Box>) -> bool {
+    when modified(bs) { return delta_value(bs).updated == [0: delta<Box>()] }
+}
+
+fn start_sample(x: i64, go: bool) -> bool {
+    let bs = boxes(x)
+    if go { empty_box(bs) } else { false }
+}
+
+test first_sample {
+    assert eval start_sample(x: [1, 2], go: [false, _, true, false]) == [false, _, true, false]
+}
+
+test sample_as_a_value_leaves {
+    assert eval start_sample(x: [1, 2], go: [false, _, _, _, true]) == [false, _, _, _, true, false]
+}
+
+struct Named {
+    name: str
+    box: Box
+}
+fn nameds(x: i64) -> list<Named> {
+    when { return delta<list<Named>>(updated: [0: delta<Named>(box: delta<Box>(readings: x))]) }
+}
+fn named_told(bs: list<Named>) -> bool { when modified(bs) { return delta_value(bs).updated == [] } }
+test nested_struct { assert eval nested_run([1, 2]) == [false, false, _, _, true, true] }
+
+struct Shelf { boxes: list<Box, 2> }
+fn shelves(x: i64) -> Shelf {
+    when { return delta<Shelf>(boxes: delta<list<Box, 2>>(updated: [1: delta<Box>(readings: x)])) }
+}
+fn shelf_told(s: Shelf) -> bool { when modified(s) { return delta_value(s) == delta<Shelf>() } }
+test in_a_struct { assert eval shelf_run([1, 2]) == [false, false, _, _, true, true] }
+
+fn keyed(x: i64) -> dict<str, Box> {
+    when { return delta<dict<str, Box>>(updated: ["a": delta<Box>(readings: x)]) }
+}
+fn keyed_told(d: dict<str, Box>) -> bool { when modified(d) { return delta_value(d).updated == [] } }
+test in_a_dictionary { assert eval keyed_run([1, 2]) == [false, false, _, _, true, true] }
+
+struct Both {
+    a: i64
+    readings: rolling_window<i64, 3us, 0s>
+}
+fn boths(x: i64, a: i64) -> list<Both> {
+    when modified(x) || modified(a) {
+        if modified(x) { return delta<list<Both>>(updated: [0: delta<Both>(readings: x, a: a)]) }
+        return delta<list<Both>>(updated: [0: delta<Both>(a: a)])
+    }
+}
+fn both_told(bs: list<Both>) -> bool { when modified(bs) { return delta_value(bs).updated == [0: delta<Both>(a: 7)] } }
+test an_equal_scalar_as_a_value_leaves { assert eval both_run(x: [1], a: [7, _, _, _, 7]) == [false, _, _, _, true] }
+fn nested_run(x: i64) -> bool => named_told(nameds(x))
+fn shelf_run(x: i64) -> bool => shelf_told(shelves(x))
+fn keyed_run(x: i64) -> bool => keyed_told(keyed(x))
+fn both_run(x: i64, a: i64) -> bool => both_told(boths(x, a))
+
+# eval-run: compiler, 9 tests: Hgraph takes a struct for valid once written to, and a window ticks as a value leaves (#2081, #2442)

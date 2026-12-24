@@ -325,6 +325,54 @@ TEST_CASE("a position grown over and given nothing is not valid (TIME-7, TYPE-16
           GroupsDelta{.updated = {{1, {.added = {5}}}}, .removed = {0}, .size_modified = 2});
 }
 
+using Row = hgraph::UnNamedTSB<hgraph::Field<"_0", hgraph::TS<i64>>, hgraph::Field<"_1", Growing>>;
+template <auto N>
+using Rows = hgraph::TSL<Row, N>;
+std::vector<std::array<bool, 3>> tuples_seen;
+
+/// Position 0 given a list of one value, which loses it, and then 7.
+template <auto N>
+struct TupleRows {
+    static constexpr auto name = "test::tuple_rows";
+    using Delta = typename hglrt::endpoint_read<Rows<N>>::delta_type;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Rows<N>> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, Delta{.updated = {{0, {std::nullopt, list_delta<list<i64>>{.updated = {{0, 1}}}}}}});
+        } else if (step.value() == 1) {
+            hglrt::publish(out_, Delta{.updated = {{0, {std::nullopt, list_delta<list<i64>>{.removed = {0}}}}}});
+        } else {
+            hglrt::publish(out_, Delta{.updated = {{0, {i64{7}, std::nullopt}}}});
+        }
+    }
+};
+
+template <auto N>
+struct TupleRowsSeen {
+    static constexpr auto name = "test::tuple_rows_seen";
+
+    static void eval(hgraph::In<"rows", Rows<N>, hgraph::InputValidity::Unchecked> rows) {
+        tuples_seen.push_back({hglrt::fn_valid(rows), hglrt::fn_valid(rows[0]), hglrt::fn_all_valid(rows)});
+    }
+};
+
+template <auto N>
+std::vector<std::array<bool, 3>> tuple_rows_run() {
+    tuples_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<TupleRowsSeen<N>>(
+            wiring, hgraph::wire<TupleRows<N>>(wiring, replayed(wiring, Dense<i64>{0, 1, 2})));
+    });
+    return tuples_seen;
+}
+
+TEST_CASE("a list is valid where a position is by its own form (TIME-9, END-7)") {
+    using Seen = std::vector<std::array<bool, 3>>;
+    CHECK(tuple_rows_run<hgraph::unbounded_tsl_size>() ==
+          Seen{{true, true, true}, {false, false, false}, {true, true, true}});
+    CHECK(tuple_rows_run<2>() == Seen{{true, true, false}, {false, false, false}, {true, true, false}});
+}
+
 std::vector<std::optional<list<i64>>> totals_read;
 std::vector<std::optional<std::vector<double>>> f64_read;
 
