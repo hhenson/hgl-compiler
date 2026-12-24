@@ -41,6 +41,21 @@ fn a_mapped_key_with_parts_is_taken_whole() {
     );
 }
 
+/// ERR-12, TYPE-14, hgl-compiler#2309: a nullable struct refined in a graph is
+/// projected to a port of the struct, whose fields a child then reads.
+#[test]
+fn a_nullable_struct_refined_in_a_graph_is_projected() {
+    let unit = written(concat!(
+        "module m\n",
+        "struct Quote { bid: i64 }\n",
+        "fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }\n",
+    ));
+    assert!(
+        unit.contains("::hglrt::ProjectNullablePayload<::hgraph::TS<::hgraph::Optional<"),
+        "{unit}"
+    );
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);

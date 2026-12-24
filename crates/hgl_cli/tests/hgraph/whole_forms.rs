@@ -74,3 +74,26 @@ fn cancelled_writes_of_each_leaf_are_silent_on_the_sdk() {
         11,
     );
 }
+
+/// TIME-7, TYPE-16: a list position dropped and given again in one evaluation
+/// is a new one.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_list_position_given_again_is_new_on_the_sdk() {
+    runs(
+        "demo.resized_lists",
+        include_str!("../fixtures/demo.resized_lists.hgl"),
+        5,
+    );
+}
+
+/// ERR-12, TYPE-14: a nullable struct refined in a graph.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_struct_refines_in_a_graph_on_the_sdk() {
+    runs(
+        "demo.nullable_payloads",
+        include_str!("../fixtures/demo.nullable_payloads.hgl"),
+        3,
+    );
+}

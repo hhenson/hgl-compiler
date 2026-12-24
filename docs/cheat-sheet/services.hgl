@@ -126,3 +126,23 @@ test the_state_of_the_link {
     bind watcher
     assert eval shown() == ["connected"]
 }
+
+struct Listing {
+    venue: str
+    symbol: str
+}
+
+export subscribe depth(listing: atomic<Listing>) -> i64
+
+const fn depths(listings: set<Listing>) -> dict<Listing, i64> {
+    var found: dict<Listing, i64> = {:}
+    for listing in listings { found[listing] = 100 }
+    return found
+}
+adaptor venues serves depth { depth = depths(depth.keys) }
+fn depth_of(listing: atomic<Listing>) -> i64 => depth(listing)
+
+test a_struct_key {
+    bind venues
+    assert eval depth_of(listing: [Listing(venue: "L", symbol: "VOD")]) == [_, 100]
+}

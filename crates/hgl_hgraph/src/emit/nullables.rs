@@ -362,7 +362,7 @@ pub(super) fn refuses_published_delta(
 }
 
 /// True where `ty` is a nullable of a struct.
-pub(super) fn nullable_struct(ty: &Type) -> bool {
+fn nullable_struct(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { kind: NamedKind::Struct, .. })
