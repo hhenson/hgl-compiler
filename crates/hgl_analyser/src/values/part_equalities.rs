@@ -1273,11 +1273,7 @@ impl<'a> Typer<'a> {
         }
         if !tested {
             let reported = self.results.diagnostics.len();
-            if type_packs.is_empty() {
-                self.requires_met(at, (module, declaration), generics);
-            } else {
-                self.pack_requires_met(at, (module, declaration), generics, type_packs);
-            }
+            self.given_on_requires_met(at, (module, declaration), (generics, type_packs), &[]);
             if self.results.diagnostics.len() != reported {
                 return;
             }

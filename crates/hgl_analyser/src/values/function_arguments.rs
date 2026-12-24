@@ -247,13 +247,13 @@ impl<'a> Typer<'a> {
             // still open, as `R` in `const fn(...{Ps}) -> R`.
             if type_packs.is_empty() {
                 if template.types().all(whole) || actual.types().all(whole) {
-                    self.requires_met(at, target, &generics);
+                    self.given_on_requires_met(at, target, (&generics, &[]), &[]);
                     tested = true;
                 }
             } else if actual.types().all(whole)
                 && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
             {
-                self.pack_requires_met(at, target, &generics, &type_packs);
+                self.given_on_requires_met(at, target, (&generics, &type_packs), &[]);
                 tested = true;
             }
         }

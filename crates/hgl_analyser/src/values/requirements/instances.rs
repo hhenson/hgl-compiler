@@ -1506,6 +1506,14 @@ pub(super) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
+/// True where a `requires.unmet` has been reported within the call at `at`.
+pub(in crate::values) fn unmet_within(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+            && contains_location(at, earlier.primary)
+    })
+}
+
 /// True where the typer rejected the call or struct application of
 /// `callee` at `at`, given `generics` and `type_packs`, because its
 /// `requires` does not hold (GEN-3). A rejected one makes no instance, so

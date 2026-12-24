@@ -1447,6 +1447,19 @@ pub(super) fn check_instances(
                 let mut link = None;
                 let mut outgrown = false;
                 checked.walk_calls(&mut |value| {
+                    // ERR-9: one rejection of a law, where the function was
+                    // given or here, is enough of a report of one call.
+                    if let Some(report) = super::requirements::given_law_unmet(
+                        program,
+                        value,
+                        &instance.functions,
+                        instance.test_candidates,
+                    ) {
+                        if !super::requirements::unmet_within(diagnostics, at) {
+                            emit_instance_report(report, &[path()], diagnostics);
+                        }
+                        return;
+                    }
                     let Some(child) = ForwardingInstance::for_check(program, value) else {
                         return;
                     };
