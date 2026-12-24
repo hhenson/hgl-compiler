@@ -121,6 +121,53 @@ struct SeeShelf {
     }
 };
 
+/// The provider of `channel tally(send: i64) -> dict<i64, i64>`: it answers a value
+/// with that key in two offers, which join as one arrival.
+using Counts = hgraph::TSD<i64, TS<i64>>;
+struct tally_hgl {
+    struct options {};
+    using connector = hglrt::connector<Books>;
+    static std::unique_ptr<tally_hgl> make(const options&, connector& out) { return std::make_unique<tally_hgl>(out); }
+    explicit tally_hgl(connector& out) : out_(out) {}
+
+    void start() {}
+    void stop() {}
+    void on_input(const i64& value) {
+        CHECK(out_.try_send(Books{{{value, 1}}, {}}));
+        CHECK(out_.try_send(Books{{{value + 1, 2}}, {}}));
+    }
+
+  private:
+    connector& out_;
+};
+
+/// Whether `channels::take` takes the channel C in the form `Schema`.
+template <class C, Form F, class Schema>
+concept takes = requires(hgraph::Wiring& wiring, const hgraph::Port<TS<i64>>& wake, C& channel) {
+    channels::take<F, Schema>(wiring, wake, channel);
+};
+
+// CSVC-11, CSVC-20: a channel bound with no form of its result keeps the last
+// offer alone under `conflate` and joins none, so it is taken only where the
+// delta is the value. One bound with a form is taken in that form.
+using channels::Channel;
+static_assert(takes<Channel<tally_hgl, i64, Counts>, Form::plain, Counts>);
+static_assert(takes<Channel<tally_hgl, i64, Counts>, Form::conflate, Counts>);
+static_assert(!takes<Channel<tally_hgl>, Form::plain, Counts>);
+static_assert(!takes<Channel<tally_hgl>, Form::burst, Counts>);
+static_assert(!takes<Channel<tally_hgl>, Form::conflate, Counts>);
+static_assert(!takes<Channel<tally_hgl, i64, Counts>, Form::conflate, Shelf>);
+
+/// Writes each tick of a `Counts` to `seen`, and stops the run at the first.
+struct SeeCounts {
+    static constexpr auto name = "test::see_counts";
+
+    static void eval(hgraph::In<"value", Counts> value, hgraph::EngineControlView engine) {
+        seen->texts.push_back(hglrt::text_of(hglrt::fn_delta_value(value)));
+        engine.request_stop();
+    }
+};
+
 /// Reads the status, as a call's client does.
 struct ReadStatus {
     static constexpr auto name = "test::read_status";
@@ -140,6 +187,23 @@ Texts shelved(std::vector<ShelfDelta> offers, std::string last) {
         const auto wake = adaptors.wake(wiring, channel);
         hgraph::wire<ReadStatus>(wiring, channels::status(wiring, wake, channel));
         hgraph::wire<SeeShelf>(wiring, channels::take<F, Shelf>(wiring, wake, channel));
+    };
+    (void)hglrt::testing::run(entry, {.length = 60s}, hglrt::testing::Mode::real_time);
+    return saw.texts;
+}
+
+/// What a call that sends 1 to `tally` and receives in the form F publishes first.
+template <Form F>
+Texts counted() {
+    Seen saw;
+    seen = &saw;
+    Adaptors adaptors;
+    auto& channel = adaptors.bind<tally_hgl, i64, Counts>({}, {.form = F});
+    const auto entry = [&](hgraph::Wiring& wiring, hglrt::datetime) {
+        const auto wake = adaptors.wake(wiring, channel);
+        hgraph::wire<ReadStatus>(wiring, channels::status(wiring, wake, channel));
+        hgraph::wire<SeeCounts>(wiring, channels::take<F, Counts>(wiring, wake, channel));
+        channels::give(wiring, hglrt::constant<i64>(wiring, 1), channel);
     };
     (void)hglrt::testing::run(entry, {.length = 60s}, hglrt::testing::Mode::real_time);
     return saw.texts;
@@ -203,6 +267,12 @@ TEST_CASE("CSVC-3, CSVC-11, END-5: conflate is silent where its offers leave wha
                              "delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [10: 101], "
                              "removed: [])], removed: [])",
                              "holds [1: [10: 101], 2: []]"});
+}
+
+TEST_CASE("CSVC-11, CSVC-20: a channel bound with its result's form sends a value and takes the deltas") {
+    const Texts both{"delta<dict<i64, i64>>(updated: [1: 1, 2: 2], removed: [])"};
+    CHECK(counted<Form::plain>() == both);
+    CHECK(counted<Form::conflate>() == both);
 }
 
 } // TEST_SUITE
