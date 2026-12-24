@@ -194,6 +194,9 @@ hgraph: partial
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
   same way (TYPE-16). Left: a position removed and given an equal value ticks (#2586).
+  `removed` leaves out a position that held no value before it was dropped (#2757).
+- The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
+  because a value left a window in it; the parent still ticks (#2442).
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
   leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
   or a nullable) with at least two potential writes stages whole
@@ -283,6 +286,8 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
+- `valid` and `all_valid` of a list ask each position by its own form: a struct that a
+  write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
