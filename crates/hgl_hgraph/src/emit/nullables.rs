@@ -19,9 +19,8 @@
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
 //! A nullable of a struct with an optional struct field or a list field (at
-//! any depth, including behind an atomic field), a
-//! refined read of one in a graph, a nullable of an empty tuple or of one
-//! with a collection position, a nullable of any other type, and a
+//! any depth, including behind an atomic field), a nullable of an empty
+//! tuple or of one with a collection position, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left

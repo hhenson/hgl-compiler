@@ -496,29 +496,34 @@ void invalidated(const O& child) {
     }
 }
 
+/// Clears what `part` still holds of a position or an entry that was dropped
+/// and is given again in one evaluation (TIME-7: it is a new one). hgraph's
+/// `invalidate` leaves alone a fixed list that is not valid, though a growing
+/// list in it that lost every value still has its size (TYPE-16), so the parts
+/// are cleared one by one. An empty collection holds nothing to clear, and
+/// stays as it is: an empty value given again changes nothing (END-5).
+void renewed(const hgraph::TSOutputView& part);
+
+/// The same of a child of any form: one with parts by its schema, through its
+/// `base()`; a scalar's or a reference's, which has none, by its value alone.
+template <class O>
+void renewed_child(const O& child) {
+    if constexpr (requires { renewed(child.base()); }) {
+        renewed(child.base());
+    } else if (child.valid()) {
+        invalidated(child);
+    }
+}
+
 /// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
 /// position that a smaller size drops until the cycle ends, and gives the same
-/// child back, with what it held, where the list grows over it again. TIME-7:
-/// the position is a new one, so what it held is cleared. A child that is
-/// valid and empty holds nothing to clear, and stays as it is: an empty value
-/// given again changes nothing (END-5).
+/// child back, with what it held, where the list grows over it again.
 template <class O>
 void resized(const O& out, std::size_t size) {
     const std::size_t held = out.size();
     out.resize(size);
     for (std::size_t index = held; index < size; ++index) {
-        const auto child = out[index];
-        if constexpr (window_view<decltype(child)>) {
-            invalidated(child);
-        } else {
-            bool holds = child.valid();
-            if constexpr (requires { child.empty(); }) {
-                holds = holds && !child.empty();
-            }
-            if (holds) {
-                invalidated(child);
-            }
-        }
+        renewed_child(out[index]);
     }
 }
 
@@ -600,7 +605,15 @@ struct publisher<hgraph::TSL<C, N>> {
                                  delta.updated.rbegin()->first, size),
                      where);
             }
+            const std::size_t held = out.size();
             detail::resized(out, size);
+            // TYPE-16: a position grown over and given nothing is not valid,
+            // whatever a dropped one held there, an empty value included.
+            for (std::size_t index = held; index < size; ++index) {
+                if (!delta.updated.contains(static_cast<i64>(index)) && out[index].valid()) {
+                    detail::invalidated(out[index]);
+                }
+            }
         } else {
             size = Shape::size;
             for (const auto& [index, element] : delta.updated) {

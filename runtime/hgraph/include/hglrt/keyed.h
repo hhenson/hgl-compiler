@@ -586,6 +586,7 @@ struct ClearRestoredEntries<hgraph::TSD<K, V>> {
             const auto child = out.at(key);
             if (!held && holds(child)) {
                 detail::invalidated(child);
+                detail::renewed_child(child);
             }
             if constexpr (ClearRestoredEntries<V>::needed) {
                 ClearRestoredEntries<V>::apply(child, change);
@@ -831,6 +832,8 @@ auto added_entry(const O& out, const typename O::key_type& key) {
     auto child = out.at(key);
     if (!held && ClearRestoredEntries<schema_of<O>>::holds(child)) {
         detail::invalidated(child);
+        // What `invalidate` leaves in an entry that is not valid.
+        detail::renewed_child(child);
     }
     return child;
 }
