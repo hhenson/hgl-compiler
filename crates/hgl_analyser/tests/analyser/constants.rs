@@ -679,6 +679,53 @@ fn a_default_which_needs_itself_is_reported_where_declared() {
     );
 }
 
+/// UNIT-8 and TYPE-5: a module constant that constructs the struct changes
+/// nothing: the default is reported, whether the constructor that leaves
+/// the field out is a call or a `{field: value}`, and through two structs
+/// too (#2799: looking for an offset left out, LEX-12, never ended).
+#[test]
+fn a_constant_which_reads_a_cyclic_field_default_ends_in_a_report() {
+    let checked = check(&[
+        (
+            "called.hgl",
+            concat!(
+                "module called\n",
+                "struct Direct { a: i64 = Direct().a }\n",
+                "const D: Direct = Direct()\n",
+            ),
+        ),
+        (
+            "indirect.hgl",
+            concat!(
+                "module indirect\n",
+                "struct One { a: i64 = Two().b }\n",
+                "struct Two { b: i64 = One().a }\n",
+                "const D: One = One()\n",
+            ),
+        ),
+        (
+            "keyed.hgl",
+            concat!(
+                "module keyed\n",
+                "struct Node {\n    a: i64 = 0\n    next: Node? = {a: 1}\n}\n",
+                "const D: Node = {a: 2}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "called.hgl:2:26 name/default.cycle UNIT-8",
+            "indirect.hgl:2:23 name/default.cycle UNIT-8",
+            "indirect.hgl:3:23 name/default.cycle UNIT-8",
+            "keyed.hgl:4:5 type/field.recursive TYPE-6",
+            "keyed.hgl:4:19 name/default.cycle UNIT-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-8: a supplied field or parameter does not evaluate its default
 /// even if the call comes back to its own declaration.
 #[test]
