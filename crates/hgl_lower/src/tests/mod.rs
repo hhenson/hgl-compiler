@@ -7,10 +7,14 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+use crate::selection::Site;
+use crate::wire::{Builder, Run, Unwritten};
+
 mod check;
 mod copies;
 mod flow;
 mod golden;
+mod graph_bodies;
 mod instances;
 mod nodes;
 mod runs;
@@ -73,6 +77,20 @@ fn typed(
     let made = hgl_analyser::monomorphise(program, limits, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     crate::instances::Instances::of(program, made)
+}
+
+/// The passes a graph's returning loops may be written out as (CTRL-5).
+const PASSES: usize = 128;
+
+/// `expr`, a value of the graph `site` is in, as a run of its own.
+fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
+    let mut builder = Builder::new(site);
+    let run = builder.port(expr).map(|result| Run {
+        steps: builder.steps,
+        result,
+    });
+    crate::check::debug_run(&run, site, 0);
+    run
 }
 
 /// The declaration index in a fixture with one declaration of this name.

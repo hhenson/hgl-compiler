@@ -405,14 +405,13 @@
     (false, None)
 === readers
 === runs 0
-=== places
+=== graphs 5
 --- m graph `visit` @0:77..82 line 4
-  statement 0
+  graph inputs [offset#0, slot#1, member#2] configured [amount#3] stores [] built live_store fallible @0:176..211 gives [return: i64]
     steps
       evaluate [0]
           [0] statement:
             Inject { local: 4, config: [], at: @0:159..171 }
-  statement 1
     steps
       evaluate [0]
           [0] statement:
@@ -482,7 +481,6 @@
                 widened: false,
               },
             )
-  statement 2
     steps
       %0: i64 = lifted core.add_ [0] (p0@0 member#2, p1@1 offset#0) admits [i64, i64] body [1] result i64 @0:223..238
           [0] callee:
@@ -633,7 +631,7 @@
               ],
             }
 --- m graph `chosen` @0:251..257 line 9
-  statement 0
+  graph inputs [items#0, extra#1, selected#2] configured [] stores [] built gives [return: dict<i64, i64>]
     steps
       %0: dict<i64, i64> = keyed_map keys @0 selected#2: set<i64> @0:348..356 inputs [whole @4 extra#1: i64 @0:412..417: i64 @0:371..376, key: i64 @0:371..376, split @2 items#0: dict<i64, i64> @0:386..391: i64 @0:371..376, config @3 value [0]: i64 @0:401..402: i64 @0:401..402] @0:338..418
           [0] value:
@@ -661,7 +659,7 @@
                   }
       return: dict<i64, i64> = alias %0 @0:338..418
 --- m graph `folded` @0:533..539 line 14
-  statement 0
+  graph inputs [items#0, scale#1] configured [bias#2] stores [] built gives [return: i64]
     steps
       %0: i64 = constant value [0]: i64 @0:683..684
           [0] value:
@@ -935,13 +933,239 @@
                       },
                     },
                   )
+              graph inputs [acc#0, member#1, scale#2] configured [bias#3] stores [] built gives [return: i64]
+                steps
+                  %0: i64 = lifted core.mul_ [0] (p0@0 member#1, p1@1 scale#2) admits [i64, i64] body [1] result i64 @0:643..657
+                      [0] callee:
+                        Candidate {
+                          operator: (0, 25),
+                          operator_generics: [],
+                          operator_type_packs: [],
+                          module: 0,
+                          declaration: 292,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          test_candidates: None,
+                        }
+                      [1] body:
+                        Body {
+                          locals: [
+                            Local { name: "lhs", at: @0:643..649, kind: Parameter, ty: Scalar(I64), category: Value },
+                            Local { name: "rhs", at: @0:652..657, kind: Parameter, ty: Scalar(I64), category: Value },
+                          ],
+                          statements: [
+                            Return {
+                              value: Some(
+                                Expr {
+                                  kind: Call {
+                                    callee: Candidate {
+                                      operator: (0, 25),
+                                      operator_generics: [],
+                                      operator_type_packs: [],
+                                      module: 0,
+                                      declaration: 292,
+                                      generics: [],
+                                      type_packs: [],
+                                      requirements: [],
+                                      test_candidates: None,
+                                    },
+                                    arguments: [
+                                      Argument {
+                                        parameter: Some(0),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(0),
+                                          ty: Scalar(I64),
+                                          at: @0:643..649,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                      Argument {
+                                        parameter: Some(1),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(1),
+                                          ty: Scalar(I64),
+                                          at: @0:652..657,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                    ],
+                                    form: Binary(Multiply),
+                                    text: None,
+                                    braced: [],
+                                    lifted: false,
+                                  },
+                                  ty: Scalar(I64),
+                                  at: @0:643..657,
+                                  category: Value,
+                                  widened: false,
+                                },
+                              ),
+                              at: @0:643..657,
+                            },
+                          ],
+                        }
+                  %1: i64 = lifted core.add_ [0] (p0@0 acc#0, p1@1 %0) admits [i64, i64] body [1] result i64 @0:637..657
+                      [0] callee:
+                        Candidate {
+                          operator: (0, 23),
+                          operator_generics: [],
+                          operator_type_packs: [],
+                          module: 0,
+                          declaration: 285,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          test_candidates: None,
+                        }
+                      [1] body:
+                        Body {
+                          locals: [
+                            Local { name: "lhs", at: @0:637..640, kind: Parameter, ty: Scalar(I64), category: Value },
+                            Local { name: "rhs", at: @0:643..657, kind: Parameter, ty: Scalar(I64), category: Value },
+                          ],
+                          statements: [
+                            Return {
+                              value: Some(
+                                Expr {
+                                  kind: Call {
+                                    callee: Candidate {
+                                      operator: (0, 23),
+                                      operator_generics: [],
+                                      operator_type_packs: [],
+                                      module: 0,
+                                      declaration: 285,
+                                      generics: [],
+                                      type_packs: [],
+                                      requirements: [],
+                                      test_candidates: None,
+                                    },
+                                    arguments: [
+                                      Argument {
+                                        parameter: Some(0),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(0),
+                                          ty: Scalar(I64),
+                                          at: @0:637..640,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                      Argument {
+                                        parameter: Some(1),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(1),
+                                          ty: Scalar(I64),
+                                          at: @0:643..657,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                    ],
+                                    form: Binary(Add),
+                                    text: None,
+                                    braced: [],
+                                    lifted: false,
+                                  },
+                                  ty: Scalar(I64),
+                                  at: @0:637..657,
+                                  category: Value,
+                                  widened: false,
+                                },
+                              ),
+                              at: @0:637..657,
+                            },
+                          ],
+                        }
+                  return: i64 = lifted core.add_ [0] (p0@0 %1, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:637..664
+                      [0] callee:
+                        Candidate {
+                          operator: (0, 23),
+                          operator_generics: [],
+                          operator_type_packs: [],
+                          module: 0,
+                          declaration: 285,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          test_candidates: None,
+                        }
+                      [1] value:
+                        Expr { kind: Local(3), ty: Scalar(I64), at: @0:660..664, category: Value, widened: false }
+                      [2] body:
+                        Body {
+                          locals: [
+                            Local { name: "lhs", at: @0:637..657, kind: Parameter, ty: Scalar(I64), category: Value },
+                            Local { name: "rhs", at: @0:660..664, kind: Parameter, ty: Scalar(I64), category: Value },
+                          ],
+                          statements: [
+                            Return {
+                              value: Some(
+                                Expr {
+                                  kind: Call {
+                                    callee: Candidate {
+                                      operator: (0, 23),
+                                      operator_generics: [],
+                                      operator_type_packs: [],
+                                      module: 0,
+                                      declaration: 285,
+                                      generics: [],
+                                      type_packs: [],
+                                      requirements: [],
+                                      test_candidates: None,
+                                    },
+                                    arguments: [
+                                      Argument {
+                                        parameter: Some(0),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(0),
+                                          ty: Scalar(I64),
+                                          at: @0:637..657,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                      Argument {
+                                        parameter: Some(1),
+                                        pack: None,
+                                        value: Expr {
+                                          kind: Local(1),
+                                          ty: Scalar(I64),
+                                          at: @0:660..664,
+                                          category: Value,
+                                          widened: false,
+                                        },
+                                      },
+                                    ],
+                                    form: Binary(Add),
+                                    text: None,
+                                    braced: [],
+                                    lifted: false,
+                                  },
+                                  ty: Scalar(I64),
+                                  at: @0:637..664,
+                                  category: Value,
+                                  widened: false,
+                                },
+                              ),
+                              at: @0:637..664,
+                            },
+                          ],
+                        }
       return: i64 = alias %2 @0:601..713
 --- m graph `keep` @0:768..772 line 19
-  statement 0
+  graph inputs [acc#0, member#1] configured [] stores [] built gives [return: i64?]
     steps
       return: i64? = alias acc#0 @0:809..812
 --- m graph `widened` @0:816..823 line 20
-  statement 0
+  graph inputs [items#0, seed#1] configured [] stores [] built gives [return: i64?]
     steps
       %0: i64? = view seed#1 as i64? @0:909..913
       %1: i64? = reduction list @1 items#0: list<i64?> @0:902..907 seed @2 %0: i64? @0:909..913 member i64? captures [] @0:865..914

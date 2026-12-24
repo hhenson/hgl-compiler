@@ -28,9 +28,9 @@
 //! * [`canonical`]: the analyser's canonical type text, for names;
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
+//! * [`body`]: each graph's body, whole, for a target to print (#1657);
 //! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);
-//! * [`statement`]: what one statement of a graph is, for a target's walk
-//!   (FN-3, CTRL-1);
+//! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
@@ -59,6 +59,7 @@
 //! [`check`], which checks what holds of those values (#1042) on every
 //! run lowering gives in a debug build.
 
+pub mod body;
 pub mod calls;
 pub mod canonical;
 pub mod check;
@@ -85,6 +86,7 @@ pub mod wire;
 use hgl_analyser::{CallableLimits, Program};
 use hgl_diagnostics::{Category, Diagnostics};
 
+use crate::body::Graphs;
 use crate::instances::Instances;
 use crate::runs::Runs;
 use crate::services::Services;
@@ -117,14 +119,19 @@ pub struct Lowered<'a> {
     /// body calls, and for each run that binds or reaches one what serves
     /// it (SVC-3, SVC-11), by the keys `runs` has.
     pub services: Services,
+    /// The body of each graph, whole: a declaration's, an instance's and an
+    /// adaptor's (FN-3, #1657). An anonymous function's hangs on its call.
+    pub graphs: Graphs,
 }
 
-/// Lowers `program` under a target's `limits` (FN-17).
+/// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
+/// passes it can write of a graph's loops that return (CTRL-5).
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
 /// lowering then names them, collects the readers each needs, and plans
-/// each eval's run and each application's run statement. The services of
+/// each eval's run and each application's run statement, and lowers each
+/// graph's body. The services of
 /// a run are planned with the instances, as each asks for the other. A
 /// run that fails admission is reported to `diagnostics` (RUN-2, SVC-11).
 ///
@@ -135,19 +142,22 @@ pub struct Lowered<'a> {
 pub fn lower<'a>(
     program: &'a Program,
     limits: CallableLimits,
+    passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
-    let runs = Runs::of(program, &instances, &readers);
+    let runs = Runs::of(program, &instances, &readers, passes);
+    let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     Lowered {
         program,
         instances,
         readers,
         runs,
         services,
+        graphs,
     }
 }
 

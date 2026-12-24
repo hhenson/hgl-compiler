@@ -120,6 +120,10 @@ pub trait TargetDriver {
     /// Returns the target's limits for instancing static function arguments (FN-17).
     fn callable_limits(&self) -> hgl_analyser::CallableLimits;
 
+    /// Returns how many passes the target writes of a graph's loops that
+    /// return (CTRL-5).
+    fn returning_passes(&self) -> usize;
+
     /// Transpiles the checked program and writes the emitted files.
     /// `trees` gives the tree of each file of `sources`.
     fn emit(

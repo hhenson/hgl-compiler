@@ -65,13 +65,14 @@ fn site<'a>(
         readers,
         unrolled: false,
         result: None,
+        passes: crate::tests::PASSES,
     }
 }
 
 /// The run of graph `name`'s result and the scope it was lowered in.
 fn lowered(program: &Program, name: &str) -> (Run, Scope) {
     at(program, name, |site, body| {
-        let run = wire::value(site, returned(body)).expect("the fixture lowers");
+        let run = crate::tests::value(site, returned(body)).expect("the fixture lowers");
         let scope = Scope {
             locals: body.locals.len(),
             inputs: 0,

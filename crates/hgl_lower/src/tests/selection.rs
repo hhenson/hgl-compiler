@@ -11,9 +11,9 @@ use crate::selection::{
     self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms,
 };
 use crate::statement::{Ordinary, Statement, lower};
-use crate::wire::{Operand, value};
+use crate::wire::Operand;
 
-use super::{body, program, signature};
+use super::{body, program, signature, value};
 
 mod bodies;
 mod choice;
@@ -91,6 +91,7 @@ impl<'p> At<'p> {
             readers: &self.readers,
             unrolled,
             result: self.result.as_ref().filter(|_| result),
+            passes: crate::tests::PASSES,
         }
     }
 
@@ -573,7 +574,7 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
     else {
         panic!("a return");
     };
-    let run = crate::wire::value(&at.site(false, true), used).expect("expressed");
+    let run = crate::tests::value(&at.site(false, true), used).expect("expressed");
     let [Step::Selection(selection)] = run.steps.as_slice() else {
         panic!("an `if` over a connection")
     };

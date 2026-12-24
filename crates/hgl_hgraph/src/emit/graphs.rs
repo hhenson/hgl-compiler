@@ -26,6 +26,7 @@ mod children;
 use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
@@ -115,10 +116,10 @@ impl Emitter<'_> {
         let made = instances
             .iter()
             .find(|made| Some(made.suffix.as_str()) == instance);
-        let sites = self
-            .services
-            .sites(super::services::body_id(self.module, index, made));
-        self.with_sites(sites, |emitter| {
+        let id = super::services::body_id(self.module, index, made);
+        let lowered = self.graphs.body(id).expect("lowering gives each graph");
+        self.with_sites(self.services.sites(id), |emitter| {
+            let body = (body, lowered);
             emitter.graph_text(index, instance, signature, body, shown, adaptor);
         });
     }
@@ -128,7 +129,7 @@ impl Emitter<'_> {
         index: usize,
         instance: Option<&str>,
         signature: &Signature,
-        body: &Body,
+        (body, lowered): (&Body, &Lowering),
         shown: &str,
         adaptor: Option<&AdaptorBody>,
     ) {
@@ -146,7 +147,7 @@ impl Emitter<'_> {
         let Some(text) = self.guarded_definition(
             (IMPLEMENTATION, &called),
             signature,
-            body,
+            (body, lowered),
             (at, end),
             expectations,
             None,
@@ -169,7 +170,7 @@ impl Emitter<'_> {
             let Some(split) = self.guarded_definition(
                 (SPLIT_IMPLEMENTATION, &called),
                 signature,
-                body,
+                (body, lowered),
                 (at, end),
                 expectations,
                 Some(&routes),
@@ -290,7 +291,7 @@ impl Emitter<'_> {
         &mut self,
         name: &str,
         signature: &Signature,
-        body: &Body,
+        body: (&Body, &Lowering),
         at: hgl_diagnostics::Location,
         end: u32,
         split: Option<&hgl_lower::references::GraphRoutes>,
@@ -331,24 +332,21 @@ impl Emitter<'_> {
         &mut self,
         (name, called): (&str, &str),
         signature: &Signature,
-        body: &Body,
+        (body, lowered): (&Body, &Lowering),
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
         split: Option<&hgl_lower::references::GraphRoutes>,
         adaptor: Option<&AdaptorBody>,
     ) -> Option<String> {
         let program = self.program;
-        // Expansion makes nested selection calls from a flat source range.
-        const RETURNING_PASSES: usize = 128;
-        let expanded =
-            match hgl_lower::each::expand_returning_loops(program, body, RETURNING_PASSES) {
-                Ok(expanded) => expanded,
-                Err(unwritten) => {
-                    self.refuse(unwritten.at, unwritten.reason);
-                    return None;
-                }
-            };
-        let body = expanded.as_ref();
+        let lowered = match lowered {
+            Ok(lowered) => lowered,
+            Err(unwritten) => {
+                self.refuse(unwritten.at, unwritten.reason);
+                return None;
+            }
+        };
+        let body = lowered.body(body);
         let local_names = names::LocalNames::of(&body.locals);
         let mut context = Context::new(Kind::Graph, body.locals.len(), local_names.clone());
         for (local, declared) in body.locals.iter().enumerate() {
@@ -440,7 +438,7 @@ impl Emitter<'_> {
             scope.demands.clone_from(&routes.uses);
         }
         self.in_context(&mut context, |emitter| {
-            emitter.graph_body(&mut scope, &body.statements, 2, &mut statements);
+            emitter.body(&mut scope, &lowered.graph.body, 2, &mut statements);
         });
         self.called = outer;
         for line in served {
@@ -775,7 +773,7 @@ enum Called<'a> {
     /// A wiring function that is written elsewhere.
     Named(String),
     /// An anonymous function, written once the arguments are known (FN-17).
-    Unwritten(&'a AnonymousFunction),
+    Unwritten(&'a AnonymousFunction, &'a Lowering),
 }
 
 /// The two routes of a single evaluated connection (EXPR-2, EXPR-7, FN-16).
@@ -1078,7 +1076,10 @@ impl<'a> Printer<'a> {
                     ResultForm::Whole
                 };
                 let called = match &call.callee {
-                    Callee::Anonymous(function) => Called::Unwritten(function),
+                    Callee::Anonymous(function) => {
+                        let graph = call.graph.as_deref();
+                        Called::Unwritten(function, graph.expect("the call holds its graph"))
+                    }
                     _ => Called::Named(emitter.called(at, call, form)?),
                 };
                 return self.arguments(
@@ -1305,8 +1306,9 @@ impl<'a> Printer<'a> {
             // FN-16, EXPR-7: the arguments decide which form of an anonymous
             // function its one call needs. Writing only that one keeps the
             // text of nested callbacks linear.
-            Called::Unwritten(function) => {
-                emitter.anonymous_helper(function, &anonymous_signature(function), used_split)?
+            Called::Unwritten(function, graph) => {
+                let signature = anonymous_signature(function);
+                emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?
             }
         };
         let call_text = format!("{called}({})", written.join(", "));

@@ -56,7 +56,7 @@ the language's rules alone, which a second target would make again
 | Value code | about 1,600 | A call's argument order, `var` write-back and defaults; statements and expressions held first; `switch` shape; null tests; `==` by parts; a format call's plan (`calls.rs`, `statements.rs`, `expressions.rs`, `equality.rs`, `formatting.rs`) |
 | Types | about 700 | A type's delta, a struct that holds itself, ancestors, a field's default (`composites.rs`, `composites/`) |
 | Tests and applications | about 450 | An eval's and an application's run: replay, the call, record, defaults, bounds (`tests.rs`, `apps.rs`, `lifecycle.rs`) |
-| Graph wiring | about 450 | The walk of a graph's body, until the Graph IR's step 5: definite bindings, the legacy loop, an `if` over connections (`control.rs`) |
+| Graph wiring | none | Lowering gives each graph's body whole (`hgl_lower::body`, #1657) |
 | Assembly | about 250 | Not itemised by the review |
 
 #1942's plan moves them into lowering a stage at a time, each changing

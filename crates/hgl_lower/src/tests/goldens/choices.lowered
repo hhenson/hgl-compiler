@@ -405,10 +405,11 @@
     (false, None)
 === readers
 === runs 0
-=== places
+=== graphs 8
 --- m graph `seen` @0:13..17 line 3
+  graph inputs [x#0] configured [] stores [] built gives [_]
 --- m graph `chained` @0:86..93 line 6
-  statement 0
+  graph inputs [p#0, q#1] configured [a#2, b#3] stores [] built gives [_]
     steps
       _ = choice if [0] binds [] @0:146..184
           [0] on:
@@ -449,7 +450,7 @@
                           options: None,
                         }
 --- m graph `cases` @0:247..252 line 11
-  statement 0
+  graph inputs [p#0] configured [n#1] stores [] built gives [_]
     steps
       _ = choice switch [0] binds [y#2] @0:281..379
           [0] on:
@@ -482,7 +483,6 @@
         arm default
           steps
             leave
-  statement 1
     steps
       _ = call m.seen [0] (p0@0 y#2) @0:384..391
           [0] callee:
@@ -498,7 +498,7 @@
               options: None,
             }
 --- m graph `looped` @0:409..415 line 22
-  statement 0
+  graph inputs [p#0] configured [a#1] stores [] built gives [_]
     steps
       evaluate [0]
           [0] statement:
@@ -508,7 +508,6 @@
                 Expr { kind: Local(1), ty: Scalar(Bool), at: @0:456..457, category: Value, widened: false },
               ),
             }
-  statement 1
     steps
       _ = each while [0] names [] @0:462..517
           [0] while:
@@ -544,7 +543,7 @@
                     options: None,
                   }
 --- m graph `valued` @0:572..578 line 31
-  statement 0
+  graph inputs [p#0] configured [a#1, n#2] stores [] built gives [_]
     steps
       evaluate [0]
           [0] statement:
@@ -692,7 +691,7 @@
                           at: @0:676..677,
                         }
 --- m graph `given` @0:703..708 line 39
-  statement 0
+  graph inputs [p#0] configured [a#1] stores [] built gives [return: f64]
     steps
       %0: f64 = choice if [0] binds [] @0:742..783
           [0] on:
@@ -714,7 +713,7 @@
                   }
       return: f64 = alias %0 @0:742..783
 --- m graph `silent` @0:787..793 line 43
-  statement 0
+  graph inputs [p#0] configured [a#1] stores [] built gives [return: f64?]
     steps
       %0: f64 = choice if [0] binds [] @0:828..838
           [0] on:
@@ -726,7 +725,7 @@
             %0: f64 = silent f64 @0:828..838
       return: f64? = view %0 as f64? @0:828..838
 --- m graph `continued` @0:887..896 line 46
-  statement 0
+  graph inputs [inner#1, p#2, q#3] configured [a#0] stores [] built gives [return: f64]
     steps ends
       _ = choice if [0] binds [] @0:954..984
           [0] on:

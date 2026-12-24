@@ -34,8 +34,8 @@
 
 use std::collections::BTreeMap;
 
+use hgl_analyser::InterfaceKind;
 use hgl_analyser::hir::{Bind, Body, ExprKind};
-use hgl_analyser::{InterfaceKind, Signature};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
@@ -137,53 +137,28 @@ impl<'a> Emitter<'a> {
     /// Writes adaptor `index` of the module, or a piece for each of its
     /// instances (SVC-3b item 5).
     pub(super) fn adaptor(&mut self, index: usize) {
-        let program = self.program;
-        let declared = &program.modules[self.module];
-        let at = declared.declarations[index].at;
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
             if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
-                self.adaptor_graph(index, Some(instance), &instance.signature, &instance.body);
+                self.adaptor_graph(index, Some(instance));
             }
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));
         }
-        if instances.instanced(program, self.module, index) {
+        if instances.instanced(self.program, self.module, index) {
             return;
         }
-        let (Some(hgl_analyser::Detail::Callable(signature)), Some(Some(body))) =
-            (declared.details.get(index), declared.bodies.get(index))
-        else {
-            self.unsupported(at, "an adaptor with no body");
-            return;
-        };
-        self.adaptor_graph(index, None, signature, body);
+        self.adaptor_graph(index, None);
     }
 
     /// Writes adaptor `index`, or its instance `instance`, as a graph.
-    fn adaptor_graph(
-        &mut self,
-        index: usize,
-        instance: Option<&Instance>,
-        signature: &Signature,
-        body: &Body,
-    ) {
+    fn adaptor_graph(&mut self, index: usize, instance: Option<&Instance>) {
         let program = self.program;
-        let services = self.services;
         let at = program.modules[self.module].declarations[index].at;
         let id = body_id(self.module, index, instance);
-        let adaptor = services.sites(id).and_then(|sites| {
-            AdaptorBody::of(
-                program,
-                (self.module, index),
-                services.adaptor_generics(id),
-                (signature, body),
-                sites,
-            )
-        });
-        let Some(adaptor) = adaptor else {
+        let Some(adaptor) = self.graphs.adaptor(id) else {
             self.unsupported(at, "an adaptor with no body");
             return;
         };
@@ -200,7 +175,7 @@ impl<'a> Emitter<'a> {
             &adaptor.signature,
             &adaptor.body,
             &shown,
-            Some(&adaptor),
+            Some(adaptor),
         );
     }
 

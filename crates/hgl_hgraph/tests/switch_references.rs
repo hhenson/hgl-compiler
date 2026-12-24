@@ -41,7 +41,12 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         "program rejected:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let output = transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,

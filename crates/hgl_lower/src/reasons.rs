@@ -331,6 +331,14 @@ pub const CONNECTION_HERE: Reason = Reason {
     issue: None,
 };
 
+/// EXPR-3, GEN-21c: an assignment to a place in a connection of a `T?`.
+pub const PLACE_ASSIGNMENT: Reason = Reason {
+    name: "PLACE_ASSIGNMENT",
+    text: "an assignment to this place",
+    rule: Some("EXPR-3"),
+    issue: None,
+};
+
 /// A statement of no form a graph has: one the analyser could not read, say.
 pub const WIRE_STATEMENT: Reason = Reason {
     name: "WIRE_STATEMENT",
@@ -466,5 +474,6 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_RETURN,
     &WIRE_INJECT,
     &CONNECTION_HERE,
+    &PLACE_ASSIGNMENT,
     &WIRE_STATEMENT,
 ];

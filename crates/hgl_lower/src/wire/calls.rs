@@ -1,6 +1,8 @@
 //! Resolve graph calls in lowering. Visit arguments in written order,
 //! then omitted parameters in declaration order (EXPR-2, UNIT-8).
 
+use std::rc::Rc;
+
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
     DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type,
@@ -12,6 +14,7 @@ use super::{
     Builder, Call, Held, Input, Operand, Output, Step, Unwritten, Wire, Wired, anonymous_arguments,
     anonymous_signature, reader_operand,
 };
+use crate::body::{GraphBody, Lowering};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
 use crate::reasons;
@@ -316,6 +319,7 @@ impl Builder<'_, '_> {
             publishes: Vec::new(),
             path,
             received: None,
+            graph: self.anonymous(callee),
         };
         Ok(self.push(
             expr.at,
@@ -325,6 +329,22 @@ impl Builder<'_, '_> {
             &expr.ty,
             order.sequenced(),
         ))
+    }
+
+    /// FN-17: the graph of an anonymous function, which this call alone calls.
+    fn anonymous(&self, callee: &Callee) -> Option<Rc<Lowering>> {
+        let Callee::Anonymous(function) = callee else {
+            return None;
+        };
+        let site = self.site;
+        let typed = (&anonymous_signature(function), &function.body);
+        Some(Rc::new(GraphBody::of(
+            site.program,
+            site.instances,
+            site.readers,
+            typed,
+            site.passes,
+        )))
     }
 
     fn omitted(

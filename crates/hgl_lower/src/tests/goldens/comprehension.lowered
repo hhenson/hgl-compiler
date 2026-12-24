@@ -405,17 +405,17 @@
     (false, None)
 === readers
 === runs 0
-=== places
+=== graphs 8
 --- m graph `pair` @0:157..161 line 5
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       return: list<i64, 2> = made list<i64, 2> entries [x#0, x#0] @0:189..195
 --- m graph `copy` @0:199..203 line 6
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = alias x#0 @0:222..223
 --- m graph `first` @0:227..232 line 7
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:261..266
           [0] index:
@@ -427,7 +427,7 @@
               widened: false,
             }
 --- m graph `nested` @0:270..276 line 8
-  statement 0
+  graph inputs [x#0, flag#1] configured [] stores [] built gives [return: i64]
     steps
       %0: list<i64, 2> = call m.pair [0] (p0@0 x#0) @0:330..337
           [0] callee:
@@ -480,7 +480,7 @@
               options: None,
             }
 --- m graph `constants` @0:502..511 line 15
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#1] entry %0 count 2 @0:549..568
         pass
@@ -496,7 +496,7 @@
                   }
       return: list<i64, 2> = alias %0 @0:549..568
 --- m graph `configured` @0:572..582 line 16
-  statement 0
+  graph inputs [x#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each range [0]..<[1] names [i#1] entry %0 count 2 @0:610..633
           [0] lower:
@@ -595,11 +595,11 @@
                   }
       return: list<i64, 2> = alias %0 @0:610..633
 --- m graph `empty` @0:706..711 line 19
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 0>]
     steps
       return: list<i64, 0> = alias xs#0 @0:749..751
 --- m graph `none` @0:755..759 line 20
-  statement 0
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 0>]
     steps
       %0: list<i64, 0> = call m.empty [0] (p0@0 xs#0) @0:810..819
           [0] callee:

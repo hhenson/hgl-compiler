@@ -113,7 +113,12 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let output = transpile_for(&lowered, provides, file_name, &mut diagnostics);
     let reported = diagnostics.as_slice()[before..]
         .iter()
@@ -198,7 +203,12 @@ fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
         panic!("if")
     };
     let at = selection.at;
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,

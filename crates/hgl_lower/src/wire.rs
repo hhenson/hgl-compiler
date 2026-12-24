@@ -15,7 +15,8 @@ mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
-pub use lifting::{Admits, Lifted, lifted};
+pub(crate) use lifting::lifted;
+pub use lifting::{Admits, Lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -24,7 +25,9 @@ pub(crate) use calls::default_operand;
 pub use inputs::{Reading, reader_inner, reader_operand};
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
+use crate::body::Lowering;
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use crate::statement::{self, Ordinary};
@@ -217,6 +220,9 @@ pub struct Call {
     /// SVC-16: the form in which a channel call receives its arrivals.
     /// `None` for one in a cycle, and for any other call.
     pub received: Option<ReceivingForm>,
+    /// FN-17: the graph of an anonymous function, which is this call's own.
+    /// `None` for any other callee.
+    pub graph: Option<Rc<Lowering>>,
 }
 
 impl Call {
@@ -293,19 +299,8 @@ pub struct Held<'a> {
     pub raw: &'a [usize],
 }
 
-/// A connection used without any further conversion.
-pub fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
-    let mut builder = Builder::new(site);
-    let run = builder.port(expr).map(|result| Run {
-        steps: builder.steps,
-        result,
-    });
-    crate::check::debug_run(&run, site, 0);
-    run
-}
-
 /// A call made by a harness or by a child with inputs held already.
-pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
+pub(crate) fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
     let inputs = held.given.len() + held.defaults.len();
     let result = if let Some(result) = builder.mapping(expr, &held) {

@@ -133,7 +133,7 @@ error, `error: invalid value 'unknown'
 for '--target <TARGET>'` with the values it takes, status 2, and nothing
 is read.
 
-`hgl_lower::lower(program, limits, diagnostics)` makes one `Lowered` from
+`hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
 the analysed program under the target's callable limits (FN-17), and a
 transpiler takes it in place of the program. A target's driver makes it
 and hands it over; the transpiler does not make instances or readers

@@ -23,6 +23,9 @@
 //!   that declares a service, its instances by number, what each body
 //!   calls of them, and what serves them in each run (`=== services`,
 //!   SVC-3, SVC-11, #1997).
+//! * [`graphs`] writes the body of each graph under `=== graphs`: its
+//!   parameters, what it gives, and each of its statements (#1657). An
+//!   anonymous function's graph follows the call that is made of it.
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -45,15 +48,17 @@ use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Callee, Local};
+use hgl_analyser::hir::{Body, Callee, Local};
 use hgl_diagnostics::Location;
 
 use crate::Lowered;
+use crate::body::Lowering;
 use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::services::BodyId;
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
@@ -181,6 +186,48 @@ pub fn lowered(lowered: &Lowered) -> String {
         out.push_str(&printer.plan(plan));
     }
     services::services(&mut out, lowered);
+    out
+}
+
+/// The body of each graph of `lowered`, whole, as text: by module,
+/// declaration and suffix, or those of the module at `only` (#1657).
+pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
+    let program = lowered.program;
+    let mut found = Vec::new();
+    for (id, body) in lowered.graphs.bodies() {
+        let suffix = match id {
+            BodyId::Instance(position) => lowered.instances.at(position),
+            BodyId::Declared(_) => None,
+        };
+        let suffix = suffix.map(|instance| instance.suffix.as_str());
+        let Some((declared, _, typed)) = lowered.graphs.typed(program, &lowered.instances, id)
+        else {
+            continue;
+        };
+        if only.is_none_or(|module| module == declared.0) {
+            found.push((declared, suffix, typed, body));
+        }
+    }
+    found.sort_by_key(|&(declared, suffix, ..)| (declared, suffix));
+    let mut out = String::new();
+    let _ = writeln!(out, "=== graphs {}", found.len());
+    for ((module, declaration), suffix, typed, body) in found {
+        let written = &program.modules[module].declarations[declaration];
+        let label = suffix.map_or_else(
+            || "graph".to_string(),
+            |suffix| format!("graph of `{suffix}`"),
+        );
+        out.push_str(&hgl_analyser::dump_owner(
+            program,
+            module,
+            &label,
+            &written.name,
+            written.at,
+        ));
+        Printer::new(program)
+            .with_instances(&lowered.instances)
+            .whole(&mut out, INDENT, body, typed);
+    }
     out
 }
 
@@ -328,7 +375,14 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A statement as [`statement::lower`](crate::statement::lower) gives it.
+    /// A graph's body, whole ([`GraphBody`](crate::body::GraphBody)).
+    pub fn graph(&self, graph: &Graph) -> String {
+        let mut out = String::new();
+        self.graph_at(&mut out, 0, "graph", graph, Names::Locals);
+        out
+    }
+
+    /// One statement of a graph.
     pub fn statement(&self, statement: &Statement) -> String {
         let mut out = String::new();
         self.statement_at(&mut out, 0, statement);
@@ -488,6 +542,27 @@ impl<'a> Printer<'a> {
         self.flush(out, indent, line);
         if let Wired::Capture { capture } = &wire.what {
             self.graph_at(out, indent + INDENT, "child", &capture.child, Names::Inputs);
+        }
+        if let Wired::Call { call } = &wire.what
+            && let Callee::Anonymous(function) = &call.callee
+            && let Some(graph) = &call.graph
+        {
+            self.whole(out, indent + INDENT, graph, &function.body);
+        }
+    }
+
+    /// A graph's body, lowered from `typed`, whose locals are its own.
+    fn whole(&self, out: &mut String, indent: usize, body: &Lowering, typed: &Body) {
+        match body {
+            Ok(body) => Printer {
+                locals: &body.body(typed).locals,
+                ..*self
+            }
+            .graph_at(out, indent, "graph", &body.graph, Names::Locals),
+            Err(error) => {
+                let refused = Unwritten::new(error.at, error.reason);
+                let _ = writeln!(out, "{}{}", pad(indent), unwritten(&refused));
+            }
         }
     }
 

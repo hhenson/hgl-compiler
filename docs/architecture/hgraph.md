@@ -255,9 +255,9 @@ the list in the enclosing run. A choice over an ordinary condition is a `Choice`
 where its one reader is and held under no name. A `Block` step that gives
 a connection is refused.
 
-`control` prints a graph's statements. `Emitter::graph_body` asks
-`hgl_lower::statement::lower` once for each statement of a graph's own
-body. All that a statement holds comes lowered: the arms of a choice, the
+`control` prints a graph's statements. `Emitter::guarded_definition` takes
+the graph's `GraphBody` of `Lowered::graphs`, or of the call of an anonymous
+function, and lowers nothing. All that a statement holds comes lowered: the arms of a choice, the
 statements of a block, a selection's children and a loop's passes. Value
 code goes through `Emitter::ordinary`, and an `if` or a block in it that wires is found in its `inside`.
 

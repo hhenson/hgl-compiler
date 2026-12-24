@@ -1,6 +1,6 @@
 //! Check EXPR-17 in the enclosing graph and in the run of a single pass.
 
-use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
+use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps};
 use crate::each::{Entry, Over};
 
 const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
@@ -11,7 +11,7 @@ const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
 fn comprehension_has_separate_source_and_entry_runs() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
     let at = At::new(&program, "nested", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     let [
         source,
         Step::Each(each),
@@ -93,7 +93,7 @@ fn comprehension_preserves_binding_category_and_zero_extent() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
     let each = |name| {
         let at = At::new(&program, name, 0);
-        let mut run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+        let mut run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
         let Step::Each(each) = run.steps.pop().unwrap() else {
             panic!("expected a comprehension")
         };
@@ -130,7 +130,7 @@ fn a_choice_and_a_block_are_steps_of_a_run() {
         [Step::Wire(Wire {what: Wired::Alias {of: Err(error)}, ..})]
             if error.reason == &crate::reasons::UNSIZED_COMPOSED_LIST));
     let at = At::new(&program, "choose", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     assert!(matches!(run.steps.as_slice(), [Step::Choice(_)]));
     assert!(matches!(run.result, Operand::Temp { name: Temp(0) }));
     assert!(matches!(steps(&program, "wrapped").as_slice(),

@@ -42,9 +42,8 @@
 //! Lowering decides the child graphs, their boundaries, continuations and
 //! composition timing (`hgl_lower::selection`), and what the arms of an `if`
 //! or a `switch` over an ordinary value and a block hold
-//! (`hgl_lower::choice`). This module prints them. A graph's own body still
-//! comes from the typed tree: `Emitter::walk` asks lowering for each of its
-//! statements, with all that it holds (#1657).
+//! (`hgl_lower::choice`). This module prints them, and the statements of a
+//! graph's own body with them (`hgl_lower::body`, #1657).
 //!
 //! An `if` over an ordinary value whose value is a connection is C++'s
 //! `if`, where the graph is built (CTRL-1).
@@ -58,7 +57,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Site, Step, bind_statement};
+use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
 use hgl_lower::wire::Operand;
@@ -113,10 +112,6 @@ pub(super) fn composer(
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
 pub(super) struct State {
-    /// The locals of the graph being written that have a value where the
-    /// statement of its own body being written stands: what a child graph
-    /// written there may take of it (`hgl_lower::graphs::taken`).
-    bound: Vec<usize>,
     /// What wires of the value code being written.
     inside: Vec<Inside>,
 }
@@ -161,42 +156,6 @@ impl<'i> Alternatives<'i> for &'i Choice {
 }
 
 impl Emitter<'_> {
-    /// The statements of a graph's own body, whose parameters have values.
-    pub(super) fn graph_body(
-        &mut self,
-        scope: &mut Scope,
-        statements: &[Stmt],
-        depth: usize,
-        text: &mut String,
-    ) {
-        self.control = State {
-            bound: (0..scope.body.locals.len())
-                .filter(|&local| scope.body.locals[local].kind == LocalKind::Parameter)
-                .collect(),
-            ..State::default()
-        };
-        self.walk(scope, statements, depth, text);
-    }
-
-    /// Writes `statements`, a run of the typed tree, each lowered where it
-    /// stands. A `return` in a branch selected at runtime needs what follows
-    /// it (CTRL-14), and a branch takes what has a value where it is written
-    /// (CTRL-7).
-    fn walk(&mut self, scope: &mut Scope, statements: &[Stmt], depth: usize, text: &mut String) {
-        for (index, statement) in statements.iter().enumerate() {
-            let rest = &statements[index + 1..];
-            let in_value = scope.conditional != 0;
-            let lowered = self.at_site(scope, |site| {
-                hgl_lower::statement::lower(site, statement, rest, in_value)
-            });
-            self.lowered(scope, &lowered, depth, text);
-            if lowered.ends {
-                break;
-            }
-            bind_statement(self.program, &mut self.control.bound, statement);
-        }
-    }
-
     /// Writes `statements`, a run lowering gave, `depth` levels in.
     pub(super) fn body(
         &mut self,
@@ -269,29 +228,6 @@ impl Emitter<'_> {
     pub(super) fn wired_inside(&self, at: Location) -> Option<Vec<Statement>> {
         let inside = self.control.inside.iter().find(|entry| entry.at == at)?;
         (self.kind() == Some(Kind::Graph)).then(|| inside.body.clone())
-    }
-
-    /// Lowers what stands in the graph being written, outside any loop or
-    /// child of it, with `lower` given the [`Site`]: the locals with a value
-    /// there, those that hold a connection, and the result a `return` gives.
-    pub(super) fn at_site<T>(&self, scope: &Scope, lower: impl FnOnce(&Site) -> T) -> T {
-        let locals = &scope.body.locals;
-        let site = Site {
-            program: self.program,
-            instances: self.instances,
-            locals,
-            statements: &scope.body.statements,
-            hoisted: &scope.hoisted,
-            bound: &self.control.bound,
-            is_connection: &|local| self.role(local) == Role::Connection,
-            readers: self.readers,
-            unrolled: false,
-            result: self
-                .temporal
-                .as_ref()
-                .and_then(|context| context.result.as_ref()),
-        };
-        lower(&site)
     }
 
     /// Writes the steps of one statement: the producers of what its last step
