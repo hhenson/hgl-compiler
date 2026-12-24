@@ -843,9 +843,14 @@ impl Kids {
 
     /// Takes every child not yet read that `wanted` accepts, in order.
     pub(super) fn all(&mut self, wanted: impl Fn(&SyntaxNode) -> bool) -> Vec<SyntaxNode> {
+        // One pass: `take` in a loop would start from the first child for
+        // each one it takes.
         let mut out = Vec::new();
-        while let Some(node) = self.take(&wanted) {
-            out.push(node);
+        for (node, taken) in self.nodes.iter().zip(&mut self.taken) {
+            if !*taken && wanted(node) {
+                *taken = true;
+                out.push(node.clone());
+            }
         }
         out
     }
