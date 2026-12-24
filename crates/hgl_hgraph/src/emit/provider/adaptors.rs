@@ -53,6 +53,7 @@ pub(super) fn adaptor(
         deltas,
         needed: BTreeSet::from(["hglrt/connector.h", "memory"]),
         declared: Vec::new(),
+        complete: BTreeSet::new(),
         changed: BTreeSet::new(),
     };
     let mut options = String::new();
@@ -216,6 +217,9 @@ struct Types<'a> {
     /// The declaration of each struct and enum named, each once and after
     /// those it names itself.
     declared: Vec<String>,
+    /// The structs among them. One is named by each field of its type, and is
+    /// read once.
+    complete: BTreeSet<(usize, usize)>,
     /// The structs whose deltas the adaptor offers, at any depth.
     changed: BTreeSet<(usize, usize)>,
 }
@@ -386,6 +390,10 @@ impl Types<'_> {
         else {
             return Err(of(ty));
         };
+        let id = (*module, *declaration);
+        if arguments.is_empty() && self.complete.contains(&id) {
+            return Ok(declared_type(program, self.module, id));
+        }
         let owner = &program.modules[*module];
         let Detail::Struct(read) = &owner.details[*declaration] else {
             return Err(of(ty));
@@ -411,13 +419,14 @@ impl Types<'_> {
                 .map_err(|why| in_field(&of(ty), &member.name, &member.ty, why))?;
             fields.push_str(&format!("    {written} {};\n", identifier(&member.name)));
         }
-        if self.deltas.contains(&(*module, *declaration)) {
+        if self.deltas.contains(&id) {
             let properties = self.properties(ty)?;
             fields.push_str(&format!(
                 "\n    struct delta\n    {{\n{properties}    }};\n"
             ));
         }
-        Ok(self.declare((*module, *declaration), "struct", &fields))
+        self.complete.insert(id);
+        Ok(self.declare(id, "struct", &fields))
     }
 
     /// The members of the delta of the struct `ty` (TYPE-16, TYPE-16i): for

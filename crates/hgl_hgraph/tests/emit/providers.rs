@@ -11,6 +11,7 @@ use hgl_hgraph::provider::{
 };
 
 use super::analysed;
+use super::services::with_providers;
 
 /// The providers of `files`, and what was reported, each as
 /// `file:line:column message`.
@@ -675,6 +676,59 @@ fn a_struct_is_declared_once_for_two_adaptors() {
     assert_eq!(marked(whole.as_bytes()), Some(1));
     assert!(whole.contains("struct Row_hgl\n{\n    ::hgraph::Int size_hgl;\n};\n"));
     assert!(!whole.contains("collections.h"), "{whole}");
+}
+
+/// SVC-35: a type pack takes every type argument that is left, as it does where
+/// a run binds the adaptor.
+#[test]
+fn a_type_pack_gives_a_tuple_of_all_it_takes() {
+    let (found, reported) = provided(&[(
+        "m.hgl",
+        "module m\nchannel batch<T, ...Ts>(send: tuple<T, ...Ts>)\n\
+         native adaptor sink serves batch<bool, i64, str>\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let wanted = "virtual void on_input(const \
+                  ::std::tuple<::hgraph::Bool, ::hgraph::Int, ::hgraph::Str>& value) = 0;";
+    assert!(found[0].text.contains(wanted), "{}", found[0].text);
+}
+
+/// The structs `S0` to `S30`, each with two fields of the one before.
+/// Read at each place it is named, `S30` would be read 2^30 times.
+fn shared_structs() -> String {
+    (1..=30).fold("struct S0 { x: i64 }\n".to_string(), |all, at| {
+        let of = at - 1;
+        format!("{all}struct S{at} {{\n    a: S{of}\n    b: S{of}\n}}\n")
+    })
+}
+
+/// A struct that several fields share is read, declared and converted once, in
+/// each direction and for its delta, however deep it stands.
+#[test]
+fn a_shared_struct_is_written_once() {
+    let module = |result: &str| {
+        format!(
+            "module m\n{}channel rows(send: atomic<S30>) -> {result}\n\
+         native adaptor socket serves rows\n\
+         export feed heard() -> i64\n\
+         adaptor still serves heard {{ heard = 1 }}\n\
+         integration_test binds {{\n    bind socket\n    bind still\n    \
+         let seen = run{{length: 1ms}} heard_once()\n}}\n\
+         fn heard_once() -> i64 => heard()\n",
+            shared_structs()
+        )
+    };
+    let (found, reported) = provided(&[("m.hgl", &module("S30"))]);
+    assert_eq!(reported, [""; 0]);
+    assert_eq!(found[0].text.matches("\nstruct S").count(), 31);
+    // The schema of a temporal struct is not shared so, and a deep one is slow.
+    let source = module("S5");
+    let files = [("m.hgl", source.as_str())];
+    let (told, output) = with_providers(&files, &|_| Ok("/lib".to_string()));
+    assert_eq!(told, [""; 0]);
+    let text: String = output.files.iter().map(|file| &*file.text).collect();
+    // Of S0 to S30 as they are sent, and of the deltas of S0 to S5.
+    assert_eq!(text.matches("static constexpr auto crossing_").count(), 37);
 }
 
 /// An adaptor outside the slice is reported by name, with the type that

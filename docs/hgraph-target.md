@@ -310,7 +310,8 @@ struct Output_hgl
   depth, throws `std::invalid_argument`.
 - An offer is made the program's type before it is queued, on the thread that
   offers. So what has no such value, as an enum's that is none of its members,
-  throws there too.
+  throws there too. A closed channel does nothing with an offer, whatever is in
+  it.
 - A position no list can hold fails the run where the arrival is published.
 
 **The format number.** The same declarations give the same bytes in every

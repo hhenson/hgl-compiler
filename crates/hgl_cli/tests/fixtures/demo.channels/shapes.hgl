@@ -68,6 +68,42 @@ integration_test an_atomic_set {
     bind channels::rest
     assert texts(run{length: 30s} channels::listened()) == ["high", "high"]
 }
+# A set is asked for at once, and what it asks for comes from a thread of the
+# provider's, one quote at a time. The run ends as the fourth is heard.
+struct Quote {
+    symbol: str
+    round: i64
+}
+channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
+export native adaptor quoter serves venue
+fn shown(quote: atomic<Quote>) -> str { when { return quote.symbol + " " + convert<str>(quote.round) } }
+adaptor asking{symbols: set<str>} serves channels::heard { channels::heard = shown(venue(symbols)) }
+integration_test one_channel_quotes_each_symbol_asked_for {
+    bind asking{symbols: {"VOD.L", "BT.L"}}
+    bind{max_pending: 1} quoter
+    bind channels::hearing
+    bind channels::ear{answers: "4"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["BT.L 1", "VOD.L 1", "BT.L 2", "VOD.L 2"]
+}
+
+# SVC-35: a type pack takes every argument that is left.
+channel batch<...Ts>(send: atomic<tuple<...Ts>>) -> str
+export native adaptor batcher serves batch<i64, Level>
+adaptor batching serves channels::heard { channels::heard = batch<i64, Level>((4, Level.low)) }
+integration_test a_tuple_of_a_pack {
+    bind batching
+    bind batcher
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["4 low"]
+}
+
+# `live.hgl` binds this one and calls nothing of this module, whose struct its
+# unit then names in the conversion alone.
+export channel outcomes(send: result<Piece, error>)
+export native adaptor sink serves outcomes
 
 # What a provider offers is the program's delta before it is queued. Nothing
 # calls these yet (CSVC-11, CSVC-20), so each offer is made and dropped. A

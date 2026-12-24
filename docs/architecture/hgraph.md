@@ -464,7 +464,8 @@ cycle (CSVC-1).
 
 A provider's header declares the structs and enums it names again
 (docs/hgraph-target.md, "Providers"), so `serve` ends with a function for
-each direction that makes a value anew. What a provider offers is made the
+each direction that makes a value anew. Each struct and enum has one function of
+its own for each, however many types share it. What a provider offers is made the
 program's `delta<R>` as it is offered (`Crossing`), on the thread that offers and
 with no lock held: the queue holds the program's types alone. An instance keeps
 the last value sent, to tell whether the next is a tick (CSVC-33), only where it

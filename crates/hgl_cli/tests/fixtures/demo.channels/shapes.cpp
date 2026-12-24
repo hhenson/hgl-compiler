@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,50 @@ struct Counter final : counter_hgl
         offered(out, joined(parts));
     }
     connector& out;
+};
+
+/// Gives two quotes of each symbol it is asked for, by name, from a thread that
+/// waits for room.
+struct Quoter final : quoter_hgl
+{
+    explicit Quoter(connector& out) : out{out} {}
+    ~Quoter() override
+    {
+        if (reader.joinable()) { reader.join(); }
+    }
+    void start() override {}
+    void stop() override {}
+    void on_input(const ::hglrt::set<::hgraph::Str>& asked) override
+    {
+        ::std::vector<string> symbols{asked.begin(), asked.end()};
+        ::std::ranges::sort(symbols);
+        reader = ::std::thread{[this, symbols] {
+            for (const ::hgraph::Int round : {1, 2})
+            {
+                for (const string& symbol : symbols) { out.send_blocking({symbol, round}); }
+            }
+        }};
+    }
+    connector& out;
+    ::std::thread reader;
+};
+struct Batcher final : batcher_hgl
+{
+    explicit Batcher(connector& out) : out{out} {}
+    void start() override {}
+    void stop() override {}
+    void on_input(const ::std::tuple<::hgraph::Int, Level_hgl>& value) override
+    {
+        const auto& [number, level] = value;
+        offered(out, ::std::to_string(number) + " " + text(level));
+    }
+    connector& out;
+};
+struct Sink final : sink_hgl
+{
+    void start() override {}
+    void stop() override {}
+    void on_input(const ::hglrt::result<Piece_hgl>&) override {}
 };
 
 /// Has `out` refuse `offer`, which says that a field lost its value (TYPE-16i).
@@ -162,6 +207,12 @@ void held(holder_hgl::connector& out)
 {
     return ::std::make_unique<Counter>(out);
 }
+::std::unique_ptr<quoter_hgl> quoter_hgl::make(const options&, connector& out) { return ::std::make_unique<Quoter>(out); }
+::std::unique_ptr<batcher_hgl> batcher_hgl::make(const options&, connector& out)
+{
+    return ::std::make_unique<Batcher>(out);
+}
+::std::unique_ptr<sink_hgl> sink_hgl::make(const options&, connector&) { return ::std::make_unique<Sink>(); }
 ::std::unique_ptr<boarder_hgl> boarder_hgl::make(const options&, connector& out)
 {
     return ::std::make_unique<Offering<boarder_hgl, boards>>(out);

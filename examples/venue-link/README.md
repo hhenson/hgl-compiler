@@ -45,13 +45,11 @@ with `send_blocking`. This one makes its quotes up. One for a real venue
 would read a socket there.
 
 An adaptor of HGL is the one caller of the channel. To every other graph
-its quotes and prices are each a `feed`:
+its prices are a `feed`:
 
 ```hgl
-export adaptor quoted{symbols: set<str>} serves quote, mid, link {
-    let next = venue(symbols)
-    quote = next
-    mid = midpoint(next)
+export adaptor quoted{symbols: set<str>} serves mid, link {
+    mid = midpoint(venue(symbols))
     link = described(venue.status)
 }
 ```
@@ -77,10 +75,9 @@ only ([SVC-28][services]), so its tests are integration tests.
 ```console
 $ hgl test --integration-only --target hgraph
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
-passed   executable  examples.venue_link::one_link_quotes_each_symbol_asked_for
 passed   executable  examples.venue_link::the_link_says_how_it_is
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 2 passed, 0 failed, 0 not run
 ```
 
 The application prints each midpoint with the instant it was published,

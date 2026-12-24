@@ -110,8 +110,9 @@ struct Setting {
 /// A channel instance that a native adaptor serves, whatever its types: its
 /// life, its status and its reset. The run's calls are made on the run's
 /// thread, and the setters from any. `mutex_` guards every member but
-/// `delivered_`, `resets_` and `beside_`, which only the run's thread reads. No call of
-/// the adaptor's is made with it held.
+/// `delivered_` and `beside_`, which only the run's thread reads. That thread
+/// alone changes `resets_`, and so reads it without the lock. No call of the
+/// adaptor's is made with it held.
 class Instance {
   public:
     explicit Instance(Settings settings);
@@ -172,6 +173,13 @@ class Instance {
     /// `failed` ended it and has been delivered, and else does nothing.
     void reset(datetime now);
 
+    /// Which opening of the instance this is, or none where it is closed: a
+    /// reset opens another (CSVC-31, CSVC-42). It may be asked on any thread.
+    [[nodiscard]] std::optional<std::size_t> opening() const {
+        const Lock held = locked();
+        return open_ ? std::optional{resets_} : std::nullopt;
+    }
+
     /// The setting the cycle under way delivers, or none.
     [[nodiscard]] const std::optional<Setting>& delivered() const noexcept { return delivered_; }
 
@@ -211,6 +219,11 @@ class Instance {
     [[nodiscard]] bool called_here(const Lock& held) const;
 
     [[nodiscard]] Lock locked() const { return Lock{mutex_}; }
+
+    /// Whether the instance is open, and in `opening` where one is given.
+    [[nodiscard]] bool open_in(std::optional<std::size_t> opening, const Lock&) const {
+        return open_ && (!opening.has_value() || *opening == resets_);
+    }
 
     /// How many times a reset has started the adaptor: what was sent before
     /// one is forgotten after it (CSVC-42, item 5).
@@ -278,14 +291,18 @@ class Receiving : public Linked<connector<D>> {
   public:
     using Linked<connector<D>>::Linked;
 
-    [[nodiscard]] bool try_send(D delta) final {
-        const auto held = this->locked();
-        return this->open_ && accepted(delta, held);
-    }
+    [[nodiscard]] bool try_send(D delta) final { return try_send(std::move(delta), std::nullopt); }
+    void send_blocking(D delta) final { send_blocking(std::move(delta), std::nullopt); }
 
-    void send_blocking(D delta) final {
+    /// Offers `delta` to the opening `opening` of the channel alone, where one
+    /// is given (`Instance::opening`).
+    [[nodiscard]] bool try_send(D delta, std::optional<std::size_t> opening) {
+        const auto held = this->locked();
+        return this->open_in(opening, held) && accepted(delta, held);
+    }
+    void send_blocking(D delta, std::optional<std::size_t> opening) {
         auto held = this->locked();
-        if (!this->open_) {
+        if (!this->open_in(opening, held)) {
             return;
         }
         if (this->called_here(held)) {
@@ -434,22 +451,31 @@ struct offered<connector<D>> {
 /// The connector a provider is given where its header has types of its own: it
 /// makes each offer the program's with `Received`, and passes it on. That is
 /// done on the thread that offers and with no lock held, so what cannot be
-/// offered throws there, on a closed channel too.
+/// offered throws there. A closed channel makes nothing of an offer, and one
+/// that closes meanwhile takes nothing, though a reset opens it again
+/// (CSVC-9, item 3; CSVC-31).
 template <class C, class Held, class Received>
 class Crossing;
 template <class D, class Held, class Received>
 class Crossing<connector<D>, Held, Received> final : public connector<D> {
   public:
-    Crossing(connector<Held>& to, Received received) : to_(to), received_(std::move(received)) {}
+    Crossing(Receiving<Held>& to, Received received) : to_(to), received_(std::move(received)) {}
 
     void set_status(channel_status status) override { to_.set_status(status); }
     void set_failed(error failure) override { to_.set_failed(std::move(failure)); }
     void end_failed(error failure) override { to_.end_failed(std::move(failure)); }
-    [[nodiscard]] bool try_send(D delta) override { return to_.try_send(received_(std::move(delta))); }
-    void send_blocking(D delta) override { to_.send_blocking(received_(std::move(delta))); }
+    [[nodiscard]] bool try_send(D delta) override {
+        const auto opening = to_.opening();
+        return opening.has_value() && to_.try_send(received_(std::move(delta)), opening);
+    }
+    void send_blocking(D delta) override {
+        if (const auto opening = to_.opening(); opening.has_value()) {
+            to_.send_blocking(received_(std::move(delta)), opening);
+        }
+    }
 
   private:
-    connector<Held>& to_;
+    Receiving<Held>& to_;
     Received received_;
 };
 
@@ -468,12 +494,15 @@ struct sent<P> {
 };
 
 /// Whether each value published whole in the form `Schema` ticks, whatever the
-/// connection held (TIME-7): a scalar's and an atomic's, and so a struct's or a
-/// tuple's that has one.
+/// connection held (TIME-7): a scalar's and an atomic's, and so a struct's, a
+/// tuple's or a list's that has one in every value. A growing list may be empty.
 template <class Schema>
 struct always_ticks : std::false_type {};
 template <class T>
 struct always_ticks<hgraph::TS<T>> : std::true_type {};
+template <class C, auto N>
+struct always_ticks<hgraph::TSL<C, N>>
+    : std::bool_constant<(N > 0) && N != hgraph::unbounded_tsl_size && always_ticks<C>::value> {};
 template <class S>
     requires hglrt::detail::bundle<S>
 struct always_ticks<S>

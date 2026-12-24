@@ -12,7 +12,6 @@ channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
 # The link itself, in C++: native/hgraph/examples/venue_link.cpp.
 export native adaptor simulated_venue{first: f64, quotes: i64 = 3} serves venue
 
-export feed quote() -> atomic<Quote>
 export feed mid() -> f64
 export feed link() -> str
 
@@ -24,21 +23,17 @@ fn described(status: channel_status) -> str {
     when { return convert<str>(status) }
 }
 
-# The one place that calls the channel. Its clients see three feeds.
-export adaptor quoted{symbols: set<str>} serves quote, mid, link {
-    let next = venue(symbols)
-    quote = next
-    mid = midpoint(next)
+# The one place that calls the channel. Its clients see two feeds.
+export adaptor quoted{symbols: set<str>} serves mid, link {
+    mid = midpoint(venue(symbols))
     link = described(venue.status)
 }
 
-export fn quotes() -> atomic<Quote> => quote()
 export fn mids() -> f64 => mid()
 export fn links() -> str => link()
 
 # What a run published, without its instants.
 const fn prices(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in seen: cell[1]]
-const fn symbols(seen: list<tuple<datetime, Quote>>) -> list<str> => [for cell in seen: cell[1].symbol]
 const fn texts(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
 
 integration_test each_quote_arrives_in_a_cycle_of_its_own {
@@ -46,13 +41,6 @@ integration_test each_quote_arrives_in_a_cycle_of_its_own {
     bind{max_pending: 100} simulated_venue{first: 100.0}
     let seen = run{length: 500ms} mids()
     assert prices(seen) == [100.0, 100.5, 101.0]
-}
-
-integration_test one_link_quotes_each_symbol_asked_for {
-    bind quoted{symbols: {"VOD.L", "BT.L"}}
-    bind{max_pending: 100} simulated_venue{first: 100.0, quotes: 2}
-    let seen = run{length: 500ms} quotes()
-    assert symbols(seen) == ["BT.L", "VOD.L", "BT.L", "VOD.L"]
 }
 
 integration_test the_link_says_how_it_is {

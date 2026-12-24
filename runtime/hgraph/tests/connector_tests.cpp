@@ -766,6 +766,9 @@ TEST_CASE("CSVC-33: the last value sent is kept only where the next may be no ti
     using Lists = hgraph::TSL<hgraph::TS<i64>, hgraph::unbounded_tsl_size>;
     CHECK(always_ticks<hgraph::TS<list<i64>>>::value);
     CHECK_FALSE(always_ticks<Lists>::value);
+    CHECK(always_ticks<hgraph::TSL<hgraph::TS<str>, 3>>::value);
+    CHECK_FALSE(always_ticks<hgraph::TSL<hgraph::TS<str>, 0>>::value);
+    CHECK_FALSE(always_ticks<hgraph::TSL<hgraph::TSS<str>, 3>>::value);
     CHECK_FALSE(always_ticks<hgraph::TSD<i64, hgraph::TS<str>>>::value);
     CHECK_FALSE(always_ticks<hgraph::UnNamedTSB<hgraph::Field<"_0", Lists>>>::value);
     CHECK(always_ticks<
@@ -874,6 +877,64 @@ TEST_CASE("CSVC-9, CSVC-20: an offer is the program's delta before it is queued,
 }
 
 // ---- The life of an adaptor --------------------------------------------------------
+
+TEST_CASE("CSVC-9, CSVC-31: an offer to a closed instance is not made the program's") {
+    using Provider = Scripted<i64, i64>;
+    Provider::Script script;
+    Adaptors adaptors;
+    // Runs as an offer is made the program's, and says how many have been.
+    std::function<void()> meanwhile = [] {};
+    int made = 0;
+    const auto crossing = [&](const i64& value) {
+        ++made;
+        meanwhile();
+        return std::to_string(value);
+    };
+    auto& channel = adaptors.bind<Provider, i64, str>({&script}, {}, crossing);
+    channel.wakes([] {});
+    const datetime now{1h};
+    channel.live(true, now);
+    hglrt::connector<i64>* out = nullptr;
+    script.start = [&](auto& given) { out = &given; };
+    script.stop = [&](auto& given) {
+        CHECK_FALSE(given.try_send(1));
+        given.send_blocking(1);
+    };
+    const auto taken = [&] {
+        adaptors.begin_cycle(now);
+        auto arrival = channel.take();
+        adaptors.end_cycle();
+        return arrival;
+    };
+    adaptors.start(now);
+    SUBCASE("in `stop`, and after it") {
+        adaptors.stop(now);
+        CHECK_FALSE(out->try_send(1));
+        out->send_blocking(1);
+        CHECK(made == 0);
+    }
+    SUBCASE("closed while it is made, and opened again by a reset") {
+        CHECK(taken() == std::nullopt);
+        const auto reopens = [&] {
+            out->end_failed(make_error("ended"));
+            adaptors.begin_cycle(now);
+            channel.reset(now);
+            adaptors.end_cycle();
+            // The next is made with nothing meanwhile.
+            meanwhile = [] {};
+        };
+        meanwhile = reopens;
+        CHECK_FALSE(out->try_send(1));
+        CHECK(taken() == std::nullopt);
+        meanwhile = reopens;
+        out->send_blocking(2);
+        CHECK(taken() == std::nullopt);
+        CHECK(made == 2);
+        CHECK(out->try_send(3));
+        CHECK(taken() == "3");
+    }
+    adaptors.stop(now);
+}
 
 TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, whatever fails") {
     using Provider = Scripted<str, i64>;
