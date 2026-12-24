@@ -1356,6 +1356,20 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
         run(&used, Committed::Format(FORMAT)),
         (vec![], 2, vec![FORMAT])
     );
+    // LIB-12: the type, and a function of it, say why there is no provider.
+    let files = ProviderFiles {
+        root: &no_provider,
+        ..kept()
+    };
+    let called = format!(
+        "{declared}native const fn number_of(one: Wire) -> i64\n\
+         test uses {{ assert number_of(wire(1)) == 1 }}\n"
+    );
+    let (said, output) = written(&called, files);
+    assert!(output.tests.iter().all(|test| test.blocked.is_some()));
+    assert!(!said.is_empty());
+    let why = "(a source root given has no hgl.toml";
+    assert!(said.iter().all(|said| said.contains(why)), "{said:?}");
 }
 
 /// NATIVE-6, NATIVE-7: the program's type is the provider's own. The types

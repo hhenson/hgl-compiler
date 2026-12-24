@@ -11,6 +11,7 @@ use super::{scratch, sdk_named, text, write};
 const WIRES: &str = include_str!("../fixtures/demo.native_types/wires.hgl");
 const WIRES_CPP: &str = include_str!("../fixtures/demo.native_types/wires.cpp");
 const USERS: &str = include_str!("../fixtures/demo.native_types/users.hgl");
+const FORMS: &str = include_str!("../fixtures/demo.native_types/forms.hgl");
 const FAILING: &str = include_str!("../fixtures/demo.native_types/failing.hgl");
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
 
@@ -50,11 +51,17 @@ fn a_native_type_is_a_value_of_the_program() {
     if !sdk_named() {
         return;
     }
-    let sources = [("src/users.hgl", USERS), ("src/failing.hgl", FAILING)];
+    let sources = [
+        ("src/users.hgl", USERS),
+        ("src/forms.hgl", FORMS),
+        ("src/failing.hgl", FAILING),
+    ];
     let root = project("native-types", &sources);
     let (status, said) = hgl(&root, &["test", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
-    let passed = (WIRES.to_owned() + USERS).matches("\ntest ").count();
+    let passed = (WIRES.to_owned() + USERS + FORMS)
+        .matches("\ntest ")
+        .count();
     let summary = format!("{passed} passed, 1 failed, 0 not run");
     assert!(said.contains(&summary), "{summary} in {said}");
     let empty = "failing.hgl:6:33: the native function `demo.wires::lost` gives no value";

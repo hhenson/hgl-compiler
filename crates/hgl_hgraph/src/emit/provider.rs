@@ -309,13 +309,14 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
             continue;
         };
         let place = (index, position);
+        // Why a tree has no provider at all comes before what this one lacks.
         // A provider is one tree's, and so is what a function of it names.
-        shared.root = root(declaration.at).ok();
-        let written = written(program, place, declaration, detail, &shared).and_then(|written| {
+        let written = root(declaration.at).map_err(String::from).and_then(|root| {
+            shared.root = Some(root.clone());
+            let written = written(program, place, declaration, detail, &shared)?;
             if written.format > format {
                 return Err(format!("of format {}", written.format));
             }
-            let root = root(declaration.at)?;
             // A provider is one tree's: `hgl prepare` refuses the rest.
             if *kept.get_or_insert_with(|| root.clone()) != root {
                 return Err("declared in another tree than the module's first one".into());
