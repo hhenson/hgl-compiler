@@ -5,7 +5,7 @@ use std::ptr;
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
 use hgl_analyser::{Detail, Program, Scalar, Type};
 
-use crate::instances::CallableLimits;
+use crate::instances::{CallableLimits, Suffixes};
 
 use super::{PASSES, body, declaration, program, returned};
 
@@ -902,45 +902,16 @@ const fn first() -> i64 => outer(identity, 1)
     assert!(lowered.instances.declared(module, outer).is_empty());
 }
 
-/// GEN-2: each instance of a declaration has a suffix of its own. Where two
-/// sets of arguments differ only in characters no name holds, a number is
-/// added, and one that another instance's own text took is passed over.
+/// GEN-2 (#1500): each instance of a declaration has a suffix of its own.
+/// Where the arguments of two read alike a number is added, that of the
+/// instances before it, and one that is taken is passed over.
 #[test]
 fn instances_whose_arguments_read_alike_are_numbered() {
-    let program = program(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "struct A { x: i64 }\n",
-            "struct B { x: i64 }\n",
-            "struct B_2 { x: i64 }\n",
-            "struct B_3 { x: i64 }\n",
-            "struct A_m__A { x: i64 }\n",
-            "struct A_m__B { x: i64 }\n",
-            "const fn keep<T, U>(first: T, second: U) -> i64 => 1\n",
-            "instantiate keep<A_m__A, B>\n",
-            "instantiate keep<A_m__A, B_2>\n",
-            "instantiate keep<A, A_m__B>\n",
-            "instantiate keep<A_m__A, B_3>\n",
-        ),
-    )]);
-    let module = program.module_index("m").unwrap();
-    let keep = declaration(&program.modules[module], "keep");
-    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
-    let suffixes: Vec<_> = instances
-        .declared(module, keep)
-        .iter()
-        .map(|instance| instance.suffix.as_str())
-        .collect();
+    let mut suffixes = Suffixes::default();
+    let given =
+        ["f64", "str", "a_b", "a_b_4", "a_b", "a_b_5", "a_b"].map(|plain| suffixes.add(plain));
     assert_eq!(
-        suffixes,
-        [
-            "m__A_m__A_m__B",
-            "m__A_m__A_m__B_2",
-            // Its text is the first's, and the second's is that with a 2.
-            "m__A_m__A_m__B_3",
-            // Its text is what the third was given.
-            "m__A_m__A_m__B_3_3",
-        ]
+        given,
+        ["f64", "str", "a_b", "a_b_4", "a_b_5", "a_b_5_5", "a_b_6"]
     );
 }

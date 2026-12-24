@@ -121,6 +121,7 @@ mod services;
 mod signals;
 mod signatures;
 mod store_keys;
+mod struct_lines;
 mod substitution;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;
