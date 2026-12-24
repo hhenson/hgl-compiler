@@ -28,7 +28,7 @@ use crate::values::candidates::{Chosen, Given, Key};
 use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
-use crate::values::operators::{from_place, public_inputs};
+use crate::values::requests::{from_place, public_inputs};
 use crate::values::unification::infer;
 use crate::values::{Candidate, Tables, Typer, tables};
 use crate::{TestCandidateScope, codes, warning};

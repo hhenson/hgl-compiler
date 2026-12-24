@@ -1296,17 +1296,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Read a literal component with the fit of the enclosing operand.
-    pub(super) fn read_literal_part(
-        &mut self,
-        node: &SourceUse,
-        ty: &Type,
-        fit: ExpressionFit,
-    ) -> Expr {
-        self.expression_with_fit(node, Some(ty), ValueUse::Required, fit)
-            .0
-    }
-
     /// Fit a literal component after it has been read.
     pub(super) fn fit_literal_part(
         &mut self,
@@ -1360,8 +1349,8 @@ impl<'a> Typer<'a> {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
                 key_null |= branch_is_null(&key);
                 value_null |= branch_is_null(&value);
-                let key = self.read_literal_part(&key, key_type, fit);
-                let value = self.read_literal_part(&value, value_type, fit);
+                let key = self.read_source_with_fit(&key, Some(key_type), fit);
+                let value = self.read_source_with_fit(&value, Some(value_type), fit);
                 Some(if sides.is_some() {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
@@ -1449,7 +1438,7 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
-                    let element = self.read_literal_part(item, ty, fit);
+                    let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }
                 // Nothing is expected of the tuple, and so of its
@@ -1544,7 +1533,7 @@ impl<'a> Typer<'a> {
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
-                    let value = self.read_literal_part(item, element, fit);
+                    let value = self.read_source_with_fit(item, Some(element), fit);
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();

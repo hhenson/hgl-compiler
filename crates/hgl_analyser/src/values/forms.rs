@@ -17,7 +17,7 @@
 //! which node raises is settled once the categories are
 //! (`lifting::record`).
 
-use hgl_diagnostics::Category;
+use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::fit::{checked_child_result, open, whole};
@@ -420,5 +420,36 @@ impl<'a> Typer<'a> {
             };
             self.results.record_result_read(index, read);
         }
+    }
+}
+
+/// ERR-2: `ok` fits its value to the success type and `err` to the failure type.
+pub(super) fn tagged_side<'a>(
+    success: bool,
+    value: &'a Type,
+    failure: &'a Type,
+) -> (&'a Type, &'static str) {
+    if success {
+        (value, "the type of a success")
+    } else {
+        (failure, "the type of a failure")
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// ERR-3: report whether a tag test rejects before any implicit read.
+    pub(super) fn check_tag_test(&mut self, success: bool, ty: &Type, at: Location) -> bool {
+        let rejected = !matches!(ty, Type::Result { .. }) && whole(ty) && !open(ty);
+        if rejected {
+            let name = if success { "is_ok" } else { "is_err" };
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                at,
+                format!("`{name}` tests a `result<T, E>`, and this is `{ty}`"),
+                "ERR-3",
+            ));
+        }
+        rejected
     }
 }

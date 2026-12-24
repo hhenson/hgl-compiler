@@ -30,7 +30,7 @@ use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
 use super::operands::generic_default;
-use super::operators::Unfit;
+use super::requests::Unfit;
 use super::unification::infer;
 use super::{Typer, tables};
 
