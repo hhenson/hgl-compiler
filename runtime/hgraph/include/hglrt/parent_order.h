@@ -211,7 +211,10 @@ std::partial_ordering held_order(const S& lhs, const S& rhs) {
         [&](auto at) {
             const auto member = std::get<decltype(at)::value>(fields<S>::members);
             using Field = std::remove_cvref_t<decltype(lhs.*member)>;
-            if constexpr (detail::has_order<Field, S>()) {
+            // Asked with no struct taken to have an order, `S` included: a field
+            // that leads back to `S` (`children: list<S>`) has one only where
+            // every field of `S` has (hgl-compiler#1509).
+            if constexpr (detail::has_order<Field>()) {
                 return detail::order_of(lhs.*member, rhs.*member);
             } else {
                 return lhs.*member == rhs.*member ? std::partial_ordering::equivalent

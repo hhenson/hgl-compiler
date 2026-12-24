@@ -110,7 +110,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     );
     assert!(
         filter.contains(
-            "if (ref_start_now_ == ref_start_.ref_start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl))))"
+            "if (ref_start_now_ == ref_start_.ref_start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_))))"
         ),
         "{filter}"
     );
@@ -150,7 +150,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{stateful}"
     );
     assert!(
-        stateful.contains("::hglrt::fn_is_active(other_hgl) && ::hglrt::ticked(other_hgl)"),
+        stateful.contains("::hglrt::fn_is_active(other_hgl) && ::hglrt::ticked(other_hgl, "),
         "{stateful}"
     );
 
@@ -169,7 +169,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     // hgl-compiler#2098: the prologue's wake guard keeps the start cycle's
     // initial designation, before the `expect` check.
     let des_guard = designated
-        .find("if (!(x_hgl.modified() || x_hgl.invalidated() || ref_start_designated_))")
+        .find("if (!(::hglrt::ticked(x_hgl, input_loss_0_) || ref_start_designated_))")
         .expect("prologue wake guard keeps the initial designation");
     let des_expect = designated.find("// expect,").expect("expect guard emitted");
     assert!(
@@ -187,7 +187,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         .expect("the reading instance of `watched`");
     let watched_guard = reader
         .find(
-            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || ",
+            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_)) || ",
         )
         .expect("watched wake guard keeps the initial designation");
     let watched_expect = reader.find("// expect,").expect("expect guard emitted");

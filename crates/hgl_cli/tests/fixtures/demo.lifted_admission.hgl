@@ -1,0 +1,154 @@
+module demo.lifted_admission
+
+# FN-11, FN-12, core's LIFT-11: a lifted helper is not called while a struct,
+# a tuple, a fixed list or a window in an argument, however deep, is valid and
+# not all valid (hgl-compiler#1608).
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Keyed {
+    id: i64
+    quote: Quote
+}
+struct Sided {
+    bid: f64?
+    ask: f64?
+}
+struct Recent {
+    id: i64
+    prices: rolling_window<f64, 3, 2>
+}
+
+const fn spread_of(quote: Quote) -> f64 => quote.ask - quote.bid
+const fn spread_pair(entry: tuple<str, Quote>) -> f64 => entry[1].ask - entry[1].bid
+const fn spread_or(trigger: i64, entry: tuple<str, Quote> = ("", Quote(bid: 0.0, ask: 9.0))) -> f64 =>
+    entry[1].ask - entry[1].bid
+const fn spread_nested(entry: tuple<i64, Keyed>) -> f64 => entry[1].quote.ask - entry[1].quote.bid
+const fn spread_keyed(entry: Keyed) -> f64 => entry.quote.ask - entry.quote.bid
+const fn spread_fixed(xs: list<Quote, 2>) -> f64 => xs[0].ask - xs[0].bid + xs[1].ask - xs[1].bid
+const fn spread_list(xs: list<Quote>) -> f64 => xs[0].ask - xs[0].bid
+const fn sided(entry: tuple<str, Sided>) -> f64 {
+    if entry[1].bid == null { return -1.0 }
+    return 1.0
+}
+const fn total(xy: tuple<i64, i64>, xs: list<i64> = [9]) -> i64 => xs[0] + xy[1]
+const fn held(rows: dict<str, tuple<f64, f64>>) -> i64 {
+    var count = 0
+    for key in keys(rows) { count += 1 }
+    return count
+}
+const fn seen(recent: Recent) -> i64 => recent.id
+const fn first_of(pulse: i64, rows: list<tuple<i64, i64>> = [(0, 9)]) -> i64 => pulse + rows[0][1]
+
+fn direct(quote: Quote) -> f64 => spread_of(quote)
+fn paired(entry: tuple<str, Quote>) -> f64 => spread_pair(entry)
+fn defaulted(entry: tuple<str, Quote>, trigger: i64) -> f64 => spread_or(entry: entry, trigger: trigger)
+fn nested(entry: tuple<i64, Keyed>) -> f64 => spread_nested(entry)
+fn in_struct(entry: Keyed) -> f64 => spread_keyed(entry)
+fn fixed(xs: list<Quote, 2>) -> f64 => spread_fixed(xs)
+fn unsized(xs: list<Quote>) -> f64 => spread_list(xs)
+fn early(entry: tuple<str, Sided>) -> f64 => sided(entry)
+fn xs_first(xs: list<i64>, xy: tuple<i64, i64>) -> i64 => total(xs: xs, xy: xy)
+fn xy_first(xs: list<i64>, xy: tuple<i64, i64>) -> i64 => total(xy: xy, xs: xs)
+fn counted(rows: dict<str, tuple<f64, f64>>) -> i64 => held(rows)
+fn growing(pulse: i64, rows: list<tuple<i64, i64>>) -> i64 => first_of(pulse, rows)
+fn collect(id: i64, price: f64) -> Recent {
+    inject out
+    when {
+        out.id = id
+        out.prices = price
+    }
+}
+fn windowed(id: i64, price: f64) -> i64 => seen(collect(id, price))
+fn hooked(entry: tuple<str, Quote>) -> f64 {
+    when all_valid(entry) { return spread_pair(entry) }
+}
+
+test a_quote_of_its_own_waits {
+    assert eval direct(quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, 2.0]
+}
+test a_struct_in_a_tuple_waits {
+    assert eval paired(entry: [("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))]) == [_, 2.0]
+}
+test a_default_is_not_bound_for_one_in_part {
+    assert eval defaulted(
+        entry: [_, ("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))],
+        trigger: [1, 2, 3],
+    ) == [9.0, _, 2.0]
+}
+test a_struct_two_below_waits {
+    assert eval nested(
+        entry: [(1, delta<Keyed>(id: 1, quote: delta<Quote>(bid: 1.0))), (null, delta<Keyed>(quote: delta<Quote>(ask: 3.0)))],
+    ) == [_, 2.0]
+}
+test a_struct_in_a_struct_waits {
+    assert eval in_struct(
+        entry: [delta<Keyed>(id: 1, quote: delta<Quote>(bid: 1.0)), delta<Keyed>(quote: delta<Quote>(ask: 3.0))],
+    ) == [_, 2.0]
+}
+test a_fixed_position_waits {
+    assert eval fixed(
+        xs: [delta<list<Quote, 2>>(updated: {0: delta<Quote>(bid: 1.0), 1: delta<Quote>(bid: 1.0, ask: 3.0)}), delta<list<Quote, 2>>(updated: {0: delta<Quote>(ask: 3.0)})],
+    ) == [_, 4.0]
+}
+test an_unsized_position_waits {
+    assert eval unsized(
+        xs: [delta<list<Quote>>(updated: {0: delta<Quote>(bid: 1.0)}), delta<list<Quote>>(updated: {0: delta<Quote>(ask: 3.0)})],
+    ) == [_, 2.0]
+}
+test a_gap_holds_nothing_back {
+    assert raises("value.unset_read") {
+        eval unsized(xs: [delta<list<Quote>>(updated: {1: delta<Quote>(bid: 1.0, ask: 3.0)})])
+    }
+}
+test optional_fields_do_not_wait {
+    assert eval early(entry: [("a", delta<Sided>(ask: 3.0)), (null, delta<Sided>(bid: 1.0))]) == [-1.0, 1.0]
+}
+test an_entry_the_helper_does_not_read_waits {
+    assert eval counted(
+        rows: [{"a": (1.0, 2.0)}, delta<dict<str, tuple<f64, f64>>>(updated: {"b": (1.0, null)}), delta<dict<str, tuple<f64, f64>>>(updated: {"b": (null, 2.0)})],
+    ) == [1, _, 2]
+}
+test an_entry_removed_in_part_holds_nothing_back {
+    assert eval counted(
+        rows: [{"a": (1.0, 2.0)}, delta<dict<str, tuple<f64, f64>>>(updated: {"b": (1.0, null)}), delta<dict<str, tuple<f64, f64>>>(removed: {"b",})],
+    ) == [1, _, 1]
+}
+test a_window_below_its_minimum_waits {
+    assert eval windowed(id: [1, _, 2], price: [1.0, 2.0, 3.0]) == [_, 1, 2]
+}
+test every_input_is_asked_before_the_list_is_read {
+    assert eval xs_first(
+        xs: [delta<list<i64>>(updated: {1: 6}), delta<list<i64>>(updated: {0: 7})],
+        xy: [(1, null), (null, 3)],
+    ) == [_, 10]
+}
+test every_input_is_asked_before_the_tuple_is_read {
+    assert eval xy_first(
+        xs: [delta<list<i64>>(updated: {1: 6}), delta<list<i64>>(updated: {0: 7})],
+        xy: [(1, null), (null, 3)],
+    ) == [_, 10]
+}
+test an_admitted_call_reads_the_gap_list_first {
+    assert raises("value.unset_read") {
+        eval xs_first(xs: [delta<list<i64>>(updated: {1: 6})], xy: [(1, 3)])
+    }
+}
+test an_admitted_call_reads_the_gap_tuple_first {
+    assert raises("value.unset_read") {
+        eval xy_first(xs: [delta<list<i64>>(updated: {1: 6})], xy: [(1, 3)])
+    }
+}
+test a_defaulted_list_waits_for_a_pair_in_part {
+    assert eval growing(
+        pulse: [1, 1, 1],
+        rows: [_, delta<list<tuple<i64, i64>>>(updated: {0: (3, null)}), delta<list<tuple<i64, i64>>>(updated: {0: (null, 7)})],
+    ) == [10, _, 8]
+}
+test a_hooks_whole_read_still_fails {
+    assert raises("value.unset_read") {
+        eval hooked(entry: [("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))])
+    }
+}

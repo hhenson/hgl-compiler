@@ -1,0 +1,217 @@
+module demo.active_losses
+
+# TIME-3, TIME-11, END-4: an active input that loses its value wakes the node,
+# ahead of a due alarm, whatever its type and however it lost it. A change that
+# leaves it without a value is no wake (hgl-compiler#1708).
+
+errors { "review.closed" }
+
+fn numbers(command: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if command != 0 { return {1: command} }
+        invalidate(out)
+    }
+}
+fn on_map(active: dict<i64, i64>) -> str {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return "alarm" }
+    when valid([]) {
+        if valid(active) { return "valid" }
+        return "invalid"
+    }
+}
+fn on_scalar(active: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return "alarm" }
+    when valid([]) {
+        if valid(active) { return "valid" }
+        return "invalid"
+    }
+}
+fn on_list(active: list<i64>) -> str {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return "alarm" }
+    when valid([]) {
+        if valid(active) { return "valid" }
+        return "invalid"
+    }
+}
+
+fn watch_numbers(command: i64) -> str => on_map(numbers(command))
+fn selected(book: dict<i64, i64>, key: i64) -> str => on_scalar(book[key])
+
+test whole_dictionary {
+    assert eval watch_numbers(command: [1, 0]) == ["valid", "invalid"]
+}
+test removed_key {
+    assert eval selected(book: [{1: 7}, delta<dict<i64, i64>>(removed: {1,})], key: [1, _]) ==
+        ["valid", "invalid"]
+}
+test absent_key {
+    assert eval selected(book: [{1: 7}, _], key: [1, 2]) == ["valid", "invalid"]
+}
+test list_loss {
+    assert eval on_list(active: [[1], delta<list<i64>>(removed: {0,})]) == ["valid", "invalid"]
+}
+test list_resize {
+    assert eval on_list(active: [_, delta<list<i64>>(size_modified: 2)]) == [_, "alarm"]
+}
+test list_first {
+    assert eval on_list(active: [_, [1]]) == [_, "valid"]
+}
+test list_empty {
+    assert eval on_list(active: [[], []]) == ["valid", "alarm"]
+}
+
+fn see(xs: list<i64>, spare: i64) -> bool {
+    when valid([]) {
+        passivate(spare)
+        return valid(xs)
+    }
+}
+fn maybe(xs: list<i64>, spare: i64?) -> bool => see(xs, spare)
+fn plain(xs: list<i64>, spare: i64) -> bool => see(xs, spare)
+test ordinary_loss {
+    assert eval plain(xs: [[1],delta<list<i64>>(removed: {0,})], spare: [1,_]) == [true,false]
+}
+test nullable_loss {
+    assert eval maybe(xs: [[1],delta<list<i64>>(removed: {0,})], spare: [1,_]) == [true,false]
+}
+
+# TYPE-11's signal of a scalar.
+fn on_signal(active: signal) -> str {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return "alarm" }
+    when valid([]) {
+        if valid(active) { return "valid" }
+        return "loss"
+    }
+}
+fn value_of(command: i64) -> i64 {
+    inject out
+    when {
+        if command != 0 { return command }
+        invalidate(out)
+    }
+}
+fn watch_signal(command: i64) -> str => on_signal(value_of(command))
+test signal_loss {
+    assert eval watch_signal(command: [7, 0, 0]) == ["valid", "loss", _]
+}
+test signal_never_valid {
+    assert eval watch_signal(command: [_, 0]) == [_, "alarm"]
+}
+
+# END-5: an input made active again holds the validity it has there.
+fn paused(control: i64, xs: list<i64>) -> str {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() { return "alarm" }
+    when modified(control) && valid([]) {
+        if control == 0 { passivate(xs) }
+        if control == 1 { activate(xs) }
+    }
+    when valid([]) {
+        if valid(xs) { return "valid" }
+        return "loss"
+    }
+}
+test value_gained_in_a_pause_is_lost_after_it {
+    assert eval paused(control: [0, _, 1, _], xs: [_, [1], _, delta<list<i64>>(removed: {0,})])
+        == ["loss", _, "valid", "loss"]
+}
+test value_lost_in_a_pause_is_no_loss_after_it {
+    assert eval paused(
+        control: [0, _, 1, _],
+        xs: [[1], delta<list<i64>>(removed: {0,}), _, delta<list<i64>>(size_modified: 3)],
+    ) == ["valid", _, "loss", "alarm"]
+}
+test no_change_after_a_pause_leaves_the_alarm {
+    assert eval paused(control: [0, _, 1, _], xs: [[1], delta<list<i64>>(removed: {0,}), _, _])
+        == ["valid", _, "loss", "alarm"]
+}
+
+# ERR-8: an evaluation that fails has seen its inputs' change.
+fn guarded(xs: list<i64>, permit: i64, spare: i64) -> bool
+    expect permit == 1 raises "review.closed"
+{
+    when valid([]) {
+        passivate(permit)
+        passivate(spare)
+        return valid(xs)
+    }
+}
+fn guard_nullable(xs: list<i64>, permit: i64, spare: i64?) -> bool => guarded(xs, permit, spare)
+fn guard_value(xs: list<i64>, permit: i64, spare: i64?) -> bool =>
+    capture(guard_nullable, xs, permit, spare).value
+fn guard_code(xs: list<i64>, permit: i64, spare: i64?) -> str? =>
+    capture(guard_nullable, xs, permit, spare).error.code
+test loss_after_a_failed_gain {
+    assert eval guard_value(
+        xs: [_, [1], delta<list<i64>>(removed: {0,})],
+        permit: [1, 0, 1],
+        spare: [1, _, _],
+    ) == [false, _, false]
+}
+test failed_loss_is_seen_once {
+    assert eval guard_code(
+        xs: [[1], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 3)],
+        permit: [1, 0, 0],
+        spare: [1, _, _],
+    ) == [_, "review.closed", _]
+}
+
+# FN-16: a node that follows what its `ref` result designates.
+fn take(v: i64) -> i64 {
+    when { return v }
+}
+fn choose(a: list<i64>, b: list<i64>, y: i64, permit: i64) -> ref i64
+    expect permit == 1 raises "review.closed"
+{
+    when modified(a, b) && valid(y) { return y }
+}
+fn follow(a: list<i64>, b: list<i64>, y: i64, permit: i64) -> i64 => take(choose(a, b, y, permit))
+test ref_both_first {
+    assert raises("review.closed") {
+        eval follow(a: [[10], _], b: [[20], delta<list<i64>>(removed: {0,})], y: [7, _], permit: [1, 0])
+    }
+}
+test ref_loss_second {
+    assert eval follow(
+        a: [_, [10], _],
+        b: [[20], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2)],
+        y: [7, 8, 9],
+        permit: [1, _, 0],
+    ) == [7, 8, 9]
+}
+test ref_only_second {
+    assert raises("review.closed") {
+        eval follow(a: [_, _], b: [[20], delta<list<i64>>(removed: {0,})], y: [7, _], permit: [1, 0])
+    }
+}
+test ref_only_resize {
+    assert eval follow(a: [_, _], b: [_, delta<list<i64>>(size_modified: 2)], y: [7, _], permit: [1, 0]) == [_, _]
+}
+fn source(s: i64, low: i64, high: i64) -> ref i64 {
+    when modified(s) {
+        if s == 1 { return low }
+        if s == 2 { return high }
+    }
+}
+fn rebound(s: i64, a: list<i64>, b: list<i64>, permit: i64) -> i64 => follow(a, b, source(s, 7, 8), permit)
+test ref_change_binding {
+    assert eval rebound(s: [1, 2, 1], a: [_, _, _], b: [[20], _, _], permit: [1, 0, _]) == [7, 8, 7]
+}
+test ref_change_during_resize {
+    assert eval rebound(
+        s: [1, _, 2],
+        a: [_, [10], _],
+        b: [[20], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2)],
+        permit: [1, _, 0],
+    ) == [7, _, 8]
+}

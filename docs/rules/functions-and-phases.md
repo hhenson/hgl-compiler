@@ -233,6 +233,10 @@ hgraph: partial
 - A graph's `p == null` is `true`, and `p != null` is `false`, when the connection `p`, a
   nullable or a `result` (ERR-15), loses its value (#2584). The `result` may be the
   call itself, held by a `let` or relayed by a graph call (#2155).
+- The helper is not called while a struct, a tuple, a fixed list or a window in
+  an argument, however deep, is valid and not all valid (`hglrt::fn_admitted`,
+  core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
+  ERR-15), then every argument is asked, then defaults and values are bound.
 - Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
@@ -244,7 +248,7 @@ analyser: partial
 
 lowering: partial
 
-- Says which lifted inputs are read only where all valid: a struct, a tuple, a fixed list or a window (`hgl_lower::types::admitted_all_valid`).
+- Says which lifted inputs can hold the call back while valid: a struct, a tuple, a fixed list or a window, or an unsized list or a dictionary that holds one (`hgl_lower::types::may_hold_back`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

@@ -369,17 +369,19 @@ hgraph: partial
 
 ## TIME-11
 
-hgraph: partial
+hgraph: done
 
 - The alarm keeps the earliest requested wake (CAP-5). An active publication
-  or an active scalar's in-place invalidation takes precedence, even when a
+  or an active input's loss of its value takes precedence, even when a
   passive input publishes too. An unsubscribed or passivated input alone
   leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
   Branch entry (CTRL-2), a successful check on a passive argument (ERR-12,
   ERR-15) or a designation refresh (FN-16) requires a due alarm to run its handler.
   A node with no temporal inputs handles the alarm the same way.
-- Left: Non-scalar clears and withdrawals of active bindings can go
-  undetected as input wakes (#1708).
+- hgraph reports the loss of a scalar cleared in place alone. A node that asks
+  what woke it keeps whether each active input was valid as its last
+  evaluation ended, by a failure too, so it sees every other loss: a
+  collection's, a removed key's, a designation's (`hglrt::LossWatch`, #1708).
 
 ## TIME-12
 
