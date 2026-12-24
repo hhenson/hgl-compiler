@@ -215,7 +215,8 @@ fn a_pass_reports_what_it_cannot_express() {
 
 /// CTRL-2, CTRL-5, CTRL-14, EXPR-15, FN-16, TIME-10: the statements of a
 /// branch say which captures reach a reference reader, and which of those
-/// also need a value route.
+/// also need a value route. EXPR-2: an operand is routed with what is bound
+/// where it is written, whatever a later one binds.
 #[test]
 fn a_branch_routes_its_captures_through_its_statements() {
     let program = program(&[(
@@ -252,6 +253,91 @@ fn returned(p: f64, q: f64, b: bool, const n: i64) -> f64 {
     }
     return p
 }
+fn after(ref x: f64, y: f64) {
+    when valid(x) { }
+}
+fn first(x: f64, y: f64) -> f64 => x
+fn both(x: P, y: f64) {
+    kept(x.x)
+    keptp(x)
+}
+fn echo(x: f64) -> f64 => x
+fn unless(ref x: f64, y: f64) -> f64 { when { return y } }
+fn child(a: f64, ref w: f64, v: f64) -> f64 { when { return a + v } }
+fn argument(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        after(z, if n > 0 { z = q
+            p } else { z = q
+            p })
+    }
+}
+fn argument_one_arm(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        after(z, if n > 0 { z = q
+            p } else { p })
+    }
+}
+fn argument_selected(p: f64, q: f64, b: bool, c: bool) {
+    var z = p
+    if b {
+        after(z, if c { z = q
+            p } else { p })
+    }
+}
+fn argument_inner(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        after(z, echo(if n > 0 { z = q
+            p } else { p }))
+    }
+}
+fn argument_named(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        after(y: (if n > 0 { z = q
+            p } else { z = q
+            p }), x: z)
+    }
+}
+fn argument_returned(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        kept(first(z, if n > 0 { z = q
+            p } else { p }))
+    }
+}
+fn argument_projected(p: P, q: P, v: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        both(z, if n > 0 { z = q
+            v } else { v })
+    }
+}
+fn mapped(p: f64, q: f64, xs: dict<str, f64>, b: bool, const n: i64) {
+    var z = p
+    if b {
+        let l = map(fn(a: f64, w: f64, v: f64) => child(a, w, v), xs, z, if n > 0 { z = q
+            p } else { p })
+    }
+}
+fn captured(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        let r = capture(unless, z, if n > 0 { z = q
+            p } else { p })
+    }
+}
+fn replaced(p: P, q: P, v: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        z.x = (if n > 0 { z = q
+            v } else { z = q
+            v })
+        keptp(z)
+    }
+}
 "#,
     )]);
     for (name, index, preserved, projected) in [
@@ -261,6 +347,17 @@ fn returned(p: f64, q: f64, b: bool, const n: i64) -> f64 {
         ("placed", 1, &["t"], &["t"]),
         // What the returning arm assigns reaches nothing after it.
         ("returned", 1, &["z"], &[]),
+        ("argument", 1, &["z"], &[]),
+        ("argument_one_arm", 1, &["z"], &[]),
+        ("argument_selected", 1, &["z"], &[]),
+        ("argument_inner", 1, &["z"], &[]),
+        ("argument_named", 1, &["q"], &[]),
+        ("argument_returned", 1, &["z"], &[]),
+        ("argument_projected", 1, &["z"], &["z"]),
+        ("mapped", 1, &["z"], &[]),
+        ("captured", 1, &["z"], &[]),
+        // GEN-21e.2: the part's value binds the root before it is read.
+        ("replaced", 1, &["q"], &["q"]),
     ] {
         let at = At::new(&program, name, index);
         let lowered = at.lower(index);
