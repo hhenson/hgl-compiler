@@ -528,6 +528,11 @@ struct Set {
     /// that each names and its place among them. An instance has one graph that
     /// calls it (SVC-13, item 4).
     std::map<std::pair<std::string, std::size_t>, std::shared_ptr<CallSites>> sites{};
+    /// The instances whose client, or whose channel call, stands in a child
+    /// composed since the root graph last named one, or since the innermost
+    /// `Children` began, or may stand in one composed later. An ordinary value may
+    /// leave the others that a child is written with out of it (CTRL-15).
+    std::set<std::string, std::less<>> in_children{};
     /// How often graphs of the run began to be composed: once before it, and
     /// once for each child composed while it is under way.
     std::size_t compositions = 0;
@@ -551,6 +556,7 @@ class Within {
 
   private:
     std::shared_ptr<Set> before_;
+    std::set<std::string, std::less<>> noted_before_{};
     Counts counts_{};
     Counts* counts_before_;
 };
@@ -578,6 +584,9 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types);
 Instance& found(std::string_view name, Kind kind, std::type_index types);
 /// Notes that `wiring` composes a client of `instance`: whether in a child.
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance);
+
+/// Notes that a child composes a client of `name`, or its call.
+void note_in_child(std::string_view name);
 /// Fails the construction of a graph whose `timeout` is not more than zero
 /// (SVC-7, item 4; RUN-4).
 void check_timeout(duration timeout);
@@ -1156,6 +1165,21 @@ class Composing {
     detail::Within within_;
 };
 
+/// The children of one `if` or `switch`, from before they are composed until
+/// `holding` has named their node: it finds what they hold, and nothing that the
+/// graphs around them composed before.
+class Children {
+  public:
+    Children();
+    ~Children();
+    Children(const Children&) = delete;
+    Children& operator=(const Children&) = delete;
+
+  private:
+    std::shared_ptr<detail::Set> set_;
+    std::set<std::string, std::less<>> before_{};
+};
+
 /// A client, or the call of a channel, that a child holds: the instance it
 /// names, and for a channel that the graph calls at several places, which one.
 struct Held {
@@ -1168,17 +1192,17 @@ struct Held {
 };
 
 namespace detail {
-/// Notes that a child composed while the run is under way holds each of `held`
-/// that is one of several sites.
+/// Notes that a child composed while the run is under way may hold each of
+/// `held`: which of them it composes is not known before.
 void composed_later(std::initializer_list<Held> held);
 } // namespace detail
 
 /// [`hglrt::deferred_composer`] of a child that holds a client: the child,
 /// composed while the run is under way, finds the run's set. `held` are the
-/// channel calls in it that are each one of several sites.
+/// clients and the channel calls written in it.
 template <class Compose>
 std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
-deferred_composer(Compose&& compose, std::initializer_list<Held> held = {}) {
+deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
     detail::composed_later(held);
     return hglrt::deferred_composer(
         [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
@@ -1390,9 +1414,11 @@ struct Publish {
     }
 };
 
-/// Names `child`, a node of the root graph, as the outermost child that holds
-/// a client of each of `names`, at any depth, or the call of a channel. Of a
-/// channel's sites it holds the one composed, or that it may compose later.
+/// Names `child`, a node of the root graph, as the outermost child that is
+/// written with a client of each of `names`, at any depth, or the call of a
+/// channel. It holds those that it composed, or that it may compose later: one
+/// that an ordinary value left out ranks nothing and is no call (CTRL-15). So it
+/// is named once it is composed, and before another is.
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names);
 
 /// Counts the child that `wiring` composes as a call of each channel among
