@@ -61,6 +61,9 @@ struct Handler<'t> {
     /// the input on (TIME-7).
     endpoints: HashMap<LocalId, Type>,
     path: Path,
+    /// What each loop read so far, by where it is written, finds in the
+    /// lists at its head: a loop inside another is read again with it.
+    heads: HashMap<Location, Extent>,
     rejected: Vec<Rejected>,
 }
 
@@ -111,6 +114,7 @@ pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Ve
         node: &node,
         endpoints: node.inputs.iter().cloned().collect(),
         path: start.clone(),
+        heads: HashMap::new(),
         rejected: Vec::new(),
     };
     for statement in statements {
@@ -226,17 +230,21 @@ impl Handler<'_> {
             | Stmt::Assert {
                 condition: value, ..
             } => self.expression(value),
-            Stmt::For { sequence, body, .. } => {
+            Stmt::For {
+                sequence, body, at, ..
+            } => {
                 self.expression(sequence);
-                self.repeated(&|handler| {
+                self.repeated(*at, &|handler| {
                     let done = handler.path.clone();
                     handler.statements(body);
                     done
                 });
             }
             Stmt::While {
-                condition, body, ..
-            } => self.repeated(&|handler| {
+                condition,
+                body,
+                at,
+            } => self.repeated(*at, &|handler| {
                 let mut done = handler.path.clone();
                 if let Some(condition) = condition {
                     (handler.path, done) = handler.condition(condition);
@@ -277,33 +285,42 @@ impl Handler<'_> {
         }
     }
 
-    /// Reads what runs any number of times, or not at all. `pass` reads it
-    /// once, from the path that reaches its head, and gives the path that
-    /// leaves the loop there.
+    /// Reads the loop at `at`, which runs any number of times, or not at
+    /// all. `pass` reads it once, from the path that reaches its head, and
+    /// gives the path that leaves the loop there.
     ///
     /// The first pass follows what stands before the loop, so an
     /// `invalidate` in the body is before no write of its own next pass. A
     /// later pass finds the lists as the one before it left them, so the
     /// body is read until what the head holds is what every pass finds.
-    fn repeated(&mut self, pass: &dyn Fn(&mut Self) -> Path) {
+    ///
+    /// That ends: each reading but the last forgets, for good, the size of
+    /// a list or what is known of its other parts, and the body names a
+    /// finite number of lists. A loop inside another is read again in each
+    /// reading of the outer one, which finds no more known than the one
+    /// before it did. So the inner one starts from the head it came to, and
+    /// what it forgets it forgets once, however deep the loops stand.
+    fn repeated(&mut self, at: Location, pass: &dyn Fn(&mut Self) -> Path) {
         let mut head = self.path.clone();
+        if let Some(lists) = self.heads.get(&at).filter(|_| head.live) {
+            head.lists = head.lists.join(lists);
+        }
         let found = self.rejected.len();
-        for reading in 0.. {
+        loop {
             self.path = head.clone();
             let done = pass(self);
             let ended = std::mem::replace(&mut self.path, done);
+            if !head.live {
+                return;
+            }
             let lists = head.clone().meet(ended).lists;
-            if !head.live || lists == head.lists {
+            if lists == head.lists {
+                self.heads.insert(at, lists);
                 return;
             }
             // What this reading rejected may not hold in a later pass.
             self.rejected.truncate(found);
-            // A list may grow with each pass, and so without an end.
-            head.lists = if reading < 2 {
-                lists
-            } else {
-                Extent::unknown()
-            };
+            head.lists = lists;
         }
     }
 
@@ -348,7 +365,7 @@ impl Handler<'_> {
                     sequence, entry, ..
                 } => {
                     self.expression(sequence);
-                    self.repeated(&|handler| {
+                    self.repeated(part.at, &|handler| {
                         let done = handler.path.clone();
                         handler.expression(entry);
                         done
@@ -552,15 +569,22 @@ impl Handler<'_> {
             // One that names no change makes it valid and empty.
             Type::Set(_) | Type::Dict { .. } => true,
             Type::List { element, size } => {
-                let updated = self.property(arguments, 0);
-                updated.is_some_and(|entries| self.an_entry_gives(entries, element, held))
-                    || match size {
-                        // One that has no position is valid and empty.
-                        Some(size) => matches!(size.value, ConstantValue::Int(0)),
-                        // Left with no position it is valid and empty. Left
-                        // with positions and no value in them it is not.
-                        None => self.resized(arguments, held.clone()).size() == Some(0),
+                let left = match size {
+                    Some(size) => match size.value {
+                        ConstantValue::Int(size) => Some(size),
+                        _ => None,
+                    },
+                    None => self.resized(arguments, held.clone()).size(),
+                };
+                match self.property(arguments, 0) {
+                    Some(entries) if !pairs(entries).is_some_and(<[_]>::is_empty) => {
+                        self.entries_fit(arguments, entries, left)
+                            && self.an_entry_gives(entries, element, held)
                     }
+                    // Left with no position it is valid and empty. Left with
+                    // positions and no value in them it is not.
+                    _ => left == Some(0),
+                }
             }
             // A null is a published value (TYPE-16g).
             Type::Nullable(payload) => {
@@ -587,9 +611,30 @@ impl Handler<'_> {
         }
     }
 
+    /// Whether the positions that `entries`, the `updated` of a list's
+    /// delta written with `arguments`, names are in the list, which the
+    /// delta leaves with `left` positions, where that is known. A delta that
+    /// updates one outside the size it gives publishes nothing: its
+    /// publication fails (`value.index_out_of_range`, TYPE-16f), so it is
+    /// left to the run where the program does not show that they fit.
+    fn entries_fit(&self, arguments: &[Argument], entries: &Expr, left: Option<i64>) -> bool {
+        let Some(left) = left else {
+            // With no size given, the list grows to hold them (TYPE-16e).
+            return self.property(arguments, 2).is_none();
+        };
+        // A position that only the run says is taken to be in a list that
+        // has any.
+        left > 0
+            && pairs(entries).is_none_or(|pairs| {
+                pairs
+                    .iter()
+                    .all(|(key, _)| self.constant(key).is_none_or(|at| (0..left).contains(&at)))
+            })
+    }
+
     /// Whether `entries`, a list's `updated` written out, give a position
     /// declared as `element` a value: whichever position it is, it is in
-    /// the list. EXPR-9: the last entry of a key is the one that counts, so
+    /// the list ([`Handler::entries_fit`]). EXPR-9: the last entry of a key is the one that counts, so
     /// one does only where each entry after it does as well or is known to
     /// name another position.
     fn an_entry_gives(&self, entries: &Expr, element: &Type, held: &Extent) -> bool {

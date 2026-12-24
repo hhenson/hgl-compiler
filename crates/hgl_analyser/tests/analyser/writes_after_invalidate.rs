@@ -390,6 +390,196 @@ fn a_loop_reads_a_list_as_an_earlier_pass_leaves_it() {
     );
 }
 
+/// TYPE-16f: "An `updated` entry at or past the size that a `size_modified`
+/// ... gives contradicts it: ... the write that publishes it fails", so it
+/// gives no value and stays `value.index_out_of_range`.
+#[test]
+fn an_update_outside_the_size_its_delta_gives_is_left_to_the_run() {
+    let quotes = |updated: &str, size: &str| {
+        format!("delta<list<Quote>>(updated: [{updated}], size_modified: {size})")
+    };
+    let two = "out = delta<list<Quote>>(size_modified: 2)";
+    let cleared = format!("if clear {{ {two} }}");
+    let (gives, empty) = ("delta<Quote>(bid: 1.0)", "delta<Quote>()");
+    // The result, the write before, the write and whether it rejects.
+    let mut rows = Vec::new();
+    let mut quote = |before: &str, updated: String, size: &str, rejects: bool| {
+        rows.push((
+            "list<Quote>",
+            before.to_string(),
+            quotes(&updated, size),
+            rejects,
+        ));
+    };
+    for entry in [gives, empty] {
+        for key in ["0", "x"] {
+            quote(two, format!("{key}: {entry}"), "-2", false);
+            quote("", format!("{key}: {entry}"), "-1", false);
+        }
+        quote(two, format!("1: {entry}"), "-1", false);
+    }
+    // One that fits gives its value, and so does a size of none alone.
+    quote(two, format!("0: {gives}"), "-1", true);
+    quote("", format!("1: {gives}"), "2", true);
+    quote(two, format!("0: {gives}, 1: {gives}"), "-1", false);
+    quote(two, String::new(), "-2", true);
+    // Only the run says whether it fits.
+    quote("", format!("0: {gives}"), "x", false);
+    quote(&cleared, format!("0: {gives}"), "-1", false);
+    // A list in a list, and a fixed one that has no position.
+    let inner = "delta<list<i64>>(updated: [0: 1], size_modified: -1)";
+    rows.push((
+        "list<list<i64>>",
+        String::new(),
+        format!("delta<list<list<i64>>>(updated: [0: {inner}])"),
+        false,
+    ));
+    rows.push((
+        "list<i64, 0>",
+        String::new(),
+        "delta<list<i64, 0>>(updated: [x: 1])".to_string(),
+        false,
+    ));
+
+    // One module holds a node for each row, seven lines long.
+    let nodes: String = (0..)
+        .zip(&rows)
+        .map(|(at, (result, before, value, _)): (usize, _)| {
+            format!(
+                "fn node{at}(x: i64, clear: bool) -> {result} {{\ninject out\nwhen {{\n\
+                 invalidate(out)\n{before}\nout = {value}\n}} }}\n"
+            )
+        })
+        .collect();
+    let lines = rejected(&format!("{nodes}struct Quote {{ bid: f64 }}\n"));
+    for (at, (_, before, value, rejects)) in rows.iter().enumerate() {
+        assert_eq!(
+            lines.contains(&(2 + 7 * at + 5)),
+            *rejects,
+            "{before}: {value}"
+        );
+    }
+    assert_eq!(lines.len(), rows.iter().filter(|row| row.3).count());
+}
+
+/// TIME-7: a loop forgets what its passes move, however many readings that
+/// takes, and nothing else.
+#[test]
+fn a_loop_keeps_what_no_pass_moves() {
+    let (one, two, three) = ("list<i64>", "list<list<i64>>", "list<list<list<i64>>>");
+    let sized = |of: &str, size: &str| format!("delta<{of}>(size_modified: {size})");
+    let part = |of: &str, at: &str, entry: &str| format!("delta<{of}>(updated: [{at}: {entry}])");
+    let first = |delta: &str| format!("out = ({delta}, null)");
+    let start = [
+        "invalidate(out)".to_string(),
+        format!("out = ({}, {})", sized(three, "2"), sized(one, "2")),
+        first(&part(three, "0", &sized(two, "2"))),
+    ]
+    .join("\n");
+    // Each reading moves the lists one deeper than the reading before it:
+    // where a list has no known size, a count dropped may drop its first
+    // position, and what that holds.
+    let body = [
+        first(&part(three, "0", &part(two, "0", &sized(one, "2")))),
+        first(&part(three, "0", &sized(two, "-1"))),
+        first(&part(three, "0", &part(two, "1", &sized(one, "2")))),
+        first(&part(three, "0", &part(two, "0", &sized(one, "-2")))),
+        first(&sized(three, "-1")),
+        first(&part(three, "2", &sized(two, "2"))),
+    ]
+    .join("\n");
+    // The list that no pass moves has two positions, and then none.
+    let last = format!("out = (null, {})", sized(one, "-2"));
+    assert_eq!(
+        in_handler(
+            "step: i64",
+            &format!("tuple<{three}, {one}>"),
+            &format!("{start}\nfor i in 0..<step {{\n{body}\n}}\n{last}")
+        ),
+        [16]
+    );
+}
+
+/// Runs `work` on the stack the compiler gives the analyser, which deep
+/// nesting needs (`hgl_analyser::stack_size`).
+fn on_analyser_stack(work: fn()) {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(work)
+        .expect("a thread starts")
+        .join()
+        .expect("the work passes");
+}
+
+/// How deep the lists and the loops of the tests below are nested. Work that
+/// doubles with each level does not end at this depth.
+const DEEP: usize = 30;
+
+/// TYPE-16e: where two paths meet, each list is read once, however deep.
+#[test]
+fn lists_nested_deep_are_read_once_where_paths_meet() {
+    on_analyser_stack(|| {
+        let ty = |depth: usize| format!("{}i64{}", "list<".repeat(depth), ">".repeat(depth));
+        let nested = |inner: &str| {
+            (2..=DEEP).fold(inner.to_string(), |entry, depth| {
+                format!("delta<{}>(updated: [0: {entry}])", ty(depth))
+            })
+        };
+        let before = format!(
+            "out = {}\nif clear {{ var kept = 1 }}",
+            nested("delta<list<i64>>(size_modified: 2)")
+        );
+        let deep = |inner: &str| after("clear: bool", &ty(DEEP), &before, &nested(inner));
+        assert!(!deep("delta<list<i64>>()"));
+        assert!(deep("delta<list<i64>>(size_modified: -2)"));
+    });
+}
+
+/// TIME-7: a loop is read again in each reading of the loop around it, and
+/// starts from what it came to there.
+#[test]
+fn loops_nested_deep_are_read_from_what_they_came_to() {
+    on_analyser_stack(|| {
+        let two = "delta<list<i64>>(size_modified: 2)";
+        let loops = |inner: &str, before: &str, after: &dyn Fn(usize) -> String| {
+            (0..DEEP).rev().fold(inner.to_string(), |inner, depth| {
+                format!(
+                    "{before}for i{depth} in 0..<step {{\n{inner}\n{}\n}}",
+                    after(depth)
+                )
+            })
+        };
+        // Each loop starts from an empty list.
+        let cleared = loops(
+            "invalidate(out)\nout = delta<list<i64>>()",
+            "invalidate(out)\n",
+            &|_| format!("out = {two}"),
+        );
+        // Two lines for each loop, and the innermost `invalidate`.
+        assert_eq!(
+            in_handler("step: i64", "list<i64>", &cleared),
+            [5 + 2 * DEEP + 1]
+        );
+        // Each moves a list of its own, so each finds other lists moved.
+        let lists = |at: usize, delta: &str| {
+            let mut lists = ["null"; DEEP];
+            lists[at] = delta;
+            format!("out = ({})", lists.join(", "))
+        };
+        let moved = loops(&lists(0, "delta<list<i64>>()"), "", &|depth| {
+            lists(depth, two)
+        });
+        assert_eq!(
+            in_handler(
+                "step: i64",
+                &format!("tuple<{}>", ["list<i64>"; DEEP].join(", ")),
+                &format!("invalidate(out)\n{moved}")
+            ),
+            [0; 0]
+        );
+    });
+}
+
 /// UNIT-13: a size is read as the constant it is, and null is as a size left
 /// out (TYPE-16).
 #[test]

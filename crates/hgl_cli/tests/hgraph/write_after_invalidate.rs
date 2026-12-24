@@ -327,6 +327,20 @@ test a_replaced_entry_gives_nothing {
     assert raises("value.index_out_of_range") { eval replaced(i: [2]) }
 }
 
+# TYPE-16f: an update outside the size its delta gives fails as such.
+fn shrunk() -> list<Quote> {
+    inject out
+    when {
+        invalidate(out)
+        out = delta<list<Quote>>(size_modified: 2)
+        out = delta<list<Quote>>(updated: [0: delta<Quote>()], size_modified: -2)
+    }
+}
+
+test an_update_outside_the_reduced_list_fails {
+    assert raises("value.index_out_of_range") { eval shrunk() }
+}
+
 # FN-19: an entry of a pack is an input. One that received nothing writes
 # nothing where it is passed on, which is hgl-compiler#2417's.
 fn first(clear: bool, xs: ...set<i64>) -> set<i64> {
@@ -358,7 +372,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 15 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 16 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

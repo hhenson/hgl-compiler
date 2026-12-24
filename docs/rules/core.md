@@ -600,6 +600,7 @@ analyser: partial
 
 - `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
+  A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - Left: `invalidate` of a part of `out` (#2024).
 
 hgraph: partial

@@ -2,7 +2,7 @@
 //! `invalidate(out)` (TYPE-16e), place by place: what `super::invalidated`
 //! must know to say whether an empty delta gives the result a value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A constant written in a list's delta, as `super::invalidated` reads it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,8 +91,16 @@ impl Extent {
             parts: BTreeMap::new(),
             open: self.open || other.open,
         };
-        for at in self.parts.keys().chain(other.parts.keys()) {
-            met.put(*at, self.part(Some(*at)).join(&other.part(Some(*at))));
+        // Each place once, though both name it: a second join of the same
+        // parts would double the work at each level below.
+        let places: BTreeSet<i64> = self
+            .parts
+            .keys()
+            .chain(other.parts.keys())
+            .copied()
+            .collect();
+        for at in places {
+            met.put(at, self.part(Some(at)).join(&other.part(Some(at))));
         }
         met
     }
