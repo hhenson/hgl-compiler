@@ -23,12 +23,13 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
     Scalar, Signature, Type,
 };
-use crate::values::candidates::{Chosen, Given, Key, Wanted};
+use crate::values::call_terms::Wanted;
+use crate::values::candidates::{Chosen, Given, Key};
 use crate::values::fit::{open, whole};
-use crate::values::inference::infer;
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::operators::{from_place, public_inputs};
+use crate::values::unification::infer;
 use crate::values::{Candidate, Tables, Typer, tables};
 use crate::{TestCandidateScope, codes, warning};
 

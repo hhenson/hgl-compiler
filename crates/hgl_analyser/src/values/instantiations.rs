@@ -27,10 +27,11 @@ use crate::types::{
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::fit::{placed, whole};
 use super::inference::{
-    defaulted_argument, failing_default, generic_value_place, infer, mentions, unsaid,
+    defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
 use super::operands::generic_default;
 use super::operators::Unfit;
+use super::unification::infer;
 use super::{Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`

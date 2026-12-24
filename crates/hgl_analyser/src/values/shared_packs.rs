@@ -15,16 +15,17 @@ use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 
-use super::arguments::{Assigned, Slot, Takes};
-use super::candidates::{Given, Place};
+use super::call_terms::Place;
+use super::candidates::Given;
 use super::dependent_packs::{PackTypes, reflected_bounds};
 use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
-    expanded_pack, has_tuple_equation, infer, infer_complete, revisit_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+    has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
 use super::lifting::{contextual_type_is_pending, fill_type};
 use super::operands::{has_ordered_block, takes_its_type};
+use super::slots::{Assigned, Slot, Takes};
+use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
 use crate::declared::mentions;
@@ -616,13 +617,6 @@ impl Typer<'_> {
         )
     }
 
-    /// Whether `ty` stands for several types: a pack, not an ordinary parameter.
-    fn is_pack_marker(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Parameter { at, .. }
-            if self.env.signature.generics.iter().any(|generic| generic.at == *at
-                && matches!(generic.kind, GenericKind::Pack { .. })))
-    }
-
     /// The types functions settle before their own forwarded packs take the
     /// place of the tuple's at those positions, the first function to settle
     /// a position deciding it. Only the types before the tuple's first
@@ -641,45 +635,6 @@ impl Typer<'_> {
                     claimed[position] = true;
                 }
             }
-        }
-    }
-
-    /// Whether `ty` is a forwarded pack whose bounds allow no type, a
-    /// splice of length zero (GEN-10).
-    fn is_empty_splice(&self, ty: &Type) -> bool {
-        self.is_pack_marker(ty)
-            && tuple_pack_cardinality(
-                &TypePackArgument::positional(0, vec![ty.clone()]),
-                &self.env.signature.generics,
-                self.env.program,
-            ) == (0, Some(0))
-    }
-
-    /// `ty` with the empty splices of its tuples left out: `tuple<...Vs, f64>`
-    /// is `tuple<f64>` where `Vs` is bounded to none (GEN-10).
-    pub(super) fn without_empty_splices_in(&self, ty: &Type) -> Type {
-        match ty {
-            Type::Tuple(elements) => Type::Tuple(
-                elements
-                    .iter()
-                    .filter(|element| !self.is_empty_splice(element))
-                    .map(|element| self.without_empty_splices_in(element))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
-    }
-
-    /// Whether a tuple in `ty` has an empty splice that
-    /// [`Self::without_empty_splices_in`] leaves out (GEN-10). A type that
-    /// holds a deferred query is not equal to itself, so its rewrite is
-    /// told by this and not by comparing it with what it was (#1885).
-    pub(super) fn has_empty_splices_in(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Tuple(elements) => elements
-                .iter()
-                .any(|element| self.is_empty_splice(element) || self.has_empty_splices_in(element)),
-            _ => false,
         }
     }
 
@@ -1324,7 +1279,7 @@ pub(super) fn reflected_tuple_input(
     // Only an unresolved split needs the other requested pack widths.
     if inferred[index].is_none() {
         inferred.clone_from_slice(found);
-        super::inference::infer(
+        super::unification::infer(
             &signature.parameters[slot].ty,
             input.ty(),
             generics,
