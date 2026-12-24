@@ -168,6 +168,21 @@ struct keyed_form<hgraph::TS<T>> {
     static hgraph::Value change(const T& value) { return hgraph::Value{value}; }
 };
 
+/// An atomic of a nullable composite's form, `TS<std::optional<T>>`
+/// (nullables.h): the whole optional, whose delta holds it (TYPE-16).
+template <class T>
+struct keyed_form<hgraph::TS<std::optional<T>>> {
+    using type = std::optional<T>;
+
+    template <class E>
+    static type read(const E& endpoint, std::source_location) {
+        return endpoint_read<hgraph::TS<std::optional<T>>>::value(endpoint);
+    }
+
+    static hgraph::Value whole(const type& value) { return hgraph::Value{value}; }
+    static hgraph::Value change(const nullable_delta<T, T>& delta) { return hgraph::Value{delta.value}; }
+};
+
 /// A nullable's form, `TS<Optional<T>>` (nullables.h), as a dictionary's
 /// entry: the value it holds, which holds nothing for a published null
 /// (TYPE-14, TYPE-15). Its delta is itself (`nullable_delta`, TYPE-16).
@@ -590,7 +605,10 @@ template <class S>
 struct KeyedWrites {
     using Delta = typename endpoint_read<S>::delta_type;
 
-    static const Delta& additions(const Delta& value) { return value; }
+    /// The delta that publishes `value` whole, a nullable's null among them.
+    static Delta additions(const typename keyed_form<S>::type& value) {
+        return ::hglrt::detail::published_value<Delta>(value);
+    }
 
     void record(const hgraph::TSDataView&, const Delta& value) { latest = value; }
 

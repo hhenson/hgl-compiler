@@ -59,6 +59,8 @@ mod ref_start;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/whole_forms.rs"]
+mod whole_forms;
 #[path = "emit/whole_windows.rs"]
 mod whole_windows;
 
@@ -3372,9 +3374,9 @@ fn nested_forms_are_written() {
 }
 
 /// A form made of others that the library does not read or publish as a
-/// part yet is reported by name, and nothing is miswritten: a list of
-/// sets, a dictionary of lists of sets and a tuple of a set. A tuple child
-/// of a list is now read in a hook (TIME-1).
+/// part yet is reported by name, and nothing is miswritten: a list of sets
+/// of sets, a dictionary of lists of nullable sets and a tuple of a set. A
+/// tuple child of a list is read in a hook (TIME-1).
 #[test]
 fn nested_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3384,10 +3386,10 @@ fn nested_forms_not_written_yet_are_reported() {
             "struct Quote {\n",
             "    bid: i64\n",
             "}\n",
-            "fn sets(values: list<set<i64>>) -> i64 {\n",
+            "fn sets(values: list<set<set<i64>>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
-            "fn lists(book: dict<str, list<set<i64>>>) -> i64 {\n",
+            "fn lists(book: dict<str, list<set<i64>?>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
             "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
@@ -3401,8 +3403,8 @@ fn nested_forms_not_written_yet_are_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<i64>>` yet",
-            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>>>` yet",
+            "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<set<i64>>>` yet",
+            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>?>>` yet",
             "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
         ]
     );
@@ -3944,7 +3946,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "\n",
                 "enum Side { buy, sell }\n",
                 "\n",
-                "fn sides(values: dict<Side, i64>) -> i64 {\n",
+                "fn sides(values: dict<set<Side>, i64>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -3957,7 +3959,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [[Side.buy: 1]]) == [1]\n",
+                "    assert eval sides(values: [[{Side.buy,}: 1]]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
@@ -3978,7 +3980,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("enum_keys").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<Side, i64>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<set<Side>, i64>` yet"
         )
     );
     assert_eq!(emitted.blocked("a_constant_set"), None);
@@ -4597,7 +4599,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn first(values: set<list<i64>>) -> i64 {\n",
+                "fn first(values: set<set<i64>>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -4629,7 +4631,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("a_list").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<list<i64>>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<set<i64>>` yet"
         )
     );
     // CAP-4: the scheduler is written (`scheduling`).

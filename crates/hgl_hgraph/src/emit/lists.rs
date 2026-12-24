@@ -22,10 +22,10 @@
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
 //!
 //! A part is read and published through its own form (TYPE-9): a scalar,
-//! a nullable, a list, a window, and a struct or a tuple, the `structs` family's. A
-//! part the library does not read and publish as a part yet, a set, a
-//! dictionary or an atomic struct, is not this family's, and is
-//! reported. FN-11 gives a lifted helper a fixed list only where it
+//! a result, an error, a nullable, a list, a window, a struct or a tuple (the
+//! `structs` family's), a set, a dictionary (`keyed`), and an atomic (`structs`,
+//! `wholes`). A trace of a list that holds an atomic is reported
+//! (hgl-compiler#1429). FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
@@ -42,6 +42,7 @@ use super::nodes::{Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
+use super::wholes::holds_atomic;
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
@@ -102,6 +103,8 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
     match ty {
         Type::Scalar(_)
         | Type::RollingWindow { .. }
+        | Type::Error
+        | Type::Result { .. }
         | Type::Named {
             kind: NamedKind::Enum,
             ..
@@ -109,6 +112,8 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         Type::Nullable(inner) => matches!(
             **inner,
             Type::Scalar(_)
+                | Type::Error
+                | Type::Result { .. }
                 | Type::Named {
                     kind: NamedKind::Enum,
                     ..
@@ -121,6 +126,9 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         } => emitter
             .temporal_schema_of(ty)
             .is_some_and(|schema| bundle(&schema)),
+        Type::Atomic(_) | Type::Set(_) | Type::Dict { .. } => {
+            emitter.temporal_schema_of(ty).is_some()
+        }
         _ => match shape(ty) {
             Some(Shape::Growing(element) | Shape::Fixed(element, _)) => supported(emitter, element),
             None => false,
@@ -516,6 +524,11 @@ impl Family for Lists {
                 Some(format!("::hgraph::TSL<{child}, {size}>"))
             }
         }
+    }
+
+    // TST-5: a trace of a list of atomics ([`holds_atomic`]).
+    fn untraced(&self, emitter: &mut Emitter<'_>, ty: &Type) -> bool {
+        shape(ty).is_some() && holds_atomic(ty) && supported(emitter, ty)
     }
 
     // FN-3: a fixed list wired as a constant publishes its whole value

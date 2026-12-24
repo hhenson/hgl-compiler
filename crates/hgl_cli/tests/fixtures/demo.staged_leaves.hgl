@@ -1,0 +1,151 @@
+module demo.staged_leaves
+
+# TIME-7, SET-1: changes that cancel in one evaluation tick nothing, whatever leaf
+# the dictionary holds.
+
+enum Side { buy, sell }
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+struct Quote { bid: i64 }
+
+fn nulled(step: i64) -> dict<str, i64?> {
+    inject out
+    when {
+        if step == 0 { return ["a": 1] }
+        out = delta<dict<str, i64?>>(updated: {"b": 2})
+        return delta<dict<str, i64?>>(removed: {"b",})
+    }
+}
+test cancelled_nullables { assert eval nulled(step: [0, 1]) == [["a": 1], _] }
+
+fn sides(step: i64) -> set<Side> {
+    inject out
+    when {
+        if step == 0 { return {Side.buy,} }
+        out = delta<set<Side>>(added: {Side.sell,})
+        return delta<set<Side>>(removed: {Side.sell,})
+    }
+}
+fn atomics(step: i64) -> dict<str, atomic<list<i64>>> {
+    inject out
+    when {
+        if step == 0 { return ["a": [1]] }
+        out = delta<dict<str, atomic<list<i64>>>>(updated: {"b": [2]})
+        return delta<dict<str, atomic<list<i64>>>>(removed: {"b",})
+    }
+}
+fn ticked(book: dict<str, atomic<list<i64>>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn atomics_ticked(step: i64) -> i64 => ticked(atomics(step))
+fn enums(step: i64) -> dict<str, Side> {
+    inject out
+    when {
+        if step == 0 { return ["a": Side.buy] }
+        out = delta<dict<str, Side>>(updated: {"b": Side.sell})
+        return delta<dict<str, Side>>(removed: {"b",})
+    }
+}
+fn paired(step: i64) -> dict<Pair, i64> {
+    inject out
+    when {
+        if step == 0 { return [Pair(a: 1, b: 1): 1] }
+        out = delta<dict<Pair, i64>>(updated: {Pair(a: 1, b: 2): 2})
+        return delta<dict<Pair, i64>>(removed: {Pair(a: 1, b: 2),})
+    }
+}
+test cancelled_sides { assert eval sides(step: [0, 1]) == [{Side.buy,}, _] }
+test cancelled_atomics { assert eval atomics_ticked(step: [0, 1]) == [1, _] }
+test cancelled_enums { assert eval enums(step: [0, 1]) == [["a": Side.buy], _] }
+test cancelled_pairs { assert eval paired(step: [0, 1]) == [[Pair(a: 1, b: 1): 1], _] }
+
+# An empty entry removed and given again.
+fn restore_side(step: i64) -> dict<str, dict<str, Side>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, Side>>>(updated: {"a": delta<dict<str, Side>>()}) }
+        out = delta<dict<str, dict<str, Side>>>(removed: {"a",})
+        return delta<dict<str, dict<str, Side>>>(updated: {"a": delta<dict<str, Side>>()})
+    }
+}
+fn seen_side(book: dict<str, dict<str, Side>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_side(step: i64) -> i64 => seen_side(restore_side(step))
+test restored_side { assert eval run_side(step: [0, 1]) == [1, _] }
+
+fn restore_atom(step: i64) -> dict<str, dict<str, atomic<list<i64>>>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, atomic<list<i64>>>>>(updated: {"a": delta<dict<str, atomic<list<i64>>>>()}) }
+        out = delta<dict<str, dict<str, atomic<list<i64>>>>>(removed: {"a",})
+        return delta<dict<str, dict<str, atomic<list<i64>>>>>(updated: {"a": delta<dict<str, atomic<list<i64>>>>()})
+    }
+}
+fn seen_atom(book: dict<str, dict<str, atomic<list<i64>>>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_atom(step: i64) -> i64 => seen_atom(restore_atom(step))
+test restored_atom { assert eval run_atom(step: [0, 1]) == [1, _] }
+
+fn restore_opt(step: i64) -> dict<str, dict<str, atomic<Quote?>>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, atomic<Quote?>>>>(updated: {"a": delta<dict<str, atomic<Quote?>>>()}) }
+        out = delta<dict<str, dict<str, atomic<Quote?>>>>(removed: {"a",})
+        return delta<dict<str, dict<str, atomic<Quote?>>>>(updated: {"a": delta<dict<str, atomic<Quote?>>>()})
+    }
+}
+fn seen_opt(book: dict<str, dict<str, atomic<Quote?>>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_opt(step: i64) -> i64 => seen_opt(restore_opt(step))
+test restored_opt { assert eval run_opt(step: [0, 1]) == [1, _] }
+
+fn restore_res(step: i64) -> dict<str, dict<str, result<i64, error>>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, result<i64, error>>>>(updated: {"a": delta<dict<str, result<i64, error>>>()}) }
+        out = delta<dict<str, dict<str, result<i64, error>>>>(removed: {"a",})
+        return delta<dict<str, dict<str, result<i64, error>>>>(updated: {"a": delta<dict<str, result<i64, error>>>()})
+    }
+}
+fn seen_res(book: dict<str, dict<str, result<i64, error>>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_res(step: i64) -> i64 => seen_res(restore_res(step))
+test restored_res { assert eval run_res(step: [0, 1]) == [1, _] }
+
+fn restore_nul(step: i64) -> dict<str, dict<str, i64?>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, i64?>>>(updated: {"a": delta<dict<str, i64?>>()}) }
+        out = delta<dict<str, dict<str, i64?>>>(removed: {"a",})
+        return delta<dict<str, dict<str, i64?>>>(updated: {"a": delta<dict<str, i64?>>()})
+    }
+}
+fn seen_nul(book: dict<str, dict<str, i64?>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_nul(step: i64) -> i64 => seen_nul(restore_nul(step))
+test restored_nul { assert eval run_nul(step: [0, 1]) == [1, _] }
+
+fn restore_i64(step: i64) -> dict<str, dict<str, i64>> {
+    inject out
+    when {
+        if step == 0 { return delta<dict<str, dict<str, i64>>>(updated: {"a": delta<dict<str, i64>>()}) }
+        out = delta<dict<str, dict<str, i64>>>(removed: {"a",})
+        return delta<dict<str, dict<str, i64>>>(updated: {"a": delta<dict<str, i64>>()})
+    }
+}
+fn seen_i64(book: dict<str, dict<str, i64>>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn run_i64(step: i64) -> i64 => seen_i64(restore_i64(step))
+test restored_i64 { assert eval run_i64(step: [0, 1]) == [1, _] }
+
+# eval-run: compiler, 11 tests: Hgraph's direct keyed writes tick where a nested entry is restored, so the target stages these leaves (#1070, #2642)

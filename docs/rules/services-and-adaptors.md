@@ -77,10 +77,9 @@ lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: partial
+hgraph: done
 
-- Shares one stream across clients with equal keys on an instance. A key may be an id or a tuple of ids.
-- Left: a struct as a key (#2248).
+- Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
 
 ## SVC-6
 

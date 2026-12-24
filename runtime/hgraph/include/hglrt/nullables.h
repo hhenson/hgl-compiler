@@ -139,6 +139,56 @@ void publish_nullable(const E& out, const V& value, std::source_location where =
     }
 }
 
+// ---- An atomic of a nullable composite, `atomic<Quote?>` (TYPE-9, TYPE-16) --
+//
+// One endpoint of the whole optional, `TS<std::optional<V>>`: a value of
+// hgraph's that `scalar_descriptor` below registers. `Quote?` has another
+// schema, `TS<Optional<Quote>>`, as its delta is `delta<Quote>`'s, field by
+// field, where this one's holds the whole V: "`atomic<W?>`: ... an optional,
+// with the property `value`, a `W?`".
+
+template <class T>
+struct endpoint_read<hgraph::TS<std::optional<T>>> {
+    using delta_type = nullable_delta<T, T>;
+
+    template <class E>
+    static std::optional<T> value(const E& endpoint) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, std::optional<T>>) {
+            return endpoint.value();
+        } else {
+            return endpoint.value().template checked_as<std::optional<T>>();
+        }
+    }
+
+    template <class E>
+    static delta_type delta(const E& endpoint) {
+        return delta_type::of(value(endpoint));
+    }
+};
+
+template <class T>
+struct whole<hgraph::TS<std::optional<T>>> {
+    template <class E>
+    static std::optional<std::optional<T>> read(const E& endpoint) {
+        if (!endpoint.valid()) {
+            return std::nullopt;
+        }
+        return std::optional<std::optional<T>>{std::in_place, endpoint_read<hgraph::TS<std::optional<T>>>::value(endpoint)};
+    }
+};
+
+template <class T>
+struct publisher<hgraph::TS<std::optional<T>>> {
+    template <class O>
+    static void whole(const O& out, const std::optional<T>& value, std::source_location) {
+        out.set(value);
+    }
+    template <class O>
+    static void change(const O& out, const nullable_delta<T, T>& delta, std::source_location where) {
+        whole(out, delta.value, where);
+    }
+};
+
 } // namespace hglrt
 
 /// A nullable value is registered with hgraph as an atomic, under `hgl.` and

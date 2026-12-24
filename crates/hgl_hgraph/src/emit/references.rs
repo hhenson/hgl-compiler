@@ -608,15 +608,16 @@ impl Emitter<'_> {
 
     /// EXPR-7, TIME-10: emit the node following a dictionary entry.
     /// Keep the key active and unchecked so losing it wakes the selector
-    /// to publish the empty designation (IDX-6).
+    /// to publish the empty designation (IDX-6). `key` is the type of the
+    /// connection the key is given as: the dictionary's key, or an atomic of it.
     /// Return its name and the schema a reader sees (FN-16).
     pub(super) fn selected_entry(
         &mut self,
         at: Location,
         parent: &Type,
-        key_at: Location,
+        (key, key_at): (&Type, Location),
     ) -> Option<(String, String)> {
-        let Type::Dict { key, value } = parent else {
+        let Type::Dict { value, .. } = parent else {
             return None;
         };
         let dictionary = self.temporal_schema_of(parent)?;

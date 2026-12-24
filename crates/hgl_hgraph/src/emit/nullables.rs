@@ -1,11 +1,11 @@
 //! The temporal form of a nullable scalar: the family of the dispatch
 //! point (`forms`) that writes a temporal value of `i64?`, `datetime?`
-//! and the other nullables of a scalar or an enum, and of a struct or a
-//! tuple held whole. Part of the transpiler, the last stage.
+//! and the other nullables of a scalar, an enum, a result or an error, and
+//! of a struct or a tuple held whole. Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | A temporal value of `T?`, T a scalar or an enum (TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
+//! | A temporal value of `T?`, T a scalar, an enum, a `result` or an `error` (TYPE-13, TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
@@ -64,7 +64,8 @@ pub(super) fn entry(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Enum,
             ..
-        }
+        } | Type::Error
+            | Type::Result { .. }
     )
 }
 
@@ -77,7 +78,8 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     };
     match &**inner {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
-        Type::Scalar(_) => emitter.named_type(inner),
+        // TYPE-13: a result and an error are ordinary atomic values.
+        Type::Scalar(_) | Type::Error | Type::Result { .. } => emitter.named_type(inner),
         // TYPE-14, TYPE-15: a struct TYPE-9 holds as a bundle is an
         // ordinary value, held whole as one endpoint's optional.
         Type::Named {

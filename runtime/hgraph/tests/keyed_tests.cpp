@@ -643,6 +643,72 @@ TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-
     });
 }
 
+// ---- A dictionary of atomics of a nullable list, `atomic<list<i64>?>` --------
+
+using WholeRow = std::optional<Row>;
+using WholeRowsSchema = hgraph::TSD<str, hgraph::TS<WholeRow>>;
+using WholeRows = hglrt::dict<str, WholeRow>;
+using WholeRowsDelta = hglrt::endpoint_read<WholeRowsSchema>::delta_type;
+using WholeRowDelta = hglrt::nullable_delta<Row, Row>;
+
+/// Each entry publishes the whole row or a null (TYPE-16).
+struct WriteWholeRows {
+    static constexpr auto name = "test::write_whole_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WholeRowsSchema> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::keyed_publish(out, WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
+            break;
+        case 1:
+            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
+            break;
+        case 2: {
+            // TIME-7: writes that cancel in one evaluation publish nothing.
+            hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
+            evaluation.run([](auto& staged) {
+                hglrt::keyed_publish(staged, WholeRowsDelta{{{"c", WholeRowDelta{Row{3}}}}, {}});
+                hglrt::keyed_publish(staged, WholeRowsDelta{{}, {"c"}});
+            });
+            break;
+        }
+        default:
+            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
+        }
+    }
+};
+
+struct WholeRowsSeen {
+    WholeRows rows;
+    WholeRowsDelta delta;
+};
+std::vector<WholeRowsSeen> whole_rows_seen;
+
+struct ReadWholeRows {
+    static constexpr auto name = "test::read_whole_rows";
+
+    static void eval(hgraph::In<"rows", WholeRowsSchema> rows) {
+        whole_rows_seen.push_back({hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+    }
+};
+
+TEST_CASE("an atomic entry of a nullable list publishes the whole list or a null (TYPE-9, TYPE-16)") {
+    whole_rows_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ReadWholeRows>(wiring,
+                                    hgraph::wire<WriteWholeRows>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
+    });
+    // Step 2 cancels: no tick.
+    REQUIRE(whole_rows_seen.size() == 3);
+    CHECK(whole_rows_seen[0].rows == WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
+    CHECK(whole_rows_seen[0].delta ==
+          WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}, {"b", WholeRowDelta::of(std::nullopt)}}, {}});
+    CHECK(whole_rows_seen[1].rows == WholeRows{{"a", std::nullopt}, {"b", std::nullopt}});
+    CHECK(whole_rows_seen[1].delta == WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
+    CHECK(whole_rows_seen[2].rows == WholeRows{{"a", Row{1, 2}}});
+    CHECK(whole_rows_seen[2].delta == WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
+}
+
 // ---- Traces ----------------------------------------------------------------
 
 TEST_CASE("a set's and a dictionary's whole trace cells publish their change from the cells before (TST-9)") {
