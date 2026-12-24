@@ -3,6 +3,7 @@ module sheet.link
 # The options that need an adaptor in C++, so this module is checked and
 # not run: its test is an integration test, which is run only when asked for.
 
+# In C++ an offer may come with a token: examples/venue-link has one.
 channel venue(symbols: atomic<set<str>>) -> f64
 native adaptor socket{host: str} serves venue
 

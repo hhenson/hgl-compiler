@@ -53,6 +53,25 @@ struct Noted {
     Noted& operator=(Noted&&) = default;
 };
 
+/// A number that may be moved `moves` times: the move after those throws. The
+/// first counts `moved` down, as that of `Noted` does.
+struct Failing {
+    i64 value = 0;
+    int* moves = nullptr;
+    std::latch* moved = nullptr;
+
+    Failing(i64 number, int* left, std::latch* event = nullptr) : value(number), moves(left), moved(event) {}
+    Failing(Failing&& other)
+        : value(other.value), moves(other.moves), moved(std::exchange(other.moved, nullptr)) {
+        if ((*moves)-- == 0) {
+            throw std::runtime_error("no move");
+        }
+        if (moved != nullptr) {
+            std::exchange(moved, nullptr)->count_down();
+        }
+    }
+};
+
 /// A provider over D offered, whose calls do what the test says.
 template <class D>
 struct Offering {
@@ -193,7 +212,6 @@ TEST_CASE("CSVC-9, item 9: under burst the tokens of what was taken go, and no o
         CHECK(run.channels[0]->take_burst() == hglrt::list<i64>{1, 2});
         CHECK(tokens.ended.empty());
     });
-    std::ranges::sort(tokens.ended);
     CHECK(tokens.ended == Ended{1, 2});
     run.cycle([&] { CHECK(run.channels[0]->take_burst() == hglrt::list<i64>{3}); });
     CHECK(tokens.ended == Ended{1, 2, 3});
@@ -212,7 +230,6 @@ TEST_CASE("CSVC-9, item 9; CSVC-20, item 5: an arrival of several offers holds t
         CHECK(run.take() == BookDelta{{{"a", 1}, {"b", 2}, {"c", 3}}, {}});
         CHECK(tokens.ended.empty());
     });
-    std::ranges::sort(tokens.ended);
     CHECK(tokens.ended == Ended{1, 2});
     run.cycle([&] { CHECK(run.take() == BookDelta{{{"a", 4}}, {}}); });
     CHECK(tokens.ended == Ended{1, 2, 3});
@@ -272,8 +289,9 @@ TEST_CASE("CSVC-9, item 9: the token of an offer that is no arrival has gone as 
         CHECK(tokens.ended == Ended{1, 2});
     }
     SUBCASE("one that may not wait, or that has no value of the program's type") {
-        Adaptors adaptors;
+        // Before the adaptors, as the provider's object uses it to its end.
         Offering<i64>::Script script;
+        Adaptors adaptors;
         const auto crossing = [](const i64& value) {
             return value < 0 ? throw std::invalid_argument("no such value") : std::to_string(value);
         };
@@ -293,6 +311,49 @@ TEST_CASE("CSVC-9, item 9: the token of an offer that is no arrival has gone as 
         CHECK((!out->try_send(1, with(3)) && tokens.ended == Ended{1, 2, 3}));
         out->send_blocking(1, with(4));
         CHECK(tokens.ended == Ended{1, 2, 3, 4});
+    }
+}
+
+TEST_CASE("CSVC-9, item 9: an offer that throws lets its token go with no lock held") {
+    Tokens tokens;
+    int moves = 0;
+    // `try_send` moves its delta before it has the lock, and once more with it.
+    for (const Form form : {Form::plain, Form::burst, Form::conflate}) {
+        CAPTURE(static_cast<int>(form));
+        tokens.ended.clear();
+        Run<Failing> run{{.form = form, .max_pending = 1}};
+        run.started();
+        auto& out = run.out();
+        // It would hang if the lock were held.
+        const auto sets = [&] { out.set_status(channel_status::connected); };
+        moves = 0;
+        CHECK_THROWS_AS(out.send_blocking(Failing{1, &moves}, tokens.make(1, sets)), std::runtime_error);
+        CHECK(tokens.ended == Ended{1});
+        moves = 1;
+        CHECK_THROWS_AS((void)out.try_send(Failing{2, &moves}, tokens.make(2, sets)), std::runtime_error);
+        CHECK(tokens.ended == Ended{1, 2});
+        // Neither is an arrival, and the token of the next is its own.
+        moves = 1'000;
+        CHECK(out.try_send(Failing{3, &moves}, tokens.make(3, sets)));
+        CHECK(tokens.ended == Ended{1, 2});
+        if (form != Form::conflate) {
+            // There is no room, so it throws as it begins to wait.
+            moves = 0;
+            CHECK_THROWS_AS(out.send_blocking(Failing{4, &moves}, tokens.make(4, sets)), std::runtime_error);
+            CHECK(tokens.ended == Ended{1, 2, 4});
+            tokens.ended.pop_back();
+            moves = 1'000;
+        }
+        run.cycle([&] {
+            if (form == Form::plain) {
+                CHECK(run.take()->value == 3);
+            } else if (form == Form::burst) {
+                CHECK(run.channels[0]->take_burst().size() == 1);
+            } else {
+                CHECK(run.channels[0]->take_merged().size() == 1);
+            }
+        });
+        CHECK(tokens.ended == Ended{1, 2, 3});
     }
 }
 
@@ -334,6 +395,37 @@ TEST_CASE("CSVC-31, item 2; CSVC-9, item 9: the token of an offer that waits as 
     SUBCASE("by a terminal `failed`") { run.out().end_failed(make_error("ended")); }
     offer.join();
     CHECK(gone_at_return);
+}
+
+TEST_CASE("CSVC-9, item 9: an offer that waits and throws as it is let in keeps its token until it returns") {
+    Tokens tokens;
+    int moves = 1'000;
+    Run<Failing> run{{.max_pending = 1}};
+    run.started();
+    CHECK(run.out().try_send(Failing{1, &moves}, tokens.make(1)));
+    // Its delta moves as it begins to wait, and may not again as it is let in.
+    int once = 1;
+    std::latch waits(1);
+    std::atomic<bool> gone = false;
+    bool gone_at_return = false;
+    std::jthread offer([&] {
+        // The end of its token calls the connector, which would hang if the lock were held.
+        const auto end = [&](void*) {
+            run.out().set_status(channel_status::connected);
+            gone = true;
+        };
+        run.out().send_blocking(Failing{2, &once, &waits}, std::shared_ptr<void>(&gone, end));
+        gone_at_return = gone;
+    });
+    waits.wait();
+    run.begin();
+    CHECK_THROWS_AS((void)run.take(), std::runtime_error);
+    CHECK_FALSE(gone);
+    CHECK(tokens.ended.empty());
+    run.stop();
+    offer.join();
+    CHECK(gone_at_return);
+    CHECK(tokens.ended == Ended{1});
 }
 
 // ---- `conflate` ------------------------------------------------------------------
@@ -453,9 +545,18 @@ TEST_CASE("CSVC-9, item 9: tokens that end on several threads, as cycles are und
         std::atomic<int> made = 0;
         std::atomic<int> ended = 0;
         std::atomic<int> done = 0;
+        // Each wake of an instance and each thread that is done is one, for which
+        // the run waits before its next cycle.
+        std::atomic<int> events = 0;
+        const auto event = [&] {
+            ++events;
+            events.notify_one();
+        };
         {
             Run<> run{{.form = form, .max_pending = 4, .max_status_pending = 1'000'000}, 2};
-            // `woken` is each script's own, and written with its instance's lock held.
+            for (auto* channel : run.channels) {
+                channel->wakes(event);
+            }
             run.started();
             // Its end offers to both instances and makes a setting.
             const auto with = [&] {
@@ -481,9 +582,12 @@ TEST_CASE("CSVC-9, item 9: tokens that end on several threads, as cycles are und
                         }
                     }
                     ++done;
+                    event();
                 });
             }
-            while (done < threads) {
+            for (int seen = 0; done < threads;) {
+                events.wait(seen);
+                seen = events;
                 run.cycle([&] {
                     for (auto* channel : run.channels) {
                         if (form == Form::plain) {
@@ -507,54 +611,104 @@ TEST_CASE("CSVC-9, item 9: tokens that end on several threads, as cycles are und
 
 // ---- The end of a run ------------------------------------------------------------
 
-TEST_CASE("CSVC-9, item 9; CSVC-31, item 3: a run that ends lets go every token still held, once") {
-    Tokens tokens;
-    // Every instance is closed by then, so what the end of a token offers is refused.
-    Run<>* of = nullptr;
-    const auto refused = [&] {
-        CHECK_FALSE(of->out(0).try_send(9));
-        CHECK_FALSE(of->out(1).try_send(9));
-    };
-    Form form = Form::plain;
-    SUBCASE("plain") {}
-    SUBCASE("burst") { form = Form::burst; }
-    SUBCASE("conflate") { form = Form::conflate; }
-    const bool conflates = form == Form::conflate;
-    const auto taken = [&](Run<>& run) {
-        return conflates ? !run.channels[0]->take_merged().empty() : run.take().has_value();
-    };
-    SUBCASE("with arrivals pending") {
-        Run<> run{{.form = form}, 2};
-        of = &run;
-        run.started();
+/// Runs `scenario` for each form of a call, over two instances. It is given the
+/// tokens, what the end of each of them does, the run, and how the first instance
+/// takes in that form, which says whether it took. Every instance is closed as a
+/// token ends, so what its end offers is refused.
+template <class Scenario>
+void ends_in_each_form(Scenario scenario) {
+    for (const Form form : {Form::plain, Form::burst, Form::conflate}) {
+        CAPTURE(static_cast<int>(form));
+        Tokens tokens;
+        std::optional<Run<>> run{std::in_place, Settings{.form = form}, 2};
+        const auto refused = [&] {
+            CHECK_FALSE(run->out(0).try_send(9));
+            CHECK_FALSE(run->out(1).try_send(9));
+        };
+        const auto takes = [&] {
+            switch (form) {
+            case Form::burst:
+                return !run->channels[0]->take_burst().empty();
+            case Form::conflate:
+                return !run->channels[0]->take_merged().empty();
+            default:
+                return run->take().has_value();
+            }
+        };
+        run->started();
+        scenario(tokens, refused, *run, takes);
+        const Ended ended = tokens.ended;
+        run->adaptors.reset();
+        CHECK(tokens.ended == ended);
+    }
+}
+
+TEST_CASE("CSVC-9, item 9; CSVC-31, item 3: a run that ends lets go the tokens of arrivals pending") {
+    ends_in_each_form([](Tokens& tokens, const auto& refused, Run<>& run, const auto&) {
         CHECK(run.out(0).try_send(1, tokens.make(1, refused)));
         CHECK(run.out(1).try_send(2, tokens.make(2, refused)));
         run.stop();
         CHECK(tokens.ended == Ended{1, 2});
-        run.adaptors.reset();
-        CHECK(tokens.ended == Ended{1, 2});
-    }
-    SUBCASE("by a cycle that fails, whose end nothing marks") {
-        Run<> run{{.form = form}, 2};
-        of = &run;
-        run.started();
+    });
+}
+
+TEST_CASE("CSVC-9, item 9; CSVC-31, item 3: a run ends in a cycle that has taken, whose end nothing marks") {
+    ends_in_each_form([](Tokens& tokens, const auto& refused, Run<>& run, const auto& takes) {
         CHECK(run.out().try_send(1, tokens.make(1, refused)));
         run.begin();
-        CHECK(taken(run));
+        CHECK(takes());
         CHECK(run.out().try_send(2, tokens.make(2, refused)));
         CHECK(tokens.ended.empty());
         run.stop();
         CHECK(tokens.ended == Ended{1, 2});
-    }
-    SUBCASE("with no `stop`: the adaptors are destroyed") {
-        std::optional<Run<>> run{std::in_place, Settings{.form = form}, 2};
-        of = &*run;
-        run->started();
-        CHECK(run->out(0).try_send(1, tokens.make(1, refused)));
-        CHECK(run->out(1).try_send(2, tokens.make(2, refused)));
-        run->adaptors.reset();
+    });
+}
+
+TEST_CASE("CSVC-9, item 9; CSVC-31, item 3: a run ends in a cycle that has not taken") {
+    // Under `conflate` the candidate has a token, and what is held beside it another.
+    ends_in_each_form([](Tokens& tokens, const auto& refused, Run<>& run, const auto&) {
+        CHECK(run.out().try_send(1, tokens.make(1, refused)));
+        run.begin();
+        CHECK(run.out().try_send(2, tokens.make(2, refused)));
+        CHECK(tokens.ended.empty());
+        run.stop();
         CHECK(tokens.ended == Ended{1, 2});
+    });
+}
+
+TEST_CASE("CSVC-9, item 9; CSVC-31, item 3: a run with no `stop`, whose adaptors are destroyed") {
+    ends_in_each_form([](Tokens& tokens, const auto& refused, Run<>& run, const auto&) {
+        CHECK(run.out(0).try_send(1, tokens.make(1, refused)));
+        CHECK(run.out(1).try_send(2, tokens.make(2, refused)));
+        run.adaptors.reset();
+        CHECK(tokens.ended == Ended{1, 2});
+    });
+}
+
+// The text gives no order. The offers' is the one that no platform, container or
+// order of the `bind`s changes.
+TEST_CASE("CSVC-9, item 9: tokens let go together go in the order of their offers, across instances") {
+    Tokens tokens;
+    Run<> run{{.form = Form::burst}, 2};
+    run.started();
+    const auto offer = [&] {
+        for (const int number : {1, 2, 3, 4, 5}) {
+            CHECK(run.out(static_cast<std::size_t>(number % 2)).try_send(number, tokens.make(number)));
+        }
+    };
+    offer();
+    SUBCASE("as a cycle ends") {
+        run.cycle([&] {
+            CHECK(run.channels[0]->take_burst().size() == 2);
+            CHECK(run.channels[1]->take_burst().size() == 3);
+        });
     }
+    SUBCASE("as the run ends, one instance having taken") {
+        run.begin();
+        CHECK(run.channels[0]->take_burst().size() == 2);
+        run.stop();
+    }
+    CHECK(tokens.ended == Ended{1, 2, 3, 4, 5});
 }
 
 TEST_CASE("CSVC-9, items 4 and 9: a `start` that fails lets go what the adaptors before it offered") {

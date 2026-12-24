@@ -1877,7 +1877,7 @@ hgraph: partial
 - The runtime library's part: one adaptor for each instance, its input entry and its offers.
 - `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
 - An offer is a delta of the result type, made the program's before it is queued. A closed channel makes nothing of one.
-- Item 9: an offer may come with a token (`connector.h`), let go with no lock held once the cycle that took the arrival has ended for every instance, as the call returns where the offer is no arrival, and by the run's stop at the latest (#2831).
+- Item 9: an offer may come with a token (`connector.h`), let go with no lock held once the cycle that took the arrival has ended for every instance, as the call returns where the offer is no arrival, and by the run's stop at the latest. Those let go together go in the order of their offers, which core does not say (#2831).
 - Left: a generic native adaptor, and a call of a channel whose result has a delta of its own: a run that has one is reported at the `bind` (#2483).
 
 ## CSVC-10

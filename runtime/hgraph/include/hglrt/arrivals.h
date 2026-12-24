@@ -60,6 +60,13 @@
 
 namespace hglrt::channels {
 
+/// A token that is held, and the number of its offer among those accepted: what
+/// is let go together goes in that order, whichever instances hold it.
+struct HeldToken {
+    token with{};
+    std::uint64_t offer = 0;
+};
+
 namespace detail {
 
 /// `delta<R>` of the form `Schema` of R.
@@ -745,14 +752,18 @@ class Merging {
 /// as it ends, as `token(nullptr, end)` does.
 inline bool given(const token& with) noexcept { return with.use_count() != 0; }
 
-/// Moves every token of `from` to the end of `to`.
+/// Moves every token of `from` to the end of `to`, or none where that throws.
 template <class Tokens>
-void move_tokens(Tokens& from, std::vector<token>& to) {
+void move_tokens(Tokens& from, std::vector<HeldToken>& to) {
     to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
     from.clear();
 }
 
 } // namespace detail
+
+// Whoever offers owns a token until it is held. So `push` takes it by reference,
+// and leaves it there where it throws: the end of a token may call the connector,
+// and an exception unwinds these functions with the instance's lock held.
 
 /// What waits for the plain call and for `burst`, the earliest first.
 template <class D, class Schema = void>
@@ -766,15 +777,34 @@ class Arrivals {
     /// Holds an accepted offer. It joins the last arrival where that was not
     /// pending as the cycle under way began and the two do not conflict, and is
     /// an arrival of its own otherwise (CSVC-20, items 5 and 6). The arrival
-    /// holds `with`, where it is given, beside those it has.
-    void push(D&& delta, token with = {}) {
-        if (!joined(delta)) {
-            pending_.push_back(Arrival{std::move(delta), 0});
+    /// holds `with`, where it is given, beside those it has, as the token of the
+    /// offer of that number.
+    void push(D&& delta, token& with, std::uint64_t offer) {
+        const bool holds = detail::given(with);
+        if (holds) {
+            // Its place comes first, as nothing may throw once the delta is in.
+            tokens_.emplace_back();
         }
-        if (detail::given(with)) {
-            tokens_.push_back(std::move(with));
+        try {
+            if (!joined(delta)) {
+                pending_.push_back(Arrival{std::move(delta), 0});
+            }
+        } catch (...) {
+            if (holds) {
+                tokens_.pop_back();
+            }
+            throw;
+        }
+        if (holds) {
+            tokens_.back() = HeldToken{std::move(with), offer};
             ++pending_.back().tokens;
         }
+    }
+
+    /// The same of an offer that comes with no token.
+    void push(D&& delta) {
+        token none;
+        push(std::move(delta), none, 0);
     }
 
     /// Takes the earliest, which the cycle under way may take. Its tokens are
@@ -799,7 +829,7 @@ class Arrivals {
     }
 
     /// Moves the tokens that are due to `to`.
-    void give_up(std::vector<token>& to) { detail::move_tokens(due_, to); }
+    void give_up(std::vector<HeldToken>& to) { detail::move_tokens(due_, to); }
 
     /// A cycle begins, which may take what is pending, and ends.
     void begin_cycle() noexcept { fixed_ = pending_.size(); }
@@ -825,9 +855,9 @@ class Arrivals {
 
     std::deque<Arrival> pending_{};
     /// The tokens of the arrivals pending, in their order.
-    std::deque<token> tokens_{};
+    std::deque<HeldToken> tokens_{};
     /// Those of the arrivals taken or dropped.
-    std::vector<token> due_{};
+    std::vector<HeldToken> due_{};
     std::size_t fixed_ = 0;
 };
 
@@ -841,12 +871,21 @@ class Conflated {
     [[nodiscard]] bool empty() const noexcept { return pending_.offers.empty() && beside_.offers.empty(); }
 
     /// Merges an accepted offer into the one arrival, or beside the candidate.
-    /// It gives back the token to let go now, the one that `with` replaces, or
-    /// none.
-    token push(D&& delta, token with = {}) {
+    /// Where `with` is given, it is held as the token of the offer of that number,
+    /// and is then the one that it replaces, to let go now, or none.
+    void push(D&& delta, token& with, std::uint64_t offer) {
         Held& held = candidate_ ? beside_ : pending_;
         held.offers.merge(std::move(delta));
-        return held.replace(std::move(with));
+        if (detail::given(with)) {
+            std::swap(held.last.with, with);
+            held.last.offer = offer;
+        }
+    }
+
+    /// The same of an offer that comes with no token.
+    void push(D&& delta) {
+        token none;
+        push(std::move(delta), none, 0);
     }
 
     /// Takes the cycle's candidate, where it has one still: the deltas to publish
@@ -856,7 +895,7 @@ class Conflated {
             return {};
         }
         std::vector<D> taken = pending_.offers.take();
-        due(std::move(pending_.last));
+        due(pending_.last);
         std::swap(pending_, beside_);
         return taken;
     }
@@ -864,14 +903,14 @@ class Conflated {
     /// Drops all that is held, whose tokens are due.
     void drop() {
         for (Held* held : {&pending_, &beside_}) {
-            due(std::move(held->last));
+            due(held->last);
             *held = Held{};
         }
         candidate_ = false;
     }
 
     /// Moves the tokens that are due to `to`.
-    void give_up(std::vector<token>& to) { detail::move_tokens(due_, to); }
+    void give_up(std::vector<HeldToken>& to) { detail::move_tokens(due_, to); }
 
     /// A cycle begins, whose candidate is what is pending.
     void begin_cycle() noexcept { candidate_ = !pending_.offers.empty(); }
@@ -882,7 +921,10 @@ class Conflated {
             for (auto&& delta : beside_.offers.take()) {
                 pending_.offers.merge(D(std::move(delta)));
             }
-            due(pending_.replace(std::exchange(beside_.last, nullptr)));
+            if (detail::given(beside_.last.with)) {
+                due(pending_.last);
+                pending_.last = std::exchange(beside_.last, {});
+            }
         }
     }
 
@@ -890,17 +932,13 @@ class Conflated {
     /// Offers that have merged, and the last token given with one of them.
     struct Held {
         detail::Merging<D, Schema> offers{};
-        token last{};
-
-        /// Holds `with`, where it is given, and gives back the one before.
-        token replace(token with) {
-            return detail::given(with) ? std::exchange(last, std::move(with)) : token{};
-        }
+        HeldToken last{};
     };
 
-    void due(token with) {
-        if (detail::given(with)) {
-            due_.push_back(std::move(with));
+    /// Moves `held`, where it holds a token, to those that are due.
+    void due(HeldToken& held) {
+        if (detail::given(held.with)) {
+            due_.push_back(std::move(held));
         }
     }
 
@@ -908,7 +946,7 @@ class Conflated {
     Held beside_{};
     /// The tokens of what was taken or dropped, and those replaced as a cycle
     /// ended.
-    std::vector<token> due_{};
+    std::vector<HeldToken> due_{};
     bool candidate_ = false;
 };
 

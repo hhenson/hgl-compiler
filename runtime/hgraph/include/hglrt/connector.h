@@ -72,6 +72,9 @@ class link {
 ///     or is made to a channel that no call names;
 ///   - when the run ends, with an arrival that no cycle took.
 ///
+/// Those that are let go together go one by one, in the order in which their
+/// offers were accepted, whichever channels of the run took them.
+///
 /// An arrival that stands for several offers holds the token of each. Under
 /// `conflate` it holds the last that was given, and lets the one before go as
 /// that comes: there a token let go does not say that the program has had the

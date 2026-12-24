@@ -8,6 +8,8 @@
 #include <hgraph/util/date_time.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <format>
 #include <ranges>
 #include <stdexcept>
@@ -149,7 +151,7 @@ void Instance::stop_ended(datetime now) {
     stop_where_due(held, evaluation_phase, now);
 }
 
-void Instance::end_cycle(std::vector<token>& done) {
+void Instance::end_cycle(std::vector<HeldToken>& done) {
     const Lock held = locked();
     if (!std::exchange(in_cycle_, false)) {
         return;
@@ -171,7 +173,7 @@ void Instance::close() {
     close(locked());
 }
 
-void Instance::drop_arrivals(std::vector<token>& left) {
+void Instance::drop_arrivals(std::vector<HeldToken>& left) {
     const Lock held = locked();
     settle_arrivals(true, left);
 }
@@ -260,6 +262,11 @@ void Instance::arrived(const Lock& held) {
     }
 }
 
+std::uint64_t Instance::next_offer() noexcept {
+    static std::atomic<std::uint64_t> offers = 0;
+    return offers.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool Instance::called_here(const Lock&) const {
     return caller_ == std::this_thread::get_id();
 }
@@ -341,12 +348,20 @@ void Adaptors::end_cycle() {
     for (const auto& instance : instances_) {
         instance->end_cycle(done_);
     }
-    done_.clear();
+    let_go();
 }
 
 void Adaptors::drop_arrivals() noexcept {
     for (const auto& instance : instances_) {
         instance->drop_arrivals(done_);
+    }
+    let_go();
+}
+
+void Adaptors::let_go() noexcept {
+    std::ranges::sort(done_, {}, &HeldToken::offer);
+    for (HeldToken& held : done_) {
+        held.with.reset();
     }
     done_.clear();
 }

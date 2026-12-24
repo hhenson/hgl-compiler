@@ -271,12 +271,16 @@ struct file_reader_hgl
   The generated call converts at the boundary.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
 - An offer may come with a token (CSVC-9, item 9), a `std::shared_ptr` to an
-  object of the author's: `out.try_send(piece, room)`. The connector lets it go when the cycle that took
-  the offer has ended, or by the time the call returns where the offer is
-  refused, so its destructor tells the adaptor that the program is done with the
-  piece. Under `conflate` only the last one given is kept. The destructor may run
+  object of the author's: `out.try_send(piece, std::move(room))`. It is moved, as
+  a copy that the author keeps puts off its destructor. The connector lets it go
+  when the cycle that took the offer has ended, and several in the order of their
+  offers. That says that the program is done with the piece, and not always that
+  it had it: a token also goes as the call returns where the offer is refused or
+  no call names the channel, when the run ends with an arrival that no cycle
+  took, and under `conflate` as a later offer brings one. The destructor may run
   on any thread and after the adaptor has gone. It may call `try_send` and set
-  the status, and may not wait or throw.
+  the status, and may not wait or throw
+  ([example](../examples/venue-link/README.md)).
 - A `make` that gives no object fails the run, naming the adaptor. An
   application or an integration test that binds the adaptor runs it
   ([example](../examples/venue-link/README.md)).

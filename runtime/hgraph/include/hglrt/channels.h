@@ -45,6 +45,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -150,7 +151,7 @@ class Instance {
     /// arrivals only where the call is live (CSVC-19). The tokens of what the
     /// cycle took are moved to `done`, to be let go with no lock held once the
     /// cycle has ended for every instance of the run (CSVC-9, item 9).
-    void end_cycle(std::vector<token>& done);
+    void end_cycle(std::vector<HeldToken>& done);
 
     /// The run stops: closes the instance, and stops the adaptor where it is
     /// started (CSVC-18).
@@ -162,7 +163,7 @@ class Instance {
     /// The run is over, and the instance closed: drops the arrivals that no
     /// cycle took (CSVC-31, item 3), and moves every token still held to `left`,
     /// those of a cycle that never ended among them.
-    void drop_arrivals(std::vector<token>& left);
+    void drop_arrivals(std::vector<HeldToken>& left);
 
     /// Destroys the provider's object, whose destructor joins its threads: they
     /// may still call a connector of the run.
@@ -208,7 +209,7 @@ class Instance {
     virtual void fix_arrivals() {}
     /// The cycle has ended, or the run where `over`: moves the tokens that are
     /// due to `done`.
-    virtual void settle_arrivals(bool /*over*/, std::vector<token>& /*done*/) {}
+    virtual void settle_arrivals(bool /*over*/, std::vector<HeldToken>& /*done*/) {}
     virtual void release_waiting() {}
     [[nodiscard]] virtual bool arrivals_pending() const { return false; }
 
@@ -228,6 +229,10 @@ class Instance {
     /// Makes a cycle due for an arrival, where the call is live (CSVC-19). It is
     /// a later one than any under way (SVC-19).
     void arrived(const Lock& held);
+
+    /// The number of an offer accepted now that comes with a token, above that of
+    /// every one before, whichever instance took it.
+    [[nodiscard]] static std::uint64_t next_offer() noexcept;
 
     /// Whether the run is calling the adaptor on this thread.
     [[nodiscard]] bool called_here(const Lock& held) const;
@@ -379,7 +384,7 @@ class Receiving : public Linked<connector<D>> {
         conflated_.begin_cycle();
     }
 
-    void settle_arrivals(bool over, std::vector<token>& done) final {
+    void settle_arrivals(bool over, std::vector<HeldToken>& done) final {
         if (over) {
             arrivals_.drop();
             conflated_.drop();
@@ -411,6 +416,11 @@ class Receiving : public Linked<connector<D>> {
         std::condition_variable served{};
     };
 
+    /// The number of the offer that `with` comes with, where one is given.
+    [[nodiscard]] std::uint64_t number(const token& with) const noexcept {
+        return detail::given(with) ? this->next_offer() : 0;
+    }
+
     [[nodiscard]] bool room() const {
         return arrivals_.size() < static_cast<std::size_t>(this->settings_.max_pending.value_or(default_max_pending));
     }
@@ -440,7 +450,7 @@ class Receiving : public Linked<connector<D>> {
         case Form::uncalled:
             return true;
         case Form::conflate:
-            with = conflated_.push(std::move(delta), std::move(with));
+            conflated_.push(std::move(delta), with, number(with));
             break;
         case Form::plain:
         case Form::burst:
@@ -448,7 +458,7 @@ class Receiving : public Linked<connector<D>> {
             if (!room()) {
                 return false;
             }
-            arrivals_.push(std::move(delta), std::move(with));
+            arrivals_.push(std::move(delta), with, number(with));
             break;
         }
         this->arrived(held);
@@ -458,7 +468,8 @@ class Receiving : public Linked<connector<D>> {
     /// An offer let in is accepted then, and collapses as any other.
     void admit_waiting() {
         while (!waiters_.empty() && room()) {
-            arrivals_.push(std::move(waiters_.front()->delta), std::move(waiters_.front()->with));
+            Waiter& first = *waiters_.front();
+            arrivals_.push(std::move(first.delta), first.with, number(first.with));
             serve_first();
         }
     }
@@ -774,11 +785,14 @@ class Adaptors final : private hgraph::LifecycleObserver {
     /// Drops what is pending on every instance, each closed, and lets the
     /// tokens go.
     void drop_arrivals() noexcept;
+    /// Lets the tokens of `done_` go one by one, in the order in which their
+    /// offers were accepted, which no container's `clear` promises.
+    void let_go() noexcept;
 
     std::vector<std::shared_ptr<void>> kept_;
     std::vector<std::unique_ptr<Instance>> instances_;
     /// The tokens to let go, empty but while they are gathered and let go.
-    std::vector<token> done_;
+    std::vector<HeldToken> done_;
     std::exception_ptr stop_failure_;
     bool observing_ = false;
 };

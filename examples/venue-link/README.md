@@ -44,6 +44,11 @@ author's: a class that derives from it, with a thread that offers each quote
 with `send_blocking`. This one makes its quotes up. One for a real venue
 would read a socket there.
 
+Each quote comes with a token, an object that the connector lets go when the
+cycle that took the quote has ended. Its end makes room for another, so the
+thread stays at most two quotes ahead of the program. A socket's reader would
+stop reading so.
+
 An adaptor of HGL is the one caller of the channel. To every other graph
 its prices are a `feed`:
 
