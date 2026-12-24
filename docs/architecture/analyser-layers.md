@@ -42,7 +42,7 @@ clean-up itself.
 | --- | --- | --- |
 | 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
-| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds (`instance_set`). Data and questions about data |
+| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds, with the walk over the calls of a body (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
 | 5 | Constants | The value of a compile-time constant; written constant operands, type inputs and generic defaults (`constant_terms`); putting arguments in the place of parameters, and the bound on what a type then weighs (`substitution`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`); an operator's declared laws (`laws`) |

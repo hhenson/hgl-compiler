@@ -105,7 +105,7 @@ pub(super) fn retry_module_patterns(
                     ready.insert(key, read);
                 }
             };
-            super::walk_body_calls(body, &mut find_ready);
+            crate::instance_set::walk_body_calls(body, &mut find_ready);
             for &kept in &direct {
                 super::forwarded_packs::walk_nested_calls(
                     &module.direct_anonymous[kept].statements,

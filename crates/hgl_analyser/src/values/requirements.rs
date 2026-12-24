@@ -5,6 +5,7 @@
 
 mod categories;
 mod constants;
+mod deferred;
 mod equated;
 mod fields;
 mod finite;
@@ -16,6 +17,8 @@ mod rejections;
 mod solving;
 mod stated;
 mod type_pass;
+use crate::body::OwnerId;
+use crate::body::Use;
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
@@ -35,8 +38,8 @@ use instances::{
     unmet_reported,
 };
 pub(in crate::values) use instances::{
-    IndependentSourceBodies, Made, MakingPath, called_or_referenced, contains_location, cycle,
-    cycle_flip, cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
+    IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
+    cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
     made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
@@ -53,7 +56,7 @@ use super::SourceUse;
 use crate::body::{
     Term, TokenSite,
     terms::{
-        Aggregate, CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
+        CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
         Role as InputRole, TypeConstructor,
     },
 };
@@ -90,17 +93,6 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-impl Declaration {
-    /// GEN-3: an incomplete requires clause has an insertion site,
-    /// but no condition for the solver to test.
-    pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
-        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
-        self.owner?;
-        self.requirement(program)
-            .filter(|node| node.store.origin(node.site()).is_written())
-    }
-}
-
 impl SourceUse {
     /// GEN-3: a comparison or membership between requirement operands.
     pub(super) fn relation(&self) -> bool {
@@ -131,7 +123,7 @@ impl SourceUse {
 
     /// GEN-3: a generic option can occupy a written type name. A lexical
     /// reference alone also represents an expression or a Boolean condition.
-    fn named_type(&self) -> bool {
+    pub(super) fn named_type(&self) -> bool {
         crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
     }
 
@@ -161,11 +153,6 @@ impl SourceUse {
                     ..
                 }
             )
-    }
-
-    /// GEN-3: a written set of alternatives for membership.
-    pub(super) fn constraint_set(&self) -> bool {
-        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
 
     /// GEN-3: a category literal on the right of a relation.
@@ -469,134 +456,6 @@ impl<'a> Typer<'a> {
         let condition = self.env.declaration.written_condition(self.env.program)?;
         let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
-    }
-
-    /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
-    /// for a generic parameter of this declaration.
-    pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
-        let Type::Parameter { at, .. } = ty else {
-            return None;
-        };
-        let own: Vec<Location> = self.env.generic_locations();
-        if !own.contains(at) {
-            return None;
-        }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
-        let bound = self.type_bound(&condition, *at, &own)?;
-        let [only] = bound.as_slice() else {
-            return None;
-        };
-        Some(only.clone())
-    }
-
-    /// A positive bound on `parameter` in `condition`. A conjunction
-    /// holds only within each known bound. A disjunction has a bound
-    /// only if each alternative has one. Unknown comparisons keep a
-    /// member in the bound.
-    fn type_bound(
-        &self,
-        condition: &SourceUse,
-        parameter: Location,
-        own: &[Location],
-    ) -> Option<Vec<Type>> {
-        let condition = &condition.condition_term();
-        match condition.predicate() {
-            Some(
-                Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
-            ) => {
-                let (at, members) = self.stated_membership(condition, own, false)?;
-                if at != parameter {
-                    return None;
-                }
-                members
-                    .into_iter()
-                    .map(|member| match member {
-                        Argument::Type(ty) => Some(ty),
-                        Argument::Constant(_) | Argument::NoResult => None,
-                    })
-                    .collect()
-            }
-            Some(Predicate::And | Predicate::Or) => {
-                let (left, right) = condition.predicate_pair()?;
-                let left = self.type_bound(&left, parameter, own);
-                let right = self.type_bound(&right, parameter, own);
-                if condition.predicate() == Some(Predicate::And) {
-                    match (left, right) {
-                        (Some(mut left), Some(right)) => {
-                            left.retain(|ty| {
-                                right
-                                    .iter()
-                                    .any(|other| same_type(ty, other) != Some(false))
-                            });
-                            Some(left)
-                        }
-                        (left, right) => left.or(right),
-                    }
-                } else if condition.predicate() == Some(Predicate::Or) {
-                    let mut left = left?;
-                    left.extend(right?);
-                    Some(left)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// A relation that names the known members of one generic parameter.
-    fn stated_membership(
-        &self,
-        relation: &SourceUse,
-        own: &[Location],
-        dependent_types: bool,
-    ) -> Option<(Location, Vec<Argument>)> {
-        let (left, right) = relation.predicate_pair()?;
-        let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
-        else {
-            return None;
-        };
-        let generic = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .find(|generic| generic.at == *at)?;
-        let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
-        // A set can name another ordinary type parameter. Its alternatives
-        // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
-        let type_at = |node: &SourceUse| -> Option<Type> {
-            let ty = self.env.written_of(node.owner, node.used)?;
-            let ordinary = dependent_types
-                && within
-                && matches!(ty, Type::Parameter { at, .. }
-                if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
-            (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
-        };
-        let equal = relation.predicate() == Some(Predicate::Equal);
-        let members: Vec<Argument> = match &generic.kind {
-            GenericKind::Type | GenericKind::Plain if within => right
-                .parts()
-                .map(|member| type_at(&member).map(Argument::Type))
-                .collect::<Option<Vec<_>>>()?,
-            GenericKind::Type | GenericKind::Plain if equal => {
-                vec![Argument::Type(type_at(&right)?)]
-            }
-            GenericKind::Value(ty) if within => right
-                .parts()
-                .map(|member| {
-                    let value = self.source_constant(&member, Some(ty)).ok()?;
-                    (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
-                        Argument::Constant(Constant {
-                            text: member.text().trim().to_string(),
-                            value,
-                        })
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?,
-            _ => return None,
-        };
-        (!members.is_empty()).then_some((generic.at, members))
     }
 
     /// The types an operator's requirement admits for its result, with

@@ -538,7 +538,7 @@ pub(crate) fn structural_pattern_in(
                     append_pattern(&mut text, &value)?;
                 }
                 ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                    use crate::const_inputs::ConstInputFault::{ReaderLimit, TextLimit};
+                    use crate::program_tables::ConstInputFault::{ReaderLimit, TextLimit};
 
                     let projection = crate::const_inputs::projection_value(
                         program, value, instance,
@@ -579,7 +579,7 @@ pub(crate) fn module_helper_pattern_in(
     value: &Expr,
     instance: &[(Location, GenericArgument)],
 ) -> PatternText {
-    use crate::const_inputs::ConstInputFault::{ReaderLimit, TextLimit};
+    use crate::program_tables::ConstInputFault::{ReaderLimit, TextLimit};
     use PatternFault::Unread;
     let value =
         crate::const_inputs::module_helper_pattern(program, value, instance).map_err(|fault| {
@@ -648,7 +648,7 @@ pub(crate) fn has_dependent_formatting(
         return true;
     }
     let mut dependent = false;
-    crate::values::walk_body_calls(body, &mut |call| {
+    crate::instance_set::walk_body_calls(body, &mut |call| {
         if dependent {
             return;
         }

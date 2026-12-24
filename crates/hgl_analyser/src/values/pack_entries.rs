@@ -1,5 +1,6 @@
 //! The entries of a pack that a call passes on, read one by one in an
-//! instance (FN-19). `forwarded_packs` places them in a call.
+//! instance (FN-19): a call's spreads expanded into typed arguments, and
+//! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
 use super::read_state::BoundPack;

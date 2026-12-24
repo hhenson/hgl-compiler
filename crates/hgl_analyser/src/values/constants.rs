@@ -7,7 +7,10 @@
 //! comes to is worked out by [`crate::constant`].
 
 use super::Written;
+use super::inference::mentions;
+use crate::body::terms::Predicate;
 use crate::body::{Slot, walk};
+use crate::declared::same_type;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -376,26 +379,6 @@ impl<'a> Typer<'a> {
         ))
     }
 
-    /// Resolves a deferred `type(...)` generic argument value in the current
-    /// body scope, preserving operand diagnostics (TYPE-18, GEN-8).
-    pub(super) fn resolve_deferred_value(
-        &mut self,
-        at: Location,
-        value: &ConstantValue,
-        expected: Option<&Type>,
-        place: Option<&str>,
-    ) -> ConstantValue {
-        match value {
-            ConstantValue::DeferredTypeQuery(expr_at) => {
-                self.resolve_deferred_constant(*expr_at, None, expected, place)
-            }
-            ConstantValue::Type(inner) if crate::constant::type_has_deferred_query(inner) => {
-                ConstantValue::Type(Box::new(self.resolve_deferred_in_type(at, inner)))
-            }
-            other => other.clone(),
-        }
-    }
-
     /// Evaluates the deferred constant expression at `expr_at` in the current
     /// body scope (or in its owning file if it came from a declaration default),
     /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
@@ -450,207 +433,6 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
-    }
-
-    /// Resolves any deferred `type(...)` generic arguments inside `ty` in the
-    /// current body scope and checks `requires` on newly resolved struct
-    /// applications (TYPE-18, GEN-3, GEN-13).
-    pub(super) fn resolve_deferred_in_type(&mut self, at: Location, ty: &Type) -> Type {
-        if !crate::constant::type_has_deferred_query(ty) {
-            return ty.clone();
-        }
-        let resolved = self.resolve_deferred_in_type_inner(at, ty);
-        self.check_struct_applications(at, &resolved);
-        resolved
-    }
-
-    fn resolve_deferred_in_type_inner(&mut self, at: Location, ty: &Type) -> Type {
-        if !crate::constant::type_has_deferred_query(ty) {
-            return ty.clone();
-        }
-        match ty {
-            Type::Named {
-                name,
-                module,
-                declaration,
-                arguments,
-                kind,
-            } => {
-                let read = match self.env.program.modules[*module].details.get(*declaration) {
-                    Some(Detail::Struct(read)) => Some(read),
-                    _ => None,
-                };
-                let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-                for (index, argument) in arguments.iter().enumerate() {
-                    let next = match argument {
-                        Argument::Type(inner) => {
-                            Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
-                        }
-                        Argument::NoResult => Argument::NoResult,
-                        Argument::Constant(constant)
-                            if crate::constant::has_deferred_type_query(&constant.value) =>
-                        {
-                            let count = arguments.len();
-                            let map = read.map_or(Vec::new(), |read| {
-                                read.first_arguments(&resolved_args, count)
-                            });
-                            let (expected, place) =
-                                match read.and_then(|read| read.taker(index, count)) {
-                                    Some(generic) => {
-                                        let expected = match &generic.kind {
-                                            GenericKind::Value(pattern) => {
-                                                let substituted = substitute_within(pattern, &map);
-                                                whole(&substituted).then_some(substituted)
-                                            }
-                                            _ => None,
-                                        };
-                                        (expected, Some(format!("`{}` of `{name}`", generic.name)))
-                                    }
-                                    None => (None, None),
-                                };
-                            let value = if let ConstantValue::DeferredDefaultQuery(default) =
-                                constant.value
-                            {
-                                super::type_queries::applied_default(
-                                    self.env.program,
-                                    default,
-                                    &map,
-                                    expected.as_ref(),
-                                    place.as_deref(),
-                                    self.results.diagnostics,
-                                )
-                            } else {
-                                self.resolve_deferred_value(
-                                    at,
-                                    &constant.value,
-                                    expected.as_ref(),
-                                    place.as_deref(),
-                                )
-                            };
-                            Argument::Constant(Constant {
-                                text: constant.text.clone(),
-                                value,
-                            })
-                        }
-                        Argument::Constant(_) => argument.clone(),
-                    };
-                    resolved_args.push(next);
-                }
-                Type::Named {
-                    name: name.clone(),
-                    module: *module,
-                    declaration: *declaration,
-                    arguments: resolved_args,
-                    kind: *kind,
-                }
-            }
-            Type::List { element, size } => Type::List {
-                element: Box::new(self.resolve_deferred_in_type_inner(at, element)),
-                size: size.as_ref().map(|size| {
-                    if crate::constant::has_deferred_type_query(&size.value) {
-                        let integer = Type::Scalar(crate::types::Scalar::I64);
-                        Constant {
-                            text: size.text.clone(),
-                            value: self.resolve_deferred_value(
-                                at,
-                                &size.value,
-                                Some(&integer),
-                                Some("a list's size"),
-                            ),
-                        }
-                    } else {
-                        size.clone()
-                    }
-                }),
-            },
-            Type::RollingWindow {
-                value,
-                maximum,
-                minimum,
-            } => Type::RollingWindow {
-                value: Box::new(self.resolve_deferred_in_type_inner(at, value)),
-                maximum: if crate::constant::has_deferred_type_query(&maximum.value) {
-                    Constant {
-                        text: maximum.text.clone(),
-                        value: self.resolve_deferred_value(
-                            at,
-                            &maximum.value,
-                            None,
-                            Some("a window's size"),
-                        ),
-                    }
-                } else {
-                    maximum.clone()
-                },
-                minimum: minimum.as_ref().map(|minimum| {
-                    if crate::constant::has_deferred_type_query(&minimum.value) {
-                        Constant {
-                            text: minimum.text.clone(),
-                            value: self.resolve_deferred_value(
-                                at,
-                                &minimum.value,
-                                None,
-                                Some("a window's minimum size"),
-                            ),
-                        }
-                    } else {
-                        minimum.clone()
-                    }
-                }),
-            },
-            Type::PackMember { pack, name, key } => Type::PackMember {
-                pack: *pack,
-                name: name.clone(),
-                key: if crate::constant::has_deferred_type_query(&key.value) {
-                    Constant {
-                        text: key.text.clone(),
-                        value: self.resolve_deferred_value(at, &key.value, None, None),
-                    }
-                } else {
-                    key.clone()
-                },
-            },
-            Type::Tuple(elements) => Type::Tuple(
-                elements
-                    .iter()
-                    .map(|element| self.resolve_deferred_in_type_inner(at, element))
-                    .collect(),
-            ),
-            Type::Set(inner) => Type::Set(Box::new(self.resolve_deferred_in_type_inner(at, inner))),
-            Type::Dict { key, value } => Type::Dict {
-                key: Box::new(self.resolve_deferred_in_type_inner(at, key)),
-                value: Box::new(self.resolve_deferred_in_type_inner(at, value)),
-            },
-            Type::Endpoint(inner) => {
-                Type::Endpoint(Box::new(self.resolve_deferred_in_type_inner(at, inner)))
-            }
-            Type::Atomic(inner) => Type::atomic(self.resolve_deferred_in_type_inner(at, inner)),
-            Type::Delta(inner) => Type::delta(self.resolve_deferred_in_type_inner(at, inner)),
-            Type::Result { value, error } => Type::Result {
-                value: Box::new(self.resolve_deferred_in_type_inner(at, value)),
-                error: Box::new(self.resolve_deferred_in_type_inner(at, error)),
-            },
-            Type::Nullable(inner) => {
-                Type::Nullable(Box::new(self.resolve_deferred_in_type_inner(at, inner)))
-            }
-            Type::Trace { cell, style } => Type::Trace {
-                cell: Box::new(self.resolve_deferred_in_type_inner(at, cell)),
-                style: *style,
-            },
-            Type::Function(function) => {
-                let mut function = function.as_ref().clone();
-                for parameter in &mut function.parameters {
-                    let inner = parameter.ty_mut();
-                    *inner = self.resolve_deferred_in_type_inner(at, inner);
-                }
-                function.result = function
-                    .result
-                    .as_ref()
-                    .map(|result| self.resolve_deferred_in_type_inner(at, result));
-                Type::Function(Box::new(function))
-            }
-            _ => ty.clone(),
-        }
     }
 
     /// The constant the default of `generic`, a generic value parameter
@@ -1091,5 +873,135 @@ impl<'a> Typer<'a> {
                 None
             }
         }
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
+    /// for a generic parameter of this declaration.
+    pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
+        let Type::Parameter { at, .. } = ty else {
+            return None;
+        };
+        let own: Vec<Location> = self.env.generic_locations();
+        if !own.contains(at) {
+            return None;
+        }
+        let condition = self.env.declaration.written_condition(self.env.program)?;
+        let bound = self.type_bound(&condition, *at, &own)?;
+        let [only] = bound.as_slice() else {
+            return None;
+        };
+        Some(only.clone())
+    }
+
+    /// A positive bound on `parameter` in `condition`. A conjunction
+    /// holds only within each known bound. A disjunction has a bound
+    /// only if each alternative has one. Unknown comparisons keep a
+    /// member in the bound.
+    pub(super) fn type_bound(
+        &self,
+        condition: &SourceUse,
+        parameter: Location,
+        own: &[Location],
+    ) -> Option<Vec<Type>> {
+        let condition = &condition.condition_term();
+        match condition.predicate() {
+            Some(
+                Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
+            ) => {
+                let (at, members) = self.stated_membership(condition, own, false)?;
+                if at != parameter {
+                    return None;
+                }
+                members
+                    .into_iter()
+                    .map(|member| match member {
+                        Argument::Type(ty) => Some(ty),
+                        Argument::Constant(_) | Argument::NoResult => None,
+                    })
+                    .collect()
+            }
+            Some(Predicate::And | Predicate::Or) => {
+                let (left, right) = condition.predicate_pair()?;
+                let left = self.type_bound(&left, parameter, own);
+                let right = self.type_bound(&right, parameter, own);
+                if condition.predicate() == Some(Predicate::And) {
+                    match (left, right) {
+                        (Some(mut left), Some(right)) => {
+                            left.retain(|ty| {
+                                right
+                                    .iter()
+                                    .any(|other| same_type(ty, other) != Some(false))
+                            });
+                            Some(left)
+                        }
+                        (left, right) => left.or(right),
+                    }
+                } else if condition.predicate() == Some(Predicate::Or) {
+                    let mut left = left?;
+                    left.extend(right?);
+                    Some(left)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A relation that names the known members of one generic parameter.
+    pub(super) fn stated_membership(
+        &self,
+        relation: &SourceUse,
+        own: &[Location],
+        dependent_types: bool,
+    ) -> Option<(Location, Vec<Argument>)> {
+        let (left, right) = relation.predicate_pair()?;
+        let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
+        else {
+            return None;
+        };
+        let generic = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .find(|generic| generic.at == *at)?;
+        let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
+        // A set can name another ordinary type parameter. Its alternatives
+        // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
+        let type_at = |node: &SourceUse| -> Option<Type> {
+            let ty = self.env.written_of(node.owner, node.used)?;
+            let ordinary = dependent_types
+                && within
+                && matches!(ty, Type::Parameter { at, .. }
+                if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
+            (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
+        };
+        let equal = relation.predicate() == Some(Predicate::Equal);
+        let members: Vec<Argument> = match &generic.kind {
+            GenericKind::Type | GenericKind::Plain if within => right
+                .parts()
+                .map(|member| type_at(&member).map(Argument::Type))
+                .collect::<Option<Vec<_>>>()?,
+            GenericKind::Type | GenericKind::Plain if equal => {
+                vec![Argument::Type(type_at(&right)?)]
+            }
+            GenericKind::Value(ty) if within => right
+                .parts()
+                .map(|member| {
+                    let value = self.source_constant(&member, Some(ty)).ok()?;
+                    (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
+                        Argument::Constant(Constant {
+                            text: member.text().trim().to_string(),
+                            value,
+                        })
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        (!members.is_empty()).then_some((generic.at, members))
     }
 }

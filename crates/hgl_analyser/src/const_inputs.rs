@@ -3,6 +3,10 @@
 //! A const parameter can also be read at run time. Only a check that
 //! needs its value during analysis adds its slot to the instance inputs.
 
+use crate::program_tables::{
+    ChangingSlots, ConstInputFault, Demand, Demands, InstanceSlot, ReadInputs, SelectedDemand,
+    StoreRoute,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -19,9 +23,6 @@ use crate::hir::{
     UnaryOperator, Value, ValueCategory,
 };
 pub use crate::instance_set::ConstInput;
-use crate::program_tables::{
-    ChangingSlots, Demand, Demands, InstanceSlot, SelectedDemand, StoreRoute,
-};
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Phase, Program, Role, Scalar,
     Signature, Type,
@@ -35,28 +36,6 @@ type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
 /// A slot followed into an instance: its key, the index of the slot whose
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
-
-/// The values analysis can use, and whether reading another hit its budget.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ReadInputs {
-    pub(crate) values: Vec<ConstInput>,
-    pub(crate) limit: Option<ConstInputFault>,
-    /// A text the instance reads passed the budget, a conditional one
-    /// included: a walk that makes the instance ends there (GEN-13).
-    /// Lowering, which needs only `limit`, still writes the call.
-    pub(crate) outgrown: bool,
-}
-
-/// Why a call's compile-time inputs could not be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConstInputFault {
-    /// The compiler cannot evaluate a required value here.
-    Unread,
-    /// Reading a required value exceeded the reader's traversal budget.
-    ReaderLimit,
-    /// A required value's text exceeded the instance argument budget.
-    TextLimit,
-}
 
 /// Match the size bound used for a growing generic value argument (GEN-13).
 const INPUT_BUDGET: usize = 1 << 16;
@@ -173,13 +152,6 @@ impl Program {
     /// it is known only when the graph is built, or past the reader's budget.
     pub fn known_value(&self, value: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<Expr> {
         immediate_value(self, value, &[], locals).ok()
-    }
-
-    /// Whether a compile-time check in this declaration needs const inputs.
-    pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {
-        self.const_demands
-            .get(&declaration)
-            .is_some_and(|slots| slots.values().any(|demand| *demand != Demand::StoreKey))
     }
 
     /// The const inputs a resolved call must have to check its instance.
@@ -2439,9 +2411,9 @@ pub(crate) fn demands(
                     });
                 }
             };
-            crate::values::walk_body_calls(body, &mut visit_call);
+            crate::instance_set::walk_body_calls(body, &mut visit_call);
             if let Some(lines) = &lines {
-                crate::values::walk_body_calls(lines, &mut visit_call);
+                crate::instance_set::walk_body_calls(lines, &mut visit_call);
             }
             // FN-19 and GEN-7: pack calls and named requirements are read
             // in each instance, where the selected callee
@@ -2976,7 +2948,7 @@ fn resolved_store_changes(
                     .push((operator.module, operator.declaration));
             }
             if let Some(body) = unit.bodies.get(declaration).and_then(Option::as_ref) {
-                crate::values::walk_body_calls(body, &mut |call| {
+                crate::instance_set::walk_body_calls(body, &mut |call| {
                     if let ExprKind::Call { callee, .. } = &call.kind
                         && let Some(called) = callee.declaration()
                     {
@@ -3123,7 +3095,7 @@ impl StoreInstances<'_> {
         body: &crate::hir::Body,
     ) -> Option<()> {
         let mut needed = false;
-        crate::values::walk_body_calls(body, &mut |call| {
+        crate::instance_set::walk_body_calls(body, &mut |call| {
             if let ExprKind::Call { callee, .. } = &call.kind {
                 needed |= callee
                     .declaration()
@@ -3247,7 +3219,7 @@ impl StoreInstances<'_> {
             .collect();
         let mut calls = Vec::new();
         let mut unresolved = false;
-        crate::values::walk_body_calls(body, &mut |call| {
+        crate::instance_set::walk_body_calls(body, &mut |call| {
             if let ExprKind::Call {
                 callee, arguments, ..
             } = &call.kind

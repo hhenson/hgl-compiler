@@ -24,7 +24,6 @@ use crate::body::{
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use std::borrow::Cow;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
@@ -160,23 +159,6 @@ impl<'a> Typer<'a> {
         {
             self.check_size_expressions(vec![node], false, false);
         }
-    }
-
-    /// A type annotation or an explicitly typed constructor in a body.
-    pub(super) fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
-        let written = self.env.written_of(owner, used)?;
-        self.check_written_type(owner, used);
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
-            self.check_written_size_expressions_at(owner, used);
-        }
-        if !crate::constant::type_has_deferred_query(written) {
-            return Some(Cow::Borrowed(written));
-        }
-        let at = self.env.program.written_of(owner, used)?.at;
-        let resolved = self.resolve_deferred_in_type(at, written);
-        self.results
-            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
-        Some(Cow::Owned(resolved))
     }
 
     /// The explicit generic arguments of a call or callable reference.

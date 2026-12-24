@@ -3,6 +3,7 @@
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
 use super::*;
+use crate::instance_set::called_or_referenced;
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -28,7 +29,8 @@ pub(in crate::values) struct Made {
     pub(super) via: Option<Rc<MakingPath>>,
 }
 
-pub(super) type ConstArguments = crate::const_inputs::ReadInputs;
+/// The compile-time arguments a call gives, as read for its instance.
+pub(super) type ConstArguments = crate::program_tables::ReadInputs;
 
 /// How many instances one call is followed to ([`crate::INSTANCES`]). A
 /// recursion that gives new arguments each time, `grow<N * 2>` and
@@ -648,7 +650,7 @@ pub(in crate::values) fn instances_hold(
                 && let Some(Some(declared_body)) = unit.bodies.get(made.callee.1)
             {
                 if reread_body || source.body(made.callee).is_some() {
-                    values::walk_body_calls(declared_body, &mut |call| {
+                    crate::instance_set::walk_body_calls(declared_body, &mut |call| {
                         replaced.insert(call.at);
                     });
                     concrete_body_calls(
@@ -2054,7 +2056,9 @@ pub(super) fn given_in(
 
 /// The calls of generic declarations `statements` make, at any depth.
 fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
-    values::walk_body_calls(body, &mut |expression| made_at(program, expression, made));
+    crate::instance_set::walk_body_calls(body, &mut |expression| {
+        made_at(program, expression, made)
+    });
 }
 
 /// True where a `switch` of the generic `body` has a label that names a
@@ -2116,7 +2120,7 @@ pub(in crate::values) fn independent_source_bodies(program: &Program) -> Indepen
                             .filter(|call| call.result.is_some())
                             .filter_map(|call| sites.at(call.at))
                             .collect();
-                        values::walk_body_calls(body, &mut |value| {
+                        crate::instance_set::walk_body_calls(body, &mut |value| {
                             if matches!(called_or_referenced(value), Some(Callee::DeferredPackCall))
                             {
                                 unsettled.extend(sites.at(value.at));
@@ -2340,15 +2344,6 @@ pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>
     expression.walk(&mut |expression| {
         visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
     });
-}
-
-/// The callable reached by a call or a function reference.
-pub(in crate::values) fn called_or_referenced(expression: &Expr) -> Option<&Callee> {
-    match &expression.kind {
-        ExprKind::Call { callee, .. } => Some(callee),
-        ExprKind::StaticCallable(callee) => Some(callee),
-        _ => None,
-    }
 }
 
 /// The instance a call, function reference, or struct construction makes.

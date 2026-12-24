@@ -26,8 +26,8 @@ use crate::types::{Argument, Detail, Signature};
 use crate::{InstanceInputs, TestCandidateScope, codes};
 
 use super::fit::whole;
-use super::requirements::called_or_referenced;
-use super::{Env, Tables, Typer, lifting, tables, walk_body_calls};
+use super::{Env, Tables, Typer, lifting, tables};
+use crate::instance_set::{called_or_referenced, walk_body_calls};
 
 /// Reads each module's declarations in the view of every application but
 /// the first, whose candidates the driver pass had.

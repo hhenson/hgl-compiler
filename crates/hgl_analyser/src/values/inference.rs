@@ -3816,3 +3816,62 @@ pub(super) fn overlaps(a: Location, b: Location) -> bool {
     a.file == b.file
         && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)
 }
+
+impl Typer<'_> {
+    /// GEN-7, I3: where a generic declaration is read, the `requires` of
+    /// the struct `callee` that the construction at `at` applies with
+    /// `applied`, reported as failing from `from` on in the reports, is
+    /// no rejection there where it fails for the provisional type of a
+    /// selected result: "In the instance the call is of the type its
+    /// selected candidate gives". The reports are taken back, and the use
+    /// is left to each instance, which reads it with the selected type
+    /// (hgl-compiler#681). A `requires` that fails whatever the selected
+    /// results are, told with each generic argument they give unknown,
+    /// is the declaration's (D1, D3) and stays. True where it was left.
+    pub(super) fn defer_provisional_use(
+        &mut self,
+        (source, at): (&super::SourceUse, Location),
+        (callee, applied): ((usize, usize), &[Argument]),
+        arguments: &[hir::Argument],
+        from: usize,
+    ) -> bool {
+        if !self.env.instance().is_empty()
+            || self.env.signature.generics.is_empty()
+            || !self.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            return false;
+        }
+        let provisional: Vec<Type> = arguments
+            .iter()
+            .filter(|argument| self.provisional_type(&argument.value, 0).is_some())
+            .map(|argument| argument.value.ty.clone())
+            .collect();
+        if provisional.is_empty() {
+            return false;
+        }
+        // The generic arguments a selected result gives, unknown: what
+        // fails still fails for every instance.
+        let masked: Vec<Argument> = applied
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(ty)
+                    if ty.any_part(&|part| provisional.contains(part), &|_| false) =>
+                {
+                    Argument::Type(Type::Unknown)
+                }
+                other => other.clone(),
+            })
+            .collect();
+        let before = self.results.diagnostics.len();
+        let told = self.requires_told_with_packs(callee, &masked, &[], None);
+        self.results.drop_diagnostics(before);
+        if matches!(told, Some((_, Some(false), _))) {
+            return false;
+        }
+        self.results.drop_diagnostics(from);
+        self.leave_result_use(source, at);
+        true
+    }
+}
