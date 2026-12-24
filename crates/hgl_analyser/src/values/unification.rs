@@ -227,7 +227,7 @@ pub(super) fn infer(
 /// and one binding; unresolved distinct packs do not guess a partition.
 /// GEN-31 (proposed): an expansion of a pattern captures as a pack does,
 /// each type it captures matched with the pattern.
-pub(super) fn infer_tuple(
+fn infer_tuple(
     patterns: &[Type],
     actuals: &[Type],
     generics: &[GenericParameter],
@@ -319,7 +319,7 @@ pub(super) fn infer_tuple(
 /// which the pack is one type. What the match says of other generics is
 /// kept in `found`. `None` where the element does not say it. `length`
 /// is how many types the pack has.
-pub(super) fn infer_each(
+fn infer_each(
     pattern: &Type,
     actual: &Type,
     (pack, length): (usize, usize),
@@ -355,7 +355,7 @@ pub(super) fn infer_each(
 
 /// [`infer_constant`], for the value `pattern` is, at any depth inside a
 /// list or a tuple: `[N, 1]` given `[2, 1]` says `N` is 2.
-pub(super) fn infer_value(
+fn infer_value(
     pattern: &ConstantValue,
     actual: &Constant,
     generics: &[GenericParameter],
@@ -385,7 +385,7 @@ pub(super) fn infer_value(
 
 /// [`infer`], for a size or a constant argument: a generic value
 /// parameter written there is the constant given in its place.
-pub(super) fn infer_constant(
+fn infer_constant(
     pattern: &Constant,
     actual: &Constant,
     generics: &[GenericParameter],
@@ -402,7 +402,7 @@ pub(super) fn infer_constant(
 /// Records that the generic parameter declared at `at` stands for
 /// `argument`, unless something has been found for it already or the
 /// argument is a type with a part that is not known.
-pub(super) fn find(
+fn find(
     at: Location,
     argument: Argument,
     generics: &[GenericParameter],
@@ -448,12 +448,12 @@ pub(super) fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<
 }
 
 /// True for [`unsaid`]. No constant a source writes is `_`.
-pub(super) fn is_unsaid(constant: &Constant) -> bool {
+fn is_unsaid(constant: &Constant) -> bool {
     constant.text == "_" && matches!(constant.value, ConstantValue::Unknown)
 }
 
 /// The types of a struct's generic arguments, where each is a type.
-pub(super) fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
+fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
     arguments
         .iter()
         .map(|argument| match argument {
