@@ -852,12 +852,13 @@ TEST_CASE("CSVC-9, CSVC-20: an offer is the program's delta before it is queued,
     channel.wakes([] {});
     channel.live(true, datetime{1h});
     script.start = [&](auto& out) {
+        // Each of these two throws, so there is no answer to check.
         CHECK_THROWS_WITH_AS(
             (void)out.try_send({{{TheirSide::buy, {.removed = {"sizes", "side"}}}}, {}}),
             "hglrt: an offer that removes the field `side` of m::Row, which is not written yet "
             "(hgl-compiler#2024)",
             std::invalid_argument);
-        CHECK_THROWS_AS(out.try_send({{{static_cast<TheirSide>(9), {}}}, {}}), std::exception);
+        CHECK_THROWS_AS((void)out.try_send({{{static_cast<TheirSide>(9), {}}}, {}}), std::exception);
         // Neither took the one place there is.
         CHECK(out.try_send({{}, {TheirSide::sell}}));
         CHECK_FALSE(out.try_send({{}, {TheirSide::buy}}));

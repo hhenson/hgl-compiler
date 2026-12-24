@@ -31,6 +31,13 @@ string row(const Pieces& pieces)
     return joined(parts, false);
 }
 
+/// Has `out` take `offer`, which it is to accept.
+template <class Out, class Offer>
+void offered(Out& out, Offer offer)
+{
+    if (!out.try_send(::std::move(offer))) { throw ::std::logic_error("an offer was refused"); }
+}
+
 /// Answers each value it is given with its text.
 struct Describer final : describer_hgl
 {
@@ -42,10 +49,10 @@ struct Describer final : describer_hgl
         ::std::vector<string> streams;
         for (const auto& [id, level] : value.streams_hgl) { streams.push_back(::std::to_string(id) + " " + text(level)); }
         const auto& [number, level] = value.at_hgl;
-        (void)out.try_send(row(value.pieces_hgl) + "; " + joined(streams) + "; " +
-                           joined({value.seen_hgl.begin(), value.seen_hgl.end()}) + "; " + ::std::to_string(number) +
-                           " " + text(level) + "; " + row(value.two_hgl) + "; " +
-                           (value.last_hgl ? text(*value.last_hgl) : "none"));
+        offered(out, row(value.pieces_hgl) + "; " + joined(streams) + "; " +
+                     joined({value.seen_hgl.begin(), value.seen_hgl.end()}) + "; " + ::std::to_string(number) +
+                     " " + text(level) + "; " + row(value.two_hgl) + "; " +
+                     (value.last_hgl ? text(*value.last_hgl) : "none"));
     }
     connector& out;
 };
@@ -58,7 +65,7 @@ struct Keyer final : keyer_hgl
     {
         ::std::vector<string> parts;
         for (const auto& [level, piece] : value) { parts.push_back(text(level) + " " + text(piece)); }
-        (void)out.try_send(joined(parts));
+        offered(out, joined(parts));
     }
     connector& out;
 };
@@ -71,23 +78,18 @@ struct Counter final : counter_hgl
     {
         ::std::vector<string> parts;
         for (const Level_hgl level : value) { parts.push_back(text(level)); }
-        (void)out.try_send(joined(parts));
+        offered(out, joined(parts));
     }
     connector& out;
 };
 
-/// Has `out` take `offer`, which it is to accept.
-template <class Out, class Offer>
-void offered(Out& out, Offer offer)
-{
-    if (!out.try_send(::std::move(offer))) { throw ::std::logic_error("an offer was refused"); }
-}
 /// Has `out` refuse `offer`, which says that a field lost its value (TYPE-16i).
 template <class Out, class Offer>
 void unsayable(Out& out, Offer offer)
 {
     try
     {
+        // It is to throw: whatever it answers instead is the failure below.
         (void)out.try_send(::std::move(offer));
     }
     catch (const ::std::invalid_argument&)
