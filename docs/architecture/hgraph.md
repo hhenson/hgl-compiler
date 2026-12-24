@@ -836,10 +836,16 @@ a train:
 cargo run -p hgl_build_tool -- check-lists
 ```
 
+It first fails where a submodule under `spec/` is not checked out at its pin.
+It also compares `crates/hgl_analyser/layers.toml` with the one where the
+change left `origin/main`: its totals may only fall.
+
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
-`nightly`. They run where `spec/` differs from `origin/main`, or with
-`--pins`.
+`nightly`. They run where what was committed, staged or edited since then
+touches `spec/`, a list those checks read or the source of the lexer, parser
+or analyser, or with `--pins`. `--pins` and `--no-pins` compare no layer
+table: the recipe has its own step for that.
 
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes
