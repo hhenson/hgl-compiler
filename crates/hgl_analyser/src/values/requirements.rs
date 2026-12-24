@@ -119,12 +119,6 @@ impl SourceUse {
         binders.first()?.name.as_ref()
     }
 
-    /// GEN-3: a generic option can occupy a written type name. A lexical
-    /// reference alone also represents an expression or a Boolean condition.
-    pub(super) fn named_type(&self) -> bool {
-        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
-    }
-
     /// FN-7, GEN-16: types written directly on parameters or operands. GEN-17
     /// also permits an index when it resolves to a pack member.
     pub(super) fn source_type(&self) -> bool {
