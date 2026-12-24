@@ -347,13 +347,6 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A selection as [`selection::value`] gives it.
-    pub fn selection(&self, selection: &Selection) -> String {
-        let mut out = String::new();
-        self.selection_step(&mut out, 0, selection);
-        out
-    }
-
     fn steps(&self, out: &mut String, indent: usize, steps: &[Step]) {
         for step in steps {
             self.step(out, indent, step);
@@ -365,7 +358,7 @@ impl<'a> Printer<'a> {
             Step::Wire(wire) => self.wire(out, indent, wire),
             Step::KeyedMap(map) => self.keyed_map(out, indent, map),
             Step::Reduction(reduction) => self.reduction(out, indent, reduction),
-            Step::Selection(selection) => self.selection_step(out, indent, selection),
+            Step::Selection(selection) => self.selection(out, indent, selection),
             Step::Each(each) => self.each(out, indent, each),
             Step::Evaluate(evaluate) => {
                 let mut line = Line::default();
@@ -390,12 +383,6 @@ impl<'a> Printer<'a> {
                     let _ = write!(text, " after {k}");
                 }
                 line.text = text;
-                self.flush(out, indent, line);
-            }
-            Step::Hir(statement) => {
-                let mut line = Line::default();
-                let k = line.payload("statement", statement);
-                line.text = format!("hir {k}");
                 self.flush(out, indent, line);
             }
         }
@@ -815,13 +802,15 @@ impl<'a> Printer<'a> {
         )
     }
 
-    fn selection_step(&self, out: &mut String, indent: usize, selection: &Selection) {
+    fn selection(&self, out: &mut String, indent: usize, selection: &Selection) {
         let mut line = Line::default();
-        let key = line.payload("key", &selection.key);
+        let key = self.operand(&mut line, &selection.key);
         let gives = self.outputs(&selection.gives);
         line.text = format!(
-            "{gives} = selection {} {key}{} {} {}",
+            "{gives} = selection {} {key}: {} {}{} {} {}",
             selection.form.keyword(),
+            self.ty(&selection.key_ty),
+            at(selection.key_at),
             if selection.key_assigns {
                 " key_assigns"
             } else {
@@ -847,11 +836,7 @@ impl<'a> Printer<'a> {
         let sources: Vec<_> = branch
             .sources
             .iter()
-            .map(|source| {
-                source
-                    .as_ref()
-                    .map_or_else(|| "silent".to_string(), |s| line.payload("source", s))
-            })
+            .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
             "branch {key} declares [{}] sources [{}]",
@@ -866,7 +851,7 @@ impl<'a> Printer<'a> {
         let mut line = Line::default();
         let over = match &each.over {
             Over::Positions { list, count } => {
-                format!("positions {} count {count}", line.payload("list", list))
+                format!("positions {} count {count}", self.result(&mut line, list))
             }
             Over::Children { list, count } => {
                 format!("children {} count {count}", self.result(&mut line, list))
@@ -902,7 +887,7 @@ impl<'a> Printer<'a> {
         );
         self.flush(out, indent, line);
         let _ = writeln!(out, "{}pass", pad(indent + INDENT));
-        self.steps(out, indent + 2 * INDENT, &each.pass);
+        self.statements(out, indent + 2 * INDENT, &each.pass);
     }
 
     fn graph_at(&self, out: &mut String, indent: usize, label: &str, graph: &Graph, names: Names) {
@@ -914,7 +899,7 @@ impl<'a> Printer<'a> {
             built(&graph.built),
             self.outputs(&graph.gives)
         );
-        self.steps(out, indent + INDENT, &graph.steps);
+        self.statements(out, indent + INDENT, &graph.body);
     }
 
     fn captures(&self, captures: &Captures, names: Names) -> String {

@@ -1,11 +1,12 @@
 //! Prints graph composition passes chosen by lowering (CTRL-7, CTRL-15).
 
-use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_diagnostics::Location;
 use hgl_lower::each::{Each, Over};
-use hgl_lower::selection::Step;
+use hgl_lower::statement::Statement;
+use hgl_lower::wire::{Operand, Unwritten};
 
 use super::Emitter;
+use super::graphs::Printer;
 use super::names;
 use super::nodes::Role;
 use super::statements::Scope;
@@ -17,7 +18,8 @@ impl Emitter<'_> {
     pub(super) fn composition_loop(
         &mut self,
         scope: &mut Scope,
-        each: Each,
+        printer: &mut Printer,
+        each: &Each,
         depth: usize,
         text: &mut String,
     ) {
@@ -26,7 +28,6 @@ impl Emitter<'_> {
             over,
             names,
             pass,
-            bound,
             ..
         } = each;
         self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
@@ -35,14 +36,14 @@ impl Emitter<'_> {
                 Over::Children { .. } => unreachable!("a comprehension supplies a temp"),
                 Over::Range { lower, upper } => {
                     let name = scope.local(names[0]);
-                    let inside = [lower.inside, upper.inside].concat();
+                    let inside = [lower.inside.as_slice(), &upper.inside].concat();
                     emitter.with_inside(&inside, |emitter| {
                         emitter.range_header(scope, &lower.value, &upper.value, &name)
                     })
                 }
                 Over::Values(sequence) => {
                     let Some(header) = emitter.with_inside(&sequence.inside, |emitter| {
-                        emitter.collection_header(scope, &names, &sequence.value, at, &indent)
+                        emitter.collection_header(scope, names, &sequence.value, *at, &indent)
                     }) else {
                         return;
                     };
@@ -52,33 +53,23 @@ impl Emitter<'_> {
                 // composed for a position.
                 Over::While(condition) => {
                     let Some(header) = emitter.with_inside(&condition.inside, |emitter| {
-                        emitter.while_header(scope, &condition.value, at)
+                        emitter.while_header(scope, &condition.value, *at)
                     }) else {
                         return;
                     };
                     text.push_str(&format!("{indent}{header}\n{indent}{{\n"));
-                    emitter.with_bound(bound, |emitter| {
-                        emitter.write_steps(scope, &pass, depth + 1, text);
-                    });
+                    emitter.body(scope, pass, depth + 1, text);
                     text.push_str(&format!("{indent}}}\n"));
                     return;
                 }
                 Over::Positions { list, count } => {
-                    emitter.position_passes(
-                        scope,
-                        (names[0], &list, count),
-                        (&pass, &bound),
-                        at,
-                        depth,
-                        text,
-                    );
+                    let sequence = (names[0], list, *count);
+                    emitter.position_passes(scope, printer, sequence, (pass, *at), depth, text);
                     return;
                 }
             };
             text.push_str(&format!("{indent}{header}\n"));
-            emitter.with_unrolled_bindings(&bound, &names, |emitter| {
-                emitter.write_steps(scope, &pass, depth + 1, text);
-            });
+            emitter.body(scope, pass, depth + 1, text);
             text.push_str(&format!("{indent}}}\n"));
         });
     }
@@ -90,9 +81,9 @@ impl Emitter<'_> {
     fn position_passes(
         &mut self,
         scope: &mut Scope,
-        (item, sequence, size): (usize, &Expr, u64),
-        (pass, bound): (&[Step], &[usize]),
-        at: Location,
+        printer: &mut Printer,
+        (item, list, size): (usize, &Result<Operand, Unwritten>, u64),
+        (pass, at): (&[Statement], Location),
         depth: usize,
         text: &mut String,
     ) {
@@ -102,31 +93,30 @@ impl Emitter<'_> {
         };
         let indent = INDENT.repeat(depth);
         // Hold every connection before the first pass can rebind a local.
-        let ports: Box<dyn Iterator<Item = String>> =
-            if let ExprKind::Sequence(entries) = &sequence.kind {
-                // A fitted pack supplies individual ports in argument order.
-                let mut held = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    let name = names::temporary("each_entry", self.temporary());
-                    let port = self.connection(scope, entry, element);
-                    scope
-                        .before
-                        .push(format!("const ::hgraph::Port<{schema}> {name} = {port};"));
-                    held.push(name);
-                }
-                Box::new(held.into_iter())
-            } else {
-                // CTRL-2, TIME-10, FN-16: selecting children needs the
-                // structural port even when a switch also carries a reference.
-                let port = self.wiring_projection_parent(scope, sequence);
-                let held = names::temporary("each_source", self.temporary());
+        let ports: Box<dyn Iterator<Item = String>> = if let Some(entries) = printer.entries(list) {
+            // A fitted pack supplies individual ports in argument order.
+            let mut held = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let name = names::temporary("each_entry", self.temporary());
+                let port = printer.supply(self, scope, entry);
                 scope
                     .before
-                    .push(format!("[[maybe_unused]] const auto {held} = {port};"));
-                Box::new((0..size).map(move |position| {
-                    format!("::{}::element_port({held}, {position})", runtime::NAMESPACE)
-                }))
-            };
+                    .push(format!("const ::hgraph::Port<{schema}> {name} = {port};"));
+                held.push(name);
+            }
+            Box::new(held.into_iter())
+        } else {
+            // CTRL-2, TIME-10, FN-16: selecting children needs the
+            // structural port even when a switch also carries a reference.
+            let port = printer.projection_parent(self, scope, list);
+            let held = names::temporary("each_source", self.temporary());
+            scope
+                .before
+                .push(format!("[[maybe_unused]] const auto {held} = {port};"));
+            Box::new((0..size).map(move |position| {
+                format!("::{}::element_port({held}, {position})", runtime::NAMESPACE)
+            }))
+        };
         let name = scope.local(item);
         let role = self.role(item);
         if let Some(context) = self.temporal.as_mut() {
@@ -136,9 +126,7 @@ impl Emitter<'_> {
             text.push_str(&format!(
                 "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
             ));
-            self.with_unrolled_bindings(bound, &[item], |emitter| {
-                emitter.write_steps(scope, pass, depth + 1, text);
-            });
+            self.body(scope, pass, depth + 1, text);
             text.push_str(&format!("{indent}}}\n"));
         }
         if let Some(context) = self.temporal.as_mut() {

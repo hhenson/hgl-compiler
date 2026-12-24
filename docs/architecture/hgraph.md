@@ -249,17 +249,17 @@ nothing, so a family implements only its own:
 
 Graph connections go through `hgl_lower::wire`. A composed comprehension
 is an `Each` step (EXPR-17). Its source belongs to the enclosing run.
-Its pass has its own temporaries, and `Entry::from` names the connection
-collected on each pass. `Entry::gives` names the list in the enclosing
-run. A choice over an ordinary condition is a `Choice` step, composed
+Its pass is statements with temporaries of their own, and `Entry::from`
+names the connection the last one gives on each pass. `Entry::gives` names
+the list in the enclosing run. A choice over an ordinary condition is a `Choice` step, composed
 where its one reader is and held under no name. A `Block` step that gives
 a connection is refused.
 
 `control` prints a graph's statements. `Emitter::graph_body` asks
-`hgl_lower::statement::lower` once for each statement of a graph's body, a
-selection's child or a loop's pass. The arms of a choice and the statements
-of a block come lowered. Value code goes through `Emitter::ordinary`, and
-an `if` or a block in it that wires is found in its `inside`.
+`hgl_lower::statement::lower` once for each statement of a graph's own
+body. All that a statement holds comes lowered: the arms of a choice, the
+statements of a block, a selection's children and a loop's passes. Value
+code goes through `Emitter::ordinary`, and an `if` or a block in it that wires is found in its `inside`.
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,

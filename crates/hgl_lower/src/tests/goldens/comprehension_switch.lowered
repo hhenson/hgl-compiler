@@ -783,120 +783,43 @@ run @0:764..827 sequenced simulation
 --- m graph `selected` @0:153..161 line 5
   statement 0
     steps
-      %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %1 count 2 @0:233..353
+      %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:233..353
         pass
-          hir [0]
-              [0] statement:
-                Switch {
-                  selector: Expr {
-                    kind: Local(2),
-                    ty: Scalar(I64),
-                    at: @0:267..272,
-                    category: Value,
-                    widened: false,
-                  },
-                  cases: [],
-                  default: Some(
-                    [
-                      Declare {
-                        local: 4,
-                        value: Some(
-                          Expr {
-                            kind: Call {
-                              callee: Candidate {
-                                operator: (0, 23),
-                                operator_generics: [],
-                                operator_type_packs: [],
-                                module: 0,
-                                declaration: 285,
-                                generics: [],
-                                type_packs: [],
-                                requirements: [],
-                                test_candidates: None,
-                              },
-                              arguments: [
-                                Argument {
-                                  parameter: Some(0),
-                                  pack: None,
-                                  value: Expr {
-                                    kind: Local(3),
-                                    ty: Scalar(I64),
-                                    at: @0:296..300,
-                                    category: Connection,
-                                    widened: false,
-                                  },
-                                },
-                                Argument {
-                                  parameter: Some(1),
-                                  pack: None,
-                                  value: Expr {
-                                    kind: Literal(Int(1)),
-                                    ty: Scalar(I64),
-                                    at: @0:303..304,
-                                    category: Value,
-                                    widened: false,
-                                  },
-                                },
-                              ],
-                              form: Binary(Add),
-                              text: None,
-                              braced: [],
-                              lifted: true,
-                            },
-                            ty: Scalar(I64),
-                            at: @0:296..304,
-                            category: Connection,
-                            widened: false,
-                          },
-                        ),
-                      },
-                    ],
-                  ),
-                  at: @0:260..306,
-                }
-          %1: i64 = selection if [0] inputs [item#3, saved#4] configured [] stores [] @0:315..346
-              [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:318..322, category: Connection, widened: false }
-            branch true declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:325..330, category: Connection, widened: false }
-              body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
-            branch false declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:340..344, category: Connection, widened: false }
-              body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
-      return: list<i64, 2> = alias %0 @0:233..353
---- m graph `nested_selected` @0:358..373 line 11
-  statement 0
-    steps
-      %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %1 count 2 @0:445..611
-        pass
-          hir [0]
-              [0] statement:
-                Switch {
-                  selector: Expr {
-                    kind: Local(2),
-                    ty: Scalar(I64),
-                    at: @0:479..484,
-                    category: Value,
-                    widened: false,
-                  },
-                  cases: [],
-                  default: Some(
-                    [
-                      Switch {
-                        selector: Expr {
-                          kind: Local(2),
+          steps
+            _ = choice switch [0] binds [saved#4] @0:260..306
+                [0] on:
+                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:267..272, category: Value, widened: false }
+              arm default
+                steps
+                  saved#4 = lifted core.add_ [0] (p0@0 item#3, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:296..304
+                      [0] callee:
+                        Candidate {
+                          operator: (0, 23),
+                          operator_generics: [],
+                          operator_type_packs: [],
+                          module: 0,
+                          declaration: 285,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          test_candidates: None,
+                        }
+                      [1] value:
+                        Expr {
+                          kind: Literal(Int(1)),
                           ty: Scalar(I64),
-                          at: @0:515..520,
+                          at: @0:303..304,
                           category: Value,
                           widened: false,
-                        },
-                        cases: [],
-                        default: Some(
-                          [
-                            Declare {
-                              local: 4,
+                        }
+                      [2] body:
+                        Body {
+                          locals: [
+                            Local { name: "lhs", at: @0:296..300, kind: Parameter, ty: Scalar(I64), category: Value },
+                            Local { name: "rhs", at: @0:303..304, kind: Parameter, ty: Scalar(I64), category: Value },
+                          ],
+                          statements: [
+                            Return {
                               value: Some(
                                 Expr {
                                   kind: Call {
@@ -916,10 +839,10 @@ run @0:764..827 sequenced simulation
                                         parameter: Some(0),
                                         pack: None,
                                         value: Expr {
-                                          kind: Local(3),
+                                          kind: Local(0),
                                           ty: Scalar(I64),
-                                          at: @0:544..548,
-                                          category: Connection,
+                                          at: @0:296..300,
+                                          category: Value,
                                           widened: false,
                                         },
                                       },
@@ -927,9 +850,9 @@ run @0:764..827 sequenced simulation
                                         parameter: Some(1),
                                         pack: None,
                                         value: Expr {
-                                          kind: Literal(Int(2)),
+                                          kind: Local(1),
                                           ty: Scalar(I64),
-                                          at: @0:551..552,
+                                          at: @0:303..304,
                                           category: Value,
                                           widened: false,
                                         },
@@ -938,32 +861,131 @@ run @0:764..827 sequenced simulation
                                     form: Binary(Add),
                                     text: None,
                                     braced: [],
-                                    lifted: true,
+                                    lifted: false,
                                   },
                                   ty: Scalar(I64),
-                                  at: @0:544..552,
-                                  category: Connection,
+                                  at: @0:296..304,
+                                  category: Value,
                                   widened: false,
                                 },
                               ),
+                              at: @0:296..304,
                             },
                           ],
-                        ),
-                        at: @0:508..554,
-                      },
-                    ],
-                  ),
-                  at: @0:472..564,
-                }
-          %1: i64 = selection if [0] inputs [item#3, saved#4] configured [] stores [] @0:573..604
-              [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:576..580, category: Connection, widened: false }
-            branch true declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:583..588, category: Connection, widened: false }
-              body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
-            branch false declares [] sources [[0]]
-                [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:598..602, category: Connection, widened: false }
-              body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
+                        }
+          steps
+            %0: i64 = selection if flag#1: bool @0:318..322 inputs [item#3, saved#4] configured [] stores [] @0:315..346
+              branch true declares [] sources [saved#4]
+                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+                  steps
+              branch false declares [] sources [item#3]
+                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+                  steps
+      return: list<i64, 2> = alias %0 @0:233..353
+--- m graph `nested_selected` @0:358..373 line 11
+  statement 0
+    steps
+      %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:445..611
+        pass
+          steps
+            _ = choice switch [0] binds [saved#4] @0:472..564
+                [0] on:
+                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:479..484, category: Value, widened: false }
+              arm default
+                steps
+                  _ = choice switch [0] binds [] @0:508..554
+                      [0] on:
+                        Expr { kind: Local(2), ty: Scalar(I64), at: @0:515..520, category: Value, widened: false }
+                    arm default
+                      steps
+                        saved#4 = lifted core.add_ [0] (p0@0 item#3, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:544..552
+                            [0] callee:
+                              Candidate {
+                                operator: (0, 23),
+                                operator_generics: [],
+                                operator_type_packs: [],
+                                module: 0,
+                                declaration: 285,
+                                generics: [],
+                                type_packs: [],
+                                requirements: [],
+                                test_candidates: None,
+                              }
+                            [1] value:
+                              Expr {
+                                kind: Literal(Int(2)),
+                                ty: Scalar(I64),
+                                at: @0:551..552,
+                                category: Value,
+                                widened: false,
+                              }
+                            [2] body:
+                              Body {
+                                locals: [
+                                  Local { name: "lhs", at: @0:544..548, kind: Parameter, ty: Scalar(I64), category: Value },
+                                  Local { name: "rhs", at: @0:551..552, kind: Parameter, ty: Scalar(I64), category: Value },
+                                ],
+                                statements: [
+                                  Return {
+                                    value: Some(
+                                      Expr {
+                                        kind: Call {
+                                          callee: Candidate {
+                                            operator: (0, 23),
+                                            operator_generics: [],
+                                            operator_type_packs: [],
+                                            module: 0,
+                                            declaration: 285,
+                                            generics: [],
+                                            type_packs: [],
+                                            requirements: [],
+                                            test_candidates: None,
+                                          },
+                                          arguments: [
+                                            Argument {
+                                              parameter: Some(0),
+                                              pack: None,
+                                              value: Expr {
+                                                kind: Local(0),
+                                                ty: Scalar(I64),
+                                                at: @0:544..548,
+                                                category: Value,
+                                                widened: false,
+                                              },
+                                            },
+                                            Argument {
+                                              parameter: Some(1),
+                                              pack: None,
+                                              value: Expr {
+                                                kind: Local(1),
+                                                ty: Scalar(I64),
+                                                at: @0:551..552,
+                                                category: Value,
+                                                widened: false,
+                                              },
+                                            },
+                                          ],
+                                          form: Binary(Add),
+                                          text: None,
+                                          braced: [],
+                                          lifted: false,
+                                        },
+                                        ty: Scalar(I64),
+                                        at: @0:544..552,
+                                        category: Value,
+                                        widened: false,
+                                      },
+                                    ),
+                                    at: @0:544..552,
+                                  },
+                                ],
+                              }
+          steps
+            %0: i64 = selection if flag#1: bool @0:576..580 inputs [item#3, saved#4] configured [] stores [] @0:573..604
+              branch true declares [] sources [saved#4]
+                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+                  steps
+              branch false declares [] sources [item#3]
+                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+                  steps
       return: list<i64, 2> = alias %0 @0:445..611

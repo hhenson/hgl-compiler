@@ -36,7 +36,7 @@ use hgl_lower::types::fixed_list_size;
 use super::Emitter;
 use super::endpoints::optional_child;
 use super::forms::Family;
-use super::graphs::{Printer, WIRING};
+use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names;
 use super::nodes::{Kind, OUT, Role};
 use super::reasons;
@@ -258,9 +258,9 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        each: Each,
+        each: &Each,
     ) -> String {
-        let entry = each.entry.expect("a comprehension gives a list");
+        let entry = each.entry.as_ref().expect("a comprehension gives a list");
         let count = entry.count;
         let ty = entry.gives.ty(&[]);
         let Some(schema) = self.temporal_schema(ty, each.at) else {
@@ -270,7 +270,7 @@ impl Emitter<'_> {
         let children = names::temporary("comprehension_children", self.temporary());
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
-        let header = match each.over {
+        let header = match &each.over {
             Over::Positions { .. } | Over::While(_) => {
                 unreachable!("a statement loop gives no list")
             }
@@ -278,7 +278,7 @@ impl Emitter<'_> {
                 emitter.ordinary_comprehension_header(scope, bindings, &sequence.value)
             }),
             Over::Range { lower, upper } => {
-                let inside = [lower.inside, upper.inside].concat();
+                let inside = [lower.inside.as_slice(), &upper.inside].concat();
                 let name = scope.local(bindings[0]);
                 self.with_inside(&inside, |emitter| {
                     emitter.range_header(scope, &lower.value, &upper.value, &name)
@@ -292,7 +292,7 @@ impl Emitter<'_> {
                 let cursor = names::temporary("comprehension_position", self.temporary());
                 // CTRL-2, TIME-10, FN-16: pull the structural route through
                 // the source before selecting its children (EXPR-17).
-                let source = printer.projection_parent(self, scope, &list);
+                let source = printer.projection_parent(self, scope, list);
                 let source_port = names::temporary("comprehension_source", self.temporary());
                 scope
                     .before
@@ -310,9 +310,17 @@ impl Emitter<'_> {
             scope.before = saved;
             (String::new(), String::new())
         } else {
-            let entry = self.with_unrolled_bindings(&each.bound, bindings, |emitter| {
-                Printer::entry(emitter, scope, each.pass, &entry.from)
-            });
+            let Some((last, leading)) = each.pass.split_last() else {
+                unreachable!("a pass gives its entry")
+            };
+            if !leading.is_empty() {
+                let mut body = String::new();
+                self.body(scope, leading, 0, &mut body);
+                scope.before.push(body);
+            }
+            let entry = Printer::run(&last.steps, HeldInputs::default())
+                .operand(self, scope, &entry.from)
+                .unwrap_or_else(|| "0".into());
             let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
             (
                 before_entry,

@@ -589,108 +589,24 @@
       reserve x#3
   statement 1
     steps
-      %0: i64, x#3 = selection if [0] inputs [a#1, b#2] configured [] stores [] @0:1167..1219
-          [0] key:
-            Expr {
-              kind: Local(0),
-              ty: Scalar(Bool),
-              at: @0:1170..1174,
-              category: Connection,
-              widened: false,
-            }
-        branch true declares [x#3] sources [[0], [1]]
-            [0] source:
-              Expr {
-                kind: Local(1),
-                ty: Scalar(I64),
-                at: @0:1191..1192,
-                category: Connection,
-                widened: false,
-              }
-            [1] source:
-              Expr {
-                kind: Local(3),
-                ty: Scalar(I64),
-                at: @0:1167..1219,
-                category: Connection,
-                widened: false,
-              }
+      %0: i64, x#3 = selection if flag#0: bool @0:1170..1174 inputs [a#1, b#2] configured [] stores [] @0:1167..1219
+        branch true declares [x#3] sources [a#1, x#3]
           body inputs [a#1, b#2] configured [] stores [] built gives [%0: i64, x#3]
-            hir [0]
-                [0] statement:
-                  Assign {
-                    local: 3,
-                    operator: None,
-                    value: Expr {
-                      kind: Local(1),
-                      ty: Scalar(I64),
-                      at: @0:1181..1182,
-                      category: Connection,
-                      widened: false,
-                    },
-                    at: @0:1177..1182,
-                  }
-        branch false declares [x#3] sources [[0], [1]]
-            [0] source:
-              Expr {
-                kind: Local(2),
-                ty: Scalar(I64),
-                at: @0:1216..1217,
-                category: Connection,
-                widened: false,
-              }
-            [1] source:
-              Expr {
-                kind: Local(3),
-                ty: Scalar(I64),
-                at: @0:1167..1219,
-                category: Connection,
-                widened: false,
-              }
+            steps
+              x#3 = alias a#1 @0:1177..1182
+            steps
+        branch false declares [x#3] sources [b#2, x#3]
           body inputs [a#1, b#2] configured [] stores [] built gives [%0: i64, x#3]
-            hir [0]
-                [0] statement:
-                  Assign {
-                    local: 3,
-                    operator: None,
-                    value: Expr {
-                      kind: Local(2),
-                      ty: Scalar(I64),
-                      at: @0:1206..1207,
-                      category: Connection,
-                      widened: false,
-                    },
-                    at: @0:1202..1207,
-                  }
-      %1: i64 = selection if [0] inputs [b#2, x#3] configured [] stores [] @0:1221..1245
-          [0] key:
-            Expr {
-              kind: Local(0),
-              ty: Scalar(Bool),
-              at: @0:1224..1228,
-              category: Connection,
-              widened: false,
-            }
-        branch true declares [] sources [[0]]
-            [0] source:
-              Expr {
-                kind: Local(3),
-                ty: Scalar(I64),
-                at: @0:1231..1232,
-                category: Connection,
-                widened: false,
-              }
+            steps
+              x#3 = alias b#2 @0:1202..1207
+            steps
+      %1: i64 = selection if flag#0: bool @0:1224..1228 inputs [b#2, x#3] configured [] stores [] @0:1221..1245
+        branch true declares [] sources [x#3]
           body inputs [b#2, x#3] configured [] stores [] built gives [%1: i64]
-        branch false declares [] sources [[0]]
-            [0] source:
-              Expr {
-                kind: Local(2),
-                ty: Scalar(I64),
-                at: @0:1242..1243,
-                category: Connection,
-                widened: false,
-              }
+            steps
+        branch false declares [] sources [b#2]
           body inputs [b#2, x#3] configured [] stores [] built gives [%1: i64]
+            steps
       return: list<i64, 2> = made list<i64, 2> entries [%0, %1] sequenced @0:1166..1246
 --- m graph `shift` @0:1325..1330 line 46
   statement 0
@@ -701,80 +617,15 @@
       %0: m::Line = child next#4: tuple<i64, m::Line> by member 1: m::Line saved @0:1447..1454
       %1: m::Point = child %0: m::Line by member 0: m::Point saved @0:1447..1460
       %2: i64 = child %1: m::Point by member 1: i64 saved @0:1447..1462
-      %3: i64, next#4 = selection if [0] inputs [other#1, by#3, next#4] configured [] stores [] @0:1466..1513
-          [0] key:
-            Expr {
-              kind: Local(2),
-              ty: Scalar(Bool),
-              at: @0:1469..1473,
-              category: Connection,
-              widened: false,
-            }
-        branch true declares [] sources [[0], [1]]
-            [0] source:
-              Expr {
-                kind: Local(3),
-                ty: Scalar(I64),
-                at: @0:1497..1499,
-                category: Connection,
-                widened: false,
-              }
-            [1] source:
-              Expr {
-                kind: Local(4),
-                ty: Tuple(
-                  [
-                    Scalar(I64),
-                    Named { name: "Line", module: 1, declaration: 1, arguments: [], kind: Struct },
-                  ],
-                ),
-                at: @0:1466..1513,
-                category: Connection,
-                widened: false,
-              }
+      %3: i64, next#4 = selection if flag#2: bool @0:1469..1473 inputs [other#1, by#3, next#4] configured [] stores [] @0:1466..1513
+        branch true declares [] sources [by#3, next#4]
           body inputs [other#1, by#3, next#4] configured [] stores [] built gives [%3: i64, next#4]
-            hir [0]
-                [0] statement:
-                  Assign {
-                    local: 4,
-                    operator: None,
-                    value: Expr {
-                      kind: Local(1),
-                      ty: Tuple(
-                        [
-                          Scalar(I64),
-                          Named { name: "Line", module: 1, declaration: 1, arguments: [], kind: Struct },
-                        ],
-                      ),
-                      at: @0:1483..1488,
-                      category: Connection,
-                      widened: false,
-                    },
-                    at: @0:1476..1488,
-                  }
-        branch false declares [] sources [[0], [1]]
-            [0] source:
-              Expr {
-                kind: Local(3),
-                ty: Scalar(I64),
-                at: @0:1509..1511,
-                category: Connection,
-                widened: false,
-              }
-            [1] source:
-              Expr {
-                kind: Local(4),
-                ty: Tuple(
-                  [
-                    Scalar(I64),
-                    Named { name: "Line", module: 1, declaration: 1, arguments: [], kind: Struct },
-                  ],
-                ),
-                at: @0:1466..1513,
-                category: Connection,
-                widened: false,
-              }
+            steps
+              next#4 = alias other#1 @0:1476..1488
+            steps
+        branch false declares [] sources [by#3, next#4]
           body inputs [other#1, by#3, next#4] configured [] stores [] built gives [%3: i64, next#4]
+            steps
       %4: i64 = lifted core.add_ [0] (p0@0 %2, p1@1 %3) admits [i64, i64] body [1] result i64 sequenced @0:1447..1513
           [0] callee:
             Candidate {

@@ -40,7 +40,7 @@ use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
-use hgl_lower::selection::{Output, Step};
+use hgl_lower::selection::Output;
 use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
 
 impl Emitter<'_> {
@@ -516,9 +516,7 @@ impl Emitter<'_> {
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
-        let Some((Step::Wire(call), producers)) = capture.child.steps.split_last() else {
-            unreachable!("capture ends in its call")
-        };
+        let (producers, call) = capture.child.call();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
@@ -596,7 +594,7 @@ impl Emitter<'_> {
             "void".to_string()
         };
         let (before, inner) =
-            Printer::callback(self, scope, producers.to_vec(), call, &given, &references);
+            Printer::callback(self, scope, (producers, call), &given, &references);
         let statement = if call.gives.is_some() {
             format!("return {inner};")
         } else {

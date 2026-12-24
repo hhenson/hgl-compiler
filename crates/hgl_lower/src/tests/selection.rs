@@ -2,18 +2,20 @@
 //! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
 //! CTRL-14, FN-9).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Node, Stmt, ValueCategory, walk_statement_nodes};
+use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::instances::{CallableLimits, Instances};
 use crate::reasons;
 use crate::selection::{
-    self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms, value,
+    self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms,
 };
 use crate::statement::{Ordinary, Statement, lower};
+use crate::wire::{Operand, value};
 
 use super::{body, program, signature};
 
+mod bodies;
 mod choice;
 mod wire;
 
@@ -161,8 +163,9 @@ fn continued(at: &At, index: usize) -> Stmt {
         &at.site(false, true),
         &statements[index],
         &statements[index + 1..],
+        false,
     ) {
-        Some(Selected::Again(statement)) => statement,
+        Some(Selected::Again(statement)) => *statement,
         _ => panic!("expected a rewritten statement"),
     }
 }
@@ -424,7 +427,7 @@ fn a_switch_that_assigns_a_var_gives_it() {
     assert_eq!(keys, ["label", "label", "default"]);
     for branch in &selection.branches {
         assert!(
-            matches!(branch.sources.as_slice(), [Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("selected"))
+            matches!(branch.sources.as_slice(), [Operand::Local { local }] if *local == at.local("selected"))
         );
         assert!(branch.declares.is_empty());
         assert!(!branch.body.built.on_activation());
@@ -440,7 +443,7 @@ fn a_switch_with_no_default_has_an_unmatched_branch() {
     let (selection, _) = selection(at.lower(1));
     let last = selection.branches.last().expect("branches");
     assert!(matches!(last.key, Key::Unmatched));
-    assert!(last.body.steps.is_empty() && last.declares.is_empty());
+    assert!(last.body.body.is_empty() && last.declares.is_empty() && last.sources.is_empty());
 }
 
 /// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
@@ -457,9 +460,22 @@ fn a_returning_branch_takes_what_follows() {
         [Output::Returned(at.result.clone().unwrap())]
     );
     assert!(matches!(selection.branches[1].key, Key::Condition(false)));
-    assert!(
-        matches!(selection.branches[1].body.steps.as_slice(), [Step::Hir(stmt)] if *stmt == at.body.statements[1])
+    let [
+        Statement {
+            at: tail, steps, ..
+        },
+    ] = selection.branches[1].body.body.as_slice()
+    else {
+        panic!("one statement")
+    };
+    assert_eq!(
+        *tail,
+        crate::statement::statement_at(&at.body.statements[1], &at.body.locals)
     );
+    assert!(matches!(
+        steps.last(),
+        Some(Step::Wire(wire)) if matches!(wire.gives, Some(Output::Returned(_)))
+    ));
     assert_eq!(selection.captures.inputs, at.locals(&["divisor"]));
 }
 
@@ -501,24 +517,33 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
     let at = At::new(&program, "tail", 0);
     let (tail, ends) = selection(at.lower(0));
     assert!(ends);
-    let [Step::Hir(scoped)] = tail.branches[1].body.steps.as_slice() else {
-        panic!("one continuation step")
+    let [Step::Block(scoped)] = tail.branches[1].body.body[0].steps.as_slice() else {
+        panic!("one continuation block")
     };
+    assert_eq!(scoped.body.len(), 1);
     assert!(matches!(
-        scoped,
-        Stmt::Expr(Expr { kind: ExprKind::Block { statements, value: None }, .. })
-            if statements[..] == at.body.statements[1..]
+        scoped.body[0].steps.last(),
+        Some(Step::Selection(Selection {
+            form: Form::Switch,
+            ..
+        }))
     ));
     assert!(crate::graphs::always_returns(
         &program,
-        std::slice::from_ref(scoped)
+        &at.body.statements[1..]
     ));
     // The early return: the `true` branch ends with the switch alone.
     let at = At::new(&program, "early", 0);
     let (early, _) = selection(at.lower(0));
+    let [ended] = early.branches[0].body.body.as_slice() else {
+        panic!("one statement")
+    };
     assert!(matches!(
-        early.branches[0].body.steps.as_slice(),
-        [Step::Hir(Stmt::Switch { default: None, .. })]
+        ended.steps.last(),
+        Some(Step::Selection(Selection {
+            form: Form::Switch,
+            ..
+        }))
     ));
     // A label short of the enum can reach what follows.
     let at = At::new(&program, "partial", 0);
@@ -548,9 +573,10 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
     else {
         panic!("a return");
     };
-    let selection = value(&at.site(false, true), used)
-        .expect("an `if` over a connection")
-        .expect("expressed");
+    let run = crate::wire::value(&at.site(false, true), used).expect("expressed");
+    let [Step::Selection(selection)] = run.steps.as_slice() else {
+        panic!("an `if` over a connection")
+    };
     assert_eq!(
         selection.gives,
         [Output::Value {
@@ -558,11 +584,12 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
             ty: used.ty.clone()
         }]
     );
-    assert!(matches!(
-        selection.branches[0].sources.as_slice(),
-        [Some(_)]
-    ));
-    assert_eq!(selection.branches[1].sources, [None]);
+    for (branch, silent) in selection.branches.iter().zip([false, true]) {
+        let (Some(last), [source]) = (branch.body.body.last(), branch.sources.as_slice()) else {
+            panic!("a branch gives one connection")
+        };
+        assert_eq!(last.silent(source), silent);
+    }
 }
 
 /// CTRL-14: "With none before, every branch that does not return assigns
@@ -887,9 +914,10 @@ fn a_let_of_a_returning_if_is_returned() {
         selection.gives,
         [Output::Returned(at.result.clone().unwrap())]
     );
+    let declares = selection.branches[1].body.body[0].steps.last();
     assert!(matches!(
-        selection.branches[1].body.steps.first(),
-        Some(Step::Hir(Stmt::Declare { local, .. })) if *local == at.local("v")
+        declares,
+        Some(Step::Wire(wire)) if wire.gives == Some(Output::Var(at.local("v")))
     ));
 }
 
@@ -907,9 +935,7 @@ fn bindings_and_consumed_values_have_separate_sources() {
     for branch in &two.branches {
         assert_eq!(branch.body.gives, two.gives);
         for (source, var) in branch.sources.iter().zip(at.locals(&["a", "b"])) {
-            assert!(
-                matches!(source, Some(Expr { kind: ExprKind::Local(local), .. }) if *local == var)
-            );
+            assert!(matches!(source, Operand::Local { local } if *local == var));
         }
         assert_eq!(branch.sources.len(), 2);
     }
@@ -917,7 +943,10 @@ fn bindings_and_consumed_values_have_separate_sources() {
     let at = At::new(&program, "used_var", 1);
     let used = super::returned(at.body);
     let mut site = at.site(false, true);
-    let selected = value(&site, used).unwrap().unwrap();
+    let run = value(&site, used).unwrap();
+    let [Step::Selection(selected)] = run.steps.as_slice() else {
+        panic!("the `if` alone")
+    };
     assert_eq!(
         selected.gives,
         [
@@ -931,12 +960,12 @@ fn bindings_and_consumed_values_have_separate_sources() {
     for branch in &selected.branches {
         assert_eq!(branch.body.gives, selected.gives);
         assert!(
-            matches!(branch.sources.as_slice(), [Some(_), Some(Expr { kind: ExprKind::Local(local), .. })] if *local == at.local("outside"))
+            matches!(branch.sources.as_slice(), [_, Operand::Local { local }] if *local == at.local("outside"))
         );
     }
     site.is_connection = &|_| false;
     assert_eq!(
-        value(&site, used).unwrap().unwrap_err().reason,
+        value(&site, used).unwrap_err().reason,
         &reasons::ORDINARY_VAR
     );
 }
@@ -966,25 +995,21 @@ fn a_graph_with_no_result_returns_from_a_branch() {
         panic!("two branches")
     };
     assert!(matches!(
-        returning.body.steps.as_slice(),
-        [Step::Hir(Stmt::Return { value: None, .. })]
+        returning.body.body.as_slice(),
+        [Statement { steps, .. }] if matches!(steps.as_slice(), [Step::Leave])
     ));
-    let mut calls = 0;
-    for step in &continuing.body.steps {
-        let Step::Hir(statement) = step else {
-            panic!("a statement")
-        };
-        walk_statement_nodes(std::slice::from_ref(statement), &mut |node| {
-            calls += usize::from(matches!(
-                node,
-                Node::Expression(Expr {
-                    kind: ExprKind::Call { .. },
-                    ..
-                })
-            ));
-        });
-    }
-    assert_eq!(calls, 1, "the tail's `record` lands in the other branch");
+    // The tail's `record` lands in the other branch.
+    let [tail] = continuing.body.body.as_slice() else {
+        panic!("the block that scopes the tail")
+    };
+    let [Step::Block(tail)] = tail.steps.as_slice() else {
+        panic!("the block that scopes the tail")
+    };
+    assert!(matches!(
+        tail.body.as_slice(),
+        [Statement { steps, .. }]
+            if matches!(steps.as_slice(), [Step::Wire(wire)] if wire.gives.is_none())
+    ));
 }
 
 /// CTRL-5, CTRL-14, FN-15: after a bare `return` the continuation owns
@@ -1261,12 +1286,10 @@ fn incomplete_branches_report_the_reason_and_location() {
             true
         )
     );
+    let refused = value(&site, expr).unwrap_err();
     assert_eq!(
-        value(&site, expr).unwrap().unwrap_err(),
-        Unwritten {
-            at: expr.at,
-            reason: &reasons::VALUE_RETURN
-        }
+        (refused.at, refused.reason),
+        (expr.at, &reasons::VALUE_RETURN)
     );
 
     let at = At::new(&program, "either", 1);
@@ -1350,8 +1373,8 @@ fn activation_follows_callbacks_and_preserves_store_aliases() {
     }
 }
 
-/// CTRL-7, CTRL-15: one pass uses the enclosing locals. The graph walk
-/// can lower its temporal selection with both the carried and pass bindings.
+/// CTRL-7, CTRL-15: one pass uses the enclosing locals. Its temporal
+/// selection is lowered with both the carried and pass bindings.
 #[test]
 fn composition_loops_lower_to_passes_in_the_enclosing_graph() {
     use crate::each::{Each, Over};
@@ -1387,17 +1410,13 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
         over, names, pass, ..
     } = each(1);
     assert!(
-        matches!(over, Over::Positions { list: Expr { kind: ExprKind::Local(id), .. }, count: 2 } if id == at.local("fixed"))
+        matches!(over, Over::Positions { list: Ok(Operand::Local { local }), count: 2 } if local == at.local("fixed"))
     );
     assert_eq!(names, at.locals(&["item"]));
-    let [Step::Hir(branch)] = pass.as_slice() else {
+    let Ok([branch]) = <[Statement; 1]>::try_from(pass) else {
         panic!("expected the pass's if")
     };
-    let mut site = at.site(true, true);
-    let mut bound = at.bound.clone();
-    bound.extend(names);
-    site.bound = &bound;
-    let (selected, ends) = selection(statement(&site, branch, &[]));
+    let (selected, ends) = selection(branch);
     assert!(!ends);
     assert_eq!(selected.gives, [Output::Var(at.local("total"))]);
     assert!(selected.captures.inputs.contains(&at.local("total")));
@@ -1414,21 +1433,20 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
         matches!(values.over, Over::Values(Ordinary { value: Expr { kind: ExprKind::Local(id), .. }, .. }) if id == at.local("table"))
     );
 
+    // The list is a call's, which precedes the loop.
+    let nonlocal = At::new(&program, "nonlocal", 0).lower(0);
     assert!(matches!(
-        step(At::new(&program, "nonlocal", 0).lower(0)),
-        (
+        nonlocal.steps.as_slice(),
+        [
+            Step::Wire(_),
             Step::Each(Each {
                 over: Over::Positions {
-                    list: Expr {
-                        kind: ExprKind::Call { .. },
-                        ..
-                    },
+                    list: Ok(Operand::Temp { .. }),
                     count: 2
                 },
                 ..
-            }),
-            false
-        )
+            })
+        ]
     ));
     let (refused, ends) = unwritten(At::new(&program, "unresolved", 0).lower(0));
     assert!(!ends);
@@ -1504,15 +1522,32 @@ fn huge(key: bool) -> i64 {
     let (selection, ends) = selection(statement(&site, first_switch, &expanded.statements[4..]));
     assert!(ends);
     assert!(selection.captures.inputs.contains(next));
-    assert!(matches!(
-        selection.branches[0].body.steps.as_slice(),
-        [Step::Hir(Stmt::Return { .. })]
-    ));
-    assert!(matches!(selection.branches[1].body.steps.as_slice(), [
-        Step::Hir(Stmt::Assign { local, .. }),
-        Step::Hir(Stmt::Declare { .. }), Step::Hir(Stmt::Declare { .. }),
-        Step::Hir(Stmt::Switch { .. }), Step::Hir(Stmt::Return { .. })
-    ] if *local == total));
+    let written = |branch: usize| {
+        let body = &selection.branches[branch].body.body;
+        body.iter()
+            .map(|statement| match statement.steps.last() {
+                Some(Step::Wire(wire)) => match &wire.gives {
+                    Some(Output::Var(local)) => format!("var {local}"),
+                    Some(Output::Returned(_)) => "return".to_string(),
+                    other => format!("{other:?}"),
+                },
+                Some(Step::Evaluate(_)) => "ordinary".to_string(),
+                Some(Step::Selection(_)) => format!("selection, ends {}", statement.ends),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(written(0), ["return"]);
+    // The next pass's `switch` holds the graph's tail in turn.
+    assert_eq!(
+        written(1),
+        [
+            format!("var {total}"),
+            "ordinary".to_string(),
+            format!("var {next2}"),
+            "selection, ends true".to_string(),
+        ]
+    );
     assert_eq!(
         expand_returning_loops(&program, body(&program, "m", "huge"), 128)
             .unwrap_err()

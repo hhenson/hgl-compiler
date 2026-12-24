@@ -18,7 +18,7 @@ use crate::graphs::{alternative_statements, may_return, parts, returning, switch
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
-use crate::wire::{Builder, Operand, Temp, Unwritten, Wired};
+use crate::wire::{Builder, Operand, Unwritten, Wired};
 
 /// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
 /// (CTRL-1, CTRL-11, CTRL-15).
@@ -290,11 +290,7 @@ fn gives(
     };
     let mut last = Builder::new(&site);
     let (at, from) = match given {
-        Some(given) => (
-            given.at,
-            last.connection(given, &value.ty)
-                .unwrap_or_else(|error| last.refused(given, error)),
-        ),
+        Some(given) => (given.at, last.taken(given, &value.ty)),
         None => {
             let silent = Wired::Silent {
                 ty: value.ty.clone(),
@@ -321,30 +317,14 @@ impl Arm {
     /// CTRL-13: true where it gives a connection that never ticks, for an
     /// `if` with no `else`.
     pub fn silent(&self) -> bool {
-        self.given_as(|what| matches!(what, Wired::Silent { .. }))
+        self.given()
+            .is_some_and(|(_, last, from)| last.silent(from))
     }
 
     /// FN-3: true where it gives an ordinary value, as a constant.
     pub fn constant(&self) -> bool {
-        self.given_as(|what| matches!(what, Wired::Constant { .. }))
-    }
-
-    /// Whether `test` holds of the wire it gives, or of what that views.
-    fn given_as(&self, test: impl Fn(&Wired) -> bool) -> bool {
-        let Some((_, last, mut from)) = self.given() else {
-            return false;
-        };
-        while let Operand::Temp {
-            name: Temp(name), ..
-        } = from
-            && let Some(Step::Wire(wire)) = last.steps.get(*name as usize)
-        {
-            match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
-                what => return test(what),
-            }
-        }
-        false
+        self.given()
+            .is_some_and(|(_, last, from)| last.constant(from))
     }
 }
 

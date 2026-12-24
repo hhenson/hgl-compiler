@@ -2,13 +2,13 @@
 //! made wrong in one way breaks the rule for it (#1042, "What holds of
 //! them", rule 3; #1657).
 
-use hgl_analyser::hir::{Body, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
 use crate::choice::Choice;
 use crate::instances::{CallableLimits, Instances};
-use crate::selection::{self, Output, Site, Step};
+use crate::selection::{Output, Selection, Site, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
 use crate::wire::{self, Operand, Run, Temp, Wired, readers::Readers};
 
@@ -80,14 +80,6 @@ fn lowered(program: &Program, name: &str) -> (Run, Scope) {
     })
 }
 
-/// The argument `echo` takes in a graph's `body`.
-fn argument(body: &Body) -> &hgl_analyser::hir::Expr {
-    let ExprKind::Call { arguments, .. } = &returned(body).kind else {
-        panic!("the graph returns a call");
-    };
-    &arguments[0].value
-}
-
 /// `nested`'s call of `echo`, whose one input takes the selection's `%0`.
 fn input(run: &mut Run) -> &mut Result<Operand, wire::Unwritten> {
     let Step::Wire(wire) = &mut run.steps[1] else {
@@ -157,6 +149,10 @@ fn a_temp_given_twice_fails() {
     };
     let again = selection.gives[0].clone();
     selection.gives.push(again);
+    // Each branch gives it a source, so only the writers are wrong.
+    for branch in &mut selection.branches {
+        branch.sources.push(Operand::Local { local: 0 });
+    }
     assert_eq!(
         run_broken(&run, scope),
         [located("run", 0, Rule::TwoWriters(0))]
@@ -284,82 +280,103 @@ fn a_child_boundary_off_its_inputs_fails() {
     assert_eq!(rules, [Rule::Boundary]);
 }
 
-/// A selection [`selection::value`] gives is `%0`, given once, and the
-/// run around it takes it.
-#[test]
-fn a_selection_value_not_its_runs_one_temp_fails() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    at(&program, "nested", |site, body| {
-        let given = selection::value(site, argument(body))
-            .expect("an if over a connection")
-            .expect("it lowers");
-        let scope = Scope {
-            locals: body.locals.len(),
-            inputs: 0,
-        };
-        assert_eq!(check::selection(&given, scope), Ok(()));
-        let mut twice = given.clone();
-        twice.gives.push(twice.gives[0].clone());
-        assert_eq!(
-            broken(check::selection(&twice, scope)),
-            [located("selection", 0, Rule::TwoWriters(0))]
-        );
-        let mut renamed = given;
-        renamed.gives[0] = Output::Value {
-            name: Temp(1),
-            ty: renamed.gives[0].ty(&body.locals).clone(),
-        };
-        assert_eq!(
-            broken(check::selection(&renamed, scope)),
-            [
-                located("selection", 0, Rule::Misnumbered(1)),
-                located("selection", 1, Rule::NoTemp(0)),
-            ]
-        );
-    });
+/// The selection `nested` gives `echo`, the first step of its run.
+fn chosen(run: &mut Run) -> &mut Selection {
+    let Step::Selection(selection) = &mut run.steps[0] else {
+        panic!("a selection first")
+    };
+    selection
 }
 
-/// #1657: a typed-tree statement stands only where the walk still
-/// writes it, not among a run's steps.
+/// CTRL-2: a selection takes its key from an earlier step.
 #[test]
-fn a_typed_tree_step_in_a_run_fails() {
+fn a_key_no_earlier_step_gives_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope) = lowered(&program, "nested");
-    let statement = body(&program, "m", "nested").statements[0].clone();
-    run.steps.push(Step::Hir(statement));
-    assert_eq!(run_broken(&run, scope), [located("run", 2, Rule::HirStep)]);
+    let (run, scope) = lowered(&program, "nested");
+    let mut early = run;
+    chosen(&mut early).key = Operand::Temp { name: Temp(0) };
+    assert_eq!(
+        run_broken(&early, scope),
+        [located("run", 0, Rule::NoTemp(0))]
+    );
 }
 
-/// #1657, EXPR-17: the walk writes a pass's typed-tree statements
-/// before its lowered steps, so one after them is lost.
+/// CTRL-3, CTRL-4: a branch has a source for each output, taken in its last
+/// statement.
 #[test]
-fn a_typed_tree_step_after_a_lowered_one_fails() {
+fn a_branch_that_gives_other_than_its_selection_fails() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let (run, scope) = lowered(&program, "nested");
+    // The branch names a local, so nothing it gives is left untaken.
+    let mut none = run.clone();
+    chosen(&mut none).branches[0].sources.clear();
+    assert_eq!(run_broken(&none, scope), [located("run", 0, Rule::Gives)]);
+    let mut empty = run.clone();
+    chosen(&mut empty).branches[1].body.body.clear();
+    assert_eq!(run_broken(&empty, scope), [located("run", 0, Rule::Gives)]);
+    let mut untold = run;
+    chosen(&mut untold).branches[1].sources[0] = Operand::Temp { name: Temp(0) };
+    assert_eq!(
+        run_broken(&untold, scope),
+        [located(
+            "run/step 0/branch 1/0/statement",
+            0,
+            Rule::NoTemp(0)
+        )]
+    );
+}
+
+/// EXPR-17: a pass is statements, in the last of which its entry is taken.
+#[test]
+fn a_pass_that_gives_no_entry_fails() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
     let (mut run, scope) = lowered(&program, "constants");
     assert_eq!(check::run(&run, scope), Ok(()));
-    let statement = body(&program, "m", "nested").statements[0].clone();
     let Step::Each(each) = &mut run.steps[0] else {
         panic!("the comprehension's passes");
     };
-    assert!(!each.pass.is_empty());
-    each.pass.push(Step::Hir(statement));
-    let after = each.pass.len() - 1;
+    let after = Statement {
+        at: each.at,
+        steps: vec![Step::Leave],
+        ends: false,
+    };
+    let last = each.pass.len() - 1;
+    each.pass.push(after);
     assert_eq!(
         run_broken(&run, scope),
-        [located("run/step 0/pass", after, Rule::HirStep)]
+        [located(
+            &format!("run/step 0/pass/{last}/statement"),
+            0,
+            Rule::Unread(0)
+        )]
     );
+    let Step::Each(each) = &mut run.steps[0] else {
+        panic!("the comprehension's passes");
+    };
+    each.pass.clear();
+    assert_eq!(run_broken(&run, scope), [located("run", 0, Rule::Gives)]);
 }
 
-/// #1657: a statement of a graph is lowered; none is left whole.
+/// MAP-1, RED-5, ERR-7: the child of a map, a reduction or a capture is one
+/// statement that ends in its call.
 #[test]
-fn a_whole_typed_tree_statement_fails() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    let body = body(&program, "m", "nested");
-    let statement = body.statements[0].clone();
-    assert_eq!(
-        statement_broken(body, vec![Step::Hir(statement)]),
-        [located("statement", 0, Rule::HirStep)]
-    );
+fn a_called_child_that_is_no_call_fails() {
+    let program = program(&[("m.hgl", MAPPING)]);
+    let (run, scope) = lowered(&program, "folded");
+    let with = |change: &dyn Fn(&mut Vec<Statement>)| {
+        let mut run = run.clone();
+        for step in &mut run.steps {
+            if let Step::Reduction(reduction) = step {
+                change(&mut reduction.child.body);
+            }
+        }
+        let broken = run_broken(&run, scope);
+        broken.into_iter().map(|found| found.2).collect::<Vec<_>>()
+    };
+    assert_eq!(with(&|_| {}), []);
+    assert_eq!(with(&|body| body.clear()), [Rule::Called]);
+    assert_eq!(with(&|body| body.push(body[0].clone())), [Rule::Called]);
+    assert!(with(&|body| body[0].steps.push(Step::Leave)).contains(&Rule::Called));
 }
 
 /// #1042: what is evaluated is an ordinary statement that takes and gives

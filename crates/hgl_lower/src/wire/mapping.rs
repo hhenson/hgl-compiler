@@ -13,6 +13,7 @@ use crate::calls::{self, KeyedMapInput, KeyedMapProblem, keyed_map_call, ordered
 use crate::graphs::callback_built;
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
+use crate::statement::Statement;
 
 /// A value or connection supplied by the enclosing graph (FN-3, FN-14).
 #[derive(Clone, Debug)]
@@ -422,7 +423,11 @@ impl Builder<'_, '_> {
                     stores: vec![],
                 }),
                 built: callback_built(site.program, site.instances, &call),
-                steps: child.steps,
+                body: vec![Statement {
+                    at: call.at,
+                    steps: child.steps,
+                    ends: false,
+                }],
                 gives: vec![returned],
             },
             captures,

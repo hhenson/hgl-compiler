@@ -514,60 +514,35 @@
           [0] while:
             Expr { kind: Local(2), ty: Scalar(Bool), at: @0:468..472, category: Value, widened: false }
         pass
-          hir [0]
-              [0] statement:
-                Assign {
-                  local: 2,
-                  operator: None,
-                  value: Expr {
-                    kind: Literal(Bool(false)),
-                    ty: Scalar(Bool),
-                    at: @0:490..495,
-                    category: Value,
-                    widened: false,
-                  },
-                  at: @0:483..495,
-                }
-          hir [0]
-              [0] statement:
-                Expr(
-                  Expr {
-                    kind: Call {
-                      callee: Function {
-                        module: 1,
-                        declaration: 0,
-                        generics: [],
-                        type_packs: [],
-                        requirements: [],
-                        defer_pack_members: false,
-                        contextual: [],
-                        test_candidates: None,
-                        options: None,
-                      },
-                      arguments: [
-                        Argument {
-                          parameter: Some(0),
-                          pack: None,
-                          value: Expr {
-                            kind: Local(0),
-                            ty: Scalar(F64),
-                            at: @0:509..510,
-                            category: Connection,
-                            widened: false,
-                          },
-                        },
-                      ],
-                      form: Named,
-                      text: None,
-                      braced: [],
-                      lifted: false,
+          steps
+            evaluate [0]
+                [0] statement:
+                  Assign {
+                    local: 2,
+                    operator: None,
+                    value: Expr {
+                      kind: Literal(Bool(false)),
+                      ty: Scalar(Bool),
+                      at: @0:490..495,
+                      category: Value,
+                      widened: false,
                     },
-                    ty: Unknown,
-                    at: @0:504..511,
-                    category: Connection,
-                    widened: false,
-                  },
-                )
+                    at: @0:483..495,
+                  }
+          steps
+            _ = call m.seen [0] (p0@0 p#0) @0:504..511
+                [0] callee:
+                  Function {
+                    module: 1,
+                    declaration: 0,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    defer_pack_members: false,
+                    contextual: [],
+                    test_candidates: None,
+                    options: None,
+                  }
 --- m graph `valued` @0:572..578 line 31
   statement 0
     steps
@@ -758,41 +733,15 @@
             Expr { kind: Local(0), ty: Scalar(Bool), at: @0:957..958, category: Value, widened: false }
         arm true
           steps ends
-            return: f64 = selection if [0] inputs [p#2, q#3] configured [] stores [] @0:961..982
-                [0] key:
-                  Expr { kind: Local(1), ty: Scalar(Bool), at: @0:964..969, category: Connection, widened: false }
+            return: f64 = selection if inner#1: bool @0:964..969 inputs [p#2, q#3] configured [] stores [] @0:961..982
               branch true declares [] sources []
                 body inputs [p#2, q#3] configured [] stores [] built gives [return: f64]
-                  hir [0]
-                      [0] statement:
-                        Return {
-                          value: Some(
-                            Expr {
-                              kind: Local(2),
-                              ty: Scalar(F64),
-                              at: @0:979..980,
-                              category: Connection,
-                              widened: false,
-                            },
-                          ),
-                          at: @0:972..980,
-                        }
+                  steps
+                    return: f64 = alias p#2 @0:972..980
               branch false declares [] sources []
                 body inputs [p#2, q#3] configured [] stores [] built gives [return: f64]
-                  hir [0]
-                      [0] statement:
-                        Return {
-                          value: Some(
-                            Expr {
-                              kind: Local(3),
-                              ty: Scalar(F64),
-                              at: @0:996..997,
-                              category: Connection,
-                              widened: false,
-                            },
-                          ),
-                          at: @0:989..997,
-                        }
+                  steps
+                    return: f64 = alias q#3 @0:989..997
         arm false
           steps
             return: f64 = alias q#3 @0:989..997

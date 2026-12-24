@@ -356,7 +356,7 @@ fn capture_has_a_separate_child_run() {
             gives: Some(Output::Returned(_)),
             ..
         }),
-    ] = capture.child.steps.as_slice()
+    ] = capture.child.body[0].steps.as_slice()
     else {
         panic!("lifted child")
     };
@@ -438,7 +438,7 @@ fn contextual_reads_are_placed_once() {
         panic!("boundary")
     };
     assert!(matches!(
-        capture.child.steps.as_slice(),
+        capture.child.body[0].steps.as_slice(),
         [
             Step::Wire(Wire {
                 what: Wired::Read {
