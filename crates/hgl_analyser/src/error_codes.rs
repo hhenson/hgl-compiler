@@ -11,10 +11,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use petgraph::algo::kosaraju_scc;
+use petgraph::graph::{DiGraph, NodeIndex};
+
 use crate::body::{BodyStore, Slot, Term, terms::Literal, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 
+use crate::imports::import_graph;
 use crate::program::{ErrorCode, Module, Program};
 use crate::{codes, error};
 
@@ -28,15 +32,9 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
         .iter()
         .map(|module| registry(module, &program.body_tree, diagnostics))
         .collect();
-    for index in 0..program.modules.len() {
-        let reachable = imported(&program.modules, index);
-        // The module that declares each code the module's imports do.
-        let mut inherited: HashMap<&str, usize> = HashMap::new();
-        for &other in &reachable {
-            for entry in &own[other] {
-                inherited.entry(entry.code.as_str()).or_insert(other);
-            }
-        }
+    let imports = import_graph(program);
+    let inherited = inherited(&imports, |module| &own[module]);
+    for (index, inherited) in inherited.iter().enumerate() {
         let mut accepted: HashSet<String> =
             inherited.keys().map(|code| (*code).to_string()).collect();
         for entry in &own[index] {
@@ -68,6 +66,8 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// execution codes; what is rejected is left out.
 fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -> Vec<ErrorCode> {
     let mut declared: Vec<ErrorCode> = Vec::new();
+    // The codes of `declared`.
+    let mut codes_held: HashSet<String> = HashSet::new();
     for (position, &(file_index, owner)) in module.error_blocks.iter().enumerate() {
         let body = store.owner(owner);
         let file = store.files[body.key.file as usize].file;
@@ -105,11 +105,12 @@ fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -
                 .find(|(_, token)| token.is_string())
                 .map_or(origin.span, |(_, token)| token.span);
             let at = Location::new(file, span);
-            let why = if declared.iter().any(|earlier| earlier.code == code) {
+            let why = if codes_held.contains(&code) {
                 "is written twice in the block"
             } else if hgl_diagnostics::catalogue::is_execution(&code) {
                 "is an execution code of the catalogue"
             } else {
+                codes_held.insert(code.clone());
                 declared.push(ErrorCode {
                     code,
                     file: file_index,
@@ -129,23 +130,160 @@ fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -
     declared
 }
 
-/// The modules `index` imports, directly or through their imports, not
-/// counting itself (UNIT-3 rejects a cycle; this stops at one).
-fn imported(modules: &[Module], index: usize) -> Vec<usize> {
-    let mut found: Vec<usize> = Vec::new();
-    let mut pending = vec![index];
-    while let Some(current) = pending.pop() {
-        let imports = modules[current]
-            .files
+/// The codes each module has from the modules it imports, directly or
+/// through their imports, each with a module that declares it: one the
+/// module imports itself, where there is one. `registry` gives the codes a
+/// module declares.
+///
+/// A module's codes are made from those its imports have, which are worked
+/// out first, so each import is followed once.
+fn inherited<'a>(
+    imports: &DiGraph<(), ()>,
+    registry: impl Fn(usize) -> &'a [ErrorCode],
+) -> Vec<HashMap<&'a str, usize>> {
+    let mut inherited: Vec<HashMap<&str, usize>> = vec![HashMap::new(); imports.node_count()];
+    // The component each module is in, once its turn has come.
+    let mut component_of: Vec<Option<usize>> = vec![None; imports.node_count()];
+    // A component is one module, or the modules of an import cycle, which
+    // UNIT-3 rejects. `kosaraju_scc` gives a component after those it
+    // imports from.
+    for (position, component) in kosaraju_scc(imports).iter().enumerate() {
+        for module in component {
+            component_of[module.index()] = Some(position);
+        }
+        // What comes from outside the component is the same for all of it,
+        // but for which module a code is named by.
+        let outside: Vec<usize> = component
             .iter()
-            .flat_map(|file| &file.imports)
-            .filter_map(|import| import.module);
-        for next in imports {
-            if next != index && !found.contains(&next) {
-                found.push(next);
-                pending.push(next);
+            .flat_map(|&module| imports.neighbors(module))
+            .map(NodeIndex::index)
+            .filter(|&target| component_of[target] != Some(position))
+            .collect();
+        let mut below: HashMap<&str, usize> = HashMap::new();
+        for &target in &outside {
+            for (&code, &from) in &inherited[target] {
+                below.entry(code).or_insert(from);
             }
         }
+        // In a cycle, the modules that it holds and those that it imports:
+        // each module of it has the codes of all of them but itself.
+        let reached: Vec<usize> = if component.len() > 1 {
+            let members = component.iter().map(|module| module.index());
+            let reached = members.chain(outside.iter().copied());
+            reached
+                .filter(|&other| !registry(other).is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for &module in component {
+            // The modules it imports itself come first, in the order written:
+            // `neighbors` starts from the last.
+            let mut direct: Vec<usize> = imports.neighbors(module).map(NodeIndex::index).collect();
+            direct.reverse();
+            let mut codes: HashMap<&str, usize> = HashMap::new();
+            for &other in direct.iter().chain(&reached) {
+                if other == module.index() {
+                    continue;
+                }
+                for entry in registry(other) {
+                    codes.entry(&entry.code).or_insert(other);
+                }
+            }
+            for (&code, &from) in &below {
+                codes.entry(code).or_insert(from);
+            }
+            inherited[module.index()] = codes;
+        }
     }
-    found
+    inherited
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use hgl_source::{SourceMap, Span};
+
+    use super::{DiGraph, ErrorCode, Location, inherited};
+
+    fn registries(codes: &[&[&str]]) -> Vec<Vec<ErrorCode>> {
+        let mut sources = SourceMap::new();
+        let file = sources
+            .add("m.hgl", "module m\n")
+            .expect("the source is small");
+        let entry = |code: &&str| ErrorCode {
+            code: (*code).to_string(),
+            file: 0,
+            at: Location::new(file, Span::empty(0)),
+        };
+        codes
+            .iter()
+            .map(|module| module.iter().map(entry).collect())
+            .collect()
+    }
+
+    /// ERR-16 (#1511): in a chain of modules with no codes each registry is
+    /// read once for the import of it, and not once for each module above.
+    #[test]
+    fn a_chain_of_empty_registries_reads_each_once() {
+        const MODULES: usize = 500;
+        let imports = DiGraph::from_edges((1..MODULES as u32).map(|module| (module, module - 1)));
+        let reads = Cell::new(0);
+        let found = inherited(&imports, |_| {
+            reads.set(reads.get() + 1);
+            &[]
+        });
+        assert_eq!(found.len(), MODULES);
+        assert!(found.iter().all(|codes| codes.is_empty()));
+        assert_eq!(reads.get(), MODULES - 1);
+    }
+
+    /// ERR-16: a code is given by the first import written that declares it,
+    /// and else by a module below; one that two paths reach is one.
+    #[test]
+    fn a_diamond_names_the_module_that_declares_each_code() {
+        // 3 imports 1 and then 2, which both import 0.
+        let imports = DiGraph::from_edges([(1, 0), (2, 0), (3, 1), (3, 2)]);
+        let own = registries(&[&["base"], &["left", "both"], &["both"], &["own"]]);
+        let found = inherited(&imports, |module| &own[module]);
+        let mut top: Vec<_> = found[3].iter().map(|(&code, &from)| (code, from)).collect();
+        top.sort_unstable();
+        assert_eq!(top, [("base", 0), ("both", 1), ("left", 1)]);
+        assert!(found[0].is_empty());
+    }
+
+    /// ERR-16, UNIT-3: in an import cycle, which is rejected, a module has
+    /// the codes of the others and of what they import, and not its own.
+    #[test]
+    fn a_cycle_ends_and_shares_its_codes() {
+        // 1 and 2 import one another, 2 imports 0, and 3 imports itself.
+        let imports = DiGraph::from_edges([(1, 2), (2, 1), (2, 0), (3, 3)]);
+        let own = registries(&[&["base"], &["one"], &["two"], &["self"]]);
+        let found = inherited(&imports, |module| &own[module]);
+        let codes = |module: usize| {
+            let mut codes: Vec<_> = found[module].keys().copied().collect();
+            codes.sort_unstable();
+            codes
+        };
+        assert_eq!(codes(1), ["base", "two"]);
+        assert_eq!(codes(2), ["base", "one"]);
+        assert!(codes(3).is_empty());
+    }
+
+    /// ERR-16, UNIT-3: in a cycle too, a code is named by the first module
+    /// that a module imports itself, in the order written.
+    #[test]
+    fn a_direct_import_in_a_cycle_comes_first() {
+        // 1 imports 2; 2 imports 1 and then 0. All three declare one code.
+        let imports = DiGraph::from_edges([(1, 2), (2, 1), (2, 0)]);
+        let own = registries(&[&["shared"], &["shared"], &["shared"]]);
+        let found = inherited(&imports, |module| &own[module]);
+        assert_eq!(found[1]["shared"], 2);
+        assert_eq!(found[2]["shared"], 1);
+        // And 2 imports 0 first.
+        let imports = DiGraph::from_edges([(1, 2), (2, 0), (2, 1)]);
+        let found = inherited(&imports, |module| &own[module]);
+        assert_eq!(found[2]["shared"], 0);
+    }
 }

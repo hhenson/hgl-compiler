@@ -34,12 +34,13 @@ pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
-    limit_reported, made_by, packs_pass_on, passes_on, plain_forwarding, reflects, unmet_reported,
+    limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
+    unmet_reported,
 };
 pub(in crate::values) use instances::{
     IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
     cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
-    made_forwarded_callee, pack_types, passes_value_on, past_pack_growth_limit, past_the_limit,
+    made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};

@@ -46,6 +46,7 @@ use crate::program::{
     Binding, Decision, DeclarationKind, ImportKind, Injectable, InterfaceKind, LocalKind, Module,
     NameUse, PreludeName, Program,
 };
+use crate::struct_lines::{StructId, StructLines, Written};
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
@@ -72,9 +73,10 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             test_owner: None,
             configures: false,
             frames: Vec::new(),
-            hidden: Vec::new(),
+            hidden: HashMap::new(),
             held_names: Vec::new(),
-            inherited: HashMap::new(),
+            struct_lines: StructLines::default(),
+            struct_fields: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
             bindings: HashMap::new(),
@@ -319,11 +321,10 @@ struct Frame {
     later: HashMap<String, Location>,
 }
 
-/// A name a default may not read (UNIT-7): a parameter of the same
-/// declaration, or a field of the same struct.
-#[derive(Clone)]
+/// The declaration of a name a default may not read (UNIT-7): a
+/// parameter of the same declaration, or a field of the same struct.
+#[derive(Clone, Copy)]
 struct Hidden {
-    name: String,
     at: Location,
     what: &'static str,
 }
@@ -350,15 +351,19 @@ struct Resolver<'a> {
     /// before its run statement, and an integration test.
     configures: bool,
     frames: Vec<Frame>,
-    hidden: Vec<Hidden>,
+    /// The names a default being resolved may not read (UNIT-7).
+    hidden: HashMap<&'a str, Hidden>,
     /// The names no binding of the adaptor being resolved takes: each
     /// interface its `serves` writes alone, each channel its body calls by
     /// its name alone, and each alias one of them is written through
     /// (SVC-43).
     held_names: Vec<HeldName>,
-    /// UNIT-7: each struct's fields, those it inherits included, worked
-    /// out once per module and kept (see `inherited_fields`).
-    inherited: HashMap<(usize, usize), Vec<Hidden>>,
+    /// UNIT-7: the structs that each struct met has fields from, worked out
+    /// once per module (see `hide_inherited_fields`).
+    struct_lines: StructLines,
+    /// The name of each field that the own members of a struct of a line
+    /// write, in order.
+    struct_fields: HashMap<StructId, Vec<(&'a str, Location)>>,
     diagnostics: &'a mut Diagnostics,
     uses: Vec<((OwnerId, Option<TermId>), NameUse)>,
     /// What each resolved reference is bound to, by its `Ref` term.
@@ -784,7 +789,7 @@ fn parameters(body: &OwnerBody) -> Vec<&Binder> {
     parameters
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
     // ---- Reporting ----
 
     fn at(&self, token: &TokenSite) -> Location {
@@ -1021,15 +1026,13 @@ impl Resolver<'_> {
         }
         // UNIT-7: a default is resolved "excluding the callable's formal
         // arguments".
-        self.hidden = parameters
+        for name in parameters
             .iter()
             .filter_map(|parameter| parameter.parameter_name())
-            .map(|name| Hidden {
-                name: name.text.to_string(),
-                at: self.at(name),
-                what: "a parameter of the same declaration",
-            })
-            .collect();
+        {
+            let at = self.at(name);
+            self.hide(&name.text, at, "a parameter of the same declaration");
+        }
         for &default in &defaults {
             // A generic parameter's default is inside its parameter.
             let within = Within {
@@ -1212,16 +1215,11 @@ impl Resolver<'_> {
         // UNIT-7: a default is resolved "excluding ... the struct's
         // instance fields". A field's name is the first identifier of its
         // member; `time` may be one (LEX-9) and is no name to look up.
-        let mut fields: Vec<Hidden> = body
+        let fields: Vec<&TokenSite> = body
             .declaration
             .members
             .iter()
             .filter_map(|member| origin_identifiers(body.origin(member.at)).next())
-            .map(|name| Hidden {
-                name: name.text.to_string(),
-                at: self.at(name),
-                what: "a field of the same struct",
-            })
             .collect();
         for &(slot, root) in &body.roots {
             match slot {
@@ -1238,17 +1236,15 @@ impl Resolver<'_> {
             }
         }
         if !defaults.is_empty() {
+            for name in fields {
+                let at = self.at(name);
+                self.hide(&name.text, at, "a field of the same struct");
+            }
             // UNIT-7: a field a parent declares is an instance field of
             // the struct too, even when the struct does not write it
             // again.
-            let inherited = self.inherited_fields(declaration);
-            for field in inherited {
-                if !fields.iter().any(|own| own.name == field.name) {
-                    fields.push(field);
-                }
-            }
+            self.hide_inherited_fields(declaration);
         }
-        self.hidden = fields;
         for default in defaults {
             let generic = body.declaration.generics.iter().any(|generic| {
                 generic
@@ -1265,85 +1261,65 @@ impl Resolver<'_> {
         self.frames.pop();
     }
 
-    /// UNIT-7: the fields a struct of this module has through its
-    /// parents, which its own members do not write again. A parent is
-    /// followed by the name written in its struct bases, resolved as the
-    /// name pass resolves a written type name in the file that declares
-    /// it, so a chain through other modules is followed too.
-    ///
-    /// Each struct's fields are worked out once and kept: a chain of
-    /// parents costs one walk, however many structs below it name it. The
-    /// parents are reached through a list of structs still to do, and not
-    /// by this function calling itself, since a chain of parents is as
-    /// long as the source makes it (TYPE-6 rejects a cycle).
-    fn inherited_fields(&mut self, declaration: usize) -> Vec<Hidden> {
-        let key = (self.index, declaration);
-        // The structs whose parents are being worked out. A parent
-        // already here is above the struct: an inheritance cycle.
-        let mut waiting: HashSet<(usize, usize)> = HashSet::new();
-        let mut to_do = vec![key];
-        // `last` looks at the struct on top of the list without taking
-        // it off.
-        while let Some(&id) = to_do.last() {
-            if self.inherited.contains_key(&id) {
-                to_do.pop();
-                continue;
-            }
-            waiting.insert(id);
-            let next = self
-                .parent_structs(id)
-                .into_iter()
-                .find(|parent| !self.inherited.contains_key(parent) && !waiting.contains(parent));
-            match next {
-                Some(parent) => to_do.push(parent),
-                None => {
-                    let fields = self.parent_fields(id);
-                    self.inherited.insert(id, fields);
-                    waiting.remove(&id);
-                    to_do.pop();
-                }
-            }
-        }
-        self.inherited.get(&key).cloned().unwrap_or_default()
+    /// UNIT-7: a default being resolved may not read `name`, declared at
+    /// `at`. The first declaration given of a name is the one a report
+    /// points at.
+    fn hide(&mut self, name: &'a str, at: Location, what: &'static str) {
+        self.hidden.entry(name).or_insert(Hidden { at, what });
     }
 
-    /// The fields of the struct at `id`, its own members first, then
-    /// those of its parents, each name once. A field written by the
-    /// struct itself or a nearer parent hides the same name further up.
-    fn parent_fields(&self, id: (usize, usize)) -> Vec<Hidden> {
+    /// UNIT-7: hides the fields a struct of this module has through its
+    /// parents. A parent is followed by the name written in its struct
+    /// bases, resolved as the name pass resolves a written type name in
+    /// the file that declares it, so a chain through other modules is
+    /// followed too.
+    ///
+    /// The field that is hidden for a name is the first in the struct's
+    /// line ([`StructLines`]), which the structs under one parent share.
+    fn hide_inherited_fields(&mut self, declaration: usize) {
+        // Taken out while the closure below has the rest of the resolver.
+        let mut lines = std::mem::take(&mut self.struct_lines);
+        let structure = (self.index, declaration);
+        lines.follow(structure, |id| {
+            let fields = self.written_fields(id);
+            let written = Written {
+                has_fields: !fields.is_empty(),
+                parents: self.parent_structs(id),
+            };
+            self.struct_fields.insert(id, fields);
+            written
+        });
+        for id in lines.line(structure) {
+            // The struct's own fields are hidden already, as its own.
+            for &(name, at) in &self.struct_fields[&id] {
+                self.hidden.entry(name).or_insert(Hidden {
+                    at,
+                    what: "an inherited field of the struct",
+                });
+            }
+        }
+        self.struct_lines = lines;
+    }
+
+    /// The name of each field the own members of the struct at `id` write,
+    /// in order.
+    fn written_fields(&self, id: StructId) -> Vec<(&'a str, Location)> {
         let (module, declaration) = id;
-        let declared = &self.program.modules[module].declarations[declaration];
+        let (program, store) = (self.program, self.store);
+        let declared = &program.modules[module].declarations[declaration];
         let Some(owner) = declared.owner else {
             return Vec::new();
         };
-        let body = self.store.owner(owner);
+        let file = program.modules[module].files[declared.file].file;
+        let body = store.owner(owner);
         // A field's name is the first identifier of its member; `time`
         // may be one (LEX-9) and is no name to look up.
-        let file = self.program.modules[module].files[declared.file].file;
-        let mut fields = Vec::new();
-        for member in &body.declaration.members {
-            let Some(name) = origin_identifiers(body.origin(member.at)).next() else {
-                continue;
-            };
-            fields.push(Hidden {
-                name: name.text.to_string(),
-                at: Location::new(file, name.span),
-                what: "an inherited field of the struct",
-            });
-        }
-        for parent in self.parent_structs(id) {
-            // A parent waiting above this struct is part of a cycle,
-            // which TYPE-6 reports; its fields are not followed.
-            let Some(inherited) = self.inherited.get(&parent) else {
-                continue;
-            };
-            for field in inherited {
-                if !fields.iter().any(|own| own.name == field.name) {
-                    fields.push(field.clone());
-                }
-            }
-        }
-        fields
+        body.declaration
+            .members
+            .iter()
+            .filter_map(|member| origin_identifiers(body.origin(member.at)).next())
+            .map(|name| (&*name.text, Location::new(file, name.span)))
+            .collect()
     }
 
     /// The struct declarations a struct's written bases name.
@@ -2796,7 +2772,7 @@ impl Resolver<'_> {
                 .iter()
                 .rev()
                 .any(|frame| frame.bound.contains_key(&*first.text))
-            || !self.hidden.iter().any(|hidden| *hidden.name == *first.text)
+            || !self.hidden.contains_key(&*first.text)
         {
             return None;
         }
@@ -3188,7 +3164,7 @@ impl Resolver<'_> {
 
     fn default_name_report(&self, token: &TokenSite) -> Option<hgl_diagnostics::Diagnostic> {
         let name = &*token.text;
-        let hidden = self.hidden.iter().find(|hidden| hidden.name == name)?;
+        let hidden = self.hidden.get(name)?;
         Some(
             error(
                 Category::Name,

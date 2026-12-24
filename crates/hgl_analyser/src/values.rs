@@ -69,7 +69,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
-// Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
+// Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
 mod attribute_reads;
@@ -78,8 +78,9 @@ mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // What a call gives, what it wants, and by what key (GEN-5, FN-17).
 mod call_terms;
-// A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
 mod callback_phases;
+// A call by name: of a value function, a form, or an enum's member (FN-4,
+// EXPR-2), and a struct's construction (TYPE-5).
 pub(crate) mod calls;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
