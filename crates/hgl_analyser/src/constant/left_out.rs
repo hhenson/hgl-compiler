@@ -55,6 +55,14 @@ pub(crate) fn reads_left_out_offset(
     };
     let mut pending = vec![Pending { owner, root, keyed }];
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    // UNIT-8: a default may construct its own struct, which is reported
+    // later (`default.cycle`), so each default is looked through once.
+    let mut defaults: HashSet<(OwnerId, Use)> = HashSet::new();
+    let mut omitted = |of: (usize, usize), labels: &[&str]| {
+        let mut found = omitted_defaults(program, of, labels);
+        found.retain(|default| defaults.insert((default.owner, default.root)));
+        found
+    };
     while let Some(Pending { owner, root, keyed }) = pending.pop() {
         let Some(body) = body_of(program, owner) else {
             continue;
@@ -75,7 +83,7 @@ pub(crate) fn reads_left_out_offset(
             // leaves out.
             if body.origin(used.at).form == WrittenForm::Keyed {
                 for of in &keyed {
-                    pending.extend(omitted_defaults(program, *of, &keyed_labels(body, term)));
+                    pending.extend(omitted(*of, &keyed_labels(body, term)));
                 }
             } else if let Term::Apply {
                 head: Head::Callable(callee),
@@ -91,7 +99,7 @@ pub(crate) fn reads_left_out_offset(
                         _ => None,
                     })
                     .collect();
-                pending.extend(omitted_defaults(program, of, &labels));
+                pending.extend(omitted(of, &labels));
             }
             let named = walk::written_callee(body, used)
                 .and_then(|callee| program.binding_of(owner, callee))
