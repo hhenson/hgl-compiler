@@ -278,14 +278,14 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
-    ("values/operands.rs", 3),
+    ("values/operands.rs", 4),
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
     ("values/nullable_ties.rs", 0),
     ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
-    ("values/requirements.rs", 1),
+    ("values/requirements.rs", 0),
     ("values/requirements/deferred.rs", 0),
     ("values/requirements/categories.rs", 0),
     ("values/requirements/constants.rs", 0),
