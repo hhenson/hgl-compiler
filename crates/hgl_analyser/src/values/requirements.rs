@@ -676,15 +676,32 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         generics: &[Argument],
     ) -> bool {
+        self.requires_met_with_laws(at, callee, generics, &[])
+    }
+
+    /// The same check with the GEN-18 answers of the functions this call
+    /// gives ([`Typer::function_laws`]). A law of the body's own parameter
+    /// is known only where its declaration states it (GEN-18b), beside
+    /// what that states of its generic parameters (GEN-7c).
+    pub(super) fn requires_met_with_laws(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        laws: &[LawAnswer],
+    ) -> bool {
         // GEN-16: a `requires` that names no operator requirement begins
         // no whole test of its own, so a repeat an earlier test met must
         // not name its cycle here: the records of a whole test belong to
         // that test's report. A test underway keeps its own.
         self.solver.clear_idle_rejections();
         let past_requiring = self.solver.past_requiring();
+        let open_types = self.solver.open_types();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
-        let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
+        let Some((condition, held, unvalued)) =
+            self.requires_told_with_laws(callee, generics, &[], None, laws)
+        else {
             return true;
         };
         // A construction that writes its generic arguments,
@@ -704,7 +721,7 @@ impl<'a> Typer<'a> {
                     != DeclarationKind::Struct;
                 if function && (passes_on(generics, &own) || reflects(generics, &own)) {
                     let before = self.results.diagnostics.len();
-                    self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+                    self.check_stated_requirements(at, callee, (generics, &[]), &condition, laws);
                     self.results.drop_diagnostics(before);
                 }
             }
@@ -737,8 +754,22 @@ impl<'a> Typer<'a> {
             // by what its `requires` states, and never again for the
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
             // so is a call in it of another generic function).
-            None if function && (passes_on(generics, &own) || reflects(generics, &own)) => {
-                return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+            // GEN-7c, GEN-16: so is a struct's named operator requirement
+            // that no one candidate answers for every type. One not told
+            // for a candidate's own `requires`, or past the bound, is told
+            // for each instance ([`instances_hold`]).
+            None if (function
+                || self.solver.open_types() > open_types
+                    && names_operator(program, &condition))
+                && (passes_on(generics, &own) || reflects(generics, &own)) =>
+            {
+                return self.check_stated_requirements(
+                    at,
+                    callee,
+                    (generics, &[]),
+                    &condition,
+                    laws,
+                );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, and the call is not taken to hold. A struct
@@ -749,6 +780,16 @@ impl<'a> Typer<'a> {
                 && !reflects(generics, &own) =>
             {
                 self.report_past_requiring(past_requiring, at);
+            }
+            // GEN-18b: a law the body does not state is not known in it,
+            // also where the call names no generic parameter of its own.
+            None if law_unknown(laws) => {
+                self.reject(
+                    untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN),
+                    callee,
+                    generics,
+                    &[],
+                );
             }
             None if unvalued.is_some() && !passes_on(generics, &own) => {
                 self.reject(
@@ -785,6 +826,19 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) -> bool {
+        self.pack_requires_met_with_laws(at, callee, generics, type_packs, &[])
+    }
+
+    /// The same check with the GEN-18 answers of the functions this call
+    /// gives, as [`Typer::requires_met_with_laws`] has them.
+    pub(super) fn pack_requires_met_with_laws(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+        laws: &[LawAnswer],
+    ) -> bool {
         if type_packs
             .iter()
             .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
@@ -792,14 +846,16 @@ impl<'a> Typer<'a> {
             // GEN-10 tuple captures keep a marker and must prove the
             // callee's requirements under the body's own constraints.
             // GEN-17: a function parameter's reflected shape is supplied
-            // by the caller of the enclosing declaration.
+            // by the caller of the enclosing declaration. A law of the
+            // function is not: the body states it or has it not (GEN-18b).
+            self.forwarded_laws_met(at, callee, (generics, type_packs), laws);
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) =
-            self.requires_told_with_packs(callee, generics, type_packs, Some(&member_fault))
+            self.requires_told_with_laws(callee, generics, type_packs, Some(&member_fault), laws)
         else {
             return true;
         };
@@ -833,12 +889,16 @@ impl<'a> Typer<'a> {
                     callee,
                     (generics, type_packs),
                     &condition,
+                    laws,
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             None if self.solver.past_requiring() > past_requiring => {
                 self.report_past_requiring(past_requiring, at);
                 return true;
+            }
+            None if law_unknown(laws) => {
+                untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if unvalued.is_some() => untold(program, callee, at, &condition),
             None => untold_with_reason(
@@ -969,13 +1029,20 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         arguments: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
+        laws: &[LawAnswer],
     ) -> bool {
         // GEN-7c: retain ordinary D3 admission and try the new evidence
         // only for a call that the ordinary proof could not admit.
         let before = self.results.diagnostics.len();
         let cycles = self.solver.cycles();
         let past_requiring = self.solver.past_requiring();
-        let ordinary = self.check_requirement_trials(at, callee, arguments, condition);
+        let ordinary = self.check_requirement_trials(at, callee, arguments, condition, laws);
+        // GEN-7e, GEN-16: the types a trial lists may each select another
+        // candidate for a requirement of the callee. Each instance reads
+        // the call again and answers it with its own.
+        if self.results.diagnostics.len() == before && names_operator(self.env.program, condition) {
+            self.defer_use(condition, crate::program_tables::Entry::Select, at);
+        }
         let reports = &self.results.diagnostics.as_slice()[before..];
         if reports.len() != 1
             || reports[0].code != Code::Catalogued(codes::REQUIRES_UNMET)
@@ -990,7 +1057,7 @@ impl<'a> Typer<'a> {
         let original = reports[0].clone();
         self.results.drop_diagnostics(before);
         let mark = self.mark();
-        let stated = self.prove_stated_types(callee, arguments, &trials);
+        let stated = self.prove_stated_types(callee, arguments, &trials, laws);
         if stated && self.results.diagnostics.len() == before {
             return true;
         }
@@ -1005,6 +1072,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
+        laws: &[LawAnswer],
     ) -> bool {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
@@ -1164,6 +1232,7 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             stated: &stated,
+                            laws,
                             ..TrialFacts::default()
                         },
                     )
@@ -1211,24 +1280,29 @@ impl<'a> Typer<'a> {
             // `requires` does not hold is, so a part check of it, kept to
             // be replayed, finds it so (CTRL-12).
             self.record_rejected(at, callee, generics, type_packs);
-            self.results.diagnostics.emit(
-                error(
-                    Category::Constraint,
-                    codes::REQUIRES_UNMET,
-                    at,
-                    message,
-                    "GEN-7",
-                )
-                .with_related(
-                    Location::new(declared_in.files[declared.file].file, condition.span()),
-                    "the condition that is not known to hold",
-                )
-                .with_note(format!(
-                    "a generic body is judged once, where it is declared, by what its \
+            let mut report = error(
+                Category::Constraint,
+                codes::REQUIRES_UNMET,
+                at,
+                message,
+                "GEN-7",
+            )
+            .with_related(
+                Location::new(declared_in.files[declared.file].file, condition.span()),
+                "the condition that is not known to hold",
+            )
+            .with_note(format!(
+                "a generic body is judged once, where it is declared, by what its \
                          `requires` states (GEN-7): state of `{body}`'s generic parameters what \
                          makes this hold"
-                )),
-            );
+            ));
+            if law_unknown(laws) {
+                report = report.with_note(format!(
+                    "{LAW_UNKNOWN}: state by itself, in the `requires` of `{body}`, the law \
+                     asked of the function it gives (GEN-18)"
+                ));
+            }
+            self.results.diagnostics.emit(report);
             return !reflected;
         }
         if !combinations.is_empty() && remaining == crate::INSTANCES {
@@ -1251,6 +1325,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
+        laws: &[LawAnswer],
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -1263,6 +1338,7 @@ impl<'a> Typer<'a> {
                         (generics, packs),
                         None,
                         TrialFacts {
+                            laws,
                             value_types: types,
                             used_value_type: Some(&used_value_type),
                             ..TrialFacts::default()
@@ -2047,68 +2123,70 @@ impl<'a> Typer<'a> {
     /// that is not told), and whether a constant it compares is one this
     /// compiler does not work out ([`Condition::unvalued`]). `None` for a
     /// callee that states no `requires`.
-    /// GEN-18: a requirement may inspect the static function supplied at
-    /// this call. Return whether such a requirement was handled here.
-    pub(super) fn function_laws_met(
-        &mut self,
-        at: Location,
+    /// GEN-18: what each law the `requires` of `callee` asks says of the
+    /// function this call gives, by the site of its predicate. Empty where
+    /// the condition names no law.
+    pub(super) fn function_laws(
+        &self,
         callee: (usize, usize),
-        generics: &[Argument],
-        packs: &[hir::TypePackArgument],
         arguments: &[hir::Argument],
-    ) -> bool {
-        let Some(condition) =
-            self.env.program.modules[callee.0].declarations[callee.1].requirement(self.env.program)
-        else {
-            return false;
+    ) -> Vec<LawAnswer> {
+        let module = &self.env.program.modules[callee.0];
+        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
+            return Vec::new();
         };
-        let Detail::Callable(signature) = &self.env.program.modules[callee.0].details[callee.1]
-        else {
-            return false;
+        let Detail::Callable(signature) = &module.details[callee.1] else {
+            return Vec::new();
         };
-        let laws = super::law_calls::verdicts(&condition, &|node| {
+        super::law_calls::verdicts(&condition, &|node| {
             self.law_call(callee, signature, node, &|parameter| {
                 arguments
                     .iter()
                     .find(|argument| argument.parameter == Some(parameter))
                     .map(|argument| &argument.value)
             })
-        });
-        if laws.is_empty() {
-            return false;
+        })
+    }
+
+    /// GEN-18b: each condition on a law that the `requires` of `callee`
+    /// cannot hold without, where the call passes on a pack that only the
+    /// body's own caller supplies. The rest of the `requires` waits for
+    /// that caller; what is known of the law does not.
+    fn forwarded_laws_met(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+    ) {
+        if laws.is_empty() || unmet_reported(self.results.diagnostics, at) {
+            return;
         }
-        let cycles_before = self.solver.cycles();
-        let Some((condition, held, _)) =
-            self.requires_told_with_laws(callee, generics, packs, None, &laws)
-        else {
-            return true;
+        let program = self.env.program;
+        let Some((_, condition)) = required(program, callee) else {
+            return;
         };
-        // A repeat is not reported, but is rejected all the same (GEN-3).
-        if unmet_reported(self.results.diagnostics, at) {
-            if held == Some(false) {
-                self.record_rejected(at, callee, generics, packs);
-            }
-            return true;
+        let mut asked = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|term| {
+                term.predicate() != Some(Predicate::And)
+                    && term
+                        .operations()
+                        .any(|node| laws.iter().any(|(site, _)| *site == node.site()))
+            },
+            &mut asked,
+        );
+        for part in &asked {
+            let held = self.condition_part_holds(callee, (generics, type_packs), (laws, &[]), part);
+            let report = match held {
+                Some(true) => continue,
+                Some(false) => unmet(program, callee, at, &condition),
+                None => untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN),
+            };
+            self.reject(report, callee, generics, type_packs);
+            return;
         }
-        // GEN-16: a cycle found under the test of this `requires` is
-        // its rejection, already reported where the test began.
-        if self.solver.cycles() > cycles_before {
-            return true;
-        }
-        if held == Some(false) {
-            let report = unmet(self.env.program, callee, at, &condition);
-            self.reject(report, callee, generics, packs);
-        } else if held.is_none() {
-            let report = untold_with_reason(
-                self.env.program,
-                callee,
-                at,
-                &condition,
-                "the function's declared law is not known for this call",
-            );
-            self.reject(report, callee, generics, packs);
-        }
-        true
     }
 
     /// What a requirement asks of its operator's result, as the call it
@@ -2210,6 +2288,30 @@ impl<'a> Typer<'a> {
             }
         }
         found
+    }
+
+    /// GEN-7, GEN-16: whether the enclosing declaration states that
+    /// `operator` does not take these types: `!(add_(T, T) -> T)` alone
+    /// in its `requires`, or joined to the rest by `&&`.
+    pub(in crate::values) fn states_unmet(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SourceUse, Type)],
+        result: Option<&Type>,
+    ) -> bool {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        refused_calls(&condition, &mut calls);
+        calls.iter().any(|call| {
+            self.requirement_of(call, &[])
+                .is_some_and(|(stated, types, arrow)| {
+                    stated == operator
+                        && types.iter().eq(operands.iter().map(|(_, ty)| ty))
+                        && arrow.as_ref() == result
+                })
+        })
     }
 
     /// The operator a constraint call written in the enclosing
@@ -2901,6 +3003,16 @@ struct RequiredPlace {
     parameter: usize,
 }
 
+/// GEN-16: whether `condition` cannot hold without a named operator
+/// requirement.
+fn names_operator(program: &Program, condition: &SourceUse) -> bool {
+    let mut calls = Vec::new();
+    required_calls(condition, &mut calls);
+    calls
+        .iter()
+        .any(|call| named_operator(program, call).is_some())
+}
+
 /// The constraint calls of a condition that hold wherever the condition
 /// does: the condition itself, and each side of an `&&` (GEN-15).
 fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
@@ -2910,6 +3022,25 @@ fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
         Some(Predicate::And) => {
             for side in node.parts() {
                 required_calls(&side, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The constraint calls that hold nowhere a condition does: each under a
+/// `!` that is the condition itself or a side of its `&&` (GEN-15).
+fn refused_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => calls.extend(
+            node.operand(Operand::Sole)
+                .map(|inner| inner.condition_term())
+                .filter(|inner| inner.predicate() == Some(Predicate::Call)),
+        ),
+        Some(Predicate::And) => {
+            for side in node.parts() {
+                refused_calls(&side, calls);
             }
         }
         _ => {}
@@ -3834,6 +3965,18 @@ fn requires_holds(
         }),
         &[],
     )
+}
+
+/// What a requirement's GEN-18 predicate, by its site, says of the
+/// function a call gives: `None` where that is not known.
+pub(super) type LawAnswer = (crate::body::Site, Option<bool>);
+
+/// Why a condition is not told for want of a law (GEN-18b).
+const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";
+
+/// Whether a law the condition asks is not known for the function given.
+fn law_unknown(laws: &[LawAnswer]) -> bool {
+    laws.iter().any(|(_, answer)| answer.is_none())
 }
 
 /// The rejection of a call of a function, or an application of a

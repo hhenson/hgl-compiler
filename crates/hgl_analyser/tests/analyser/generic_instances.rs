@@ -5,6 +5,7 @@
 //! it is judged where an instance makes it known. Each test cites its
 //! rule.
 
+mod admitted_uses;
 mod pack_replay;
 mod struct_widening;
 mod value_checks;
@@ -765,9 +766,9 @@ fn the_proposed_option_fragment_is_held_to_its_words() {
 /// `list<U>`, and outranks one for any `T` whatever that one's condition
 /// comes to: the list candidate admits `kind(value)` in
 /// `wrap<U>(value: list<U>)` at the declaration, with nothing stated.
-/// Where the candidate whose condition is not known is as specific as the
-/// one that takes it, which of them is selected is not known, and the
-/// body rejects.
+/// GEN-7b: so does `tied`, whose first candidate takes every `U`, though
+/// the other is as specific. An instance both take rejects at the call
+/// that makes it (GEN-7e, GEN-6h).
 #[test]
 fn a_candidate_that_outranks_every_one_not_told_is_known() {
     let checked = module(concat!(
@@ -780,13 +781,15 @@ fn a_candidate_that_outranks_every_one_not_told_is_known() {
         "impl const fn tied<T>(value: T) -> i64 requires !(T == i64) => 2\n",
         "const fn level<U>(value: U) -> i64 => tied(value)\n",
         "const fn lists(values: list<i64>) -> i64 => wrap(values)\n",
+        "const fn one() -> i64 => level(1)\n",
+        "const fn both() -> i64 => level(\"a\")\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:7:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:8:15 warning/operator.candidates_tie GEN-6",
-            "m.hgl:9:39 operator/operator.no_candidate GEN-5",
+            "m.hgl:12:27 operator/operator.ambiguous GEN-5",
         ],
         "{}",
         checked.report
@@ -3837,8 +3840,8 @@ fn a_call_of_another_generic_function_is_judged_by_what_the_body_states() {
             "m.hgl:6:66 constraint/requires.unmet GEN-7",
             "m.hgl:9:66 constraint/requires.unmet GEN-7",
             // No candidate of `add_` takes a `Y` the body says nothing of:
-            // the requirement does not hold.
-            "m.hgl:12:35 constraint/requires.unmet GEN-3",
+            // the requirement is not known to hold.
+            "m.hgl:12:35 constraint/requires.unmet GEN-7",
             "m.hgl:15:81 constraint/requires.unmet GEN-7",
             "m.hgl:16:27 constraint/requires.unmet GEN-7",
             "m.hgl:19:24 constraint/requires.unmet GEN-3",

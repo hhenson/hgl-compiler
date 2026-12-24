@@ -961,3 +961,140 @@ fn parentheses_inside_a_negated_bool_preserve_the_forwarded_binding() {
         );
     }
 }
+
+/// A `need` that asks `asked` and a generic `relay` that states `stated`
+/// and gives its function on to it.
+fn law_relay(asked: &str, stated: &str) -> String {
+    format!(
+        "module m\n\
+         const fn need<T, const n: i64 = 1>(f: const fn(T, T) -> T, a: T) -> T requires {asked} => f(a, a)\n\
+         const fn relay<T, const n: i64 = 1>(f: const fn(T, T) -> T, a: T) -> T requires {stated} => need<T, n>(f, a)\n"
+    )
+}
+
+#[test]
+fn a_stated_law_and_another_stated_condition_are_judged_together() {
+    // GEN-7c conditions 1 and 2, GEN-18b condition 2 (#2273).
+    for both in [
+        "T == i64 && associative(f)",
+        "T in {i64, f64} && associative(f)",
+        "T == i64 && !associative(f)",
+        "n in {1, 2} && associative(f)",
+    ] {
+        let accepted = check(&[("m.hgl", &law_relay(both, both))]);
+        assert!(!accepted.rejected, "{both}: {}", accepted.report);
+    }
+    let either = check(&[(
+        "m.hgl",
+        &law_relay("T == f64 || associative(f)", "T == f64"),
+    )]);
+    assert!(!either.rejected, "{}", either.report);
+    for (asked, stated) in [
+        (
+            "T == i64 && associative(f)",
+            "T in {i64, f64} && associative(f)",
+        ),
+        ("T == i64 && associative(f)", "T == i64"),
+        ("T == i64 && associative(f)", "associative(f)"),
+        ("T == i64 && associative(f)", "T == i64 && !associative(f)"),
+    ] {
+        let rejected = check(&[("m.hgl", &law_relay(asked, stated))]);
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .any(|finding| finding.code == "constraint/requires.unmet"),
+            "{asked} under {stated}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_law_stays_known_or_missing_where_a_pack_is_given_on() {
+    // GEN-17, GEN-18b: a relay gives a function and its pack on (#2273).
+    let each = "each k in arg_keys(As) { As[k] == Ps[k] }";
+    let source = |stated: &str, call: &str| {
+        format!(
+            "{LAWS}\
+             const fn need<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R \
+             requires associative(f) && {each} => f(...args)\n\
+             const fn relay<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R \
+             {stated} => need(f, ...args)\n\
+             const fn called() -> i64 => relay({call}, 2, 3)\n"
+        )
+    };
+    let law = format!("requires associative(f) && {each}");
+    let accepted = check(&[("m.hgl", &source(&law, "plus<i64>"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let not = format!("requires !associative(f) && {each}");
+    for (stated, call) in [
+        (law.as_str(), "ordinary"),
+        (not.as_str(), "ordinary"),
+        ("", "ordinary"),
+        ("", "plus<i64>"),
+    ] {
+        let rejected = check(&[("m.hgl", &source(stated, call))]);
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .any(|finding| finding.code == "constraint/requires.unmet"),
+            "{stated} {call}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_law_and_an_operator_requirement_are_judged_together() {
+    // GEN-7c, GEN-16, GEN-18b: neither answer stands in for the other
+    // (#2273, #2316).
+    let takes = "associative(f) && add_(T, T) -> T";
+    let lacks = "associative(f) && !(add_(T, T) -> T)";
+    for (asked, stated) in [
+        (takes, takes),
+        (takes, "associative(f) && T in {i64, f64}"),
+        (lacks, "associative(f) && T in {bool}"),
+    ] {
+        let accepted = check(&[("m.hgl", &law_relay(asked, stated))]);
+        assert!(
+            !accepted.rejected,
+            "{asked} under {stated}: {}",
+            accepted.report
+        );
+    }
+    for (asked, stated) in [
+        (takes, "T in {i64, f64}"),
+        (takes, "associative(f)"),
+        (lacks, "associative(f)"),
+        (lacks, "associative(f) && T in {bool, i64}"),
+    ] {
+        let rejected = check(&[("m.hgl", &law_relay(asked, stated))]);
+        let summary = rejected.summary();
+        assert!(
+            matches!(&summary[..], [report] if report.starts_with("m.hgl:3:")
+                && report.ends_with("constraint/requires.unmet GEN-7")),
+            "{asked} under {stated}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_negated_operator_requirement_is_not_met_beside_a_values_type() {
+    // GEN-7c, GEN-16: whether `add_` takes a bare `T` is not known, also
+    // where the body states the type of a value parameter (#2316).
+    let rejected = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn need<T, N>(v: T) -> i64 requires !(add_(T, T) -> T) && type(N) == i64 => 1\n\
+         const fn relay<T, N>(v: T) -> i64 requires type(N) == i64 => need<T, N>(v)\n",
+    )]);
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:3:62 constraint/requires.unmet GEN-7"],
+        "{}",
+        rejected.report
+    );
+}

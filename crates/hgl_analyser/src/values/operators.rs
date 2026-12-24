@@ -1089,7 +1089,7 @@ impl<'a> Typer<'a> {
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
-            Settled::Elsewhere => {}
+            Settled::Elsewhere | Settled::Provisional => {}
         }
         // An argument could not be tried once the function's readings
         // were used up (`REREADS`): the call is then not judged.
