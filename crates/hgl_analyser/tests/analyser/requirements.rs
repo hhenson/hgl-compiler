@@ -5642,6 +5642,87 @@ fn recovered_conjunction_can_reject_a_call() {
     );
 }
 
+/// GEN-10a, GEN-17: `types` and `arg_keys` view one type pack, and any
+/// other operand rejects where it is written, called or not.
+#[test]
+fn a_pack_view_rejects_an_operand_that_is_no_pack() {
+    let mismatch = "type/type.mismatch";
+    for condition in [
+        "each X in types(T) { X == i64 }",
+        "any X in types(T) { X == i64 }",
+        "each X in arg_keys(T) { T[X] == i64 }",
+        "each X in types() { X == i64 }",
+        "each X in types(items) { X == i64 }",
+        "each X in types(Price) { X == i64 }",
+        "each X in types(Ts, Us) { X == i64 }",
+    ] {
+        for declaration in [
+            "const fn f<T, ...Ts, ...Us>(value: T, items: ...Ts, others: ...{Us}) -> i64",
+            "operator f<T, ...Ts, ...Us>(value: T, items: ...Ts, others: ...{Us}) -> i64",
+        ] {
+            let body = if declaration.starts_with("const") {
+                " => 1"
+            } else {
+                ""
+            };
+            let source =
+                format!("struct Price {{ bid: f64 }}\n{declaration} requires {condition}{body}\n");
+            let checked = module(&source);
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, [mismatch], "{source}\n{}", checked.report);
+        }
+    }
+    for condition in [
+        "each X in types(Ts) { X == i64 }",
+        "each X in arg_keys(Us) { Us[X] == i64 }",
+        // EXPR-1: parentheses around the name change nothing.
+        "each X in types((Ts)) { X == i64 }",
+        "each X in arg_keys((Us)) { Us[X] == i64 }",
+    ] {
+        let checked = module(&format!(
+            "const fn f<...Ts, ...Us>(items: ...Ts, others: ...{{Us}}) -> i64 requires {condition} => 1\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
+    }
+}
+
+/// GEN-10d, condition 5: a type pack is no type, so its bare name is not
+/// an operand of a relation, a member of a set or a requirement's argument.
+#[test]
+fn a_bare_pack_in_a_condition_is_no_type() {
+    for condition in [
+        "Ts == i64",
+        "i64 != Ts",
+        "Ts in {i64}",
+        "A in {Ts}",
+        "leaf(Ts) -> str",
+        "A == strip_null(Ts)",
+    ] {
+        for declaration in [
+            "const fn f<A, ...Ts>(value: A, items: ...Ts) -> i64",
+            "operator f<A, ...Ts>(value: A, items: ...Ts) -> i64\nimpl const fn f<A, ...Ts>(value: A, items: ...Ts) -> i64",
+        ] {
+            let source =
+                format!("operator leaf<T>(v: T) -> str\n{declaration} requires {condition} => 1\n");
+            let checked = module(&source);
+            let found: Vec<_> = checked
+                .findings
+                .iter()
+                .map(|f| (f.code.as_str(), f.primary.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [("type/type.not_a_type", "Ts")],
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+    let checked =
+        module("const fn f<...Ts>(items: ...Ts) -> i64 requires tuple<...Ts> == tuple<i64> => 1\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-10: only recovery inside the argument list changes view arity.
 #[test]
 fn pack_view_requires_one_written_entry() {

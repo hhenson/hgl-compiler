@@ -239,6 +239,13 @@ impl Position {
         bare: true,
     };
 
+    /// One type of a constraint: open but for a type pack, which is a
+    /// sequence of types and no type (GEN-10d).
+    const OPERAND: Position = Position {
+        pack: false,
+        ..Position::OPEN
+    };
+
     /// A place for an ordinary value type only.
     fn value(what: &'static str, rule: &'static str) -> Position {
         Position {
