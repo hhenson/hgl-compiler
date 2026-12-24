@@ -528,9 +528,9 @@ impl<'a> Typer<'a> {
     }
 
     /// Binds the packs that the functions given to the operator reflect, and the
-    /// result they project (FN-8, GEN-17). `Err` holds
-    /// the positions of the functions that still fit, where a pack a function
-    /// reflects is at fault; it is empty for any other reason.
+    /// result they project (FN-8, GEN-17). `Err` holds the positions of
+    /// the functions that still fit, where a pack a function reflects is at
+    /// fault; it is empty for any other reason.
     pub(super) fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),

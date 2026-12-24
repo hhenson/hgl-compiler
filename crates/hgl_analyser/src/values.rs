@@ -55,7 +55,8 @@ use selection::Candidate;
 pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
-pub(crate) use candidates::{Selecting, select_in_instance};
+pub(crate) use candidates::Selecting;
+pub(crate) use selected_calls::select_in_instance;
 
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
@@ -151,6 +152,8 @@ mod operands;
 mod pack_entries;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
+// The call an operator gives once its candidate is known (GEN-5, GEN-7).
+mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;

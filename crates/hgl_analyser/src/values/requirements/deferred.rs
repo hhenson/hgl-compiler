@@ -1,5 +1,6 @@
-//! A type whose parts are known only in the instance, resolved where it is
-//! read (TYPE-18, GEN-7). Part of [`super`].
+//! A written type that asks for another by `type(e)`, resolved in the body
+//! that is being read, an instance's or not (TYPE-18, GEN-7). Part of
+//! [`super`].
 
 use super::*;
 

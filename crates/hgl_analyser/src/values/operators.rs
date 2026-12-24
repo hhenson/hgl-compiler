@@ -2246,42 +2246,6 @@ impl<'a> Typer<'a> {
             given.value
         }
     }
-
-    /// The call of an operator for which no candidate is selected: its
-    /// arguments as they were read, and no callee. One whose first
-    /// reading was taken back is read where it stands.
-    pub(super) fn unselected(&mut self, given: Vec<Given>, form: Form) -> ExprKind {
-        let arguments = given
-            .into_iter()
-            .map(|given| hir::Argument {
-                parameter: None,
-                pack: None,
-                value: if given.retried && !given.by_function {
-                    if let Some(schema) = &given.explicit
-                        && super::braces::contains_braced_literal(given.source().view())
-                    {
-                        self.read_source_with_fit(
-                            given.source(),
-                            Some(schema),
-                            super::expressions::ExpressionFit::InputPattern,
-                        )
-                    } else {
-                        self.read_source(given.source(), Some(&Type::Unknown))
-                    }
-                } else {
-                    given.value
-                },
-            })
-            .collect();
-        ExprKind::Call {
-            callee: Callee::Unread,
-            arguments,
-            form,
-            text: None,
-            braced: Vec::new(),
-            lifted: false,
-        }
-    }
 }
 
 /// How the candidates take an anonymous function at each of the
