@@ -22,7 +22,7 @@
 //! instances call the selected calendar and rolling operations (TEN-5,
 //! TEN-6, TEN-7, TEN-8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_analyser::hir::{
     Answer, Argument, Body, Callee, Expectations, ExprKind, Local, PackKey, ValueCategory,
@@ -191,15 +191,19 @@ impl Instances {
     /// given a name of its own.
     pub fn of(program: &Program, mut made: Monomorphised) -> Instances {
         let mut instances = Instances::default();
+        // The suffixes each declaration's instances have so far.
+        let mut suffixes: HashMap<(usize, usize), HashSet<String>> = HashMap::new();
         for (position, made) in made.take_instances().into_iter().enumerate() {
             let declaration = made.key.declaration;
             let found = instances.declared.entry(declaration).or_default();
             let plain = plain_name(program, &made.key, &made.requirements);
             // Two sets of arguments may differ only in characters that
             // are no letter or digit: a number then tells them apart.
+            let given = suffixes.entry(declaration).or_default();
             let mut suffix = plain.clone();
             let mut number = found.len();
-            while found.iter().any(|instance| instance.suffix == suffix) {
+            // `insert` is false where the set holds the suffix already.
+            while !given.insert(suffix.clone()) {
                 suffix = format!("{plain}_{number}");
                 number += 1;
             }
