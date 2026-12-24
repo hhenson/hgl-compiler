@@ -230,7 +230,6 @@ impl<'a> Typer<'a> {
                 error: Box::new(Type::Error),
             };
             self.checked_read(value, result, true)
-                .unwrap_or_else(|value| value)
         };
         match &value.ty {
             Type::Result {

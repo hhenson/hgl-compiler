@@ -334,21 +334,19 @@ impl<'a> Typer<'a> {
             },
             _ => return value,
         };
-        match self.checked_read(value, result_type, nullable) {
-            Ok(result) if nullable => self.take(result, super::forms::Taken::Nullable),
-            Ok(value) | Err(value) => value,
+        let taken = nullable && self.takes_nullable_form(&value);
+        let value = self.checked_read(value, result_type, nullable);
+        if taken {
+            self.take(value, super::forms::Taken::Nullable)
+        } else {
+            value
         }
     }
 
     /// ERR-14: the checked temporal read `value` as the result it gives, of
     /// type `result`; `nullable` where the place then takes that result as
-    /// its `T?`. `Err` gives back any other value as it is.
-    pub(super) fn checked_read(
-        &self,
-        value: Expr,
-        result: Type,
-        nullable: bool,
-    ) -> Result<Expr, Expr> {
+    /// its `T?`. Any other value is given back as it is.
+    pub(super) fn checked_read(&self, value: Expr, result: Type, nullable: bool) -> Expr {
         let at = value.at;
         let kind = match value.kind {
             ExprKind::CheckedChild {
@@ -365,15 +363,15 @@ impl<'a> Typer<'a> {
             _ if reads_delta(&value) || (!nullable && reads_cycle(self.env.program, &value)) => {
                 ExprKind::CheckedDelta(Box::new(value))
             }
-            _ => return Err(value),
+            _ => return value,
         };
-        Ok(Expr {
+        Expr {
             kind,
             ty: result,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
-        })
+        }
     }
 
     /// [`Self::fit`], for a function's argument or a graph's result. In
