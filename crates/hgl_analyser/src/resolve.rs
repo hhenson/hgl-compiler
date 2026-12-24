@@ -46,6 +46,7 @@ use crate::program::{
     Binding, Decision, DeclarationKind, ImportKind, Injectable, InterfaceKind, LocalKind, Module,
     NameUse, PreludeName, Program,
 };
+use crate::struct_lines::{StructId, StructLines, Written};
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
@@ -74,7 +75,8 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             frames: Vec::new(),
             hidden: HashMap::new(),
             held_names: Vec::new(),
-            declared_structs: HashMap::new(),
+            struct_lines: StructLines::default(),
+            struct_fields: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
             bindings: HashMap::new(),
@@ -327,14 +329,6 @@ struct Hidden {
     what: &'static str,
 }
 
-/// What a struct declares that the structs below it inherit.
-struct Declared<'a> {
-    /// The name of each field its own members write, in order.
-    fields: Vec<(&'a str, Location)>,
-    /// The structs its written bases name, in order.
-    parents: Vec<(usize, usize)>,
-}
-
 struct Resolver<'a> {
     program: &'a Program,
     store: &'a BodyStore,
@@ -364,9 +358,12 @@ struct Resolver<'a> {
     /// its name alone, and each alias one of them is written through
     /// (SVC-43).
     held_names: Vec<HeldName>,
-    /// UNIT-7: what each struct met declares, worked out once per module
-    /// and kept (see `hide_inherited_fields`).
-    declared_structs: HashMap<(usize, usize), Declared<'a>>,
+    /// UNIT-7: the structs that each struct met has fields from, worked out
+    /// once per module (see `hide_inherited_fields`).
+    struct_lines: StructLines,
+    /// The name of each field that the own members of a struct of a line
+    /// write, in order.
+    struct_fields: HashMap<StructId, Vec<(&'a str, Location)>>,
     diagnostics: &'a mut Diagnostics,
     uses: Vec<((OwnerId, Option<TermId>), NameUse)>,
     /// What each resolved reference is bound to, by its `Ref` term.
@@ -1277,59 +1274,52 @@ impl<'a> Resolver<'a> {
     /// the file that declares it, so a chain through other modules is
     /// followed too.
     ///
-    /// Each struct above is met once, a struct before its parents and the
-    /// first base with all above it before the second. So the field that
-    /// is hidden for a name is the one of the nearest parent, and a cycle
-    /// of parents, which TYPE-6 rejects, ends. The structs still to meet
-    /// are in a list, and this function does not call itself, since a
-    /// chain of parents is as long as the source makes it.
+    /// The field that is hidden for a name is the first in the struct's
+    /// line ([`StructLines`]), which the structs under one parent share.
     fn hide_inherited_fields(&mut self, declaration: usize) {
-        let mut met: HashSet<(usize, usize)> = HashSet::new();
-        let mut to_do = vec![(self.index, declaration)];
-        while let Some(id) = to_do.pop() {
-            if !met.insert(id) {
-                continue;
-            }
-            if !self.declared_structs.contains_key(&id) {
-                let declared = self.declared_struct(id);
-                self.declared_structs.insert(id, declared);
-            }
-            let declared = &self.declared_structs[&id];
+        // Taken out while the closure below has the rest of the resolver.
+        let mut lines = std::mem::take(&mut self.struct_lines);
+        let structure = (self.index, declaration);
+        lines.follow(structure, |id| {
+            let fields = self.written_fields(id);
+            let written = Written {
+                has_fields: !fields.is_empty(),
+                parents: self.parent_structs(id),
+            };
+            self.struct_fields.insert(id, fields);
+            written
+        });
+        for id in lines.line(structure) {
             // The struct's own fields are hidden already, as its own.
-            for &(name, at) in &declared.fields {
+            for &(name, at) in &self.struct_fields[&id] {
                 self.hidden.entry(name).or_insert(Hidden {
                     at,
                     what: "an inherited field of the struct",
                 });
             }
-            // `pop` takes the last: the first base goes in last.
-            to_do.extend(declared.parents.iter().rev());
         }
+        self.struct_lines = lines;
     }
 
-    /// The fields the struct at `id` writes and the structs its bases
-    /// name.
-    fn declared_struct(&self, id: (usize, usize)) -> Declared<'a> {
+    /// The name of each field the own members of the struct at `id` write,
+    /// in order.
+    fn written_fields(&self, id: StructId) -> Vec<(&'a str, Location)> {
         let (module, declaration) = id;
-        let program = self.program;
-        let store = self.store;
+        let (program, store) = (self.program, self.store);
         let declared = &program.modules[module].declarations[declaration];
+        let Some(owner) = declared.owner else {
+            return Vec::new();
+        };
         let file = program.modules[module].files[declared.file].file;
-        let fields = declared.owner.map_or_else(Vec::new, |owner| {
-            let body = store.owner(owner);
-            // A field's name is the first identifier of its member;
-            // `time` may be one (LEX-9) and is no name to look up.
-            body.declaration
-                .members
-                .iter()
-                .filter_map(|member| origin_identifiers(body.origin(member.at)).next())
-                .map(|name| (&*name.text, Location::new(file, name.span)))
-                .collect()
-        });
-        Declared {
-            fields,
-            parents: self.parent_structs(id),
-        }
+        let body = store.owner(owner);
+        // A field's name is the first identifier of its member; `time`
+        // may be one (LEX-9) and is no name to look up.
+        body.declaration
+            .members
+            .iter()
+            .filter_map(|member| origin_identifiers(body.origin(member.at)).next())
+            .map(|name| (&*name.text, Location::new(file, name.span)))
+            .collect()
     }
 
     /// The struct declarations a struct's written bases name.
