@@ -36,6 +36,7 @@ use super::activity::enumeration;
 use super::composites::changes_whole;
 use super::forms::Family;
 use super::names;
+use super::natives::is_native_value;
 use super::nodes::Role;
 use super::reasons;
 use super::statements::Scope;
@@ -157,10 +158,11 @@ fn nullable_struct_field(
             kind: NamedKind::Struct,
             ..
         } => nullable_struct_fields_cached(program, ty, checked, expansions, limit),
-        Type::Named { .. } => structs_enumeration(program, ty),
+        Type::Named { .. } => structs_enumeration(program, ty) || is_native_value(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
                 || structs_enumeration(program, inner)
+                || is_native_value(program, inner)
         }
         Type::Atomic(inner) => {
             matches!(

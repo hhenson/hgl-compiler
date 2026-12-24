@@ -85,7 +85,8 @@ lowering: done
 hgraph: partial
 
 - A native type of a module is its provider's own C++ type, whose author defines its equality, hash, text and properties. It is a payload and a key where an enum is one.
-- Left: one in a struct's bundle (#2832), and one that crosses a native adaptor's channel.
+- A struct holds one, or its nullable, wherever it holds a `str` (TYPE-9). A set or a dictionary field of such a struct has it as no key yet.
+- Left: one that crosses a native adaptor's channel.
 
 ## NATIVE-7
 

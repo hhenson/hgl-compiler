@@ -1,7 +1,7 @@
 //! A native type of a module, from its provider to the places a program has
 //! for a value (NATIVE-6, NATIVE-7, #2833): the values, properties and
 //! structs that cross, equality the author defines, and a dictionary, a
-//! `state`, a `subscribe`, a `publish` and a `response` of one.
+//! `state`, a `subscribe`, a `publish`, a `response` and a struct of one.
 
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +12,7 @@ const WIRES: &str = include_str!("../fixtures/demo.native_types/wires.hgl");
 const WIRES_CPP: &str = include_str!("../fixtures/demo.native_types/wires.cpp");
 const USERS: &str = include_str!("../fixtures/demo.native_types/users.hgl");
 const FORMS: &str = include_str!("../fixtures/demo.native_types/forms.hgl");
+const STRUCTS: &str = include_str!("../fixtures/demo.native_types/structs.hgl");
 const FAILING: &str = include_str!("../fixtures/demo.native_types/failing.hgl");
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
 
@@ -54,12 +55,13 @@ fn a_native_type_is_a_value_of_the_program() {
     let sources = [
         ("src/users.hgl", USERS),
         ("src/forms.hgl", FORMS),
+        ("src/structs.hgl", STRUCTS),
         ("src/failing.hgl", FAILING),
     ];
     let root = project("native-types", &sources);
     let (status, said) = hgl(&root, &["test", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
-    let passed = (WIRES.to_owned() + USERS + FORMS)
+    let passed = (WIRES.to_owned() + USERS + FORMS + STRUCTS)
         .matches("\ntest ")
         .count();
     let summary = format!("{passed} passed, 1 failed, 0 not run");

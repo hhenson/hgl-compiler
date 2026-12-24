@@ -1372,6 +1372,44 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
     assert!(said.iter().all(|said| said.contains(why)), "{said:?}");
 }
 
+/// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and
+/// nullable, so a struct that holds one is written as connections, whole,
+/// nullable and generic.
+#[test]
+fn a_struct_holds_a_native_type() {
+    let source = "module demo.wires\n\
+         native type Wire { number: i64 }\n\
+         struct Output { stream: Wire\n spare: Wire?\n data: str }\n\
+         struct Held<T> { it: T\n n: i64 }\n\
+         fn parts(one: atomic<Output>) -> Output { when { return one } }\n\
+         fn maybe(one: atomic<Output>) -> Output? { when { return one } }\n\
+         fn held(it: Wire) -> atomic<Held<Wire>> { when { return Held(it: it, n: 1) } }\n\
+         fn stream(one: Output) -> i64 => one.stream.number\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let types = output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-wires.h")
+        .expect("the types header is written");
+    let theirs = "::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl";
+    // What hgraph is told of the type comes before the struct that asks it.
+    let places: Vec<_> = [
+        format!("struct hgraph::scalar_descriptor<{theirs}>"),
+        format!("::hgraph::Field<\"stream\", {theirs}>"),
+        format!("::hgraph::Field<\"spare\", ::hgraph::Optional<{theirs}>>"),
+    ]
+    .iter()
+    .map(|part| {
+        types
+            .text
+            .find(part)
+            .unwrap_or_else(|| panic!("{part} in {}", types.text))
+    })
+    .collect();
+    assert!(places.is_sorted(), "{places:?} in {}", types.text);
+}
+
 /// NATIVE-6, NATIVE-7: the program's type is the provider's own. The types
 /// header of its module tells the library of it, once. A property and a
 /// function that gives one or takes a struct are read through the module's

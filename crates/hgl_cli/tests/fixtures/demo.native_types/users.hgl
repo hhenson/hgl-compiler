@@ -1,13 +1,14 @@
 # What a program does with a native type of another module.
 module demo.wire_users
 
-# eval-run: compiler, 5 tests: a native type of a provider of this repository, in each place a program has for a value #2833
+# eval-run: compiler, 6 tests: a native type of a provider of this repository, in each place a program has for a value #2833
 
 use demo.wires::{Address, Wire, at, number_of, wire}
 
 subscribe seen(stream: Wire) -> i64
 publish sent(stream: Wire)
 feed heard() -> i64
+request opened{timeout: duration = 30s}(to: atomic<i64>) -> response<atomic<i64>, Wire>
 
 fn made(n: i64) -> Wire => at(n)
 fn held(n: i64) -> dict<i64, Wire> {
@@ -71,4 +72,18 @@ fn told(n: i64) -> i64 {
 test a_publish_sends_one {
     bind sending
     assert eval told(n: [4, 5]) == [0, 4, 5]
+}
+
+fn answers(all: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> dict<tuple<requestor_id, request_id>, result<Wire, error>> {
+    when modified(all) {
+        var next: dict<tuple<requestor_id, request_id>, result<Wire, error>> = {:}
+        for key, to in delta_value(all).updated { next[key] = ok(at(to)) }
+        return delta<dict<tuple<requestor_id, request_id>, result<Wire, error>>>(updated: next)
+    }
+}
+adaptor opening serves opened { opened = answers(opened.requests) }
+fn got(n: i64) -> i64 => number_of(ok_value(opened(n).outcome))
+test a_response_gives_one {
+    bind opening
+    assert eval got(n: [5]) == [_, _, 5]
 }
