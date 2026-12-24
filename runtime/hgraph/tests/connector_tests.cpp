@@ -2,8 +2,8 @@
 // alone: offers, settings, sends and resets between the marks of scripted
 // cycles, with no graph, no clock and no sleep. The rows are those of core's
 // services contract ("The bound and the forms", "A status", "The end of a
-// run") whose result type's delta is its value. connector_run_tests.cpp has
-// the nodes, in a run.
+// run"). arrivals_tests.cpp has which deltas join and what they merge into, and
+// connector_run_tests.cpp the nodes, in a run.
 #include <hglrt/channels.h>
 #include <hglrt/hglrt.h>
 
@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -80,22 +81,24 @@ struct Scripted {
 };
 
 /// A run of one instance, whose cycles the test makes. Its call is live from
-/// the start unless the test says otherwise.
-template <class D = str, class S = i64>
+/// the start unless the test says otherwise. `Result` is the form of a result type
+/// whose delta D is a type of its own.
+template <class D = str, class S = i64, class Result = void>
 struct Script {
     using Provider = Scripted<D, S>;
 
     Log log;
     typename Provider::Script script{};
     Adaptors adaptors;
-    Channel<Provider>* channel = nullptr;
+    Channel<Provider, S, Result>* channel = nullptr;
+    const Form form;
     datetime now{1h};
     int woken = 0;
 
-    explicit Script(Settings settings = {}) {
+    explicit Script(Settings settings = {}) : form(settings.form) {
         script.log = &log;
         settings.names = {"socket", "wire<i64>", "venue"};
-        channel = &adaptors.bind<Provider>({&script}, std::move(settings));
+        channel = &adaptors.bind<Provider, S, Result>({&script}, std::move(settings));
         channel->wakes([this] { ++woken; });
         channel->live(true, now);
     }
@@ -117,7 +120,15 @@ struct Script {
     }
 
     hglrt::connector<D>& out() { return *script.out; }
-    std::optional<D> take() { return channel->take(); }
+    /// What the call takes, under `conflate` an arrival that one delta says.
+    std::optional<D> take() {
+        if (form != Form::conflate) {
+            return channel->take();
+        }
+        std::vector<D> taken = channel->take_merged();
+        CHECK(taken.size() <= 1);
+        return taken.empty() ? std::nullopt : std::optional<D>{std::move(taken.front())};
+    }
     void send(const S& value) { channel->template give<hgraph::TS<S>>(value, now); }
 
     /// What the cycle under way delivers of the status, as text.
@@ -190,11 +201,43 @@ std::jthread waiting_offer(hglrt::connector<Noted>& out, i64 value) {
     return offer;
 }
 
+/// `struct Both { a: Noted, b: Noted }`, whose delta is moved as an offer of it
+/// begins to wait.
+struct Both {
+    Noted a;
+    Noted b;
+};
+struct BothDelta {
+    std::optional<Noted> a{};
+    std::optional<Noted> b{};
+};
+using BothTS = hgraph::NominalTSB<Both, hgraph::Field<"a", hgraph::TS<Noted>>, hgraph::Field<"b", hgraph::TS<Noted>>>;
+
 std::optional<i64> number(const std::optional<Noted>& taken) {
     return taken.has_value() ? std::optional{taken->value} : std::nullopt;
 }
 
+/// `a` and `b` of a delta, none for one it leaves.
+using Numbers = std::pair<std::optional<i64>, std::optional<i64>>;
+Numbers numbers(const std::optional<BothDelta>& taken) {
+    REQUIRE(taken.has_value());
+    return {number(taken->a), number(taken->b)};
+}
+
+using Book = hgraph::TSD<str, hgraph::TS<i64>>;
+using BookDelta = hglrt::dict_delta<str, i64>;
+using Books = Script<BookDelta, i64, Book>;
+
 } // namespace
+
+template <>
+struct hglrt::delta_of<Both> {
+    using type = BothDelta;
+};
+template <>
+struct hglrt::fields<BothDelta> {
+    static constexpr auto members = std::tuple{&BothDelta::a, &BothDelta::b};
+};
 
 TEST_SUITE("connector") {
 
@@ -273,6 +316,152 @@ TEST_CASE("CSVC-3: burst takes all that was pending, or the earliest max_burst")
     two.cycle([&] { CHECK(two.channel->take_burst() == list<str>{"c"}); });
 }
 
+TEST_CASE("CSVC-20, items 4 to 6: an accepted delta collapses into the last arrival that no cycle fixes") {
+    const BookDelta a{{{"a", 1}}, {}};
+    const BookDelta b{{{"b", 2}}, {}};
+    const BookDelta again{{{"a", 3}}, {}};
+    const BookDelta c{{{"c", 4}}, {}};
+    SUBCASE("before a cycle begins") {
+        Books run;
+        run.started();
+        for (const BookDelta& offer : {a, b, again}) {
+            CHECK(run.out().try_send(offer));
+        }
+        run.cycle([&] { CHECK(run.take() == BookDelta{{{"a", 1}, {"b", 2}}, {}}); });
+        run.cycle([&] { CHECK(run.take() == again); });
+        run.cycle([&] { CHECK_FALSE(run.take().has_value()); });
+    }
+    SUBCASE("while a cycle is under way, and into what the cycle left once it has ended") {
+        Books run;
+        run.started();
+        CHECK(run.out().try_send(a));
+        run.cycle([&] {
+            CHECK(run.out().try_send(b));
+            CHECK(run.take() == a);
+            CHECK(run.out().try_send(again));
+        });
+        CHECK(run.out().try_send(c));
+        run.cycle([&] { CHECK(run.take() == BookDelta{{{"a", 3}, {"b", 2}, {"c", 4}}, {}}); });
+        run.cycle([&] { CHECK_FALSE(run.take().has_value()); });
+    }
+    SUBCASE("CSVC-2, item 3: at the bound one that would collapse is refused") {
+        Books run{{.max_pending = 2}};
+        run.started();
+        for (const BookDelta& offer : {a, b, again}) {
+            CHECK(run.out().try_send(offer));
+        }
+        CHECK_FALSE(run.out().try_send(c));
+        run.cycle([&] { CHECK(run.take() == BookDelta{{{"a", 1}, {"b", 2}}, {}}); });
+        CHECK(run.out().try_send(c));
+        run.cycle([&] { CHECK(run.take() == BookDelta{{{"a", 3}, {"c", 4}}, {}}); });
+    }
+    SUBCASE("a bound of one collapses nothing") {
+        Books run{{.max_pending = 1}};
+        run.started();
+        for (const BookDelta& offer : {a, b, again}) {
+            CHECK(run.out().try_send(offer));
+            CHECK_FALSE(run.out().try_send(c));
+            run.cycle([&] { CHECK(run.take() == offer); });
+        }
+    }
+    SUBCASE("CSVC-3, item 7: burst has a member for each arrival, as it is held") {
+        Books run{{.form = Form::burst, .max_burst = 2}};
+        run.started();
+        for (const BookDelta& offer : {a, b, again, a, c}) {
+            CHECK(run.out().try_send(offer));
+        }
+        run.cycle([&] {
+            CHECK(run.channel->take_burst() == list<BookDelta>{{{{"a", 1}, {"b", 2}}, {}}, again});
+        });
+        run.cycle([&] { CHECK(run.channel->take_burst() == list<BookDelta>{{{{"a", 1}, {"c", 4}}, {}}}); });
+    }
+}
+
+TEST_CASE("CSVC-2, CSVC-20: an offer that waited collapses as it is let in") {
+    using Run = Script<BothDelta, i64, BothTS>;
+    // Each is made in place: its first move is the offer's, as it begins to wait.
+    const auto a = [](i64 value, std::latch* moved = nullptr) {
+        return BothDelta{.a{std::in_place, value, moved}, .b{}};
+    };
+    const auto b = [](i64 value, std::latch* moved = nullptr) {
+        return BothDelta{.a{}, .b{std::in_place, value, moved}};
+    };
+    const auto waits = [](Run& run, auto make, i64 value) {
+        auto moved = std::make_shared<std::latch>(1);
+        std::jthread offer([&run, moved, make, value] { run.out().send_blocking(make(value, moved.get())); });
+        moved->wait();
+        return offer;
+    };
+    SUBCASE("into the last arrival, and takes no room") {
+        Run run{{.max_pending = 2}};
+        run.started();
+        CHECK(run.out().try_send(a(1)));
+        std::optional<std::jthread> offer;
+        run.cycle([&] {
+            CHECK(run.out().try_send(a(2)));
+            offer.emplace(waits(run, b, 3));
+            CHECK(numbers(run.take()) == Numbers{1, std::nullopt});
+            CHECK(run.out().try_send(a(4)));
+            CHECK_FALSE(run.out().try_send(a(5)));
+        });
+        run.cycle([&] { CHECK(numbers(run.take()) == Numbers{2, 3}); });
+        run.cycle([&] { CHECK(numbers(run.take()) == Numbers{4, std::nullopt}); });
+    }
+    SUBCASE("not into one that the cycle under way may take") {
+        Run run{{.max_pending = 2}};
+        run.started();
+        CHECK(run.out().try_send(a(1)));
+        CHECK(run.out().try_send(a(2)));
+        const auto offer = waits(run, b, 3);
+        run.cycle([&] { CHECK(numbers(run.take()) == Numbers{1, std::nullopt}); });
+        run.cycle([&] { CHECK(numbers(run.take()) == Numbers{2, std::nullopt}); });
+        run.cycle([&] { CHECK(numbers(run.take()) == Numbers{std::nullopt, 3}); });
+    }
+    SUBCASE("into another that waited") {
+        Run run{{.form = Form::burst, .max_pending = 2}};
+        run.started();
+        CHECK(run.out().try_send(a(1)));
+        CHECK(run.out().try_send(a(2)));
+        const auto first = waits(run, a, 3);
+        const auto second = waits(run, b, 4);
+        run.cycle([&] { CHECK(run.channel->take_burst().size() == 2); });
+        run.cycle([&] {
+            auto taken = run.channel->take_burst();
+            REQUIRE(taken.size() == 1);
+            CHECK(numbers(std::move(taken.front())) == Numbers{3, 4});
+        });
+    }
+}
+
+TEST_CASE("CSVC-11: under conflate deltas merge until the call takes them, conflict or none") {
+    Books run{{.form = Form::conflate, .max_pending = 1}};
+    run.started();
+    CHECK(run.out().try_send({{{"a", 1}}, {}}));
+    run.out().send_blocking({{{"b", 2}}, {}});
+    CHECK(run.out().try_send({{{"a", 3}}, {}}));
+    SUBCASE("the call takes them") {
+        run.cycle([&] {
+            CHECK(run.out().try_send({{{"c", 4}}, {}}));
+            CHECK(run.out().try_send({{}, {"a"}}));
+            CHECK(run.take() == BookDelta{{{"a", 3}, {"b", 2}}, {}});
+            CHECK(run.out().try_send({{{"d", 5}}, {}}));
+        });
+        run.cycle([&] { CHECK(run.take() == BookDelta{{{"c", 4}, {"d", 5}}, {"a"}}); });
+        run.cycle([&] { CHECK_FALSE(run.take().has_value()); });
+    }
+    SUBCASE("item 4: not live, it takes none, and what was held beside the candidate merges with it") {
+        run.channel->live(false, run.now);
+        run.woken = 0;
+        run.cycle([&] { CHECK(run.out().try_send({{{"c", 4}}, {"b"}})); });
+        CHECK(run.woken == 0);
+        run.cycle([&] {
+            run.channel->live(true, run.now);
+            CHECK(run.take() == BookDelta{{{"a", 3}, {"c", 4}}, {"b"}});
+        });
+        CHECK(run.woken == 0);
+    }
+}
+
 TEST_CASE("CSVC-11: under conflate the later replaces the one pending, and the bound refuses nothing") {
     Script<> run{{.form = Form::conflate, .max_pending = 1}};
     run.started();
@@ -342,7 +531,7 @@ TEST_CASE("CSVC-1, CSVC-11, CSVC-42: what a `stop` offers other channels as a cy
     CHECK(bound[1]->delivered()->status == channel_status::failed);
     for (const std::size_t other : {0, 2}) {
         CAPTURE(other);
-        CHECK(bound[other]->take() == 1);
+        CHECK(bound[other]->take_merged() == std::vector<i64>{1});
         CHECK_FALSE(bound[other]->delivered().has_value());
     }
     adaptors.end_cycle();
@@ -351,7 +540,7 @@ TEST_CASE("CSVC-1, CSVC-11, CSVC-42: what a `stop` offers other channels as a cy
     adaptors.begin_cycle(now);
     for (const std::size_t other : {0, 2}) {
         CAPTURE(other);
-        CHECK(bound[other]->take() == 2);
+        CHECK(bound[other]->take_merged() == std::vector<i64>{2});
         REQUIRE(bound[other]->delivered().has_value());
         CHECK(bound[other]->delivered()->status == channel_status::connected);
     }

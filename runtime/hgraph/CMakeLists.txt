@@ -350,6 +350,7 @@ if(BUILD_TESTING)
         tests/main.cpp
         tests/any_tests.cpp
         tests/application_tests.cpp
+        tests/arrivals_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp

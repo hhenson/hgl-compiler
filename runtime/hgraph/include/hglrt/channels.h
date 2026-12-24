@@ -26,6 +26,7 @@
 // the wake, so no send is spent on the cycle under way.
 #pragma once
 
+#include <hglrt/arrivals.h>
 #include <hglrt/collections.h>
 #include <hglrt/connector.h>
 #include <hglrt/endpoints.h>
@@ -270,10 +271,12 @@ class Linked : public Instance, public C {
     void end_failed(error failure) final { make_terminal(std::move(failure)); }
 };
 
-/// The arrivals of a channel whose result's delta is D, and its offers. D is
-/// a type whose delta is its value: no two collapse, and under `conflate` the
-/// later replaces the earlier (CSVC-11, CSVC-20).
-template <class D>
+/// The arrivals of a channel whose result's delta is D, and its offers: the
+/// bound and the lock over what arrivals.h holds. `Schema` is the form of the
+/// result type, whose parts say which offers collapse and how they merge
+/// (CSVC-11, CSVC-20), or void where D is its value: no two collapse then, and
+/// under `conflate` the later replaces the earlier.
+template <class D, class Schema = void>
 class Receiving : public Linked<connector<D>> {
   public:
     using Linked<connector<D>>::Linked;
@@ -300,16 +303,24 @@ class Receiving : public Linked<connector<D>> {
         waiter.served.wait(held, [&] { return waiter.done; });
     }
 
-    /// The arrival a cycle takes under the call alone and under `conflate`
-    /// (CSVC-3): the earliest that was pending as it began, or none.
+    /// The arrival a cycle takes under the call alone (CSVC-3): the earliest
+    /// that was pending as it began, or none.
     [[nodiscard]] std::optional<D> take() {
         const auto held = this->locked();
-        if (fixed_ == 0) {
+        if (arrivals_.fixed() == 0) {
             return std::nullopt;
         }
-        std::optional<D> taken = pop();
+        std::optional<D> taken = arrivals_.pop();
         admit_waiting();
         return taken;
+    }
+
+    /// The arrival a cycle takes under `conflate`, the one that was pending as it
+    /// began, or none: the deltas that say it, to be published in order in one
+    /// evaluation (CSVC-11, arrivals.h).
+    [[nodiscard]] std::vector<D> take_merged() {
+        const auto held = this->locked();
+        return conflated_.take();
     }
 
     /// The arrivals a cycle takes under `burst`: those that were pending as it
@@ -318,25 +329,24 @@ class Receiving : public Linked<connector<D>> {
         const auto held = this->locked();
         const std::size_t most = this->settings_.max_burst.has_value()
                                      ? static_cast<std::size_t>(*this->settings_.max_burst)
-                                     : fixed_;
+                                     : arrivals_.fixed();
         list<D> taken;
-        for (std::size_t left = std::min(most, fixed_); left > 0; --left) {
-            taken.push_back(pop());
+        for (std::size_t left = std::min(most, arrivals_.fixed()); left > 0; --left) {
+            taken.push_back(arrivals_.pop());
         }
         admit_waiting();
         return taken;
     }
 
   protected:
-    void fix_arrivals() final { fixed_ = pending_.size(); }
+    void fix_arrivals() final {
+        arrivals_.begin_cycle();
+        conflated_.begin_cycle();
+    }
 
-    /// CSVC-11, item 4: a candidate not taken merges with what was held beside
-    /// it, which for this D is all of the one arrival.
     void settle_arrivals() final {
-        if (this->settings_.form == Form::conflate && pending_.size() > 1) {
-            pending_.pop_front();
-        }
-        fixed_ = 0;
+        arrivals_.end_cycle();
+        conflated_.end_cycle();
     }
 
     void release_waiting() final {
@@ -345,7 +355,9 @@ class Receiving : public Linked<connector<D>> {
         }
     }
 
-    [[nodiscard]] bool arrivals_pending() const final { return !pending_.empty(); }
+    [[nodiscard]] bool arrivals_pending() const final {
+        return !arrivals_.empty() || !conflated_.empty();
+    }
 
   private:
     /// An offer that waits for room, on its own thread's stack.
@@ -356,7 +368,7 @@ class Receiving : public Linked<connector<D>> {
     };
 
     [[nodiscard]] bool room() const {
-        return pending_.size() < static_cast<std::size_t>(this->settings_.max_pending.value_or(default_max_pending));
+        return arrivals_.size() < static_cast<std::size_t>(this->settings_.max_pending.value_or(default_max_pending));
     }
 
     /// Whether an open instance takes `delta`, which it then moves from. No
@@ -367,33 +379,25 @@ class Receiving : public Linked<connector<D>> {
         case Form::uncalled:
             return true;
         case Form::conflate:
-            // One that is not this cycle's candidate is replaced (CSVC-11).
-            if (pending_.size() > fixed_) {
-                pending_.pop_back();
-            }
+            conflated_.push(std::move(delta));
             break;
         case Form::plain:
         case Form::burst:
+            // One that would collapse needs room too (CSVC-2, item 3).
             if (!room()) {
                 return false;
             }
+            arrivals_.push(std::move(delta));
             break;
         }
-        pending_.push_back(std::move(delta));
         this->arrived(held);
         return true;
     }
 
-    D pop() {
-        D taken = std::move(pending_.front());
-        pending_.pop_front();
-        --fixed_;
-        return taken;
-    }
-
+    /// An offer let in is accepted then, and collapses as any other.
     void admit_waiting() {
         while (!waiters_.empty() && room()) {
-            pending_.push_back(std::move(waiters_.front()->delta));
+            arrivals_.push(std::move(waiters_.front()->delta));
             serve_first();
         }
     }
@@ -407,25 +411,26 @@ class Receiving : public Linked<connector<D>> {
         first.served.notify_one();
     }
 
-    std::deque<D> pending_;
+    /// What waits for the plain call and `burst`, and what for `conflate`: the
+    /// form of the instance's call has one of them used.
+    Arrivals<D, Schema> arrivals_;
+    Conflated<D, Schema> conflated_;
     std::deque<Waiter*> waiters_;
-    /// How many of the first were pending as the cycle under way began.
-    std::size_t fixed_ = 0;
 };
 
 /// The D of a provider's `connector`: none for a `link`, a channel's with no
-/// result type.
-template <class C>
+/// result type. `Schema` is as `Receiving` has it.
+template <class C, class Schema>
 struct offered;
 template <>
-struct offered<link> {
+struct offered<link, void> {
     using type = void;
     using base = Linked<link>;
 };
-template <class D>
-struct offered<connector<D>> {
+template <class D, class Schema>
+struct offered<connector<D>, Schema> {
     using type = D;
-    using base = Receiving<D>;
+    using base = Receiving<D, Schema>;
 };
 
 /// The S of a provider's `on_input(const S&)`: none where it has none, its
@@ -498,14 +503,16 @@ struct unchanged<S> {
 /// writes for the native adaptor: `P::options`, `P::connector`, `P::make`,
 /// `start`, `stop` and, where the channel has a parameter, `on_input`. `Sent` is
 /// what the call sends, which the caller of `give` converts where the
-/// provider's header has a type of its own for it.
-template <class P, class Sent = typename detail::sent<P>::type>
-class Channel final : public detail::offered<typename P::connector>::base {
-    using Base = typename detail::offered<typename P::connector>::base;
+/// provider's header has a type of its own for it. `Result` is the form of the
+/// result type where its delta is a type of its own, and void where that is its
+/// value.
+template <class P, class Sent = typename detail::sent<P>::type, class Result = void>
+class Channel final : public detail::offered<typename P::connector, Result>::base {
+    using Base = typename detail::offered<typename P::connector, Result>::base;
 
   public:
     /// `delta<R>` of the result type R, or void.
-    using result_delta = typename detail::offered<typename P::connector>::type;
+    using result_delta = typename detail::offered<typename P::connector, Result>::type;
     /// The parameter's type, or void.
     using parameter = Sent;
 
@@ -570,10 +577,10 @@ class Adaptors final : private hgraph::LifecycleObserver {
     ~Adaptors() override;
 
     /// Binds an instance that the provider `P` serves.
-    template <class P, class Sent = typename detail::sent<P>::type>
-    Channel<P, Sent>& bind(typename P::options options, Settings settings) {
-        auto made = std::make_unique<Channel<P, Sent>>(std::move(options), std::move(settings));
-        Channel<P, Sent>& channel = *made;
+    template <class P, class Sent = typename detail::sent<P>::type, class Result = void>
+    Channel<P, Sent, Result>& bind(typename P::options options, Settings settings) {
+        auto made = std::make_unique<Channel<P, Sent, Result>>(std::move(options), std::move(settings));
+        Channel<P, Sent, Result>& channel = *made;
         instances_.push_back(std::move(made));
         return channel;
     }
@@ -629,8 +636,8 @@ struct Handle {
 /// `Schema` is the form of the channel's result type R.
 template <Form F, class Schema, class C>
 struct Take {
-    static_assert(std::is_same_v<typename C::result_delta, schema_value_t<Schema>>,
-                  "hglrt: a result type whose delta is its value (hgl-compiler#2483)");
+    static_assert(std::is_same_v<typename C::result_delta, typename endpoint_read<Schema>::delta_type>,
+                  "hglrt: a channel's arrivals are the deltas of its result type");
     static_assert(F != Form::uncalled, "hglrt: a call takes in some form");
     using Output = std::conditional_t<F == Form::burst, hgraph::TS<list<typename C::result_delta>>, Schema>;
 
@@ -645,6 +652,11 @@ struct Take {
         if constexpr (F == Form::burst) {
             if (list<typename C::result_delta> taken = channel.value().channel->take_burst(); !taken.empty()) {
                 out.set(std::move(taken));
+            }
+        } else if constexpr (F == Form::conflate) {
+            // One arrival, whose net change is that of these (END-5).
+            for (const typename C::result_delta& change : channel.value().channel->take_merged()) {
+                publish_as_form(out, change, std::source_location::current());
             }
         } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
             publish_as_form(out, *taken, std::source_location::current());
@@ -787,9 +799,9 @@ auto taken(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, co
 
 /// Wires what the call of `channel` receives in the form F, on the graph the
 /// call stands in: `wire(x)`, `burst(wire(x))` or `conflate(wire(x))`.
-template <Form F, class Schema, class P>
-auto take(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, Channel<P>& channel) {
-    return detail::taken<F, Schema>(wiring, wake, Handle<Channel<P>>{&channel});
+template <Form F, class Schema, class P, class Sent, class Result>
+auto take(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, Channel<P, Sent, Result>& channel) {
+    return detail::taken<F, Schema>(wiring, wake, Handle<Channel<P, Sent, Result>>{&channel});
 }
 
 /// Wires the call of `channel`, which has no result type, on the graph it
