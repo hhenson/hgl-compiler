@@ -15,12 +15,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// (hgl-compiler#2098). hgraph samples an ordinary-to-REF edge at start, so
 /// these cases also tick; `emit::ref_start` checks the guards on a view
 /// where the designation has not ticked.
-///
-/// Note: a `designated` node's withdrawal `expect` check is not included here
-/// because `designation_prologue` (`references.rs`) still uses
-/// `modified() || invalidated()`, which drops `REF` withdrawals on SDK 0.9.36
-/// (hgl-compiler#1708). `emit::ref_start` verifies the startup filter precedes
-/// `after_eval`, and `permit_fails_on_withdrawal` covers the withdrawal check.
+/// `emit::ref_start` verifies the startup filter precedes `after_eval`. A
+/// withdrawal reaches the `expect` check of a node that follows a designation
+/// too (hgl-compiler#1708).
 const SOURCE: &str = r#"module review.ref_start
 
 errors { "review.closed" }

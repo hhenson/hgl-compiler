@@ -75,11 +75,21 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
-/// True for an input of `ty` that a lifted function reads only where it
-/// is all valid (FN-12): "`all_valid` where that is a struct, a tuple, a
-/// fixed list or a window".
-pub fn admitted_all_valid(program: &Program, ty: &Type) -> bool {
-    read_whole_all_valid(program, ty) || matches!(ty, Type::RollingWindow { .. })
+/// True for an input of `ty` that can keep a lifted function from being
+/// called while it is valid (FN-11, core's LIFT-11): it is a struct, a
+/// tuple, a fixed list or a window, which FN-12 requires `all_valid` of,
+/// or an unsized list or a dictionary that holds one at some depth,
+/// optional or not.
+pub fn may_hold_back(program: &Program, ty: &Type) -> bool {
+    match ty.omission_removed() {
+        Type::List {
+            element: child,
+            size,
+        } if fixed_list_size(size.as_ref()).is_none() => may_hold_back(program, child),
+        Type::Dict { value: child, .. } | Type::Nullable(child) => may_hold_back(program, child),
+        Type::RollingWindow { .. } => true,
+        ty => read_whole_all_valid(program, ty),
+    }
 }
 
 /// True for an input of `ty` with children: a struct with a field, a

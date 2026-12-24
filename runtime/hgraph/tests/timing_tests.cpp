@@ -2,7 +2,7 @@
 // (TIME-3, TIME-9), on nodes written by hand with hgraph's front end for
 // generated code alone, run in an hgraph graph in simulation; and a
 // capability lent to a source's body (SOURCE-1, TIME-8).
-#include "core_nodes.h"
+#include "timing_nodes.h"
 
 #include <hglrt/hglrt.h>
 
@@ -19,21 +19,9 @@ using hglrt::datetime;
 using hglrt::i64;
 using namespace std::chrono_literals;
 
+using hglrt_test::Commands;
+using hglrt_test::Later;
 using hglrt_test::start;
-
-/// A source of commands: 7 at the start and 0 a microsecond later.
-struct Commands {
-    static constexpr auto name = "test::commands";
-    static constexpr bool schedule_on_start = true;
-
-    static void eval(hgraph::DateTime now, hgraph::NodeScheduler scheduler,
-                     hgraph::Out<hgraph::TS<i64>> out) {
-        out.set(now == start ? i64{7} : i64{0});
-        if (now == start) {
-            scheduler.schedule(start + 1us);
-        }
-    }
-};
 
 /// Publishes each command but 0, and loses its value at a 0.
 struct Produce {
@@ -46,22 +34,6 @@ struct Produce {
         } else {
             out.set(command.value());
         }
-    }
-};
-
-/// A source that publishes 1 two microseconds after the start, and nothing
-/// before.
-struct Later {
-    static constexpr auto name = "test::later";
-    static constexpr bool schedule_on_start = true;
-
-    static void eval(hgraph::DateTime now, hgraph::NodeScheduler scheduler,
-                     hgraph::Out<hgraph::TS<i64>> out) {
-        if (now == start) {
-            scheduler.schedule(start + 2us);
-            return;
-        }
-        out.set(i64{1});
     }
 };
 
@@ -101,6 +73,38 @@ TEST_CASE("an input ticks where it publishes and where it loses its value (TIME-
     // input publishes, and the first does not tick.
     CHECK(seen ==
           std::vector<Seen>{{start, true, false}, {start + 1us, true, false}, {start + 2us, false, true}});
+}
+
+/// An input as `LossWatch` asks it, set by hand.
+struct Held {
+    bool is_valid{true};
+    bool is_active{true};
+
+    [[nodiscard]] bool valid() const { return is_valid; }
+    [[nodiscard]] bool active() const { return is_active; }
+};
+
+TEST_CASE("a watch keeps the validity an evaluation ends with, failing or not (END-5, ERR-8)") {
+    Held input;
+    bool held = false;
+    const auto evaluate = [&](auto body) {
+        const hglrt::LossWatch loss{input, held};
+        const bool lost = loss.lost();
+        body();
+        return lost;
+    };
+    CHECK_FALSE(evaluate([] {}));
+    // Paused, it holds nothing, whatever becomes of the value.
+    CHECK_FALSE(evaluate([&] { input.is_active = false; }));
+    input.is_valid = false;
+    CHECK_FALSE(evaluate([&] { input.is_active = true; }));
+    CHECK_FALSE(evaluate([] {}));
+    // A failed evaluation has seen the value come, and the next sees it go.
+    input.is_valid = true;
+    CHECK_THROWS_AS((void)evaluate([] { throw std::runtime_error("the body failed"); }), std::runtime_error);
+    input.is_valid = false;
+    CHECK_THROWS_AS((void)evaluate([] { throw std::runtime_error("the body failed"); }), std::runtime_error);
+    CHECK_FALSE(evaluate([] {}));
 }
 
 TEST_CASE("a capability is lent to a source's body for one resumption (SOURCE-1, TIME-8)") {

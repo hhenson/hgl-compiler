@@ -1767,7 +1767,7 @@ fn windows_are_written() {
         // FN-12: a lifted helper is given the window's `list<V>`, and is
         // not called where the window is valid and not all valid.
         "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl",
-        "if (!::hglrt::fn_all_valid(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
+        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -1943,7 +1943,7 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
         .text;
     for written in [
         "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
-        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_all_valid(input_00_))",
+        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_admitted(input_00_))",
         "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");

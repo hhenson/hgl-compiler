@@ -102,6 +102,17 @@ struct Tree {
     friend bool operator==(const Tree&, const Tree&) = default;
 };
 
+/// A struct that inherits from `Shape` and leads back to itself, once ahead
+/// of the field that has no order and once after it (hgl-compiler#1509).
+enum class Leaning { left, right };
+struct Branch {
+    hglrt::list<Branch> before;
+    Leaning kind;
+    hglrt::list<Branch> after;
+
+    friend bool operator==(const Branch&, const Branch&) = default;
+};
+
 } // namespace
 
 template <>
@@ -136,6 +147,10 @@ struct hglrt::type_named<PointDelta> {
 template <>
 struct hglrt::fields<Tree> {
     static constexpr auto members = std::tuple{&Tree::value, &Tree::children};
+};
+template <>
+struct hglrt::fields<Branch> {
+    static constexpr auto members = std::tuple{&Branch::before, &Branch::kind, &Branch::after};
 };
 template <>
 struct hglrt::parents<Marked> {
@@ -597,6 +612,23 @@ TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE
     CHECK(order_of(low, high) == partial_ordering::less);
     CHECK(order_of(low, low) == partial_ordering::equivalent);
     CHECK(low != high);
+}
+
+TEST_CASE("a recursive field with no order counts by its == (OPS-14, TYPE-6, hgl-compiler#1509)") {
+    using std::partial_ordering;
+    static_assert(!hglrt::detail::has_order<Branch>());
+    static_assert(!hglrt::detail::has_order<hglrt::list<Branch>>());
+    const Branch left{{}, Leaning::left, {}};
+    const Branch right{{}, Leaning::right, {}};
+    const Branch one{{left}, Leaning::left, {right}};
+    CHECK(hglrt::held_order(one, Branch{{left}, Leaning::left, {right}}) == partial_ordering::equivalent);
+    // Unequal children are `unordered`, whatever their number.
+    CHECK(hglrt::held_order(one, Branch{{right}, Leaning::left, {right}}) == partial_ordering::unordered);
+    CHECK(hglrt::held_order(one, Branch{{left}, Leaning::left, {left}}) == partial_ordering::unordered);
+    CHECK(hglrt::held_order(one, Branch{{left, left}, Leaning::left, {right}}) == partial_ordering::unordered);
+    CHECK(hglrt::held_order(left, right) == partial_ordering::unordered);
+    // One whose every field has an order keeps it.
+    CHECK(hglrt::held_order(Tree{1, {Tree{2, {}}}}, Tree{1, {Tree{3, {}}}}) == partial_ordering::less);
 }
 
 TEST_CASE("a field of an abstract struct assigned changes that value alone (EXPR-3, TYPE-5)") {
