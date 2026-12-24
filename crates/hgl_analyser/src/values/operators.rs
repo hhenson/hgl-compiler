@@ -20,10 +20,9 @@ use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
-use super::callback_evidence::CallbackEvidence;
+use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{fitted_input_pattern, open, placed, whole};
-use super::function_arguments::CallbackInputs;
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
 use super::operands::ungrouped;

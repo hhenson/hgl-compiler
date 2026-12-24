@@ -54,16 +54,16 @@ impl Failure {
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::callback_evidence::CallbackEvidence;
+use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{
     InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
     specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, lifted_value, negated, not_null, placed, whole,
+    fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
+    operator_callback_type, placed, whole,
 };
-use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
     default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
     widening_input,

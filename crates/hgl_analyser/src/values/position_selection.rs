@@ -18,8 +18,7 @@ use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::types::{Argument, Detail, Scalar, Type};
 
 use super::candidates::Given;
-use super::fit::whole;
-use super::function_arguments::matches_template;
+use super::fit::{matches_template, whole};
 use super::{Read, SourceUse, Typer};
 
 /// The name core declares the selection under (`core/mapping.hgl`).

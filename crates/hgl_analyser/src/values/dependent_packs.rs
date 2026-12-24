@@ -7,9 +7,8 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
-use super::callback_evidence::CallbackEvidence;
+use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
-use super::function_arguments::CallbackInputs;
 use super::inference::pack_bounds;
 use super::slots::{Assigned, Slot, Takes};
 use super::unification::type_pack;

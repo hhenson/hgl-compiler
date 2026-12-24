@@ -1,555 +1,43 @@
 //! Checks FN-17 templates and records the static target of a function argument.
 
+use super::callback_evidence::{
+    CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
+};
+use super::fit::{
+    function_type, matches_template, open, operator_callback_type, plain_parameter,
+    takes_input_count, whole,
+};
 use super::modes::Modes;
+use super::read_state::{Expected, Read};
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
 
 use super::call_terms::{
-    CallbackLawInput, CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement,
-    Wanted,
-};
-use super::callback_evidence::{
-    CallbackEvidence, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
+    CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::fit::{open, whole};
 use super::forwarded_packs::spread_operands;
-use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings, unsaid};
+use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::slots::{Slot, Takes};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{agree, same_type, substitute_within};
+use crate::declared::{same_type, substitute_within};
 use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
-    Form, LocalId, TypePackArgument, Value, ValueCategory,
+    AnonymousFunction, AnonymousSpecialization, Callee, Expr, ExprKind, Form, LocalId,
+    TypePackArgument, ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    Argument, CallArguments, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
 };
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
-    /// Read an argument the callee expects to be a function known at compile time.
-    pub(super) fn function_argument(&mut self, node: &SourceUse, template: &FunctionType) -> Expr {
-        self.function_argument_with_inputs(node, template, &CallbackInputs::default())
-    }
-
-    /// FN-17: an operator call must determine its static argument's type.
-    pub(super) fn operator_function_argument(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-        inputs: &CallbackInputs<'_>,
-    ) -> Expr {
-        let reported = self.results.diagnostics.len();
-        let value = self.function_argument_with_inputs(node, template, inputs);
-        if self.results.diagnostics.len() == reported && !whole(&value.ty) {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                node.at(),
-                "the call does not determine every type in this function argument".to_string(),
-                "FN-17",
-            ));
-        }
-        value
-    }
-
-    /// GEN-5: a candidate's callback `node` read under its `template`
-    /// on trial, to rank the candidates. A structural `==` it reaches is
-    /// checked part by part when the selected candidate's callback is
-    /// read, where it is reported (OPS-2): it does not drop a candidate.
-    pub(super) fn ranking_callback(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-        inputs: &CallbackInputs<'_>,
-    ) -> Expr {
-        self.with_position(Modes::DEFER_PARTS, true, |typer| {
-            typer.operator_function_argument(node, template, inputs)
-        })
-    }
-
-    /// OPS-2, GEN-5, GEN-16: the part check of a callback read while it
-    /// waited: on trial ([`Typer::ranking_callback`]) and kept for the
-    /// selected candidate, or against a reflected template before the
-    /// call's shared packs settled (GEN-17). As its reading would have
-    /// made it: the structural `==` that answers a requirement of the
-    /// function the callback names, or that the operator selects, has an
-    /// equality for each part. A kept callback fits its template; its
-    /// `requires` is tested first where its reading did not test it
-    /// (`check_function_callback`).
-    pub(super) fn check_selected_callback(&mut self, value: &Expr) {
-        if self.modes.defer_parts() {
-            return;
-        }
-        let ExprKind::StaticCallable(callee) = &value.kind else {
-            return;
-        };
-        match callee.as_ref() {
-            Callee::Function {
-                module,
-                declaration,
-                generics,
-                type_packs,
-                requirements,
-                ..
-            } => self.check_function_callback(
-                (*module, *declaration),
-                (generics, type_packs, requirements),
-                false,
-                value.at,
-            ),
-            Callee::Candidate {
-                module,
-                declaration,
-                generics,
-                type_packs,
-                requirements,
-                ..
-            } => self.check_structural(
-                (*module, *declaration),
-                (generics, type_packs),
-                requirements,
-                value.at,
-            ),
-            // FN-17: a lambda read while its check waited, kept as it
-            // was read, has its body's callbacks checked now, each
-            // reading as a fixed receiver checks it ([`Typer::replays`]).
-            Callee::Anonymous(function) => {
-                for read in self.body_callbacks(value.at, &function.body.statements) {
-                    let before = self.results.diagnostics.len();
-                    match read {
-                        Kept::Call {
-                            at,
-                            callee,
-                            arguments,
-                        } => self.check_direct_call(at, &callee, &arguments),
-                        Kept::Comparison { at, nullable } => {
-                            // OPS-2: the payload of each nullable operand,
-                            // as the reading's pairing checks it.
-                            let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
-                            for ty in nullable {
-                                self.check_parts(&ty, site);
-                            }
-                        }
-                        Kept::Callback(callback) => {
-                            if self.replays(&callback) {
-                                self.check_selected_callback(&callback);
-                            }
-                        }
-                    }
-                    self.drop_repeated_reports(before);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// OPS-2, GEN-5, FN-17: the part check of the direct call at `at`,
-    /// of `callee`, kept in a lambda read while part checks waited, as
-    /// its reading with the checks on makes it
-    /// ([`Typer::check_pack_call_parts`], [`Typer::check_structural`]): a
-    /// function's requirements, a type pack's included, and an operator's
-    /// selected candidate, a written `==` among them, at its symbol.
-    /// Not for a call that reading rejected, by its `requires` or by its
-    /// arguments not fitting: each reading of a site, as a field loop's for
-    /// each field, is judged by what it gave the callee, as it recorded
-    /// ([`rejected_reading`], GEN-3, ERR-9, CTRL-12).
-    ///
-    /// [`rejected_reading`]: super::requirements::rejected_reading
-    fn check_direct_call(&mut self, at: Location, callee: &Callee, arguments: &[Type]) {
-        match callee {
-            Callee::Function {
-                module,
-                declaration,
-                generics,
-                type_packs,
-                requirements,
-                defer_pack_members,
-                ..
-            } => {
-                if type_packs.is_empty() {
-                    self.check_call_parts(
-                        at,
-                        (*module, *declaration),
-                        (generics, arguments),
-                        requirements,
-                    );
-                } else if !defer_pack_members
-                    && type_packs.iter().all(|pack| !pack.infer_from_arguments)
-                {
-                    self.check_pack_call_parts(
-                        at,
-                        (*module, *declaration),
-                        (generics, type_packs),
-                        arguments,
-                    );
-                }
-            }
-            Callee::Candidate {
-                module,
-                declaration,
-                generics,
-                type_packs,
-                requirements,
-                ..
-            } => {
-                // LEX-21: the operator token its reading reported at.
-                let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
-                self.check_structural(
-                    (*module, *declaration),
-                    (generics, type_packs),
-                    requirements,
-                    site,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    /// FN-17: whether a kept lambda's body `callback` is checked again.
-    /// A reading keeps no callback it rejected, by an error at it or by
-    /// its packs (GEN-10, GEN-17): each reading, as a field loop's for
-    /// each field, keeps its own (CTRL-12, #1786). A part already
-    /// reported at the site is not reported again
-    /// ([`Typer::check_parts`]). A `requires.unmet` is of the reading
-    /// whose callee and arguments it rejected (GEN-3), and is reported
-    /// once at a site: the callback is not checked again where its own
-    /// reading was so rejected, at its name within a grouped callback
-    /// `(same)` included (ERR-9).
-    fn replays(&self, callback: &Expr) -> bool {
-        let reports = self.results.diagnostics.as_slice();
-        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
-        let ExprKind::StaticCallable(callee) = &callback.kind else {
-            return false;
-        };
-        let Callee::Function {
-            module,
-            declaration,
-            generics,
-            type_packs,
-            ..
-        } = callee.as_ref()
-        else {
-            return true;
-        };
-        !reports.iter().any(|report| {
-            report.code == unmet
-                && within(report.primary, callback.at)
-                && super::requirements::rejected_instance(
-                    self.env.program,
-                    ((*module, *declaration), report.primary),
-                    (generics, type_packs),
-                    self.results.diagnostics,
-                )
-        })
-    }
-
-    /// Drops each report made since `before` that repeats one the sink
-    /// holds; a part's report is judged by its type where it is made
-    /// ([`Typer::check_parts`]).
-    fn drop_repeated_reports(&mut self, before: usize) {
-        self.results.retract_diagnostics(before, |report, earlier| {
-            !super::part_equalities::is_part_report(report) && earlier.contains(report)
-        });
-    }
-
-    /// The functions given as values in the lambda written at `lambda`
-    /// with `statements` for its body, and the direct calls and
-    /// comparisons that wait for their part checks: those its body keeps,
-    /// and those in each reading kept within it while part checks waited
-    /// ([`Typer::keep_deferred_body`]), wherever its own site went: a
-    /// direct anonymous call's body (FN-10), every typed reading of it,
-    /// as a field loop's for each field (CTRL-12), and a `type(...)`
-    /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
-    /// The readings are taken; each is checked as its reading made it
-    /// ([`Typer::check_selected_callback`]). A call or a comparison keeps
-    /// its callee or its operand types alone, not the expression with
-    /// all it holds: calls nested in calls are not kept again by each
-    /// that holds them.
-    fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Kept> {
-        let mut callbacks = Vec::new();
-        let mut collect = |expression: &Expr| match &expression.kind {
-            ExprKind::Call {
-                callee: callee @ (Callee::Function { .. } | Callee::Candidate { .. }),
-                arguments,
-                ..
-            } => callbacks.push(Kept::Call {
-                at: expression.at,
-                callee: callee.clone(),
-                arguments: arguments
-                    .iter()
-                    .map(|argument| argument.value.ty.clone())
-                    .collect(),
-            }),
-            ExprKind::Binary {
-                operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
-                left,
-                right,
-                ..
-            } if !is_null_value(left) && !is_null_value(right) => {
-                let nullable: Vec<Type> = [&left.ty, &right.ty]
-                    .into_iter()
-                    .filter(|ty| matches!(ty, Type::Nullable(_)) && whole(ty))
-                    .fold(Vec::new(), |mut found, ty| {
-                        if !found.contains(ty) {
-                            found.push(ty.clone());
-                        }
-                        found
-                    });
-                if !nullable.is_empty() {
-                    callbacks.push(Kept::Comparison {
-                        at: expression.at,
-                        nullable,
-                    });
-                }
-            }
-            ExprKind::StaticCallable(_) => {
-                callbacks.push(Kept::Callback(Box::new(expression.clone())));
-            }
-            _ => {}
-        };
-        crate::hir::walk_statements(statements, &mut collect);
-        let mut sites: Vec<Location> = Vec::new();
-        for (at, _) in &self.deferred_bodies {
-            let within = at.file == lambda.file
-                && lambda.span.start <= at.span.start
-                && at.span.end <= lambda.span.end;
-            if within && !sites.contains(at) {
-                sites.push(*at);
-            }
-        }
-        for at in sites {
-            let taken = self.deferred_bodies(at);
-            self.deferred_bodies.push((at, None));
-            for body in taken {
-                crate::hir::walk_statements(&body, &mut collect);
-            }
-        }
-        callbacks
-    }
-
-    /// OPS-2, GEN-16: the part check of the function `(module,
-    /// declaration)` given as a callback at `at`, specialized with
-    /// `generics` and `type_packs`, whose requirements `requirements`
-    /// answer. Not while it waits ([`Modes::defer_parts`]).
-    ///
-    /// GEN-3: where a structural `==` is reached and the callback's
-    /// `requires` was not `tested` where it was read, as where its
-    /// template's result was still open, it is tested first: one that
-    /// does not hold is that report, with no part reported beside it,
-    /// and so is one rejected where it was read.
-    /// GEN-10: beside a type pack, the scalar requirements and those over
-    /// the pack's members are answered for this check alone (#1779).
-    ///
-    /// [`Modes::defer_parts`]: super::Modes::defer_parts
-    fn check_function_callback(
-        &mut self,
-        (module, declaration): (usize, usize),
-        (generics, type_packs, requirements): (&[Argument], &[TypePackArgument], &[Answer]),
-        tested: bool,
-        at: Location,
-    ) {
-        if self.modes.defer_parts() {
-            return;
-        }
-        let packed;
-        let answers = if type_packs.is_empty() {
-            requirements
-        } else {
-            packed = self.pack_answers((module, declaration), generics, type_packs);
-            &packed
-        };
-        if !self.compares_structurally(answers) {
-            return;
-        }
-        if !tested {
-            let reported = self.results.diagnostics.len();
-            if type_packs.is_empty() {
-                self.requires_met(at, (module, declaration), generics);
-            } else {
-                self.pack_requires_met(at, (module, declaration), generics, type_packs);
-            }
-            if self.results.diagnostics.len() != reported {
-                return;
-            }
-        }
-        // GEN-3: a reading whose `requires` does not hold is rejected,
-        // though its report, a repeat of one at this site, as a field
-        // loop's for another field, is left out (ERR-9): no part is
-        // reported beside it (CTRL-12, #1786).
-        if super::requirements::rejected_instance(
-            self.env.program,
-            ((module, declaration), at),
-            (generics, type_packs),
-            self.results.diagnostics,
-        ) {
-            return;
-        }
-        self.check_answers(answers, at);
-    }
-
-    /// FN-17: an operator named at a reflected template selects by the
-    /// resolved argument types, including those in the dependent pack.
-    pub(super) fn function_argument_with_inputs(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-        inputs: &CallbackInputs<'_>,
-    ) -> Expr {
-        let at = node.at();
-        let argument = node.ungrouped();
-        let resolved = self.function_target(&argument, template, inputs);
-        let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
-            if !matches_template(template, &actual) {
-                self.template_mismatch(at, template, &actual);
-                return (ExprKind::Unread, Type::Unknown);
-            }
-            (
-                ExprKind::StaticCallable(Box::new(callee)),
-                Type::Function(Box::new(actual)),
-            )
-        });
-        Expr {
-            kind,
-            ty,
-            at,
-            category: ValueCategory::Value,
-            widened: false,
-        }
-    }
-
-    /// Fixed sibling callbacks can constrain the shared result while
-    /// leaving its element types open (GEN-2, GEN-12, FN-17).
-    pub(super) fn sibling_result_shapes<'b>(
-        &self,
-        signature: &Signature,
-        result: Option<&Type>,
-        bindings: &[(Location, &Argument)],
-        siblings: impl IntoIterator<Item = (&'b Type, &'b SourceUse)>,
-    ) -> Vec<Type> {
-        let Some(result) = result else {
-            return Vec::new();
-        };
-        let known: Vec<_> = signature
-            .generics
-            .iter()
-            .map(|generic| {
-                bindings.iter().find_map(|(at, value)| {
-                    if *at != generic.at {
-                        return None;
-                    }
-                    match value {
-                        Argument::Type(ty) if !whole(ty) => None,
-                        Argument::Constant(value)
-                            if matches!(value.value, ConstantValue::Unknown) =>
-                        {
-                            None
-                        }
-                        value => Some((*value).clone()),
-                    }
-                })
-            })
-            .collect();
-        let mut shapes = Vec::new();
-        for (expected, node) in siblings {
-            let Type::Function(expected) = expected else {
-                continue;
-            };
-            if expected.named_pack.is_some() {
-                continue;
-            }
-            let node = node.ungrouped();
-            if !node.bare_function() || self.source_local(&node).is_some() {
-                continue;
-            }
-            let Some((module, declarations)) = self.named_declarations(&node) else {
-                continue;
-            };
-            let unit = &self.env.program.modules[module];
-            let preferred = if expected.value {
-                Role::Value
-            } else {
-                Role::Temporal
-            };
-            let kind = |index: usize| unit.declarations[index].kind;
-            let declared = declarations
-                .iter()
-                .copied()
-                .find(|&index| kind(index) == crate::program::DeclarationKind::Operator)
-                .or_else(|| {
-                    declarations
-                        .iter()
-                        .copied()
-                        .find(|&index| kind(index).role() == Some(preferred))
-                })
-                .or_else(|| {
-                    declarations
-                        .iter()
-                        .copied()
-                        .find(|&index| kind(index).role().is_some())
-                });
-            let Some(Detail::Callable(actual)) = declared.map(|index| &unit.details[index]) else {
-                continue;
-            };
-            let unknown_type = Argument::Type(Type::Unknown);
-            let unknown_value = Argument::Constant(unsaid());
-            let placeholders: Vec<_> = actual
-                .generics
-                .iter()
-                .map(|generic| {
-                    let value = if matches!(generic.kind, GenericKind::Value(_)) {
-                        &unknown_value
-                    } else {
-                        &unknown_type
-                    };
-                    (generic.at, value)
-                })
-                .collect();
-            let packs: Vec<_> = actual
-                .generics
-                .iter()
-                .filter_map(|generic| {
-                    matches!(generic.kind, GenericKind::Pack { .. }).then_some(generic.at)
-                })
-                .collect();
-            let inputs = expected
-                .ordinary_parameters()
-                .zip(
-                    actual
-                        .parameters
-                        .iter()
-                        .filter(|input| !input.configuration),
-                )
-                .map(|(expected, actual)| (expected.ty(), &actual.ty));
-            for (expected, actual) in inputs.chain(expected.result.iter().zip(&actual.result)) {
-                if mentions(actual, &packs) {
-                    continue;
-                }
-                let mut found = known.clone();
-                infer(expected, actual, &signature.generics, &mut found);
-                let map: Vec<_> = signature
-                    .generics
-                    .iter()
-                    .zip(&found)
-                    .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-                    .collect();
-                let shape = substitute_within(&substitute_within(result, &map), &placeholders);
-                if !open(&shape) && shape != *result && !shapes.contains(&shape) {
-                    shapes.push(shape);
-                }
-            }
-        }
-        shapes
-    }
-
-    fn function_target(
+    pub(super) fn function_target(
         &mut self,
         node: &SourceUse,
         template: &FunctionType,
@@ -1630,25 +1118,6 @@ impl<'a> Typer<'a> {
         );
     }
 
-    pub(super) fn template_mismatch(
-        &mut self,
-        at: Location,
-        expected: &FunctionType,
-        actual: &FunctionType,
-    ) {
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            format!(
-                "the function is `{}`, and the parameter takes `{}`",
-                Type::Function(Box::new(actual.clone())),
-                Type::Function(Box::new(expected.clone())),
-            ),
-            "FN-17",
-        ));
-    }
-
     /// FN-18: a function type supplies no configuration.
     fn callback_configuration(&mut self, node: &SourceUse, parameter: &Parameter) {
         self.results.diagnostics.emit(error(
@@ -2270,68 +1739,6 @@ struct ReferenceArguments {
     defaulted: Vec<usize>,
 }
 
-/// The arguments the enclosing call gives the callback's own parameters.
-#[derive(Default)]
-pub(super) struct CallbackInputs<'a> {
-    /// A dependent pack's entries in written order, including an empty pack.
-    pub(super) supplied: Option<&'a [(Option<&'a str>, &'a Expr)]>,
-    /// Parameters the enclosing declaration will give the callback (FN-8).
-    pub(super) excluded: &'a [&'a str],
-    /// Positive memberships or equalities that constrain supplied argument types.
-    pub(super) evidence: Option<&'a CallbackEvidence>,
-    /// GEN-5m: an enclosing candidate trial keeps the selected input
-    /// types before callback selection can widen them.
-    pub(super) inferred: Option<&'a std::cell::Cell<Vec<Option<Type>>>>,
-    /// Known parts of the callback result required by other static arguments.
-    pub(super) result_shapes: &'a [Type],
-    /// Other static arguments already known to the receiver (GEN-18).
-    pub(super) law_inputs: &'a [CallbackLawInput],
-}
-
-impl CallbackInputs<'_> {
-    /// The enclosing requirement or candidate fixes a bare callback result.
-    fn expected_result(&self, node: &SourceUse, template: &FunctionType) -> Option<&Type> {
-        if !node.bare_function() {
-            return None;
-        }
-        self.evidence?.expected_result(template.result.as_ref()?)
-    }
-
-    /// An enclosing callback trial can contribute several partial result shapes.
-    fn known_result_shapes<'s>(
-        &'s self,
-        template: &'s FunctionType,
-        use_enclosing_evidence: bool,
-    ) -> impl Iterator<Item = &'s Type> {
-        self.result_shapes
-            .iter()
-            .chain(template.result.iter().filter(|ty| !open(ty) && !whole(ty)))
-            .chain(
-                self.evidence
-                    .map_or(&[][..], CallbackEvidence::result_shapes),
-            )
-            .filter(move |_| use_enclosing_evidence)
-    }
-
-    /// A known result can specialize the callback before its candidates are ranked.
-    fn requested_result<'s>(
-        &'s self,
-        node: &SourceUse,
-        template: &'s FunctionType,
-        shapes: &[&'s Type],
-    ) -> Option<&'s Type> {
-        let result = template.result.as_ref()?;
-        self.expected_result(node, template)
-            .or_else(|| {
-                shapes
-                    .iter()
-                    .copied()
-                    .find(|ty| !whole(result) && whole(ty))
-            })
-            .or(Some(result))
-    }
-}
-
 /// Learn the bindings that precede dependent argument evidence (GEN-2, FN-17).
 fn infer_reference_template(
     signature: &Signature,
@@ -2867,55 +2274,6 @@ fn missing_callback_configuration<'a>(
         .map(|(_, parameter)| parameter)
 }
 
-fn plain_parameter(parameter: &Parameter) -> bool {
-    !parameter.var && !parameter.constant && !parameter.reference && parameter.pack.is_none()
-}
-
-/// A reflected pack takes the remaining slots after the fixed prefix.
-fn takes_input_count(template: &FunctionType, count: usize) -> bool {
-    let fixed = template.parameters.len();
-    count == fixed || (template.named_pack.is_some() && count > fixed)
-}
-
-fn function_type(signature: &Signature, value: bool) -> FunctionType {
-    FunctionType {
-        value,
-        parameters: signature
-            .parameters
-            .iter()
-            .cloned()
-            .map(FunctionParameter::Declared)
-            .collect(),
-        named_pack: None,
-        result: signature.result.clone(),
-        result_admits_none: matches!(signature.result.as_ref(),
-            Some(Type::Parameter { at, .. }) if signature.generics.iter().any(|generic| generic.at == *at && generic.result_only)),
-        reference: signature.reference,
-    }
-}
-
-/// FN-17: a selected candidate reflects the operator's public names and defaults.
-pub(super) fn operator_callback_type(
-    public: &Signature,
-    taken: &Signature,
-    value: bool,
-) -> FunctionType {
-    let mut actual = function_type(taken, value);
-    for (parameter, position) in public
-        .parameters
-        .iter()
-        .zip(public.candidate_parameters(taken))
-    {
-        if let Some(position) = position
-            && let FunctionParameter::Declared(input) = &mut actual.parameters[position]
-        {
-            input.name.clone_from(&parameter.name);
-            input.has_default |= parameter.has_default;
-        }
-    }
-    actual
-}
-
 /// An explicit operator reference can learn a result-only generic from
 /// the selected candidate when its receiving result is open (FN-17).
 fn reference_result_decides(
@@ -2930,83 +2288,33 @@ fn reference_result_decides(
         && !signature.parameters.iter().any(|input| occurs(&input.ty))
 }
 
-/// What a lifted value function reads of an input of type `ty`, where that
-/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
-/// as the list it reads as".
-fn lifted_input(ty: &Type) -> Option<Type> {
-    let read = super::fit::hook_payload_type(ty);
-    (matches!(
-        ty.omission_removed(),
-        Type::Atomic(_) | Type::RollingWindow { .. }
-    ))
-    .then_some(read)
-}
-
-/// FN-17's fixed input types, required names and phase. A `ref` mark on
-/// either result is no part of its type (FN-16), and is not compared. A
-/// value function given where `fn(...)` is expected is lifted there
-/// (FN-17a), and takes each input as lifting passes it.
-pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    (!expected.value || actual.value)
-        && takes_input_count(expected, actual.ordinary_parameters().count())
-        && (actual.named_pack.is_none() || expected.named_pack.is_some())
-        && expected
-            .ordinary_parameters()
-            .zip(actual.ordinary_parameters())
-            .all(|(input, parameter)| {
-                parameter.declared().is_none_or(plain_parameter)
-                    && input
-                        .name()
-                        .is_none_or(|name| Some(name) == parameter.name())
-                    && (agree(input.ty(), parameter.ty())
-                        || !expected.value
-                            && actual.value
-                            && lifted_input(input.ty())
-                                .is_some_and(|read| agree(&read, parameter.ty())))
-            })
-        && match (&expected.result, &actual.result) {
-            (Some(expected), Some(actual)) => agree(expected, actual),
-            (None, None) => true,
-            (Some(_), None) => expected.result_admits_none,
-            _ => false,
+impl<'a> Typer<'a> {
+    /// FN-17: reads the anonymous function `node` as a value of
+    /// `template`, or reuses a pure reading of it made in the same
+    /// context. A pure reading changed nothing, so the one it stands for
+    /// may be a trial or the committed read alike.
+    pub(super) fn memoised_callback(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+    ) -> Option<(Callee, FunctionType)> {
+        let at = node.site();
+        let expected = Expected::Callback(template.clone());
+        if let Some((Read::Callback(read), _)) = self.reading(at, &expected, true) {
+            return read;
         }
-}
-
-/// What a kept lambda's body holds that waits for a part check
-/// ([`Typer::body_callbacks`]).
-enum Kept {
-    /// A function given as a value.
-    Callback(Box<Expr>),
-    /// A direct call at `at`: only its callee, as its reading made it.
-    Call {
-        /// Where the call is written.
-        at: Location,
-        /// The function or operator candidate it selected.
-        callee: Callee,
-        /// The types of its arguments, which tell its reading from
-        /// another of the site (CTRL-12).
-        arguments: Vec<Type>,
-    },
-    /// `==` or `!=` at `at` of a nullable operand: the nullable operand
-    /// types, whose payloads are compared (OPS-2).
-    Comparison {
-        /// Where the comparison is written.
-        at: Location,
-        /// The nullable operand types, each once.
-        nullable: Vec<Type>,
-    },
-}
-
-/// True where `value` is the literal `null`: a test of presence asks no
-/// part's equality (OPS-2).
-fn is_null_value(value: &Expr) -> bool {
-    matches!(value.kind, ExprKind::Literal(Value::Null))
-}
-
-/// True where `inner` lies within `outer`, as a grouped callback's name
-/// does within its parentheses.
-fn within(inner: Location, outer: Location) -> bool {
-    inner.file == outer.file
-        && outer.span.start <= inner.span.start
-        && inner.span.end <= outer.span.end
+        let Some(context) = self.reading_context() else {
+            return self.anonymous_target(node, template, false);
+        };
+        let read = self.anonymous_target(node, template, false);
+        let clean = self.results.diagnostics.len() == context.footprint.results.diagnostics;
+        // Only a pure reading of a callback is kept: its callers do not
+        // say whether they take it back.
+        if clean && self.unchanged_since(&context) {
+            self.keep_reading(at, expected, context, Read::Callback(read.clone()), clean);
+        } else {
+            self.drop_reading();
+        }
+        read
+    }
 }
