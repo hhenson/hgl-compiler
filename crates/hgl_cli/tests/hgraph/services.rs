@@ -77,6 +77,18 @@ fn replies_time_outs_and_removals_run_on_the_sdk() {
     );
 }
 
+/// CSVC-6, SVC-24, TYPE-9 (#2832): a struct that holds a request's key, in
+/// each place the target writes a struct, takes the key there and back.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_struct_that_holds_a_requests_key_runs_on_the_sdk() {
+    runs(
+        "service-keys",
+        include_str!("../fixtures/demo.service_keys.hgl"),
+        6,
+    );
+}
+
 /// SVC-37, CSVC-29, END-9: the windows a `subscribe` gives.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

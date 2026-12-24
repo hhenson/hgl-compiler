@@ -1987,6 +1987,7 @@ analyser: done
 hgraph: done
 
 - `services.h` gives both ids equality, a hash and a text.
+- A connection of an id is hgraph's `TS` of it, and a struct holds one as a field, a request's key among them (#2832, TYPE-9).
 
 ## CSVC-24
 
