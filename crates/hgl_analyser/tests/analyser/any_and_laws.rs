@@ -5,6 +5,9 @@ use crate::common;
 
 use common::{check, check_broken};
 
+/// What a check reports of a program it accepts.
+const NONE: [&str; 0] = [];
+
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn any_accepts_a_matching_member_and_rejects_empty_or_nonmatching_packs() {
@@ -1088,6 +1091,98 @@ fn a_false_condition_rejects_where_a_pack_is_given_on() {
             rejected.summary(),
             ["m.hgl:4:27 constraint/requires.unmet GEN-3"],
             "{asked}: {}",
+            rejected.report
+        );
+    }
+}
+
+/// A function that asks `asked` of its own parameter `g`, and an operator
+/// that gives a function its pack on. `plus` has the law and `minus` has not.
+fn given_on(asked: &str, body: &str) -> String {
+    format!(
+        "module m\n\
+         operator plus<T>(a: T, b: T) -> T properties<i64> {{ associative }}\n\
+         impl const fn plus(a: i64, b: i64) -> i64 => a + b\n\
+         operator minus<T>(a: T, b: T) -> T\n\
+         impl const fn minus(a: i64, b: i64) -> i64 => a - b\n\
+         const fn twice_by<T>(g: const fn(T, T) -> T, a: T) -> T requires {asked} => g(a, a)\n\
+         const fn whole(g: const fn(i64, i64) -> i64, a: i64) -> i64 requires associative(g) => g(a, a)\n\
+         operator pass<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R\n\
+         impl const fn pass<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R => f(...args)\n\
+         const fn count<R, ...Ps>(f: const fn(...{{Ps}}) -> R) -> i64 => 1\n\
+         {body}\n"
+    )
+}
+
+#[test]
+fn a_function_given_on_has_its_law_judged_where_its_parameter_is_bound() {
+    // GEN-18 condition 2, FN-17e condition 2 (#2790).
+    let law = "associative(g)";
+    for (asked, call) in [
+        (law, "pass(twice_by<i64>, plus, 2)"),
+        (law, "pass(twice_by, plus, 2)"),
+        (law, "pass(whole, plus, 2)"),
+        (law, "pass(twice_by<i64>, g: plus, a: 2)"),
+        ("associative(g) && T == i64", "pass(twice_by<i64>, plus, 2)"),
+        (
+            "associative(g) && plus(T, T) -> T",
+            "pass(twice_by<i64>, plus, 2)",
+        ),
+        ("!associative(g)", "pass(twice_by<i64>, minus, 2)"),
+        // No call gives `g` a function, so its law is asked of none.
+        (law, "count(twice_by<i64>)"),
+    ] {
+        let accepted = check(&[(
+            "m.hgl",
+            &given_on(asked, &format!("const fn top() -> i64 => {call}")),
+        )]);
+        assert_eq!(
+            accepted.summary(),
+            NONE,
+            "{asked}: {call}: {}",
+            accepted.report
+        );
+    }
+}
+
+#[test]
+fn a_function_given_on_without_its_law_is_unmet_at_that_call() {
+    // GEN-3, GEN-18 conditions 3 and 4 (#2790): the condition is false, not
+    // one this compiler cannot judge.
+    let law = "associative(g)";
+    for (asked, call) in [
+        (law, "pass(twice_by<i64>, minus, 2)"),
+        (law, "pass(twice_by, minus, 2)"),
+        (law, "pass(whole, minus, 2)"),
+        (law, "pass(twice_by<i64>, g: minus, a: 2)"),
+        (law, "pass(twice_by<i64>, ordinary, 2)"),
+        (
+            "associative(g) && T == i64",
+            "pass(twice_by<i64>, minus, 2)",
+        ),
+        ("!associative(g)", "pass(twice_by<i64>, plus, 2)"),
+        // False whatever the law is, so also where no call gives `g`.
+        ("associative(g) && T == str", "count(twice_by<i64>)"),
+    ] {
+        let rejected = check(&[(
+            "m.hgl",
+            &given_on(
+                asked,
+                &format!(
+                    "const fn ordinary(a: i64, b: i64) -> i64 => a + b\nconst fn top() -> i64 => {call}"
+                ),
+            ),
+        )]);
+        assert_eq!(
+            rejected.findings.len(),
+            1,
+            "{asked}: {call}: {}",
+            rejected.report
+        );
+        assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            rejected.report.contains("does not hold for this call"),
+            "{asked}: {call}: {}",
             rejected.report
         );
     }

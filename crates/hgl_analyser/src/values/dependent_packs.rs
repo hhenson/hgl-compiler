@@ -604,7 +604,69 @@ impl Typer<'_> {
                 self.read_source(&node, Some(&Type::Unknown));
             }
         }
+        if self.results.diagnostics.len() == reported {
+            let entries: Vec<_> = slots
+                .iter()
+                .zip(given.iter())
+                .filter(|(slot, _)| **slot == Some(dependent))
+                .map(|(_, entry)| &entry.value)
+                .zip(&pack.keys)
+                .collect();
+            self.forwarded_function_laws_met(&given[callback].value, &entries);
+        }
         self.results.diagnostics.len() == reported
+    }
+
+    /// GEN-18 condition 2, FN-17e condition 2: the `requires` of the
+    /// function `callback`, where it asks a law of its own parameter,
+    /// judged with the functions that `entries`, the pack declared for the
+    /// callback, give it by key. The law is not known where the callback
+    /// is read, before the pack binds that parameter.
+    fn forwarded_function_laws_met(&mut self, callback: &Expr, entries: &[(&Expr, &PackKey)]) {
+        let ExprKind::StaticCallable(target) = &callback.kind else {
+            return;
+        };
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = target.as_ref()
+        else {
+            return;
+        };
+        let target = (*module, *declaration);
+        if self.function_laws(target, &[]).is_empty() {
+            return;
+        }
+        let Detail::Callable(signature) = &self.env.program.modules[target.0].details[target.1]
+        else {
+            return;
+        };
+        let arguments: Vec<_> = entries
+            .iter()
+            .filter_map(|(value, key)| {
+                let PackKey::Name(name) = key else {
+                    return None;
+                };
+                let slot = signature
+                    .parameters
+                    .iter()
+                    .position(|parameter| parameter.name == *name)?;
+                Some(crate::hir::Argument {
+                    parameter: Some(slot),
+                    pack: None,
+                    value: (*value).clone(),
+                })
+            })
+            .collect();
+        let laws = self.function_laws(target, &arguments);
+        if type_packs.is_empty() {
+            self.requires_met_with_laws(callback.at, target, generics, &laws);
+        } else {
+            self.pack_requires_met_with_laws(callback.at, target, generics, type_packs, &laws);
+        }
     }
 
     /// A function named in a pack declared for a callback, not yet read

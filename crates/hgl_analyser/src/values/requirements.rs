@@ -800,6 +800,11 @@ impl<'a> Typer<'a> {
                     &[],
                 );
             }
+            // GEN-18, FN-17e: a function given on as an argument is given
+            // none itself here, so a law its `requires` asks is not bound
+            // yet. The call that binds it judges the condition
+            // ([`Typer::forwarded_function_laws_met`]).
+            None if laws.is_empty() && !self.function_laws(callee, &[]).is_empty() => {}
             None if judgeable(program, callee, generics)
                 && self.solver.misdeclared() == misdeclared
                 && !rejected_where_written(self.results.diagnostics, &condition) =>
