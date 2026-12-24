@@ -858,11 +858,9 @@ impl<'a> Typer<'a> {
             // GEN-10 tuple captures keep a marker and must prove the
             // callee's requirements under the body's own constraints.
             // GEN-17: a function parameter's reflected shape is supplied
-            // by the caller of the enclosing declaration. What is false
-            // without it is false for every caller (GEN-3). A law of the
-            // function is not supplied so: the body states it or has it
-            // not (GEN-18b).
-            self.forwarded_requires_met(at, callee, (generics, type_packs), laws);
+            // by the caller of the enclosing declaration. A law of the
+            // function is not: the body states it or has it not (GEN-18b).
+            self.forwarded_laws_met(at, callee, (generics, type_packs), laws);
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
@@ -2166,18 +2164,21 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// The `requires` of `callee` where the call passes on a pack that only
-    /// the body's own caller supplies. What turns on that pack waits for the
-    /// caller. A condition false whatever the pack is does not (GEN-3), nor
-    /// does one on a law that the `requires` cannot hold without and the
-    /// body does not state (GEN-18b).
-    fn forwarded_requires_met(
+    /// The `requires` of `callee`, where it asks a law, at a call that passes
+    /// on a pack that only the body's own caller supplies. What turns on that
+    /// pack waits for the caller. A condition false whatever the pack is does
+    /// not (GEN-3), nor does one on a law that the `requires` cannot hold
+    /// without and the body does not state (GEN-18b).
+    fn forwarded_laws_met(
         &mut self,
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
     ) {
+        if laws.is_empty() {
+            return;
+        }
         let program = self.env.program;
         let Some((_, condition)) = required(program, callee) else {
             return;

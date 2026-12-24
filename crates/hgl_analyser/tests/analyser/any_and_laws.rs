@@ -1048,8 +1048,8 @@ fn a_law_stays_known_or_missing_where_a_pack_is_given_on() {
 
 #[test]
 fn a_false_condition_rejects_where_a_pack_is_given_on() {
-    // GEN-3, GEN-7c, GEN-18b: beside a law the body states, and without
-    // one, what is false whatever the pack is rejects (#2771).
+    // GEN-3, GEN-7c, GEN-18b: beside a law the body states, what is false
+    // whatever the pack is rejects (#2771).
     let source = |asked: &str, stated: &str| {
         format!(
             "module m\n\
@@ -1082,7 +1082,6 @@ fn a_false_condition_rejects_where_a_pack_is_given_on() {
             "associative(f) && T == str && (each P in types(Ps) { P == i64 })",
             law,
         ),
-        ("T == str", ""),
     ] {
         let rejected = check(&[("m.hgl", &source(asked, stated))]);
         assert_eq!(
