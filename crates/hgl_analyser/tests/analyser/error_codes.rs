@@ -223,6 +223,71 @@ fn a_block_holds_each_code_once_and_no_execution_code() {
     );
 }
 
+/// ERR-16: among many distinct codes, the one written twice rejects at the
+/// later of the two literals.
+#[test]
+fn a_late_duplicate_among_many_codes_rejects_at_the_later() {
+    const CODES: usize = 1000;
+    let codes: String = (0..CODES)
+        .map(|code| format!("    \"many.c{code}\",\n"))
+        .collect();
+    let text = format!("module m\nerrors {{\n{codes}    \"many.c7\",\n    \"many.last\",\n}}\n");
+    let checked = check(&[("m.hgl", &text)]);
+    assert_eq!(
+        checked.summary(),
+        [format!(
+            "m.hgl:{}:5 name/error_code.duplicate ERR-16",
+            CODES + 3
+        )],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-16: a code reaches the end of a long chain of imports with no codes
+/// of their own, and a module that two paths reach declares it once.
+#[test]
+fn a_code_comes_through_a_long_chain_and_a_diamond() {
+    const LINKS: usize = 60;
+    let mut files = vec![("orders.hgl".to_string(), ORDERS.to_string())];
+    let mut below = "orders".to_string();
+    for link in 0..LINKS {
+        let name = format!("link{link}");
+        files.push((
+            format!("{name}.hgl"),
+            format!("module {name}\nuse {below} as below\n"),
+        ));
+        below = name;
+    }
+    files.push((
+        "side.hgl".to_string(),
+        "module side\nuse orders as below\n".to_string(),
+    ));
+    files.push((
+        "top.hgl".to_string(),
+        format!(
+            "module top\nuse {below} as chain\nuse side as short\n\
+             errors {{ \"top.code\", \"order.lot\" }}\n\
+             const fn made() -> error => error(message: \"a\", code: \"order.refused\")\n"
+        ),
+    ));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let checked = check(&files);
+    assert_eq!(
+        checked.summary(),
+        ["top.hgl:4:22 name/error_code.duplicate ERR-16"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "`order.lot` is declared by `orders`, which this module imports"
+    );
+}
+
 /// ERR-16: a block may stand "at any place among that file's
 /// declarations", and a code may be used before the block is written.
 #[test]
