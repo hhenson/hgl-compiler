@@ -455,7 +455,12 @@ sends. So what is sent may depend on what is received (SVC-25). hgraph ranks
 a temporal child as one node after all it reads, which would close that
 cycle. So where an argument is made outside the child, lowering takes the
 send out (`services::beside`): the node that sends stands beside the child,
-ranked after it, and asks whether the call is live.
+ranked after it, and asks whether the call is live. The one that takes is
+what makes the call live, so it is kept where nothing reads the result.
+
+A cycle begins for every instance before the `stop` that a terminal `failed`
+asks of one is called: what that `stop` offers another channel joins the next
+cycle (CSVC-1).
 
 A provider's header declares the structs and enums it names again
 (docs/hgraph-target.md, "Providers"), so `serve` ends with a function for

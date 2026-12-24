@@ -1,0 +1,19 @@
+module m
+
+use a as a
+use b as b
+
+feed raw<T>() -> i64 requires T in struct
+feed price<T>() -> i64 requires T in struct
+adaptor first serves raw<a::Tag> { raw = 1 }
+adaptor second serves raw<b::Tag> { raw = 2 }
+adaptor relay<T> serves price<T> requires T in struct { price = raw<T>() }
+fn both() -> i64 => price<a::Tag>() * 10 + price<b::Tag>()
+
+test each_feed_has_its_own_source {
+    bind first
+    bind second
+    bind relay
+    assert eval both() == [12]
+}
+# eval-run: compiler, 1 test: Lowering has a graph for each use of a generic binding, two structs of one name being two arguments (SVC-3b, #2795)

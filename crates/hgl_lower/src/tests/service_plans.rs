@@ -25,6 +25,7 @@ pub(super) const MARKET: (&str, &str) =
     ("market.hgl", include_str!("fixtures/services/market.hgl"));
 pub(super) const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
 pub(super) const DESK: (&str, &str) = ("desk.hgl", include_str!("fixtures/services/desk.hgl"));
+const SAME_NAME: &str = include_str!("fixtures/services/same_name.hgl");
 const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl"));
 
 /// The printed services of `lowered`, each place as its source text.
@@ -485,6 +486,48 @@ fn a_generic_binding_has_a_graph_for_each_use() {
             );
         },
     );
+}
+
+/// SVC-3b items 2 and 5: two structs of one name, of two modules, are two
+/// generic arguments, and the generic binding has a graph for each
+/// (hgl-compiler#2795).
+#[test]
+fn a_generic_binding_tells_structs_of_one_name_apart() {
+    let files = [
+        ("a.hgl", "module a\nexport struct Tag { x: i64 }\n"),
+        ("b.hgl", "module b\nexport struct Tag { x: i64 }\n"),
+        ("m.hgl", SAME_NAME),
+    ];
+    planned(&files, |lowered| {
+        let plan = only(lowered);
+        let program = &lowered.program;
+        let relays: Vec<_> = plan
+            .graphs
+            .iter()
+            .enumerate()
+            .filter(|(_, graph)| plan.bindings[graph.binding].generic)
+            .collect();
+        assert_eq!(relays.len(), 2);
+        for (position, relay) in &relays {
+            // `raw` is called with the arguments that `price` is served with.
+            let served = &lowered.services.instances()[relay.serves[0].instance];
+            let Some(BodyId::Instance(body)) = relay.body else {
+                panic!("a body of its own")
+            };
+            let sites = lowered.services.sites(BodyId::Instance(body));
+            let clients = &sites.expect("its calls").clients;
+            let [client] = &clients[..] else {
+                panic!("graph {position} calls `raw` once")
+            };
+            let called = &lowered.services.instances()[client.instance];
+            assert_eq!(called.generics, served.generics, "graph {position}");
+            assert_eq!(
+                program.modules[called.interface.0].declarations[called.interface.1].name,
+                "raw"
+            );
+        }
+        assert_ne!(relays[0].1.body, relays[1].1.body);
+    });
 }
 
 /// SVC-3b: "Under `bind store<f64>` alone, `latest<str>("a")` is called and
