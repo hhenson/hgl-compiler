@@ -46,6 +46,14 @@ uses = 1
 reason = "R1: a form reads an expression written inside it, a literal its parts with the fit of the place around them, and a call its operand again for each candidate (EXPR-5, GEN-5)"
 
 [[doors]]
+from = "values/callback_evidence"
+function = "Typer::function_argument_with_inputs"
+to = "values/function_arguments"
+call = "Typer::function_target"
+uses = 1
+reason = "R1: a function given to a call is read again for each candidate and each use (FN-17, GEN-5)"
+
+[[doors]]
 from = "values/lifting"
 function = "record_with"
 to = "values/calls"
@@ -208,6 +216,7 @@ results_writers = 1
 "values/part_equalities" = 9
 "values/requests" = 9
 "values/braces" = 9
+"values/readings" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10
@@ -227,7 +236,6 @@ results_writers = 1
 "values/anonymous" = 11
 "values/member_captures" = 11
 "values/endpoints" = 11
-"values/readings" = 11
 "values/collection_constants" = 11
 "values/receiving" = 11
 # 12 Typing: statements and flow
@@ -290,9 +298,7 @@ results_writers = 1
 "values/calls" = 5
 "values/endpoints" = 6
 "values/evals" = 3
-"values/expressions" = 3
 "values/forwarded_packs" = 5
-"values/function_arguments" = 3
 "values/results" = 1
 
 [exceptions."values/attribute_reads"]
@@ -302,6 +308,9 @@ results_writers = 1
 "const_inputs" = 1
 "values/evals" = 1
 
+[exceptions."values/callback_evidence"]
+"values/function_arguments" = 1
+
 [exceptions."values/callback_phases"]
 "instance" = 1
 "values" = 1
@@ -310,7 +319,7 @@ results_writers = 1
 "values/anonymous" = 1
 "values/endpoints" = 4
 "values/evals" = 2
-"values/expressions" = 2
+"values/expressions" = 1
 "values/node" = 1
 "values/results" = 2
 
@@ -318,17 +327,13 @@ results_writers = 1
 "values/call_checks" = 4
 "values/candidate_contracts" = 1
 "values/forwarded_packs" = 1
-"values/function_arguments" = 11
 "values/operators" = 1
-"values/readings" = 2
 
 [exceptions."values/constants"]
 "values/requirements" = 1
 
 [exceptions."values/dependent_packs"]
-"values/expressions" = 1
 "values/forwarded_packs" = 1
-"values/function_arguments" = 4
 
 [exceptions."values/endpoints"]
 "values/control" = 1
@@ -357,7 +362,6 @@ results_writers = 1
 
 [exceptions."values/function_arguments"]
 "values/anonymous" = 4
-"values/readings" = 1
 
 [exceptions."values/inference"]
 "values/anonymous" = 2
@@ -367,13 +371,9 @@ results_writers = 1
 "values/evals" = 6
 "values/expressions" = 1
 "values/forwarded_packs" = 2
-"values/function_arguments" = 3
 
 [exceptions."values/instance_requests"]
 "instance" = 1
-
-[exceptions."values/law_calls"]
-"values/function_arguments" = 1
 
 [exceptions."values/lifting"]
 "const_inputs" = 2
@@ -394,10 +394,6 @@ results_writers = 1
 
 [exceptions."values/operator_defaults"]
 "instance" = 4
-
-[exceptions."values/operators"]
-"values/expressions" = 2
-"values/readings" = 1
 
 [exceptions."values/requirements"]
 "const_inputs" = 10

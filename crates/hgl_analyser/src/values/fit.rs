@@ -2,8 +2,13 @@
 //! value of another, an integer widened to an `f64`, a struct where an
 //! abstract one it inherits from is expected, and the form a result or a
 //! `T?` takes there (EXPR-5, TYPE-6, TYPE-14, ERR-12, ERR-15).
+//! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
+    Parameter, Scalar, Signature, Type,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -20,7 +25,6 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// FN-17a: true for the operand that stands for an input a function type
@@ -1314,5 +1318,123 @@ pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
         Type::Unknown
     } else {
         ty
+    }
+}
+
+/// What a lifted value function reads of an input of type `ty`, where that
+/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
+/// as the list it reads as".
+fn lifted_input(ty: &Type) -> Option<Type> {
+    let read = super::fit::hook_payload_type(ty);
+    (matches!(
+        ty.omission_removed(),
+        Type::Atomic(_) | Type::RollingWindow { .. }
+    ))
+    .then_some(read)
+}
+
+/// FN-17's fixed input types, required names and phase. A `ref` mark on
+/// either result is no part of its type (FN-16), and is not compared. A
+/// value function given where `fn(...)` is expected is lifted there
+/// (FN-17a), and takes each input as lifting passes it.
+pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    (!expected.value || actual.value)
+        && takes_input_count(expected, actual.ordinary_parameters().count())
+        && (actual.named_pack.is_none() || expected.named_pack.is_some())
+        && expected
+            .ordinary_parameters()
+            .zip(actual.ordinary_parameters())
+            .all(|(input, parameter)| {
+                parameter.declared().is_none_or(plain_parameter)
+                    && input
+                        .name()
+                        .is_none_or(|name| Some(name) == parameter.name())
+                    && (agree(input.ty(), parameter.ty())
+                        || !expected.value
+                            && actual.value
+                            && lifted_input(input.ty())
+                                .is_some_and(|read| agree(&read, parameter.ty())))
+            })
+        && match (&expected.result, &actual.result) {
+            (Some(expected), Some(actual)) => agree(expected, actual),
+            (None, None) => true,
+            (Some(_), None) => expected.result_admits_none,
+            _ => false,
+        }
+}
+
+/// True for a parameter a template's input can stand for: no `var`, `const`
+/// or `ref`, and no pack (FN-17).
+pub(super) fn plain_parameter(parameter: &Parameter) -> bool {
+    !parameter.var && !parameter.constant && !parameter.reference && parameter.pack.is_none()
+}
+
+/// A reflected pack takes the remaining slots after the fixed prefix.
+pub(super) fn takes_input_count(template: &FunctionType, count: usize) -> bool {
+    let fixed = template.parameters.len();
+    count == fixed || (template.named_pack.is_some() && count > fixed)
+}
+
+/// The type of a function with this signature, its parameters as declared
+/// (FN-17).
+pub(super) fn function_type(signature: &Signature, value: bool) -> FunctionType {
+    FunctionType {
+        value,
+        parameters: signature
+            .parameters
+            .iter()
+            .cloned()
+            .map(FunctionParameter::Declared)
+            .collect(),
+        named_pack: None,
+        result: signature.result.clone(),
+        result_admits_none: matches!(signature.result.as_ref(),
+            Some(Type::Parameter { at, .. }) if signature.generics.iter().any(|generic| generic.at == *at && generic.result_only)),
+        reference: signature.reference,
+    }
+}
+
+/// FN-17: a selected candidate reflects the operator's public names and defaults.
+pub(super) fn operator_callback_type(
+    public: &Signature,
+    taken: &Signature,
+    value: bool,
+) -> FunctionType {
+    let mut actual = function_type(taken, value);
+    for (parameter, position) in public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(taken))
+    {
+        if let Some(position) = position
+            && let FunctionParameter::Declared(input) = &mut actual.parameters[position]
+        {
+            input.name.clone_from(&parameter.name);
+            input.has_default |= parameter.has_default;
+        }
+    }
+    actual
+}
+
+impl<'a> Typer<'a> {
+    /// Reports a function that does not fit the template it is given to
+    /// (FN-17).
+    pub(super) fn template_mismatch(
+        &mut self,
+        at: Location,
+        expected: &FunctionType,
+        actual: &FunctionType,
+    ) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!(
+                "the function is `{}`, and the parameter takes `{}`",
+                Type::Function(Box::new(actual.clone())),
+                Type::Function(Box::new(expected.clone())),
+            ),
+            "FN-17",
+        ));
     }
 }

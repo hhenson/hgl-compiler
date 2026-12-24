@@ -27,8 +27,9 @@ test count_windows_whole {
     ]
 }
 
-# A duration window list, timed. The sample leaving at 3us is an empty
-# change of the list (TYPE-11, CEVAL-4), and the position stays held.
+# A duration window list, timed. The sample leaving at 3us ticks the struct,
+# whose delta has no update for the list: the list was valid and names no
+# change (TYPE-11, TIME-7). The position stays held.
 struct Timed {
     xs: list<rolling_window<i64, 2us, 0s>>
     tag: i64
@@ -44,7 +45,7 @@ test duration_windows_whole {
         5us: Timed(xs: [], tag: 3),
     ]) == [
         0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1), tag: 1),
-        3us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>()),
+        3us: delta<Timed>(),
         5us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(removed: [0], size_modified: 0), tag: 3),
     ]
 }

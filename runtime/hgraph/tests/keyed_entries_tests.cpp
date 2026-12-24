@@ -1,0 +1,268 @@
+// Unit tests of a dictionary whose entries are tuples, lists or atomics of a list
+// (keyed.h): each entry published and read through its own form, on nodes written
+// by hand as the compiler writes them, in simulation.
+#include "keyed_seen.h"
+
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+using namespace hglrt_keyed_test;
+
+namespace {
+
+using hglrt::i64;
+using hglrt::str;
+using hglrt::testing::Dense;
+
+using hglrt_test::replayed;
+
+// ---- A dictionary of tuples -------------------------------------------------
+
+using TupleEntry = std::tuple<i64, i64>;
+using TupleSchema =
+    hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", hgraph::TS<i64>>>;
+using TupleBookSchema = hgraph::TSD<str, TupleSchema>;
+using TupleBookInput = hgraph::In<"book", TupleBookSchema>;
+
+/// The first step gives only position 0 of the entry. The second completes it.
+struct WriteTupleEntry {
+    static constexpr auto name = "test::write_tuple_entry";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TupleBookSchema> out) {
+        using Delta = hglrt::dict_delta<str, TupleEntry>;
+        const hglrt::delta_t<TupleEntry> part = step.value() == 0
+                                                    ? hglrt::delta_t<TupleEntry>{3, std::nullopt}
+                                                    : hglrt::delta_t<TupleEntry>{std::nullopt, 8};
+        hglrt::keyed_publish(out, Delta{{{"A", part}}, {}});
+    }
+};
+
+void read_whole_book_at_hgl_source(const TupleBookInput& book);
+void read_tuple_entry_at_hgl_source(const TupleBookInput& book);
+hglrt::result<TupleEntry> read_tuple_result_at_hgl_source(const TupleBookInput& book);
+
+std::size_t tuple_book_reads = 0;
+
+struct ReadTupleEntry {
+    static constexpr auto name = "test::read_tuple_entry";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, TupleBookInput book) {
+        ++tuple_book_reads;
+        CHECK(hglrt::keyed_entry_valid(book, "A"));
+        if (step.value() == 0) {
+            const auto check_location = [&](auto read, unsigned line) {
+                try {
+                    read(book);
+                    FAIL("expected an unset read");
+                } catch (const hglrt::Failure& failure) {
+                    CHECK(failure.error().code == "value.unset_read");
+                    CHECK(std::string_view{failure.where().file_name()} == "demo/dictionary_reads.hgl");
+                    CHECK(failure.where().line() == line);
+                }
+            };
+            check_location(read_whole_book_at_hgl_source, 12);
+            check_location(read_tuple_entry_at_hgl_source, 18);
+            const auto result = read_tuple_result_at_hgl_source(book);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == "value.unset_read");
+        } else {
+            const auto result = read_tuple_result_at_hgl_source(book);
+            REQUIRE(result.has_value());
+            CHECK(*result == TupleEntry{3, 8});
+        }
+    }
+};
+
+TEST_CASE("partial dictionary tuples keep the place of a failing read and give err in a result (ERR-14)") {
+    tuple_book_reads = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, Dense<i64>{0, 1});
+        hgraph::wire<ReadTupleEntry>(wiring, step, hgraph::wire<WriteTupleEntry>(wiring, step));
+    });
+    CHECK(tuple_book_reads == 2);
+}
+
+// ---- A dictionary of lists --------------------------------------------------
+
+using Row = hglrt::list<i64>;
+using RowDelta = hglrt::delta_t<Row>;
+using RowsSchema = hgraph::TSD<str, hgraph::TSL<hgraph::TS<i64>>>;
+using Rows = hglrt::dict<str, Row>;
+using RowsDelta = hglrt::endpoint_read<RowsSchema>::delta_type;
+
+/// Each entry publishes as a list does (TYPE-16), not as hgraph's delta of one.
+struct WriteRows {
+    static constexpr auto name = "test::write_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
+        const auto change = [&](RowDelta delta) { hglrt::keyed_publish(out, RowsDelta{{{"a", std::move(delta)}}, {}}); };
+        switch (step.value()) {
+        case 0:
+            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            break;
+        case 1:
+            hglrt::keyed_publish(out, Rows{{"a", {1, 2, 3}}, {"b", {4}}});
+            break;
+        case 2:
+            // Smaller by two.
+            change(RowDelta{.size_modified = -2});
+            break;
+        case 3:
+            // Past the end, which extends the list.
+            change(RowDelta{.updated = {{1, 8}}});
+            break;
+        case 4:
+            // Removed and given again: nothing shows of the old list (TIME-7).
+            hglrt::keyed_publish(out, RowsDelta{{}, {"a"}});
+            change(RowDelta{.updated = {{0, 9}}});
+            break;
+        case 5:
+            hglrt::keyed_publish(out, Rows{{"a", {9}}});
+            break;
+        case 6:
+            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            break;
+        default:
+            try {
+                change(RowDelta{.updated = {{-1, 1}}});
+                FAIL("expected a failed write");
+            } catch (const hglrt::Failure& failure) {
+                CHECK(failure.error().code == "value.index_out_of_range");
+            }
+        }
+    }
+};
+
+struct RowsSeen {
+    i64 step;
+    Rows rows;
+    RowsDelta delta;
+};
+std::vector<RowsSeen> rows_seen;
+
+struct ReadRows {
+    static constexpr auto name = "test::read_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>, hgraph::InputActivity::Passive> step,
+                     hgraph::In<"rows", RowsSchema> rows) {
+        rows_seen.push_back({step.value(), hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+    }
+};
+
+TEST_CASE("a dictionary of lists publishes each entry as a list does (TIME-7, TYPE-16)") {
+    rows_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6});
+        hgraph::wire<ReadRows>(wiring, step, hgraph::wire<WriteRows>(wiring, step));
+    });
+    // Step 6 removes what is not held: no tick.
+    REQUIRE(rows_seen.size() == 6);
+    const auto check = [&](std::size_t at, const Rows& rows, const RowsDelta& delta) {
+        CAPTURE(at);
+        CHECK(rows_seen[at].step == static_cast<i64>(at));
+        CHECK(rows_seen[at].rows == rows);
+        CHECK(rows_seen[at].delta == delta);
+    };
+    check(0, {}, {});
+    check(1, {{"a", {1, 2, 3}}, {"b", {4}}},
+          {{{"a", {.updated = {{0, 1}, {1, 2}, {2, 3}}, .size_modified = 3}},
+            {"b", {.updated = {{0, 4}}, .size_modified = 1}}},
+           {}});
+    check(2, {{"a", {1}}, {"b", {4}}}, {{{"a", {.removed = {1, 2}, .size_modified = 1}}}, {}});
+    check(3, {{"a", {1, 8}}, {"b", {4}}}, {{{"a", {.updated = {{1, 8}}, .size_modified = 2}}}, {}});
+    CHECK(rows_seen[4].rows == Rows{{"a", {9}}, {"b", {4}}});
+    check(5, {{"a", {9}}}, {{{"a", {.updated = {{0, 9}}}}}, {"b"}});
+}
+
+TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-16, EXPR-3)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WriteRows>(wiring, replayed(wiring, Dense<i64>{1, 7}));
+    });
+}
+
+// ---- A dictionary of atomics of a nullable list, `atomic<list<i64>?>` --------
+
+using WholeRow = std::optional<Row>;
+using WholeRowsSchema = hgraph::TSD<str, hgraph::TS<WholeRow>>;
+using WholeRows = hglrt::dict<str, WholeRow>;
+using WholeRowsDelta = hglrt::endpoint_read<WholeRowsSchema>::delta_type;
+using WholeRowDelta = hglrt::nullable_delta<Row, Row>;
+
+/// Each entry publishes the whole row or a null (TYPE-16).
+struct WriteWholeRows {
+    static constexpr auto name = "test::write_whole_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WholeRowsSchema> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::keyed_publish(out, WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
+            break;
+        case 1:
+            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
+            break;
+        case 2: {
+            // TIME-7: writes that cancel in one evaluation publish nothing.
+            hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
+            evaluation.run([](auto& staged) {
+                hglrt::keyed_publish(staged, WholeRowsDelta{{{"c", WholeRowDelta{Row{3}}}}, {}});
+                hglrt::keyed_publish(staged, WholeRowsDelta{{}, {"c"}});
+            });
+            break;
+        }
+        default:
+            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
+        }
+    }
+};
+
+struct WholeRowsSeen {
+    WholeRows rows;
+    WholeRowsDelta delta;
+};
+std::vector<WholeRowsSeen> whole_rows_seen;
+
+struct ReadWholeRows {
+    static constexpr auto name = "test::read_whole_rows";
+
+    static void eval(hgraph::In<"rows", WholeRowsSchema> rows) {
+        whole_rows_seen.push_back({hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+    }
+};
+
+TEST_CASE("an atomic entry of a nullable list publishes the whole list or a null (TYPE-9, TYPE-16)") {
+    whole_rows_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ReadWholeRows>(wiring,
+                                    hgraph::wire<WriteWholeRows>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
+    });
+    // Step 2 cancels: no tick.
+    REQUIRE(whole_rows_seen.size() == 3);
+    CHECK(whole_rows_seen[0].rows == WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
+    CHECK(whole_rows_seen[0].delta ==
+          WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}, {"b", WholeRowDelta::of(std::nullopt)}}, {}});
+    CHECK(whole_rows_seen[1].rows == WholeRows{{"a", std::nullopt}, {"b", std::nullopt}});
+    CHECK(whole_rows_seen[1].delta == WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
+    CHECK(whole_rows_seen[2].rows == WholeRows{{"a", Row{1, 2}}});
+    CHECK(whole_rows_seen[2].delta == WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
+}
+
+// The generated code sets the HGL file and line at each read.
+void read_whole_book_at_hgl_source(const TupleBookInput& book) {
+#line 12 "demo/dictionary_reads.hgl"
+    (void)hglrt::keyed_value(book);
+}
+
+void read_tuple_entry_at_hgl_source(const TupleBookInput& book) {
+#line 18 "demo/dictionary_reads.hgl"
+    (void)hglrt::keyed_entry_value(book, "A");
+}
+
+hglrt::result<TupleEntry> read_tuple_result_at_hgl_source(const TupleBookInput& book) {
+#line 23 "demo/dictionary_reads.hgl"
+    return hglrt::keyed_entry_result(book, "A");
+}
+
+} // namespace
