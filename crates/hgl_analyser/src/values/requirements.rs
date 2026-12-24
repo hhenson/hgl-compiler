@@ -697,6 +697,7 @@ impl<'a> Typer<'a> {
         self.solver.clear_idle_rejections();
         let past_requiring = self.solver.past_requiring();
         let open_types = self.solver.open_types();
+        let provisional = self.solver.provisional();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) =
@@ -810,9 +811,20 @@ impl<'a> Typer<'a> {
                     &[],
                 );
             }
+            Some(true) => self.leave_provisional(provisional, &condition, at),
             _ => {}
         }
         true
+    }
+
+    /// GEN-7b, GEN-7e: a call at `at` whose `requires`, `condition`, holds
+    /// by a candidate that a narrower one may outrank is left to each
+    /// instance, which answers the requirement with its own. `before` is
+    /// the count of such answers before the condition was tested.
+    fn leave_provisional(&self, before: u32, condition: &SourceUse, at: Location) {
+        if self.solver.provisional() > before {
+            self.defer_use(condition, crate::program_tables::Entry::Select, at);
+        }
     }
 
     /// GEN-3 and GEN-10: a function that receives resolved type packs
@@ -846,13 +858,16 @@ impl<'a> Typer<'a> {
             // GEN-10 tuple captures keep a marker and must prove the
             // callee's requirements under the body's own constraints.
             // GEN-17: a function parameter's reflected shape is supplied
-            // by the caller of the enclosing declaration. A law of the
-            // function is not: the body states it or has it not (GEN-18b).
-            self.forwarded_laws_met(at, callee, (generics, type_packs), laws);
+            // by the caller of the enclosing declaration. What is false
+            // without it is false for every caller (GEN-3). A law of the
+            // function is not supplied so: the body states it or has it
+            // not (GEN-18b).
+            self.forwarded_requires_met(at, callee, (generics, type_packs), laws);
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
         let past_requiring = self.solver.past_requiring();
+        let provisional = self.solver.provisional();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) =
             self.requires_told_with_laws(callee, generics, type_packs, Some(&member_fault), laws)
@@ -878,7 +893,10 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
         let report = match held {
-            Some(true) => return true,
+            Some(true) => {
+                self.leave_provisional(provisional, &condition, at);
+                return true;
+            }
             Some(false) => unmet(program, callee, at, &condition),
             None if passes_on(generics, &own)
                 || reflects(generics, &own)
@@ -2148,24 +2166,43 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-18b: each condition on a law that the `requires` of `callee`
-    /// cannot hold without, where the call passes on a pack that only the
-    /// body's own caller supplies. The rest of the `requires` waits for
-    /// that caller; what is known of the law does not.
-    fn forwarded_laws_met(
+    /// The `requires` of `callee` where the call passes on a pack that only
+    /// the body's own caller supplies. What turns on that pack waits for the
+    /// caller. A condition false whatever the pack is does not (GEN-3), nor
+    /// does one on a law that the `requires` cannot hold without and the
+    /// body does not state (GEN-18b).
+    fn forwarded_requires_met(
         &mut self,
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
     ) {
-        if laws.is_empty() || unmet_reported(self.results.diagnostics, at) {
-            return;
-        }
         let program = self.env.program;
         let Some((_, condition)) = required(program, callee) else {
             return;
         };
+        let cycles_before = self.solver.cycles();
+        // GEN-17: a quantifier over the pack can be false of the part of it
+        // that is known here, so it is left untold.
+        let refused = self.condition_refuses(callee, (generics, type_packs), &condition);
+        // A repeat is not reported, but is rejected all the same (GEN-3).
+        if unmet_reported(self.results.diagnostics, at) {
+            if refused {
+                self.record_rejected(at, callee, generics, type_packs);
+            }
+            return;
+        }
+        // GEN-16: a cycle found under the test of this `requires` is
+        // its rejection, already reported where the test began.
+        if self.solver.cycles() > cycles_before {
+            return;
+        }
+        if refused {
+            let report = unmet(program, callee, at, &condition);
+            self.reject(report, callee, generics, type_packs);
+            return;
+        }
         let mut asked = Vec::new();
         conjoined_terms(
             &condition,

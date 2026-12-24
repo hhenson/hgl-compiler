@@ -1047,6 +1047,54 @@ fn a_law_stays_known_or_missing_where_a_pack_is_given_on() {
 }
 
 #[test]
+fn a_false_condition_rejects_where_a_pack_is_given_on() {
+    // GEN-3, GEN-7c, GEN-18b: beside a law the body states, and without
+    // one, what is false whatever the pack is rejects (#2771).
+    let source = |asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<R, T, ...Ps, ...As>(t: T, f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R \
+             requires {asked} => f(...args)\n\
+             const fn relay<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R \
+             {stated} => need(1, f, ...args)\n\
+             const fn used() -> i64 => relay(add_<i64>, 2, 3)\n"
+        )
+    };
+    let law = "requires associative(f)";
+    for (asked, stated) in [
+        ("associative(f) && T == i64", law),
+        ("associative(f) && R == i64", law),
+        ("associative(f) && Ps[\"lhs\"] == i64", law),
+        (
+            "associative(f) && T == i64 && (each P in types(Ps) { P == i64 })",
+            law,
+        ),
+        ("T == i64", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(asked, stated))]);
+        assert!(!accepted.rejected, "{asked}: {}", accepted.report);
+    }
+    for (asked, stated) in [
+        ("associative(f) && T == str", law),
+        ("associative(f) && R == str", law),
+        ("associative(f) && !(add_(T, T) -> T)", law),
+        (
+            "associative(f) && T == str && (each P in types(Ps) { P == i64 })",
+            law,
+        ),
+        ("T == str", ""),
+    ] {
+        let rejected = check(&[("m.hgl", &source(asked, stated))]);
+        assert_eq!(
+            rejected.summary(),
+            ["m.hgl:4:27 constraint/requires.unmet GEN-3"],
+            "{asked}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
 fn a_law_and_an_operator_requirement_are_judged_together() {
     // GEN-7c, GEN-16, GEN-18b: neither answer stands in for the other
     // (#2273, #2316).
