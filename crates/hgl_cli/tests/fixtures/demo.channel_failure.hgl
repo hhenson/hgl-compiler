@@ -23,3 +23,4 @@ test fails {
     bind echo
     assert eval reads() == ["connected"]
 }
+# eval-run: compiler, 1 test: The failure that the emitted status setter reports (SVC-49, #2000)

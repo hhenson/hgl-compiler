@@ -219,3 +219,4 @@ test requested {
     bind book
     assert eval asks(order: [Order(id: "a", lots: 2), Order(id: "b", lots: 3)]) == [_, _, "a 2", "b 3"]
 }
+# eval-run: compiler, 5 tests: Hgraph held bundle and delta of a generic struct applied to an atomic struct, a request of a struct among them (TYPE-9, CSVC-7) #2593

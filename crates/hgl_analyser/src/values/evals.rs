@@ -132,7 +132,7 @@ impl<'a> Typer<'a> {
         self.modes.enter_value_code();
         let statements = self.read_statements(body.statements());
         Some(Body {
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             statements,
         })
     }
@@ -167,7 +167,7 @@ impl<'a> Typer<'a> {
             typer.store_statements(written, stand_ins)
         });
         Some(Body {
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             statements,
         })
     }
@@ -287,7 +287,7 @@ impl<'a> Typer<'a> {
             argument.value.walk(&mut |part| {
                 if let ExprKind::Local(local) | ExprKind::Narrowed(local) = &part.kind
                     && matches!(
-                        self.flow.locals[*local].kind,
+                        self.flow.locals()[*local].kind,
                         LocalKind::Inject(injected) if injected != Injectable::RunConfig
                     )
                 {
@@ -324,7 +324,7 @@ impl<'a> Typer<'a> {
                 matches!(
                     &argument.value.kind,
                     ExprKind::Local(local) | ExprKind::Narrowed(local)
-                        if self.flow.locals[*local].kind
+                        if self.flow.locals()[*local].kind
                             == LocalKind::Inject(Injectable::GlobalState)
                 )
             });
@@ -413,7 +413,7 @@ impl<'a> Typer<'a> {
             } => true,
             _ if node.is_name() => self
                 .source_local(node)
-                .is_some_and(|local| matches!(self.flow.locals[local].ty, Type::Trace { .. })),
+                .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
             _ => false,
         }
     }
@@ -764,7 +764,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         self.flow
-            .locals
+            .locals()
             .iter()
             .position(|local| local.kind == LocalKind::Inject(Injectable::RunConfig))
     }
@@ -973,7 +973,7 @@ impl<'a> Typer<'a> {
         };
         Some(Run {
             real_time,
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             call,
             at,
         })

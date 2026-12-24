@@ -172,3 +172,4 @@ test omitted_parameter_preserves_each_admitted_pair {
     assert projected_chain(1.0, 2, 3) == 1
     assert projected_chain(1.0, 2.0, 3.0) == 1
 }
+# eval-run: compiler, 15 tests: baseline 2026-12-06

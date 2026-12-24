@@ -2,7 +2,7 @@
 //! in the graph (ERR-4, ERR-12, ERR-15).
 
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
-use crate::selection::{Output, Step};
+use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
 use hgl_analyser::{Detail, Phase, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
@@ -160,11 +160,10 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
-                // TYPE-14, TYPE-15: a nullable scalar or tuple is compared
-                // whole; the target says whether it writes the payload.
-                if !input.is_connection()
-                    || !matches!(&input.ty, Type::Nullable(inner) if matches!(**inner, Type::Scalar(_) | Type::Tuple(_)))
-                {
+                // TYPE-14, TYPE-15: a nullable is held whole, so any is
+                // compared with null, and one of a scalar or a tuple with
+                // another; the target says whether it writes the payload.
+                if !input.is_connection() || !compared(&input.ty, other.is_some()) {
                     return None;
                 }
                 return Some(Ok(self.read_step(
@@ -229,10 +228,30 @@ impl Builder<'_, '_> {
         // ERR-12, OPS-2: a refused operand still has a reader. Preserve
         // each input so its diagnostic precedes the reader's own checks.
         let of = self.port(input);
-        let other = other.map(|right| self.port(right));
+        let other = other.map(|right| {
+            // EXPR-2: the left operand is evaluated first.
+            if of.is_ok() {
+                bind_expression(&mut self.bound, input);
+            }
+            self.port(right)
+        });
         self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false)
     }
 }
+/// True where a connection of `ty` is compared by one reader: a nullable with
+/// null, and, where it has `another` connection beside it, one of a scalar or
+/// a tuple (OPS-2).
+fn compared(ty: &Type, another: bool) -> bool {
+    let Type::Nullable(payload) = ty else {
+        return false;
+    };
+    match **payload {
+        Type::Scalar(_) | Type::Tuple(_) => true,
+        Type::Error | Type::Result { .. } | Type::Named { .. } => !another,
+        _ => false,
+    }
+}
+
 /// The operand compared with null and whether the test is for equality.
 pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
     let ExprKind::Binary {

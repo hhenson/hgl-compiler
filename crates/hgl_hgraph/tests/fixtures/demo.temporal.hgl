@@ -128,3 +128,4 @@ test a_held_value_is_as_it_was {
 
 # FN-3: a whole tuple wired to its result is published once at graph start.
 fn startup_pair() -> tuple<i64, str> => (1, "a")
+# eval-run: golden, 8 tests: Temporal emission, including whole tuple constant connections (FN-3, #1267)

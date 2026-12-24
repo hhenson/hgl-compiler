@@ -613,3 +613,4 @@ test bare_callback_results_from_requirements {
     assert eval equality_choices(items: [[1, 2]]) == [243]
     assert eval candidate_result(value: [5]) == [83]
 }
+# eval-run: compiler, 12 tests: baseline 2026-12-06

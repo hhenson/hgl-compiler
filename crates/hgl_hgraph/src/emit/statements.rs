@@ -16,22 +16,19 @@
 //!
 //! Contextual reads are written at their expressions (`expressions`).
 
-use hgl_analyser::hir::{
-    Body, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
-};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::{alternative_statements, always_returns, switch_cases_cover};
+use hgl_lower::graphs::{alternative_statements, switch_cases_cover};
 use hgl_lower::optimise::Optimisations;
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
 use super::calls::changes;
-use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
 use super::names;
-use super::nodes::Kind;
 use super::reasons;
 use super::types::{by_value, cpp_type};
 use super::values::INDENT;
@@ -52,9 +49,6 @@ pub(super) struct Scope<'b> {
     /// something else decides it: the right of `&&` or `||`, a branch
     /// of an `if` written as an expression.
     pub(super) conditional: usize,
-    /// The returns in an ordinary value expression yield from its C++
-    /// lambda. Those paths still reach the enclosing graph (CTRL-10).
-    pub(super) value_lambda: bool,
     /// True once something that may fail or do anything has been
     /// written of the statement being written (EXPR-13).
     pub(super) acted: bool,
@@ -112,7 +106,6 @@ impl<'b> Scope<'b> {
             testing: false,
             before: Vec::new(),
             conditional: 0,
-            value_lambda: false,
             acted: false,
             read: false,
             statement_call: false,
@@ -146,7 +139,8 @@ impl<'b> Scope<'b> {
 }
 
 impl Emitter<'_> {
-    /// Writes each of `statements` into `text`, `depth` levels in.
+    /// Writes each of `statements`, value code, into `text`, `depth` levels in.
+    /// A graph's own are `control`'s.
     pub(super) fn statements(
         &mut self,
         scope: &mut Scope,
@@ -154,10 +148,6 @@ impl Emitter<'_> {
         depth: usize,
         text: &mut String,
     ) {
-        // A run a family writes whole is the dispatch point's (`forms`).
-        if self.form_statements(scope, statements, depth, text) {
-            return;
-        }
         for statement in statements {
             self.statement(scope, statement, depth, text);
         }
@@ -410,85 +400,13 @@ impl Emitter<'_> {
             }
             // CTRL-10: an `if` that stands as a statement, whose
             // branches' values are dropped.
-            Stmt::Expr(Expr {
-                kind:
-                    ExprKind::If {
-                        condition,
-                        then,
-                        otherwise,
-                        ..
-                    },
-                ..
-            }) => {
-                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-                {
-                    return;
-                }
-                let condition = self.expression(scope, condition);
-                let mut bindings = AlternativeBindings::default();
-                let mut arm =
-                    |emitter: &mut Self, expr: &Expr, scope: &mut Scope, text: &mut String| {
-                        let yields = scope.value_lambda;
-                        bindings.arm(
-                            emitter,
-                            || {
-                                yields
-                                    || !always_returns(
-                                        self.program,
-                                        &alternative_statements(Some(expr)),
-                                    )
-                            },
-                            |emitter| {
-                                emitter.branch(scope, expr, depth + 1, text);
-                            },
-                        );
-                    };
-                text.push_str(&format!("{indent}if ({condition})\n{indent}{{\n"));
-                arm(self, then, scope, text);
-                text.push_str(&format!("{indent}}}\n"));
-                // An `else if` is written as one, where what its
-                // condition needs is nothing to run before it.
-                let mut otherwise = otherwise.as_deref();
-                while let Some(Expr {
-                    kind:
-                        ExprKind::If {
-                            condition,
-                            then,
-                            otherwise: next,
-                            ..
-                        },
+            Stmt::Expr(
+                value @ Expr {
+                    kind: ExprKind::If { .. },
                     ..
-                }) = otherwise
-                {
-                    if self.kind() == Some(Kind::Graph) && condition.is_connection() {
-                        break;
-                    }
-                    let before = std::mem::take(&mut scope.before);
-                    let bound = self.control.bound.clone();
-                    if !self
-                        .check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-                    {
-                        return;
-                    }
-                    let written = self.expression(scope, condition);
-                    if !scope.before.is_empty() {
-                        // The nested else block will emit this condition and its bindings.
-                        scope.before = before;
-                        self.control.bound = bound;
-                        break;
-                    }
-                    scope.before = before;
-                    text.push_str(&format!("{indent}else if ({written})\n{indent}{{\n"));
-                    arm(self, then, scope, text);
-                    text.push_str(&format!("{indent}}}\n"));
-                    otherwise = next.as_deref();
-                }
-                if let Some(otherwise) = otherwise {
-                    text.push_str(&format!("{indent}else\n{indent}{{\n"));
-                    arm(self, otherwise, scope, text);
-                    text.push_str(&format!("{indent}}}\n"));
-                }
-                bindings.finish(self, otherwise.is_none());
+                },
+            ) => {
+                self.if_text(scope, WrittenIf(value), depth, text);
             }
             // A block that stands as a statement: its statements, and its
             // value dropped.
@@ -520,24 +438,13 @@ impl Emitter<'_> {
                 body: statements,
                 ..
             } => {
-                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-                {
+                let Some(header) =
+                    self.while_header(scope, condition, statement_at(statement, &body.locals))
+                else {
                     return;
-                }
-                let condition = self.expression(scope, condition);
-                if !scope.before.is_empty() {
-                    // What the condition needs run before it would be
-                    // run once, and not again for each pass.
-                    self.refuse(
-                        statement_at(statement, &body.locals),
-                        &reasons::LOOP_CONDITION_FAILURE,
-                    );
-                    return;
-                }
-                text.push_str(&format!("{indent}while ({condition})\n{indent}{{\n"));
-                self.with_scoped_bindings(|emitter| {
-                    emitter.statements(scope, statements, depth + 1, text)
-                });
+                };
+                text.push_str(&format!("{indent}{header}\n{indent}{{\n"));
+                self.statements(scope, statements, depth + 1, text);
                 text.push_str(&format!("{indent}}}\n"));
             }
             // CTRL-12: `for item in items { ... }` over a list. The name
@@ -589,97 +496,31 @@ impl Emitter<'_> {
                 // around the outer `switch` too: the outer one declares
                 // it, and the inner one writes the binding as an
                 // assignment to it (`Scope::hoisted`).
-                let mut outliving = Vec::new();
-                for bound in cases
-                    .iter()
-                    .map(|case| case.body.as_slice())
-                    .chain(default.as_deref())
-                {
-                    case_bindings(bound, &mut outliving);
+                let hoists = outliving(statement, &body.statements, &scope.hoisted);
+                for &local in &hoists {
+                    let declared = Stmt::Declare { local, value: None };
+                    self.statement(scope, &declared, depth, text);
                 }
-                outliving.retain(|local| {
-                    !scope.hoisted.contains(local)
-                        && mentions(&scope.body.statements, *local)
-                            > mentions(std::slice::from_ref(statement), *local)
-                });
-                for local in &outliving {
-                    let declared = Stmt::Declare {
-                        local: *local,
-                        value: None,
-                    };
-                    self.statements(scope, &[declared], depth, text);
-                }
-                let Some(ty) = self.written_type(&selector.ty, *at) else {
-                    return;
+                let otherwise = match default {
+                    Some(default) => Otherwise::Default(default.as_slice()),
+                    None if switch_cases_cover(self.program, &selector.ty, cases) => {
+                        Otherwise::Covered
+                    }
+                    None => Otherwise::Unmatched,
                 };
-                let selected = self.expression(scope, selector);
-                let held = names::temporary("selected", self.temporary());
-                text.push_str(&format!("{indent}{{\n"));
-                let inner = INDENT.repeat(depth + 1);
-                text.push_str(&format!("{inner}const {ty} {held} = {selected};\n"));
-                let outer = scope.hoisted.clone();
-                scope.hoisted.extend(outliving);
-                let mut first = true;
-                let mut bindings = AlternativeBindings::default();
-                for Case {
-                    label,
-                    body: statements,
-                    ..
-                } in cases
-                {
-                    let label = self.expression(scope, label);
-                    let word = if first { "if" } else { "else if" };
-                    first = false;
-                    text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
-                    let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    bindings.arm(
-                        self,
-                        || !always_returns(self.program, &rewritten),
-                        |emitter| {
-                            emitter.statements(scope, &rewritten, depth + 2, text);
-                        },
-                    );
-                    text.push_str(&format!("{inner}}}\n"));
-                }
-                if let Some(statements) = default {
-                    if first {
-                        text.push_str(&format!("{inner}{{\n"));
-                    } else {
-                        text.push_str(&format!("{inner}else\n{inner}{{\n"));
-                    }
-                    let rewritten = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
-                    bindings.arm(
-                        self,
-                        || !always_returns(self.program, &rewritten),
-                        |emitter| {
-                            emitter.statements(scope, &rewritten, depth + 2, text);
-                        },
-                    );
-                    text.push_str(&format!("{inner}}}\n"));
-                } else if switch_cases_cover(self.program, &selector.ty, cases) {
-                    // The labels name every value the selector can hold,
-                    // so no other is reached: C++ is told so.
-                    text.push_str(&format!("{inner}else\n{inner}{{\n"));
-                    text.push_str(&format!("{inner}{INDENT}::std::unreachable();\n"));
-                    text.push_str(&format!("{inner}}}\n"));
-                } else {
-                    // CTRL-6: "An unmatched selector uses default or
-                    // fails", with `switch.unmatched`.
-                    let library = crate::runtime::NAMESPACE;
-                    let fail = format!(
-                        "::{library}::fail(::{library}::codes::switch_unmatched, \"no case of the `switch` has the selector's value\");"
-                    );
-                    if first {
-                        text.push_str(&format!("{inner}{fail}\n"));
-                    } else {
-                        text.push_str(&format!(
-                            "{inner}else\n{inner}{{\n{inner}{INDENT}{fail}\n{inner}}}\n"
-                        ));
-                    }
-                }
-                scope.hoisted = outer;
-                bindings.finish(self, false);
-                text.push_str(&format!("{indent}}}\n"));
+                self.switch_text(
+                    scope,
+                    (&selector.ty, *at, hoists),
+                    |emitter, scope| emitter.expression(scope, selector),
+                    cases.iter().map(|case| (&case.label, case.body.as_slice())),
+                    otherwise,
+                    |emitter, scope, statements, depth, text| {
+                        let body = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
+                        emitter.statements(scope, &body, depth, text);
+                    },
+                    depth,
+                    text,
+                );
             }
             Stmt::Assert { condition, .. } if scope.testing => {
                 if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
@@ -719,6 +560,139 @@ impl Emitter<'_> {
                 self.refuse(*at, &reasons::VALUE_STATEMENT)
             }
         }
+    }
+
+    /// CTRL-10: C++'s `if` for one that stands as a statement.
+    pub(super) fn if_text<'i, I: Alternatives<'i>>(
+        &mut self,
+        scope: &mut Scope,
+        first: I,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(depth);
+        let Some(condition) = first.condition(self, scope) else {
+            return;
+        };
+        text.push_str(&format!("{indent}if ({condition})\n{indent}{{\n"));
+        I::write(first.then(), self, scope, depth + 1, text);
+        text.push_str(&format!("{indent}}}\n"));
+        // An `else if` is written as one, where what its condition needs is
+        // nothing to run before it.
+        let mut otherwise = first.otherwise();
+        while let Some(next) = otherwise.and_then(I::else_if) {
+            let before = std::mem::take(&mut scope.before);
+            let Some(condition) = next.condition(self, scope) else {
+                return;
+            };
+            let runs_first = !std::mem::replace(&mut scope.before, before).is_empty();
+            if runs_first {
+                // The nested else block writes this condition again.
+                break;
+            }
+            text.push_str(&format!("{indent}else if ({condition})\n{indent}{{\n"));
+            I::write(next.then(), self, scope, depth + 1, text);
+            text.push_str(&format!("{indent}}}\n"));
+            otherwise = next.otherwise();
+        }
+        if let Some(otherwise) = otherwise {
+            text.push_str(&format!("{indent}else\n{indent}{{\n"));
+            I::write(otherwise, self, scope, depth + 1, text);
+            text.push_str(&format!("{indent}}}\n"));
+        }
+    }
+
+    /// CTRL-12: `while (condition)`, `None` where it is refused.
+    pub(super) fn while_header(
+        &mut self,
+        scope: &mut Scope,
+        condition: &Expr,
+        at: Location,
+    ) -> Option<String> {
+        if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition) {
+            return None;
+        }
+        let condition = self.expression(scope, condition);
+        if !scope.before.is_empty() {
+            // What the condition needs run before it would be
+            // run once, and not again for each pass.
+            self.refuse(at, &reasons::LOOP_CONDITION_FAILURE);
+            return None;
+        }
+        Some(format!("while ({condition})"))
+    }
+
+    /// CTRL-6: C++ for a `switch` over a value of type `ty`, which `select`
+    /// writes: evaluated once, and each label compared with it by value, in
+    /// order, with no fallthrough. `write` writes the statements of one
+    /// case, `hoists` being declared already (UNIT-12).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn switch_text<'c, A: Copy>(
+        &mut self,
+        scope: &mut Scope,
+        (ty, at, hoists): (&Type, Location, Vec<LocalId>),
+        select: impl FnOnce(&mut Self, &mut Scope) -> String,
+        cases: impl Iterator<Item = (&'c Expr, A)>,
+        otherwise: Otherwise<A>,
+        write: impl Fn(&mut Self, &mut Scope, A, usize, &mut String),
+        depth: usize,
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(depth);
+        let Some(ty) = self.written_type(ty, at) else {
+            return;
+        };
+        let selected = select(self, scope);
+        let held = names::temporary("selected", self.temporary());
+        text.push_str(&format!("{indent}{{\n"));
+        let inner = INDENT.repeat(depth + 1);
+        text.push_str(&format!("{inner}const {ty} {held} = {selected};\n"));
+        let outer = scope.hoisted.clone();
+        scope.hoisted.extend(hoists);
+        let mut first = true;
+        for (label, body) in cases {
+            let label = self.expression(scope, label);
+            let word = if first { "if" } else { "else if" };
+            first = false;
+            text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
+            write(self, scope, body, depth + 2, text);
+            text.push_str(&format!("{inner}}}\n"));
+        }
+        match otherwise {
+            Otherwise::Default(body) => {
+                if first {
+                    text.push_str(&format!("{inner}{{\n"));
+                } else {
+                    text.push_str(&format!("{inner}else\n{inner}{{\n"));
+                }
+                write(self, scope, body, depth + 2, text);
+                text.push_str(&format!("{inner}}}\n"));
+            }
+            // The labels name every value the selector can hold,
+            // so no other is reached: C++ is told so.
+            Otherwise::Covered => {
+                text.push_str(&format!("{inner}else\n{inner}{{\n"));
+                text.push_str(&format!("{inner}{INDENT}::std::unreachable();\n"));
+                text.push_str(&format!("{inner}}}\n"));
+            }
+            // CTRL-6: "An unmatched selector uses default or
+            // fails", with `switch.unmatched`.
+            Otherwise::Unmatched => {
+                let library = crate::runtime::NAMESPACE;
+                let fail = format!(
+                    "::{library}::fail(::{library}::codes::switch_unmatched, \"no case of the `switch` has the selector's value\");"
+                );
+                if first {
+                    text.push_str(&format!("{inner}{fail}\n"));
+                } else {
+                    text.push_str(&format!(
+                        "{inner}else\n{inner}{{\n{inner}{INDENT}{fail}\n{inner}}}\n"
+                    ));
+                }
+            }
+        }
+        scope.hoisted = outer;
+        text.push_str(&format!("{indent}}}\n"));
     }
 
     /// Writes the statements of `branch`, a block or the `if` of an
@@ -856,75 +830,86 @@ impl Emitter<'_> {
     }
 }
 
-/// The locals `statements` declare, each once: a case's own bindings,
-/// and those of the cases of an ordinary `switch` nested in it, which
-/// bind in the block around the outer `switch` too (UNIT-12: a case has
-/// no scope of its own). A `switch` over a connection is a child graph
-/// of its own (CTRL-15), whose bindings are the control family's.
-fn case_bindings(statements: &[Stmt], out: &mut Vec<LocalId>) {
-    for statement in statements {
-        match statement {
-            Stmt::Declare { local, .. } => out.push(*local),
-            Stmt::Switch {
-                selector,
-                cases,
-                default,
+/// What a `switch` does with a value none of its labels has (CTRL-6).
+pub(super) enum Otherwise<A> {
+    /// Its `default`.
+    Default(A),
+    /// Its labels name every value.
+    Covered,
+    /// It fails.
+    Unmatched,
+}
+
+/// An `if` that stands as a statement, as [`Emitter::if_text`] reads it:
+/// one of the typed tree, or one lowering gave (`control`).
+pub(super) trait Alternatives<'i>: Copy {
+    /// What one branch holds.
+    type Arm: Copy;
+    /// Its condition's text. `None` where that is refused.
+    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String>;
+    /// The branch of `true`.
+    fn then(self) -> Self::Arm;
+    /// The branch of `false`, where one is written.
+    fn otherwise(self) -> Option<Self::Arm>;
+    /// The `if` that `arm`, a branch of `false`, is, where it is an `else if`.
+    fn else_if(arm: Self::Arm) -> Option<Self>;
+    /// Writes the statements of `arm`, `depth` levels in.
+    fn write(
+        arm: Self::Arm,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        depth: usize,
+        text: &mut String,
+    );
+}
+
+/// An `if` of the typed tree, whose branches' values are dropped (CTRL-10).
+#[derive(Clone, Copy)]
+struct WrittenIf<'i>(&'i Expr);
+
+impl<'i> WrittenIf<'i> {
+    fn parts(self) -> (&'i Expr, &'i Expr, Option<&'i Expr>) {
+        match &self.0.kind {
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
                 ..
-            } if !selector.is_connection() => {
-                for case in cases {
-                    case_bindings(&case.body, out);
-                }
-                if let Some(default) = default {
-                    case_bindings(default, out);
-                }
-            }
-            _ => {}
+            } => (condition, then, otherwise.as_deref()),
+            _ => unreachable!("made of an `if`"),
         }
     }
 }
 
-/// The statements of a case or a `switch`'s default, with each binding
-/// of a `hoisted` local given as the assignment that is its value
-/// (UNIT-12): the declaration is written once around the `switch`, and
-/// each case gives the local its value where it binds it. One bound
-/// with no value is dropped, for the declaration is all there is.
-fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) -> Vec<Stmt> {
-    if hoisted.is_empty() {
-        return statements.to_vec();
-    }
-    statements
-        .iter()
-        .filter_map(|statement| match statement {
-            Stmt::Declare { local, value: None } if hoisted.contains(local) => None,
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } if hoisted.contains(local) => Some(Stmt::Assign {
-                local: *local,
-                operator: None,
-                value: value.clone(),
-                at: locals[*local].at,
-            }),
-            _ => Some(statement.clone()),
-        })
-        .collect()
-}
+impl<'i> Alternatives<'i> for WrittenIf<'i> {
+    type Arm = &'i Expr;
 
-/// How many times `statements` name `local`, at any depth: each read of
-/// it, and each assignment to it.
-fn mentions(statements: &[Stmt], local: LocalId) -> usize {
-    let mut found = 0;
-    walk_statement_nodes(statements, &mut |node| match node {
-        Node::Expression(Expr {
-            kind: ExprKind::Local(read) | ExprKind::Narrowed(read),
-            ..
-        })
-        | Node::Statement(Stmt::Assign { local: read, .. })
-            if *read == local =>
-        {
-            found += 1
-        }
-        _ => {}
-    });
-    found
+    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
+        let (condition, ..) = self.parts();
+        emitter
+            .check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+            .then(|| emitter.expression(scope, condition))
+    }
+
+    fn then(self) -> &'i Expr {
+        self.parts().1
+    }
+
+    fn otherwise(self) -> Option<&'i Expr> {
+        self.parts().2
+    }
+
+    fn else_if(arm: &'i Expr) -> Option<Self> {
+        matches!(arm.kind, ExprKind::If { .. }).then_some(Self(arm))
+    }
+
+    fn write(
+        arm: &'i Expr,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        depth: usize,
+        text: &mut String,
+    ) {
+        emitter.branch(scope, arm, depth, text);
+    }
 }

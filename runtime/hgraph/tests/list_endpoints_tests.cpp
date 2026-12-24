@@ -19,6 +19,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -194,6 +195,134 @@ TEST_CASE("a growing list's delta extends, leaves gaps, shrinks and ignores a ga
               {start + 3us, true, false, list_delta<list<i64>>{.removed = {3}, .size_modified = 3}},
               {start + 4us, true, true, list_delta<list<i64>>{.removed = {1, 2}, .size_modified = 1}},
           });
+}
+
+using Groups = hgraph::TSL<hgraph::TSS<i64>>;
+using GroupsDelta = list_delta<list<hglrt::set<i64>>>;
+std::vector<std::pair<list<hglrt::set<i64>>, GroupsDelta>> groups_seen;
+
+/// `[{1}, {5}]` published whole; then, in one evaluation, the list emptied by
+/// a delta (step 1) or whole, and position 0 given again with 9.
+struct RegivenPosition {
+    static constexpr auto name = "test::regiven_position";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Groups> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::set<i64>>{{1}, {5}});
+            return;
+        }
+        if (step.value() == 1) {
+            hglrt::publish(out_, GroupsDelta{.size_modified = 0});
+        } else {
+            hglrt::publish(out_, list<hglrt::set<i64>>{});
+        }
+        hglrt::publish(out_, GroupsDelta{.updated = {{0, {.added = {9}}}}, .size_modified = 1});
+    }
+};
+
+struct GroupsSeen {
+    static constexpr auto name = "test::groups_seen";
+
+    static void eval(hgraph::In<"groups", Groups> groups) {
+        groups_seen.emplace_back(hglrt::checked_whole(groups), hglrt::fn_delta_value(groups));
+    }
+};
+
+TEST_CASE("a list position dropped and given again in one evaluation is a new one (TIME-7, TYPE-16)") {
+    for (const i64 step : {i64{1}, i64{2}}) {
+        groups_seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<GroupsSeen>(
+                wiring, hgraph::wire<RegivenPosition>(wiring, replayed(wiring, Dense<i64>{0, step})));
+        });
+        REQUIRE(groups_seen.size() == 2);
+        CHECK(groups_seen[1].first == list<hglrt::set<i64>>{{9}});
+        CHECK(groups_seen[1].second == GroupsDelta{.updated = {{0, {.added = {9}, .removed = {1}}}},
+                                                   .removed = {1},
+                                                   .size_modified = 1});
+    }
+}
+
+using Racks = hgraph::TSL<hgraph::TSL<Growing, 1>>;
+using RacksDelta = hglrt::endpoint_read<Racks>::delta_type;
+std::vector<std::pair<bool, std::size_t>> rows_seen;
+
+/// One position, a fixed list of one growing list: given two values, losing
+/// both, and then dropped and given again with one, in one evaluation.
+struct RegivenVacant {
+    static constexpr auto name = "test::regiven_vacant";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Racks> out_) {
+        const auto inner = [](list_delta<list<i64>> delta) {
+            return RacksDelta{.updated = {{0, {.updated = {{0, std::move(delta)}}}}}};
+        };
+        if (step.value() == 0) {
+            hglrt::publish(out_, inner({.updated = {{0, 1}, {1, 2}}}));
+        } else if (step.value() == 1) {
+            hglrt::publish(out_, inner({.removed = {0, 1}}));
+        } else {
+            hglrt::publish(out_, RacksDelta{.size_modified = 0});
+            hglrt::publish(out_, inner({.updated = {{0, 9}}}));
+        }
+    }
+};
+
+struct RacksSeen {
+    static constexpr auto name = "test::rows_seen";
+
+    static void eval(hgraph::In<"rows", Racks, hgraph::InputValidity::Unchecked> rows) {
+        const auto inner = rows[0][0];
+        rows_seen.emplace_back(inner.valid(), inner.size());
+    }
+};
+
+TEST_CASE("a position given again keeps no size of a list that lost every value (TIME-7, TYPE-16)") {
+    rows_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<RacksSeen>(
+            wiring, hgraph::wire<RegivenVacant>(wiring, replayed(wiring, Dense<i64>{0, 1, 2})));
+    });
+    REQUIRE(rows_seen.size() == 3);
+    // The fixed list between is not valid here, and hgraph's `invalidate` of it does nothing.
+    CHECK(rows_seen[1] == std::pair{false, std::size_t{2}});
+    CHECK(rows_seen[2] == std::pair{true, std::size_t{1}});
+}
+
+/// `[{}]`, then dropped and grown over by a delta that gives position 1 alone.
+struct RegivenNothing {
+    static constexpr auto name = "test::regiven_nothing";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Groups> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::set<i64>>{{}});
+            return;
+        }
+        hglrt::publish(out_, list<hglrt::set<i64>>{});
+        hglrt::publish(out_, GroupsDelta{.updated = {{1, {.added = {5}}}}});
+    }
+};
+
+std::vector<std::pair<bool, GroupsDelta>> nothing_seen;
+
+struct NothingSeen {
+    static constexpr auto name = "test::nothing_seen";
+
+    static void eval(hgraph::In<"groups", Groups> groups) {
+        nothing_seen.emplace_back(groups[0].valid(), hglrt::fn_delta_value(groups));
+    }
+};
+
+TEST_CASE("a position grown over and given nothing is not valid (TIME-7, TYPE-16)") {
+    nothing_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<NothingSeen>(
+            wiring, hgraph::wire<RegivenNothing>(wiring, replayed(wiring, Dense<i64>{0, 1})));
+    });
+    REQUIRE(nothing_seen.size() == 2);
+    CHECK(nothing_seen[0].first);
+    CHECK_FALSE(nothing_seen[1].first);
+    CHECK(nothing_seen[1].second ==
+          GroupsDelta{.updated = {{1, {.added = {5}}}}, .removed = {0}, .size_modified = 2});
 }
 
 std::vector<std::optional<list<i64>>> totals_read;

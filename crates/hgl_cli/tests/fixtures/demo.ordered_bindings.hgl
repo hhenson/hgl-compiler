@@ -81,3 +81,4 @@ test comparison_operands_bind_in_order {
     assert eval left_rebinds(gate: true, first: [1], other: [2]) == [false]
     assert eval right_rebinds(gate: true, first: [1], other: [2]) == [false]
 }
+# eval-run: compiler, 3 tests: Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656

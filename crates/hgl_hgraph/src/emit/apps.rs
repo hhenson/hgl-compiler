@@ -223,7 +223,7 @@ impl Emitter<'_> {
                 return;
             };
             let at = match value {
-                Operand::Value { value, .. } => value.at,
+                Operand::Value { value, .. } => value.value.at,
                 Operand::Default { value, .. } => value.value.at,
                 _ => plan.at,
             };
@@ -234,7 +234,7 @@ impl Emitter<'_> {
                     };
                     written
                 }
-                Operand::Value { value, .. } => self.expression(&mut scope, value),
+                Operand::Value { value, .. } => self.expression(&mut scope, &value.value),
                 _ => {
                     self.missing(at, "an input of this run");
                     return;

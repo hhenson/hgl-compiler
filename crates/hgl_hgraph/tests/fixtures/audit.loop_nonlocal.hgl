@@ -29,3 +29,4 @@ fn use_pack(initial: i64, values: ...i64) -> i64 {
     return digits
 }
 test fitted_positions { assert eval use_pack([0], [2], [7], [4]) == [274] }
+# eval-run: compiler, 3 tests: A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405

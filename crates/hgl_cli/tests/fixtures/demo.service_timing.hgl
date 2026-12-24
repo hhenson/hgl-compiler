@@ -140,3 +140,4 @@ test an_adaptor_reads_another {
     bind base
     assert eval both() == [_, "1 2", "2 3", "3 4"]
 }
+# eval-run: compiler, 6 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

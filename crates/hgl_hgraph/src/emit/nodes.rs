@@ -2373,7 +2373,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "a `return` with a value here");
                     return true;
                 };
-                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::windows::refuses_whole(emitter, value)
+                {
                     return true;
                 }
                 let written = emitter.expression(scope, value);
@@ -2396,7 +2398,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "this assignment to `out`");
                     return true;
                 };
-                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::windows::refuses_whole(emitter, value)
+                {
                     return true;
                 }
                 let written = emitter.expression(scope, value);

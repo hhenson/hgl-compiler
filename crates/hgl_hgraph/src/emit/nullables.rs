@@ -1,11 +1,11 @@
 //! The temporal form of a nullable scalar: the family of the dispatch
 //! point (`forms`) that writes a temporal value of `i64?`, `datetime?`
-//! and the other nullables of a scalar or an enum, and of a struct or a
-//! tuple held whole. Part of the transpiler, the last stage.
+//! and the other nullables of a scalar, an enum, a result or an error, and
+//! of a struct or a tuple held whole. Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | A temporal value of `T?`, T a scalar or an enum (TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
+//! | A temporal value of `T?`, T a scalar, an enum, a `result` or an `error` (TYPE-13, TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
@@ -19,9 +19,8 @@
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
 //! A nullable of a struct with an optional struct field or a list field (at
-//! any depth, including behind an atomic field), a
-//! refined read of one in a graph, a nullable of an empty tuple or of one
-//! with a collection position, a nullable of any other type, and a
+//! any depth, including behind an atomic field), a nullable of an empty
+//! tuple or of one with a collection position, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left
@@ -64,7 +63,8 @@ pub(super) fn entry(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Enum,
             ..
-        }
+        } | Type::Error
+            | Type::Result { .. }
     )
 }
 
@@ -77,7 +77,8 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     };
     match &**inner {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
-        Type::Scalar(_) => emitter.named_type(inner),
+        // TYPE-13: a result and an error are ordinary atomic values.
+        Type::Scalar(_) | Type::Error | Type::Result { .. } => emitter.named_type(inner),
         // TYPE-14, TYPE-15: a struct TYPE-9 holds as a bundle is an
         // ordinary value, held whole as one endpoint's optional.
         Type::Named {
@@ -253,24 +254,40 @@ pub(super) fn tuple_delta(program: &Program, result: &Type, given: &Type) -> boo
     let delta = matches!(given, Type::Delta(_))
         || *given == Type::delta(result.clone())
         || payload.is_some_and(|inner| *given == Type::delta(inner.clone()));
-    delta && holds_nullable_tuple(program, result, &mut Vec::new())
+    delta && holds_nullable_tuple(program, result)
 }
 
-/// True where `ty` is a nullable tuple or holds one at any depth: through a
+/// True where `ty` is a nullable tuple or holds one at any depth
+/// ([`holds_part`]).
+fn holds_nullable_tuple(program: &Program, ty: &Type) -> bool {
+    holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::Nullable(inner) if matches!(**inner, Type::Tuple(_))),
+        &mut Vec::new(),
+    )
+}
+
+/// True where `wanted` holds of `ty` or of a part of it at any depth: a
 /// tuple's positions, a list's elements, a dictionary's values, a
 /// nullable's payload and a struct's fields. An atomic, which publishes
 /// whole (TYPE-16), and a set, whose elements are whole, are not looked
 /// into. `seen` holds each struct looked into, so each is looked into once.
-fn holds_nullable_tuple(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+pub(super) fn holds_part(
+    program: &Program,
+    ty: &Type,
+    wanted: &dyn Fn(&Type) -> bool,
+    seen: &mut Vec<Type>,
+) -> bool {
+    if wanted(ty) {
+        return true;
+    }
+    let mut holds = |part: &Type| holds_part(program, part, wanted, seen);
     match ty {
-        Type::Nullable(inner) => {
-            matches!(**inner, Type::Tuple(_)) || holds_nullable_tuple(program, inner, seen)
-        }
-        Type::Tuple(positions) => positions
-            .iter()
-            .any(|position| holds_nullable_tuple(program, position, seen)),
-        Type::List { element, .. } => holds_nullable_tuple(program, element, seen),
-        Type::Dict { value, .. } => holds_nullable_tuple(program, value, seen),
+        Type::Nullable(inner) => holds(inner),
+        Type::Tuple(positions) => positions.iter().any(holds),
+        Type::List { element, .. } => holds(element),
+        Type::Dict { value, .. } => holds(value),
         Type::Named {
             kind: NamedKind::Struct,
             ..
@@ -282,7 +299,7 @@ fn holds_nullable_tuple(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> b
             fields_of(program, ty).is_some_and(|fields| {
                 fields
                     .iter()
-                    .any(|(_, field)| holds_nullable_tuple(program, field, seen))
+                    .any(|(_, field)| holds_part(program, field, wanted, seen))
             })
         }
         _ => false,
@@ -321,7 +338,7 @@ pub(super) fn published_tuple_delta(
     result: &Type,
     publication: Publication,
 ) -> bool {
-    publication.is_delta() && holds_nullable_tuple(program, result, &mut Vec::new())
+    publication.is_delta() && holds_nullable_tuple(program, result)
 }
 
 /// [`refuses_tuple_delta`], where the value's `publication` says whether it
@@ -344,7 +361,7 @@ pub(super) fn refuses_published_delta(
 }
 
 /// True where `ty` is a nullable of a struct.
-pub(super) fn nullable_struct(ty: &Type) -> bool {
+fn nullable_struct(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { kind: NamedKind::Struct, .. })

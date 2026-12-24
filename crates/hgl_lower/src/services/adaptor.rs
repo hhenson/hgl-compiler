@@ -46,7 +46,7 @@
 //! No target knowledge is here.
 
 use hgl_analyser::hir::{
-    Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
+    Argument as Given, Body, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
     ValueCategory, remap_locals, walk_statement_nodes_mut,
 };
 use hgl_analyser::{
@@ -223,7 +223,7 @@ pub struct AdaptorBody {
 }
 
 /// A member an adaptor reads, and the parameter that is it.
-type Member = ((Id, ServiceMember), LocalId, Type);
+type Member = ((Id, ServiceMember), LocalId);
 
 /// A member of a channel that is called at several places: its type, and
 /// the parameter that is it for each call.
@@ -278,7 +278,7 @@ impl AdaptorBody {
                     _ => member.as_str(),
                 };
                 given.push((format!("{named}_{word}"), ty.clone(), false));
-                members.push(((served.interface, member), local, ty));
+                members.push(((served.interface, member), local));
                 Some(local)
             });
             serves.push((served, types, name, input));
@@ -304,7 +304,7 @@ impl AdaptorBody {
                 read.push(member);
                 let member = (call.channel, member);
                 if !several {
-                    members.push((member, local, ty));
+                    members.push((member, local));
                 } else if let Some(choice) = chosen.iter_mut().find(|one| one.member == member) {
                     choice.of.push((place, local));
                 } else {
@@ -361,7 +361,7 @@ impl AdaptorBody {
                     ty: ty.clone(),
                     category: ValueCategory::Connection,
                 });
-                members.push((member, local, ty));
+                members.push((member, local));
                 ChosenMember { local, of }
             })
             .collect();
@@ -491,62 +491,25 @@ fn bind_status(
     bind(body, format!("{named}_set_status"), ty, assigns)
 }
 
-/// Has each read of one of `members` in `statements` read its parameter.
+/// Has each read of one of `members` in `statements` read its parameter. An
+/// anonymous function has none: it captures the binding of what it reads
+/// (`values::member_captures` of the analyser).
 fn read_parameters(statements: &mut [Stmt], members: &[Member]) {
     walk_statement_nodes_mut(statements, &mut |node| {
         let NodeMut::Expression(expression) = node else {
             return;
         };
-        match &mut expression.kind {
-            ExprKind::ServiceMember {
-                interface, member, ..
-            } => {
-                let read = (*interface, *member);
-                if let Some((_, local, _)) = members.iter().find(|(known, ..)| *known == read) {
-                    expression.kind = ExprKind::Local(*local);
-                    expression.category = ValueCategory::Connection;
-                }
+        if let ExprKind::ServiceMember {
+            interface, member, ..
+        } = &expression.kind
+        {
+            let read = (*interface, *member);
+            if let Some((_, local)) = members.iter().find(|(known, _)| *known == read) {
+                expression.kind = ExprKind::Local(*local);
+                expression.category = ValueCategory::Connection;
             }
-            ExprKind::Call { callee, .. } => capture_members(callee, members),
-            ExprKind::StaticCallable(callee) => capture_members(callee, members),
-            _ => {}
         }
     });
-}
-
-/// Has the body of `callee`, where it is an anonymous function (FN-17),
-/// capture each of `members` it reads: its table holds its inputs, then
-/// its captures, and then its own locals.
-fn capture_members(callee: &mut Callee, members: &[Member]) {
-    let Callee::Anonymous(function) = callee else {
-        return;
-    };
-    let mut captured = Vec::new();
-    for (read, outer, ty) in members {
-        if member_type(&function.body.statements, *read).is_none() {
-            continue;
-        }
-        let place = function.template.parameters.len() + function.captures.len();
-        let slots: Vec<LocalId> = (0..function.body.locals.len())
-            .map(|local| local + usize::from(local >= place))
-            .collect();
-        remap_locals(&mut function.body.statements, &slots);
-        function.body.locals.insert(
-            place,
-            Local {
-                name: read.1.as_str().to_string(),
-                at: function.at,
-                kind: LocalKind::Parameter,
-                ty: ty.clone(),
-                category: ValueCategory::Connection,
-            },
-        );
-        function.captures.push(*outer);
-        captured.push((*read, place, ty.clone()));
-    }
-    if !captured.is_empty() {
-        read_parameters(&mut function.body.statements, &captured);
-    }
 }
 
 /// Gives the channel call `call` in `statements` the name of its instance,
@@ -590,13 +553,9 @@ fn name_instance(statements: &mut [Stmt], call: &ChannelCall, name: LocalId, inp
     });
 }
 
-/// The type of the member `read`, where `statements` read it at any depth.
+/// The type of the member `read`, where `statements` read it.
 fn member_type(statements: &[Stmt], read: (Id, ServiceMember)) -> Option<Type> {
     let mut found = None;
-    let inner = |callee: &Callee| match callee {
-        Callee::Anonymous(function) => member_type(&function.body.statements, read),
-        _ => None,
-    };
     hgl_analyser::hir::walk_statements(statements, &mut |value: &Expr| {
         if found.is_some() {
             return;
@@ -605,8 +564,6 @@ fn member_type(statements: &[Stmt], read: (Id, ServiceMember)) -> Option<Type> {
             ExprKind::ServiceMember {
                 interface, member, ..
             } => ((*interface, *member) == read).then(|| value.ty.clone()),
-            ExprKind::Call { callee, .. } => inner(callee),
-            ExprKind::StaticCallable(callee) => inner(callee),
             _ => None,
         };
     });

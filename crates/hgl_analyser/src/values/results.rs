@@ -256,7 +256,7 @@ impl<'a> Typer<'a> {
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
         };
-        self.flow.present.contains(&fact)
+        self.flow.present().contains(&fact)
     }
 
     /// `binding.value` or `binding.error` (ERR-3): "`binding.value` is
@@ -298,7 +298,8 @@ impl<'a> Typer<'a> {
             let message = match binding {
                 Some(local) => format!(
                     "`.{}` is read where `{}` is {tag}, and nothing here proves it one",
-                    name, self.flow.locals[local].name
+                    name,
+                    self.flow.locals()[local].name
                 ),
                 _ => format!(
                     "`.{}` is read of a binding a guard has proved {tag}, and this is no \
@@ -581,7 +582,7 @@ impl<'a> Typer<'a> {
         let local = self.local_use(callable);
         // FN-17: a function parameter is called by its name, as a
         // declared function is, and the boundary covers what it is given.
-        let parameter = local.and_then(|index| match &self.flow.locals[index].ty {
+        let parameter = local.and_then(|index| match &self.flow.locals()[index].ty {
             Type::Function(template) => Some((index, template.clone())),
             _ => None,
         });
@@ -704,9 +705,9 @@ impl<'a> Typer<'a> {
         match &value.kind {
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
-            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
+            | ExprKind::DeferredPresent(local) => self.flow.captures().get(local).cloned(),
             ExprKind::Capture(call) => {
-                Some(captured_output(self.env.program, &self.flow.locals, call))
+                Some(captured_output(self.env.program, self.flow.locals(), call))
             }
             _ => None,
         }

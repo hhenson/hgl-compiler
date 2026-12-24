@@ -103,3 +103,4 @@ test arrives {
     assert eval deltas_timed(key: [_, _, _, _, 1]) == [_, _, _, _, "value.unset_read", "value.unset_read", _, _, "value.unset_read"]
     assert eval exits_timed(key: [_, _, _, _, 1]) == [_, _, _, _, "value.unset_read", "2", _, _, "3"]
 }
+# eval-run: compiler, 8 tests: A window in a stream of an emitted `subscribe` (SVC-37, TYPE-11, #1999)

@@ -1,0 +1,295 @@
+module demo.composite_entry_parts
+
+# TYPE-9: the parts of an entry that is a struct or a list, each in its own form.
+
+struct Quote {
+    bid: i64
+    size: i64
+}
+
+# ---- Windows (TYPE-11): an entry is written by its arrivals --------------------------
+
+struct Recent {
+    last: i64
+    held: rolling_window<i64, 3, 1>
+}
+fn recent(step: i64) -> dict<str, Recent> {
+    inject out
+    when {
+        if step == 4 {
+            out = delta<dict<str, Recent>>(removed: ["a"])
+        }
+        out = delta<dict<str, Recent>>(updated: ["a": delta<Recent>(last: step, held: step * 10)])
+    }
+}
+fn recent_held(book: dict<str, Recent>) -> list<i64> { when { if valid(book["a"].held) { return book["a"].held } } }
+fn recent_arrival(book: dict<str, Recent>) -> i64 {
+    when { for key, moved in delta_value(book).updated { if moved.held != null { return moved.held } } }
+}
+fn recents(step: i64) -> list<i64> => recent_held(recent(step))
+fn arrivals(step: i64) -> i64 => recent_arrival(recent(step))
+test a_window_in_a_struct { assert eval recents(step: [1, 2, 3, 5]) == [[10], [10, 20], [10, 20, 30], [20, 30, 50]] }
+# TIME-7: the old samples go with the old entry.
+test a_window_of_a_removed_entry { assert eval recents(step: [1, 2, 4]) == [[10], [10, 20], [40]] }
+test a_window_arrival { assert eval arrivals(step: [1, 2]) == [10, 20] }
+
+fn windows(step: i64) -> dict<str, list<rolling_window<i64, 2, 1>>> {
+    when { return delta<dict<str, list<rolling_window<i64, 2, 1>>>>(updated: ["a": delta<list<rolling_window<i64, 2, 1>>>(updated: [step % 2: step])]) }
+}
+fn rows_held(book: dict<str, list<rolling_window<i64, 2, 1>>>) -> str {
+    when {
+        let first = if valid(book["a"][0]) { convert<str>(book["a"][0]) } else { "none" }
+        let second = if valid(book["a"][1]) { convert<str>(book["a"][1]) } else { "none" }
+        return format("{} {}", first, second)
+    }
+}
+fn rows_of_windows(step: i64) -> str => rows_held(windows(step))
+test windows_in_a_list {
+    assert eval rows_of_windows(step: [0, 1, 2, 4]) == ["[0] none", "[0] [1]", "[0, 2] [1]", "[2, 4] [1]"]
+}
+
+# The children of a map, a window in each.
+fn kept(x: i64) -> Recent {
+    inject out
+    when { out = delta<Recent>(last: x, held: x) }
+}
+fn mapped(xs: dict<str, i64>) -> list<i64> => recent_held(map(kept, xs))
+test a_mapped_window { assert eval mapped(xs: [["a": 1], ["a": 2], ["a": 3, "b": 9]]) == [[1], [1, 2], [1, 2, 3]] }
+
+# TIME-7, TYPE-11: a node passes a window on by its change, which is one arrival: the
+# window keeps the times of what it holds, so that one of a duration is all valid. The
+# same given whole, `return book`, is refused (hgl-compiler#2417).
+struct Timed {
+    last: i64
+    held: rolling_window<i64, 5us, 1us>
+}
+# A tick of `step` alone: a value that leaves a window by age ticks too.
+fn heard(step: i64, arrived: bool, whole: bool) -> str {
+    when modified(step) { return format("{} {}", if arrived { "arrival" } else { "none" }, if whole { "whole" } else { "part" }) }
+}
+fn timed(step: i64) -> dict<str, Timed> { when { return delta<dict<str, Timed>>(updated: ["a": delta<Timed>(last: step, held: step)]) } }
+fn timed_on(book: dict<str, Timed>) -> dict<str, Timed> { when { return delta_value(book) } }
+fn timed_arrived(book: dict<str, Timed>) -> bool { when { for key, moved in delta_value(book).updated { return moved.held != null } } }
+fn timed_whole(book: dict<str, Timed>) -> bool { when { return all_valid(book["a"].held) } }
+fn a_struct_on(step: i64) -> str {
+    let book = timed_on(timed(step))
+    return heard(step, timed_arrived(book), timed_whole(book))
+}
+test a_window_of_a_struct_passed_on { assert eval a_struct_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+fn paired(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> {
+    when { return delta<dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>>(updated: ["a": (step, step * 10)]) }
+}
+fn paired_on(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> { when { return delta_value(book) } }
+fn paired_arrived(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { return moved[1] != null } } }
+fn paired_whole(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { return all_valid(book["a"][1]) } }
+fn a_tuple_on(step: i64) -> str {
+    let book = paired_on(paired(step))
+    return heard(step, paired_arrived(book), paired_whole(book))
+}
+test a_window_of_a_tuple_passed_on { assert eval a_tuple_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+fn rowed(step: i64) -> dict<str, list<rolling_window<i64, 5us, 1us>>> {
+    when { return delta<dict<str, list<rolling_window<i64, 5us, 1us>>>>(updated: ["a": delta<list<rolling_window<i64, 5us, 1us>>>(updated: [0: step])]) }
+}
+fn rowed_on(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> dict<str, list<rolling_window<i64, 5us, 1us>>> { when { return delta_value(book) } }
+fn rowed_arrived(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { for at, value in moved.updated { return true } } } }
+fn rowed_whole(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> bool { when { return all_valid(book["a"][0]) } }
+fn a_list_on(step: i64) -> str {
+    let book = rowed_on(rowed(step))
+    return heard(step, rowed_arrived(book), rowed_whole(book))
+}
+test a_window_of_a_list_passed_on { assert eval a_list_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+# An empty value holds no window, and is given whole.
+fn cleared(step: i64) -> dict<str, Timed> {
+    inject out
+    when { if step == 0 { out = {:} } else { out = delta<dict<str, Timed>>(updated: ["a": delta<Timed>(last: step, held: step)]) } }
+}
+fn name_count(names: set<str>) -> i64 { when { var n = 0
+        for name in names { n += 1 }
+        return n } }
+fn counted(step: i64) -> i64 => name_count(keys(cleared(step)))
+test an_empty_value_given_whole { assert eval counted(step: [1, 0, 2]) == [1, 0, 1] }
+
+# Nor does one inside a literal.
+struct Rows {
+    n: i64
+    rows: list<rolling_window<i64, 3, 1>>
+}
+fn opened(step: i64) -> dict<str, dict<str, rolling_window<i64, 3, 1>>> { when { return ["a": {:}] } }
+fn noted(step: i64) -> tuple<i64, list<rolling_window<i64, 3, 1>>> { when { return (step, []) } }
+fn made(step: i64) -> dict<str, Rows> { when { return ["a": Rows(n: step, rows: [])] } }
+fn opened_size(book: dict<str, dict<str, rolling_window<i64, 3, 1>>>) -> str { when { return format("{} {}", valid(book["a"]), book) } }
+fn noted_size(pair: tuple<i64, list<rolling_window<i64, 3, 1>>>) -> str { when all_valid(pair) { return format("{} {}", pair[0], pair[1]) } }
+fn made_size(book: dict<str, Rows>) -> str { when all_valid(book["a"]) { return format("{} {}", book["a"].n, book["a"].rows) } }
+fn an_opened(step: i64) -> str => opened_size(opened(step))
+fn a_noted(step: i64) -> str => noted_size(noted(step))
+fn a_made(step: i64) -> str => made_size(made(step))
+test an_empty_dictionary_in_a_literal { assert eval an_opened(step: [1]) == ["true {\"a\": {:}}"] }
+test an_empty_list_in_a_tuple { assert eval a_noted(step: [1, 2]) == ["1 []", "2 []"] }
+test an_empty_list_in_a_constructor { assert eval a_made(step: [1, 2]) == ["1 []", "2 []"] }
+
+# ---- Structs and lists inside one another -------------------------------------------
+
+struct Order {
+    quote: Quote
+    lots: list<i64>
+    note: str?
+    pair: tuple<i64, i64>
+    whole: atomic<Quote>
+}
+const fn order(lots: list<i64>) -> Order =>
+    Order(quote: Quote(bid: 1, size: 2), lots: lots, note: null, pair: (3, 4), whole: Quote(bid: 5, size: 6))
+fn orders(step: i64) -> dict<str, Order> {
+    inject out
+    when {
+        if step == 0 { out = ["a": order([1, 2])] }
+        if step == 1 { out = delta<dict<str, Order>>(updated: ["a": delta<Order>(quote: delta<Quote>(size: 9), lots: delta<list<i64>>(updated: [2: 3]))]) }
+        if step == 2 { out = delta<dict<str, Order>>(updated: ["a": delta<Order>(note: "hi")]) }
+        if step == 3 { out = ["a": order([7])] }
+    }
+}
+fn order_text(book: dict<str, Order>) -> str {
+    when {
+        var said = ""
+        for key, o in book {
+            let note = if o.note == null { "-" } else { "noted" }
+            said += format("{} {} {} {} {} {}", o.quote.bid, o.quote.size, o.lots, note, o.pair, o.whole.size)
+        }
+        return said
+    }
+}
+fn ordered(step: i64) -> str => order_text(orders(step))
+test a_struct_of_parts {
+    assert eval ordered(step: [0, 1, 2, 3]) ==
+        ["1 2 [1, 2] - (3, 4) 6", "1 9 [1, 2, 3] - (3, 4) 6", "1 9 [1, 2, 3] noted (3, 4) 6", "1 2 [7] - (3, 4) 6"]
+}
+fn lot(book: dict<str, Order>) -> i64 {
+    when {
+        if valid(book["a"].lots[2]) { return book["a"].lots[2] }
+        return 0
+    }
+}
+fn lot_at(step: i64) -> i64 => lot(orders(step))
+test a_position_of_a_field { assert eval lot_at(step: [0, 1, 3]) == [0, 3, 0] }
+
+fn quote_rows(step: i64) -> dict<str, list<Quote>> {
+    inject out
+    when {
+        if step == 0 { out = ["a": [Quote(bid: 1, size: 2), Quote(bid: 3, size: 4)]] }
+        if step == 1 { out = delta<dict<str, list<Quote>>>(updated: ["a": delta<list<Quote>>(updated: [1: delta<Quote>(size: 8)])]) }
+    }
+}
+fn quote_sizes(book: dict<str, list<Quote>>) -> list<i64> { when valid(book["a"]) { return [for q in book["a"]: q.size] } }
+fn quotes_sized(step: i64) -> list<i64> => quote_sizes(quote_rows(step))
+test a_list_entry_read_whole { assert eval quotes_sized(step: [0, 1]) == [[2, 4], [2, 8]] }
+fn quote_sized(step: i64) -> i64 => quote_rows(step)["a"][1].size
+test structs_in_a_list { assert eval quote_sized(step: [0, 1]) == [4, 8] }
+
+fn fixed(step: i64) -> dict<str, list<i64, 2>> {
+    inject out
+    when {
+        if step == 0 { out = ["a": [1, 2]] }
+        if step == 1 { out = delta<dict<str, list<i64, 2>>>(updated: ["a": delta<list<i64, 2>>(updated: [1: 5])]) }
+        if step == 2 { out = delta<dict<str, list<i64, 2>>>(updated: ["b": delta<list<i64, 2>>(updated: [1: 5])]) }
+        if step == 3 { out = delta<dict<str, list<i64, 2>>>(updated: ["a": delta<list<i64, 2>>(removed: [0])]) }
+    }
+}
+fn fixed_total(book: dict<str, list<i64, 2>>) -> i64 {
+    when { var sum = 0
+        for key, row in book { sum += row[0] * 10 + row[1] }
+        return sum }
+}
+fn fixeds(step: i64) -> i64 => fixed_total(fixed(step))
+test a_fixed_list { assert eval fixeds(step: [0, 1]) == [12, 15] }
+test a_fixed_list_in_part { assert raises("value.unset_read") { let got = eval fixeds(step: [0, 2]) } }
+test a_fixed_list_that_lost_one { assert raises("value.unset_read") { let got = eval fixeds(step: [0, 3]) } }
+
+fn empties(step: i64) -> dict<str, list<i64, 0>> { when { return ["a": []] } }
+fn count_of(book: dict<str, list<i64, 0>>) -> i64 { when { var n = 0
+        for key, row in book { n += 1 }
+        return n } }
+fn emptied(step: i64) -> i64 => count_of(empties(step))
+test a_list_of_no_positions { assert eval emptied(step: [0, 1]) == [1] }
+
+fn optional(step: i64) -> dict<str, list<i64?>> {
+    when { return delta<dict<str, list<i64?>>>(updated: ["a": delta<list<i64?>>(updated: [step: step])]) }
+}
+fn optional_first(book: dict<str, list<i64?>>) -> bool { when all_valid(book["a"]) { return book["a"][0] == null } }
+fn optionals(step: i64) -> bool => optional_first(optional(step))
+test an_optional_position { assert eval optionals(step: [1, 0]) == [true, false] }
+
+# ---- A dictionary of such dictionaries ----------------------------------------------
+
+fn nested(step: i64) -> dict<str, dict<str, Quote>> {
+    inject out
+    when {
+        if step == 0 { out = ["x": ["a": Quote(bid: 1, size: 2), "b": Quote(bid: 3, size: 4)]] }
+        if step == 1 { out = delta<dict<str, dict<str, Quote>>>(updated: ["x": delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 7)], removed: ["b"])]) }
+        if step == 2 { out = delta<dict<str, dict<str, Quote>>>(updated: ["y": delta<dict<str, Quote>>(removed: ["b"])]) }
+        if step == 3 {
+            out = delta<dict<str, dict<str, Quote>>>(removed: ["x"])
+            out = delta<dict<str, dict<str, Quote>>>(updated: ["x": delta<dict<str, Quote>>(updated: ["b": delta<Quote>(bid: 5, size: 6)])])
+        }
+        if step == 4 { out = ["x": {:}] }
+    }
+}
+fn nested_total(book: dict<str, dict<str, Quote>>) -> i64 {
+    when {
+        var sum = 0
+        for key, inner in book { sum += 1000
+            for k, quote in inner { sum += quote.bid * 10 + quote.size } }
+        return sum
+    }
+}
+fn nesteds(step: i64) -> i64 => nested_total(nested(step))
+test a_dictionary_of_dictionaries { assert eval nesteds(step: [0, 1, 2, 3]) == [1046, 1017, 2017, 2056] }
+test an_inner_dictionary_given_empty { assert eval nesteds(step: [0, 4, 3]) == [1046, 1000, 1056] }
+fn nested_child(step: i64) -> i64 => nested(step)["x"]["a"].size
+test a_child_of_a_nested_entry { assert eval nested_child(step: [0, 1]) == [2, 7] }
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+fn generic(step: i64) -> dict<str, Pair<i64, list<i64>>> { when { return ["a": Pair(first: step, second: [step])] } }
+fn generic_sum(book: dict<str, Pair<i64, list<i64>>>) -> i64 { when valid(book["a"].first) && valid(book["a"].second[0]) { return book["a"].first + book["a"].second[0] } }
+fn generics(step: i64) -> i64 => generic_sum(generic(step))
+test a_generic_struct { assert eval generics(step: [1, 2]) == [2, 4] }
+
+# ---- Selected, filtered and fed back ------------------------------------------------
+
+fn chosen(first: bool, a: dict<str, Quote>, b: dict<str, Quote>) -> dict<str, Quote> { if first { a } else { b } }
+const fn text(value: i64?) -> str => if value == null { "-" } else { convert<str>(value) }
+fn told(book: dict<str, Quote>) -> str {
+    when modified(book) {
+        let change = delta_value(book)
+        var said = ""
+        for key, moved in change.updated { said += format("{}:{}/{} ", key, text(moved.bid), text(moved.size)) }
+        return format("{}{}", said, change.removed)
+    }
+}
+fn switched(first: bool, a: dict<str, Quote>, b: dict<str, Quote>) -> str => told(chosen(first, a, b))
+test a_selection {
+    assert eval switched(first: [true, false], a: [["a": Quote(bid: 1, size: 2)]], b: [["b": Quote(bid: 3, size: 4)]]) ==
+        ["a:1/2 {,}", "b:3/4 {\"a\",}"]
+}
+fn chosen_rows(first: bool, a: dict<str, list<i64>>, b: dict<str, list<i64>>) -> dict<str, list<i64>> { if first { a } else { b } }
+fn rows_sum(rows: dict<str, list<i64>>) -> i64 {
+    when { var sum = 0
+        for key, row in rows { for value in row { sum = sum * 10 + value } }
+        return sum }
+}
+fn switched_rows(first: bool, a: dict<str, list<i64>>, b: dict<str, list<i64>>) -> i64 => rows_sum(chosen_rows(first, a, b))
+test a_selection_of_lists {
+    assert eval switched_rows(first: [true, false], a: [["a": [1, 2, 3]]], b: [["a": [4]]]) == [123, 4]
+}
+fn quoted(x: i64) -> Quote { when { return Quote(bid: x, size: x + 1) } }
+fn per_key(xs: dict<str, i64>) -> dict<str, Quote> => map(quoted, xs)
+test a_mapped_struct {
+    assert eval per_key(xs: [["a": 1, "b": 2], ["a": 5]]) ==
+        [["a": Quote(bid: 1, size: 2), "b": Quote(bid: 2, size: 3)], ["a": Quote(bid: 5, size: 6)]]
+}
+
+# eval-run: compiler, 28 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708

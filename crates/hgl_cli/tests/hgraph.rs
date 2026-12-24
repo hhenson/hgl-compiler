@@ -36,6 +36,8 @@ mod channels;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
+#[path = "hgraph/composite_entries.rs"]
+mod composite_entries;
 #[path = "hgraph/constant_parts.rs"]
 mod constant_parts;
 #[path = "hgraph/debug_tests.rs"]
@@ -143,6 +145,8 @@ mod type_values;
 mod unbounded_source;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
+#[path = "hgraph/whole_forms.rs"]
+mod whole_forms;
 #[path = "hgraph/window_children.rs"]
 mod window_children;
 #[path = "hgraph/window_values.rs"]
@@ -162,7 +166,7 @@ const FLAGS: &str = concat!(
     "\n",
     "const fn yes() -> bool => true\n",
     "\n",
-    "fn pass(value: set<list<bool>>) -> set<list<bool>> {\n",
+    "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
     "    when { return value }\n",
     "}\n",
     "\n",
@@ -452,7 +456,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
              HGL_HGRAPH_SDK is not set and the executable has no bundled `../libexec/hgraph-sdk`: \
              set it to the install prefix of hgraph's C++ SDK, the directory that holds `lib/cmake/hgraph`\n\
              not run  executable  demo.flags::evaluates\n    \
-             {file}:14:29: the hgraph target does not write a temporal value of `set<list<bool>>` yet\n\
+             {file}:14:29: the hgraph target does not write a temporal value of `set<set<bool>>` yet\n\
              rejection cases: 0 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 2 not run\n"
         )

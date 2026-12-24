@@ -42,6 +42,10 @@
   minimum supported Rust version.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
+- Before saying a change can join a train, run
+  `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
+  count or list (#2694). Name a new such check in
+  `crates/hgl_build_tool/src/list_checks.rs`.
 - Report the exact tests run, skipped scope, and unsupported rules. Passing
   implementation tests is not conformance.
 - Keep host details, credentials, local paths, and private projects out of commits.

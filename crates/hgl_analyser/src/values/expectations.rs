@@ -88,7 +88,7 @@ impl Typer<'_> {
         // lines, after the parameters, as a body keeps its locals.
         Expectations {
             lines,
-            locals: std::mem::take(&mut self.flow.locals),
+            locals: self.flow.take_locals(),
         }
     }
 
@@ -110,7 +110,7 @@ impl Typer<'_> {
             };
             let local = self.declare(&parameter.name, parameter.at, kind, ty, true);
             if graph && !parameter.constant && !matches!(parameter.ty, Type::Function(_)) {
-                self.flow.locals[local].category = ValueCategory::Connection;
+                self.flow.settle_category(local, ValueCategory::Connection);
             }
         }
         self.bind_required();

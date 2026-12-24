@@ -92,6 +92,9 @@ impl Family for Sources {
                 {
                     return true;
                 }
+                if super::windows::refuses_whole(emitter, value) {
+                    return true;
+                }
                 let of_payload = *publication == Publication::PayloadDelta;
                 let alternative = emitter
                     .temporal

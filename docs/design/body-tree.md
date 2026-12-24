@@ -257,7 +257,7 @@ The files of each family are listed below.
 4. aggregates (`sizes`, `members`, `attribute_reads`, `children`, `candidates/sequence_readings`);
 5. calls (`calls`, `arguments`, `function_arguments`, `candidates`, `readings`, `candidate_contracts`, `candidate_contracts/ties`, `inference`, `forwarded_packs`, `dependent_packs`, `format_calls`, `law_calls`, `type_queries`, `instantiations`, `call_checks`);
 6. operators (`symbols`, `operators`);
-7. requirements (`requirements`, `requirements/categories`, `requirements/fields`, `requirements/finite`, `requirements/identity`, `requirements/instances`, `requirements/solving`, `requirements/stated`, `quantifiers`, `requirement_solver`);
+7. requirements (`requirements`, `requirements/categories`, `requirements/fields`, `requirements/finite`, `requirements/identity`, `requirements/instances`, `requirements/solving`, `quantifiers`, `requirement_solver`);
 8. callbacks (`anonymous`, `callback_evidence`, `callback_phases`), where the capture search moves to stored counts;
 9. statements and places (`statements`), then control (`control`);
 10. hooks and time (`node`, `capabilities`, `endpoints`, `lifting`);

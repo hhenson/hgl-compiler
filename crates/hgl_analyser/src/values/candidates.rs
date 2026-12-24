@@ -779,6 +779,7 @@ impl<'a> Typer<'a> {
                     constant: &|_, _| None,
                     equal: &|_, _, _| None,
                     type_of: &|written| (written == name).then(|| ty.clone()),
+                    declared: &|_| None,
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
@@ -2938,7 +2939,11 @@ impl<'a> Typer<'a> {
         // the one it takes ([`selection::rank`]). A requirement the
         // condition names can be what is not judged.
         let earlier = typer.borrow_mut().solver.replace_unjudged(None);
+        let misdeclared = typer.borrow().solver.misdeclared();
         let verdict = |held: Option<bool>, unvalued: Option<Unvalued>| {
+            // ERR-9: the operator the condition names is reported where
+            // it is declared.
+            let reported = typer.borrow().solver.misdeclared() > misdeclared;
             let below = typer.borrow_mut().solver.replace_unjudged(earlier);
             match held {
                 Some(true) => Admits::Yes,
@@ -2975,10 +2980,11 @@ impl<'a> Typer<'a> {
                                     })
                                 })
                     };
-                    let own = (constant || below.is_none() && known()).then_some(Unjudged {
-                        candidate: (module, declaration),
-                        constant,
-                    });
+                    let own =
+                        (constant || below.is_none() && !reported && known()).then_some(Unjudged {
+                            candidate: (module, declaration),
+                            constant,
+                        });
                     Admits::Unknown(own.or(below))
                 }
             }
@@ -3017,6 +3023,10 @@ impl<'a> Typer<'a> {
                 )
             },
             type_of: &type_of,
+            declared: &|name| {
+                let ty = program.specialize_type(&option_type(name)?, &map);
+                (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            },
             annotation: &supplied,
             callable: &callable,
             category: &|node, category| {
@@ -3526,14 +3536,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         let read = self.source_constant(node, expected)?;
-        if self.env.instance().is_empty() && self.flow.bound.is_empty() {
+        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return Ok(read);
         }
         Ok(read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
-                .chain(&self.flow.bound)
+                .chain(self.flow.bound())
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -3763,7 +3773,7 @@ impl<'a> Typer<'a> {
             return Settled::Rejected(proof_limit(self));
         }
         // Each combination of members, as an instance would have it.
-        let bound = self.flow.bound.clone();
+        let bound = self.flow.bound().to_vec();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
         let mut tried = 0;
@@ -4641,11 +4651,11 @@ pub(crate) fn select_in_instance(
             && !test.keeps_result_type
             && let Some(local) = test.local
             && matches!(expression.ty, Type::Result { .. })
-            && typer.flow.locals[local].ty != expression.ty
+            && typer.flow.locals()[local].ty != expression.ty
         {
             // EXPR-3 and ERR-3: a tag-only local takes the selected
             // result type from its initializer.
-            typer.flow.locals[local].ty = expression.ty.clone();
+            typer.flow.settle_type(local, expression.ty.clone());
             retagged.insert(local);
         }
     });
@@ -4654,11 +4664,11 @@ pub(crate) fn select_in_instance(
             if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
                 && retagged.contains(&local)
             {
-                expression.ty = typer.flow.locals[local].ty.clone();
+                expression.ty = typer.flow.locals()[local].ty.clone();
             }
         });
     }
-    body.locals = typer.flow.locals;
+    body.locals = typer.flow.take_locals();
     changed_results
 }
 

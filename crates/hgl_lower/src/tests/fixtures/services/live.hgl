@@ -8,3 +8,4 @@ bind market::fix at "venue.b"
 bind market::fix_socket{host: "fix-b.example", port: 9876} at "venue.b"
 
 run market::strategy()
+# eval-run: compiler, 0 tests: Lowering's plan of a run's services: an application that binds native adaptors (SVC-3, SVC-11, SVC-13, #1997)

@@ -120,3 +120,4 @@ fn ordered(first: i64, other: i64, flag: bool) -> i64 {
 test written_order {
     assert eval ordered(first: [1], other: [3], flag: [true]) == [321]
 }
+# eval-run: compiler, 7 tests: EXPR-2 and GEN-21e.2–3 graph wiring order

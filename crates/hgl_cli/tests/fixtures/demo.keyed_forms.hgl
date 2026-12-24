@@ -1,0 +1,164 @@
+module demo.keyed_forms
+
+# TYPE-9, TYPE-1: an enum as an entry, and keys that are enums, structs, tuples
+# or lists.
+
+enum Side { buy, sell }
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+const fn total<K>(sizes: dict<K, i64>) -> i64 {
+    var sum = 0
+    for key, size in sizes { sum += size }
+    return sum
+}
+
+# An enum as an entry.
+fn sides(key: str, side: Side) -> dict<str, Side> {
+    when { return delta<dict<str, Side>>(updated: {key: side}) }
+}
+fn side_at(book: dict<str, Side>) -> Side {
+    when modified(book["a"]) { return book["a"] }
+}
+test an_enum_entry {
+    assert eval sides(key: ["a", "b"], side: [Side.buy, Side.sell]) ==
+        [["a": Side.buy], delta<dict<str, Side>>(updated: {"b": Side.sell})]
+    assert eval side_at(book: [
+        ["a": Side.buy],
+        delta<dict<str, Side>>(updated: {"b": Side.buy}),
+        delta<dict<str, Side>>(updated: {"a": Side.sell}),
+    ]) == [Side.buy, _, Side.sell]
+}
+
+# A key that is an enum, a struct or a tuple.
+fn by_side(sizes: dict<Side, i64>) -> i64 {
+    when { return total(sizes) }
+}
+fn by_pair(sizes: dict<Pair, i64>) -> i64 {
+    when { return total(sizes) }
+}
+fn by_tuple(sizes: dict<tuple<str, i64>, i64>) -> i64 {
+    when { return total(sizes) }
+}
+fn sold(sizes: dict<Side, i64>) -> i64 {
+    when modified(sizes[Side.sell]) { return sizes[Side.sell] }
+}
+fn paired(sizes: dict<Pair, i64>) -> i64 {
+    when modified(sizes[Pair(a: 1, b: 2)]) { return sizes[Pair(a: 1, b: 2)] }
+}
+fn moved(sizes: dict<Pair, i64>) -> dict<Pair, i64> {
+    when { return delta_value(sizes) }
+}
+test keys {
+    assert eval by_side(sizes: [[Side.buy: 7], delta<dict<Side, i64>>(updated: {Side.sell: 2})]) == [7, 9]
+    assert eval by_pair(sizes: [[Pair(a: 1, b: 2): 7], [Pair(a: 1, b: 2): 3]]) == [7, 3]
+    assert eval by_tuple(sizes: [[("a", 1): 7], delta<dict<tuple<str, i64>, i64>>(updated: {("a", 2): 1})]) == [7, 8]
+    assert eval sold(sizes: [[Side.buy: 7], [Side.sell: 2]]) == [_, 2]
+    assert eval paired(sizes: [[Pair(a: 1, b: 3): 7], [Pair(a: 1, b: 2): 2]]) == [_, 2]
+    assert eval moved(sizes: [
+        [Pair(a: 1, b: 2): 7, Pair(a: 2, b: 2): 8],
+        delta<dict<Pair, i64>>(removed: {Pair(a: 1, b: 2),}),
+    ]) == [
+        [Pair(a: 1, b: 2): 7, Pair(a: 2, b: 2): 8],
+        delta<dict<Pair, i64>>(removed: {Pair(a: 1, b: 2),}),
+    ]
+}
+
+fn held(sides: set<Side>) -> i64 {
+    when {
+        var count = 0
+        for side in sides { count += 1 }
+        return count
+    }
+}
+fn pairs(seen: set<Pair>) -> bool {
+    when {
+        for pair in seen { if pair == Pair(a: 1, b: 2) { return true } }
+        return false
+    }
+}
+fn joined(pair: tuple<str, i64>) -> set<tuple<str, i64>> {
+    when all_valid(pair) { return delta<set<tuple<str, i64>>>(added: {pair,}) }
+}
+test elements {
+    assert eval held(sides: [{Side.buy,}, delta<set<Side>>(added: {Side.sell,})]) == [1, 2]
+    assert eval pairs(seen: [{Pair(a: 1, b: 3),}, delta<set<Pair>>(added: {Pair(a: 1, b: 2),})]) == [false, true]
+    assert eval joined(pair: [("a", 1), ("b", 2)]) == [{("a", 1),}, delta<set<tuple<str, i64>>>(added: {("b", 2),})]
+}
+
+# SVC-5: a struct as a key.
+export subscribe price(pair: atomic<Pair>) -> i64
+fn priced(pair: Pair) -> i64 {
+    when all_valid(pair) { return pair.a * 10 + pair.b }
+}
+fn prices(keys: set<Pair>) -> dict<Pair, i64> {
+    when {
+        var out_: dict<Pair, i64> = {:}
+        for key in keys { out_[key] = key.a * 10 + key.b }
+        return out_
+    }
+}
+adaptor quotes serves price { price = prices(price.keys) }
+fn keyed(a: i64) -> atomic<Pair> {
+    when { return Pair(a: a, b: 2) }
+}
+fn asked(a: i64) -> i64 => price(keyed(a))
+test a_struct_key {
+    bind quotes
+    assert eval asked(a: [1]) == [_, 12]
+}
+
+# EXPR-7: a struct, a tuple or an enum names an entry in a graph.
+fn entry(book: dict<Pair, i64>, pair: Pair) -> i64 => book[pair]
+fn at_side(book: dict<Side, i64>, side: Side) -> i64 => book[side]
+fn at_tuple(book: dict<tuple<str, i64>, i64>, key: tuple<str, i64>) -> i64 => book[key]
+fn at_list(book: dict<list<i64>, i64>, key: list<i64>) -> i64 => book[key]
+test entries_in_a_graph {
+    assert eval entry(book: [[Pair(a: 1, b: 2): 7, Pair(a: 1, b: 3): 8]], pair: [delta<Pair>(a: 1), delta<Pair>(b: 2), delta<Pair>(b: 3), delta<Pair>(b: 4)]) == [_, 7, 8]
+    assert eval at_side(book: [[Side.buy: 7], delta<dict<Side, i64>>(updated: {Side.sell: 1})], side: [Side.sell, _, Side.buy]) == [_, 1, 7]
+    assert eval at_tuple(book: [[("a", 1): 7]], key: [("a", 1)]) == [7]
+    assert eval at_list(book: [[[1, 2]: 7]], key: [[1], [1, 2]]) == [_, 7]
+}
+
+# MAP-1: a map gives each entry its key.
+fn sized(key: Pair, size: i64) -> i64 {
+    when all_valid(key) { return key.a + size }
+}
+fn mapped(book: dict<Pair, i64>) -> dict<Pair, i64> => map(sized, book)
+fn sided(key: Side, size: i64) -> i64 {
+    when { return if key == Side.buy { size } else { -size } }
+}
+fn signed(book: dict<Side, i64>) -> dict<Side, i64> => map(sided, book)
+test maps {
+    assert eval mapped(book: [[Pair(a: 1, b: 2): 7]]) == [[Pair(a: 1, b: 2): 8]]
+    assert eval signed(book: [[Side.buy: 7, Side.sell: 2]]) == [[Side.buy: 7, Side.sell: -2]]
+}
+
+fn tupled(key: tuple<str, i64>, size: i64) -> str {
+    when all_valid(key) { return format("{}{}", key[0], key[1] + size) }
+}
+fn tuples(book: dict<tuple<str, i64>, i64>) -> dict<tuple<str, i64>, str> => map(tupled, book)
+fn listed(key: list<i64>, size: i64) -> i64 {
+    when valid(key[0]) { return key[0] + size }
+}
+fn lists(book: dict<list<i64>, i64>) -> dict<list<i64>, i64> => map(listed, book)
+test maps_of_other_keys {
+    assert eval tuples(book: [[("a", 1): 7]]) == [[("a", 1): "a8"]]
+    assert eval lists(book: [[[4, 5]: 7]]) == [[[4, 5]: 11]]
+}
+fn aliased(ref key: Pair, size: i64) -> i64 {
+    when all_valid(key) { return size + 2 }
+}
+fn references(book: dict<Pair, i64>) -> dict<Pair, i64> => map(aliased, book)
+fn only_a(key: Pair, size: i64) -> i64 => key.a
+fn keys_alone(book: dict<Pair, i64>) -> dict<Pair, i64> => map(only_a, book)
+test maps_by_reference {
+    assert eval references(book: [[Pair(a: 1, b: 2): 7]]) == [[Pair(a: 1, b: 2): 9]]
+    assert eval keys_alone(book: [[Pair(a: 1, b: 2): 7], delta<dict<Pair, i64>>(updated: {Pair(a: 3, b: 2): 7})]) ==
+        [[Pair(a: 1, b: 2): 1], delta<dict<Pair, i64>>(updated: {Pair(a: 3, b: 2): 3})]
+}
+
+# eval-run: compiler, 8 tests: The C++ key and entry types of hgraph's sets and dictionaries, the node of an entry in a graph, and a mapped child's key by parts (#2248, #2320)

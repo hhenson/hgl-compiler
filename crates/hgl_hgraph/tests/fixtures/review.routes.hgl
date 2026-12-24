@@ -524,3 +524,4 @@ test collection_passes_follow_membership {
     assert eval list_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
 }
+# eval-run: compiler, 12 tests: Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms, multiple outputs and fixed-list iteration #2051 #2119
