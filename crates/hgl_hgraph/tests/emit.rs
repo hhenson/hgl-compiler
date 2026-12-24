@@ -61,6 +61,8 @@ mod same_state;
 mod services;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
+#[path = "emit/whole_windows.rs"]
+mod whole_windows;
 
 /// What the target makes of a program.
 struct Emitted {

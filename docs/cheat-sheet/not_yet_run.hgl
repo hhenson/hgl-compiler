@@ -26,3 +26,15 @@ const day: date = @2026-07-24
 test a_part_of_a_date {
     assert day.year == 2026
 }
+
+fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
+    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": price]) }
+}
+fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
+    when { return held }
+}
+fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last_two(price))
+
+test a_window_given_whole {
+    let seen = eval relayed(price: [1, 2])
+}

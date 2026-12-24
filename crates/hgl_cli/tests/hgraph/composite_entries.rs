@@ -37,6 +37,6 @@ fn the_parts_of_a_struct_or_list_entry_run_on_the_sdk() {
     runs(
         "demo.composite_entry_parts",
         include_str!("../fixtures/demo.composite_entry_parts.hgl"),
-        23,
+        25,
     );
 }
