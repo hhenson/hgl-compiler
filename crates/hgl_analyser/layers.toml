@@ -96,7 +96,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # Counts held. Each falls, never rises, but for the two cycles: each may rise by as many
 # units as the change adds.
 [counts]
-flow_writers = 16
+flow_writers = 1
 functions_over_150 = 90
 functions_over_400 = 7
 largest_cycle = 87
@@ -221,6 +221,7 @@ results_writers = 1
 "values/members" = 11
 "values/results" = 11
 "values/anonymous" = 11
+"values/member_captures" = 11
 "values/endpoints" = 11
 "values/readings" = 11
 "values/collection_constants" = 11
@@ -413,7 +414,6 @@ results_writers = 1
 "values/part_equalities" = 2
 
 [exceptions."values/symbols"]
-"values/control" = 1
 "values/evals" = 3
 "values/expressions" = 3
 

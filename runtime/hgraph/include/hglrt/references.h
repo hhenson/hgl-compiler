@@ -299,6 +299,12 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
     out.set(reference);
 }
 
+/// Whether `S` is one endpoint that holds a whole value, `TS<T>`.
+template <class S>
+struct leaf_schema : std::false_type {};
+template <class T>
+struct leaf_schema<hgraph::TS<T>> : std::true_type {};
+
 } // namespace detail
 
 /// `dictionary[key]` in a graph, by a node of its own that `key` and the
@@ -318,7 +324,18 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
 /// output forwards to one not bound yet observed through `pending` until it is.
 template <class Dictionary, class Key, class Out>
 void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, const Out& out) {
-    detail::select_entry(dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
+    using S = schema_of<Key>;
+    if constexpr (detail::leaf_schema<S>::value) {
+        detail::select_entry(dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
+    } else {
+        // TIME-1: a struct, a tuple or a list names an entry once it can be
+        // read whole, and none while it cannot.
+        hgraph::Value wanted;
+        if (std::optional<schema_value_t<S>> held = whole<S>::read(key)) {
+            wanted = hgraph::Value{*std::move(held)};
+        }
+        detail::select_entry(dictionary, wanted.view(), pending, out);
+    }
 }
 
 /// The logical key held by a node's `ref` result and the forwarding slot

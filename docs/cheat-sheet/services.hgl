@@ -49,20 +49,25 @@ test a_desk {
     assert eval charged() == [7]
 }
 
-export publish audit(event: str)
+struct Event {
+    who: str
+    what: str
+}
 
-fn heard(events: dict<requestor_id, str>) {
+export publish audit(event: Event)
+
+fn heard(events: dict<requestor_id, Event>) {
     when { }
 }
 adaptor auditor serves audit { heard(audit.event) }
-fn told(event: str) -> str {
+fn told(event: Event) -> str {
     audit(event)
-    return event
+    return event.what
 }
 
 test a_publish {
     bind auditor
-    assert eval told(event: ["open"]) == ["open"]
+    assert eval told(event: [Event(who: "ann", what: "open")]) == ["open"]
 }
 
 # Four readers of one channel. Each starts to read after 1s, when three
@@ -120,4 +125,24 @@ test the_state_of_the_link {
     bind recorded
     bind watcher
     assert eval shown() == ["connected"]
+}
+
+struct Listing {
+    venue: str
+    symbol: str
+}
+
+export subscribe depth(listing: atomic<Listing>) -> i64
+
+const fn depths(listings: set<Listing>) -> dict<Listing, i64> {
+    var found: dict<Listing, i64> = {:}
+    for listing in listings { found[listing] = 100 }
+    return found
+}
+adaptor venues serves depth { depth = depths(depth.keys) }
+fn depth_of(listing: atomic<Listing>) -> i64 => depth(listing)
+
+test a_struct_key {
+    bind venues
+    assert eval depth_of(listing: [Listing(venue: "L", symbol: "VOD")]) == [_, 100]
 }

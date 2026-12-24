@@ -87,3 +87,4 @@ fn csrc(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 3, 1>>> { inject 
 fn samples(w: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(w) { return w } }
 fn cchain(step: i64) -> list<i64> => samples(csrc(step)["a"][1])
 test window_in_a_tuple { assert eval cchain(step: [1, 2, 3]) == [[10], [20], [20, 30]] }
+# eval-run: compiler, 11 tests: Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227

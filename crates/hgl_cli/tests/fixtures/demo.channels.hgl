@@ -606,3 +606,4 @@ test a_call_in_one_pass_of_a_loop_in_a_child_composed_later {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
+# eval-run: compiler, 48 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

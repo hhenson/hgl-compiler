@@ -458,8 +458,13 @@ namespace {
 void receives_at(const CallSite& site, channels::Form form, std::optional<i64> max_burst) {
     if (const auto native = current->channels.find(site.name); native != current->channels.end()) {
         native->second.instance->receives(form, max_burst);
-    } else if (form != channels::Form::uncalled) {
-        current->instances.find(site.name)->second.link->receives(form);
+        return;
+    }
+    LinkBook& link = *current->instances.find(site.name)->second.link;
+    if (form == channels::Form::uncalled) {
+        link.uncalled();
+    } else {
+        link.receives(form);
     }
 }
 
@@ -691,6 +696,9 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (!set || at == set->instances.end() || child == nullptr) {
             detail::misused(name, "is not open where a child is said to hold a client of it");
+        }
+        if (at->second.link) {
+            at->second.link->called();
         }
         at->second.children.push_back(child);
         at->second.child_named = true;

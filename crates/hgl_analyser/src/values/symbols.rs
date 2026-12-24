@@ -15,7 +15,6 @@ use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
 use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
-use super::control::joined;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
 use super::operators::{
@@ -488,25 +487,18 @@ impl<'a> Typer<'a> {
     fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SourceUse) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
-        let before = self.flow.assigned.clone();
-        let before_returned = self.flow.returned;
+        let before = self.flow.assigned().to_vec();
+        let before_returned = self.flow.returned();
         let (when_true, when_false) = self.null_tests(&left);
-        let frame = self.flow.present.len();
-        self.flow
-            .present
-            .extend(if operator == BinaryOperator::And {
-                when_true
-            } else {
-                when_false
-            });
+        let frame = self.flow.present().len();
+        self.flow.prove(if operator == BinaryOperator::And {
+            when_true
+        } else {
+            when_false
+        });
         let right = self.read_source(right, Some(&BOOL));
-        self.flow.present.truncate(frame);
-        self.flow.assigned = joined(
-            (&self.flow.assigned, self.flow.returned),
-            (&before, before_returned),
-            self.flow.locals.len(),
-        );
-        self.flow.returned = before_returned;
+        self.flow.cut_facts(frame);
+        self.flow.join_skipped(&before, before_returned);
         let right = self.fit(right, &BOOL, &what);
         scalar_link(operator, left, right)
     }
@@ -548,8 +540,8 @@ impl<'a> Typer<'a> {
         let scalar_flow = match form {
             Form::Binary(operator) if scalar => {
                 self.results.diagnostics.len() != reported
-                    || !self.flow.assigned.starts_with(&mark.flow.assigned)
-                    || self.flow.returned != mark.flow.returned
+                    || !self.flow.assigned().starts_with(mark.flow.assigned())
+                    || self.flow.returned() != mark.flow.returned()
                     || self.guards_refine_later_operands(operator, &given)
             }
             _ => false,
@@ -647,13 +639,13 @@ impl<'a> Typer<'a> {
                 when_false
             };
             facts.iter().any(|fact| {
-                if self.flow.present.contains(fact) {
+                if self.flow.present().contains(fact) {
                     return false;
                 }
                 let super::Fact::Present(local) = fact else {
                     return true;
                 };
-                let declaration = self.flow.locals[*local].at;
+                let declaration = self.flow.locals()[*local].at;
                 operands[position + 1..].iter().any(|operand| {
                     let source = operand.source();
                     crate::body::walk::references(source.body(), source.used).any(|used| {

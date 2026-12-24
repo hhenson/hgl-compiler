@@ -20,6 +20,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::{
+    choice::{Block, Choice},
     instances::Instances,
     reasons::{self, Reason},
     statement::Evaluate,
@@ -45,6 +46,13 @@ pub struct Site<'a> {
     pub instances: &'a Instances,
     /// The locals of the graph's body.
     pub locals: &'a [Local],
+    /// The statements of the graph's body, whole: a binding of a `switch`'s
+    /// case that they read after the `switch` outlives it (UNIT-12).
+    pub statements: &'a [Stmt],
+    /// The locals an enclosing `switch` declared around it for its cases
+    /// ([`Choice::binds`](crate::choice::Choice::binds)): a case that binds
+    /// one assigns it.
+    pub hoisted: &'a [LocalId],
     /// The locals that have a value where the selection stands: what a
     /// child may take of the graph (`graphs::taken`).
     pub bound: &'a [usize],
@@ -174,6 +182,11 @@ pub enum Step {
     Each(crate::each::Each),
     /// An ordinary statement, evaluated as the graph is built (FN-3, FN-9).
     Evaluate(Evaluate),
+    /// An `if` or a `switch` over an ordinary value: one arm is composed
+    /// (CTRL-1, CTRL-11, CTRL-15).
+    Choice(Choice),
+    /// A block in this graph (CTRL-10).
+    Block(Block),
     /// `var sum: f64` of a connection, given on each path later (CTRL-14).
     Reserve(LocalId),
     /// A bare `return` (FN-7, CTRL-5).
@@ -185,7 +198,8 @@ pub enum Step {
         /// Ordinary values evaluated before it: a `switch`'s labels (CTRL-6).
         first: Vec<Expr>,
     },
-    /// A statement left to the target's graph walk (#1657).
+    /// A statement of a selection's child or a loop's pass, which the
+    /// target's walk asks for as it reaches it (#1657).
     Hir(Stmt),
 }
 
@@ -199,6 +213,8 @@ impl Step {
             Self::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
             Self::Selection(selection) => &selection.gives,
             Self::Each(each) => std::slice::from_ref(&each.entry.as_ref()?.gives),
+            Self::Choice(choice) => choice.gives.as_slice(),
+            Self::Block(block) => block.gives.as_slice(),
             Self::Evaluate(_)
             | Self::Reserve(_)
             | Self::Leave
@@ -224,6 +240,9 @@ pub struct Selection {
     pub key_assigns: bool,
     /// The source location of the selection.
     pub at: Location,
+    /// The locals with a value where it stands, which the target lowers its
+    /// key at until lowering does (#1657).
+    pub bound: Vec<LocalId>,
     /// Connections, configuration and store aliases shared by its children.
     pub captures: Rc<Captures>,
     /// Connections the selection gives the enclosing graph.
@@ -265,10 +284,19 @@ struct Pending {
     value: Option<Expr>,
 }
 
+/// What [`statement`] says a statement is.
+pub(crate) enum Selected {
+    /// One step, and whether the statements after it are in it (CTRL-5).
+    Step(Step, bool),
+    /// The statement rewritten with the statements after it in its arms
+    /// (CTRL-5, CTRL-14), which stands for them all.
+    Again(Stmt),
+}
+
 /// What `statement`, a statement of a graph followed by `rest`, is where it
-/// selects at runtime, is a loop, or holds a return that does: its step, and
-/// whether the statements after it are in it (CTRL-5). `None` for any other.
-pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<(Step, bool)> {
+/// selects at runtime, is a loop, or holds a return that does. `None` for
+/// any other.
+pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<Selected> {
     match statement {
         Stmt::For {
             names,
@@ -276,11 +304,11 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
             body,
             at,
         } => {
-            let step = match crate::each::lower(names, sequence, body, *at) {
+            let step = match crate::each::lower(site, names, sequence, body, *at) {
                 Ok(each) => Step::Each(each),
                 Err(unwritten) => refused(unwritten, Vec::new()),
             };
-            Some((step, false))
+            Some(Selected::Step(step, false))
         }
         // An `if` over a connection that stands as a statement.
         Stmt::Expr(Expr {
@@ -308,10 +336,10 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 .any(|(_, statements)| may_return(statements))
             {
                 let lowered = returned(site, (condition, Form::If), branches, rest, *at);
-                return Some((selected(lowered, Vec::new()), true));
+                return Some(Selected::Step(selected(lowered, Vec::new()), true));
             }
             let lowered = assigned(site, (condition, Form::If), branches, *at);
-            Some((selected(lowered, Vec::new()), false))
+            Some(Selected::Step(selected(lowered, Vec::new()), false))
         }
         // CTRL-15: "over a connection each case is a child graph selected
         // at runtime".
@@ -338,7 +366,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 .any(|(_, statements)| may_return(statements))
             {
                 let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
-                return Some((selected(lowered, labels()), true));
+                return Some(Selected::Step(selected(lowered, labels()), true));
             }
             // UNIT-12: "A `switch` case has no scope of its own: its
             // statements bind in the block around the `switch`". A case
@@ -357,10 +385,10 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     at: *at,
                     reason: &reasons::CASE_BINDING,
                 };
-                return Some((refused(unwritten, labels()), true));
+                return Some(Selected::Step(refused(unwritten, labels()), true));
             }
             let lowered = assigned(site, (selector, Form::Switch), branches, *at);
-            Some((selected(lowered, labels()), false))
+            Some(Selected::Step(selected(lowered, labels()), false))
         }
         // A `let` or a `var` given the value of an `if` over a connection,
         // a branch of which returns from the graph.
@@ -383,7 +411,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
         } if returning_temporal_if(value) => {
             let branches = [Some(parts(then)), otherwise.as_deref().map(parts)];
             let lowered = returned_value(site, (condition, *local, *at), branches, rest);
-            Some((selected(lowered, Vec::new()), true))
+            Some(Selected::Step(selected(lowered, Vec::new()), true))
         }
         // CTRL-5, CTRL-14: a returning selection inside a statement block
         // needs its dropped tail and the statements reached after the block.
@@ -399,7 +427,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 rest,
                 block.at,
             );
-            Some((Step::Hir(statement_block(statements, block.at)), true))
+            Some(Selected::Again(statement_block(statements, block.at)))
         }
         // An `if` over an ordinary value that stands as a statement, with
         // a returning `if` or `switch` in a branch: what follows it is
@@ -453,7 +481,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 },
                 ..whole.clone()
             });
-            Some((Step::Hir(again), true))
+            Some(Selected::Again(again))
         }
         // The same of a `switch` over an ordinary value (CTRL-15: it
         // "composes the one case selected").
@@ -487,7 +515,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
             };
-            Some((Step::Hir(again), true))
+            Some(Selected::Again(again))
         }
         _ => match argument_arms(site.program, statement) {
             // CTRL-5, CTRL-14: a returning `if` given as an argument
@@ -524,7 +552,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     at,
                     widened: false,
                 });
-                Some((Step::Hir(statement_block(vec![selected], at)), true))
+                Some(Selected::Again(statement_block(vec![selected], at)))
             }
             None => None,
         },
@@ -936,40 +964,52 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
 /// of this pass, including first bindings on both arms of a selection.
-pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+pub fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
     // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
     // including nested cases. A temporal switch has separate child graphs.
-    if let Stmt::Switch {
-        selector,
-        cases,
-        default,
-        ..
-    } = statement
-        && !selector.is_connection()
-    {
-        let mut entry = Cow::Borrowed(bound.as_slice());
-        bind_expression(&mut entry, selector);
-        // CTRL-6, CTRL-11: only paths reaching the tail participate.
-        // An unmatched selector without a default fails.
-        let exits = cases
-            .iter()
-            .map(|case| case.body.as_slice())
-            .chain(default.as_deref())
-            .filter(|body| !always_returns(program, body))
-            .map(|body| {
-                let mut arm = entry.to_vec();
-                for statement in body {
-                    bind_statement(program, &mut arm, statement);
-                }
-                arm
-            });
-        if let Some(common) = exits.reduce(|mut common, arm| {
-            common.retain(|local| arm.contains(local));
-            common
-        }) {
-            *bound = common;
+    match statement {
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        } if !selector.is_connection() => {
+            let arms = cases
+                .iter()
+                .map(|case| case.body.as_slice())
+                .chain(default.as_deref());
+            return bind_arms(program, bound, selector, arms);
         }
-        return;
+        // CTRL-11: a missing `else` reaches the end with the bindings before.
+        Stmt::Expr(Expr {
+            kind:
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                },
+            ..
+        }) if !condition.is_connection() => {
+            let arms = [
+                alternative_statements(Some(then)),
+                alternative_statements(otherwise.as_deref()),
+            ];
+            return bind_arms(program, bound, condition, arms.iter().map(Vec::as_slice));
+        }
+        // CTRL-10: a block's statements run in the graph around it.
+        Stmt::Expr(
+            block @ Expr {
+                kind: ExprKind::Block { .. },
+                ..
+            },
+        ) => {
+            for statement in &alternative_statements(Some(block)) {
+                bind_statement(program, bound, statement);
+            }
+            return;
+        }
+        _ => {}
     }
     if let Stmt::Declare {
         local,
@@ -984,6 +1024,32 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
         if !bound.contains(&var) && binds_on_exit(var, one, None) {
             bound.push(var);
         }
+    }
+}
+
+/// CTRL-6, CTRL-11: after one of `arms` is composed for the ordinary value
+/// `on`, a local is bound if every arm that reaches its end binds it. An
+/// unmatched selector without a default fails.
+fn bind_arms<'s>(
+    program: &Program,
+    bound: &mut Vec<usize>,
+    on: &Expr,
+    arms: impl Iterator<Item = &'s [Stmt]>,
+) {
+    let mut entry = Cow::Borrowed(bound.as_slice());
+    bind_expression(&mut entry, on);
+    let exits = arms.filter(|arm| !always_returns(program, arm)).map(|arm| {
+        let mut bound = entry.to_vec();
+        for statement in arm {
+            bind_statement(program, &mut bound, statement);
+        }
+        bound
+    });
+    if let Some(common) = exits.reduce(|mut common, arm| {
+        common.retain(|local| arm.contains(local));
+        common
+    }) {
+        *bound = common;
     }
 }
 
@@ -1158,6 +1224,7 @@ fn selection(
         key: key.clone(),
         key_assigns,
         at,
+        bound: entry.to_vec(),
         captures,
         gives,
         branches,

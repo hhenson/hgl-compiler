@@ -168,3 +168,4 @@ fn fed() -> dict<str, i64> => map(size, feed([
 test a_source_feeds_a_map {
     assert eval fed() == [1s: ["a": 1], 2s: ["a": 1, "b": 2]]
 }
+# eval-run: compiler, 8 tests: Hgraph TSD of TS<S> entries, entry delta and staged keyed writes for dict<K, atomic<S>> #1224

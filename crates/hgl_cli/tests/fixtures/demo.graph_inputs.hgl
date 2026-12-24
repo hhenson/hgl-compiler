@@ -8,8 +8,8 @@ fn wrapped(x: i64) -> i64 {
 }
 
 # FN-3. The ordinary input becomes a constant outside the boundary.
-fn child(n: i64, xs: list<set<i64>>) -> i64 => n
-fn give(n: i64, const xs: list<set<i64>>) -> i64 => capture(child, n, xs).value
+fn child(n: i64, xs: list<set<set<i64>>>) -> i64 => n
+fn give(n: i64, const xs: list<set<set<i64>>>) -> i64 => capture(child, n, xs).value
 
 # TYPE-14. The struct view is checked before its operand.
 struct Quote { amount: i64 }
@@ -26,9 +26,9 @@ fn optional(x: i64) -> i64 {
     let opt: list<i64>? = node(x)
     return x
 }
-fn other(x: i64) -> result<list<set<i64>>, error> { when { return err(error(message: "bad")) } }
+fn other(x: i64) -> result<list<set<set<i64>>>, error> { when { return err(error(message: "bad")) } }
 fn raised(x: i64) -> i64 {
-    let items: list<set<i64>> = other(x)
+    let items: list<set<set<i64>>> = other(x)
     return x
 }
 

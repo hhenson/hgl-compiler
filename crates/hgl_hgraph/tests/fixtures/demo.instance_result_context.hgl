@@ -141,3 +141,4 @@ test guaranteed_success {
     if is_ok(forwarded) { assert forwarded.value == 19 }
     assert eval guaranteed_graph(input: [3, 4]) == [6, 7]
 }
+# eval-run: compiler, 9 tests: baseline 2026-12-06

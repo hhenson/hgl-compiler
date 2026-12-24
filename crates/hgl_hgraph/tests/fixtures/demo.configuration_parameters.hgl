@@ -24,3 +24,4 @@ test temporal_configuration {
     assert eval shifted{offset: [1, 2]}(value: [2, 3]) == [12, 23]
     assert eval composed{width: 100, offset: [1, 2]}(value: [2, 3]) == [102, 203]
 }
+# eval-run: compiler, 2 tests: baseline 2026-12-06

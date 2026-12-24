@@ -26,6 +26,7 @@ impl Emitter<'_> {
             over,
             names,
             pass,
+            bound,
             ..
         } = each;
         self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
@@ -34,21 +35,43 @@ impl Emitter<'_> {
                 Over::Children { .. } => unreachable!("a comprehension supplies a temp"),
                 Over::Range { lower, upper } => {
                     let name = scope.local(names[0]);
-                    emitter.range_header(scope, &lower, &upper, &name)
+                    let inside = [lower.inside, upper.inside].concat();
+                    emitter.with_inside(&inside, |emitter| {
+                        emitter.range_header(scope, &lower.value, &upper.value, &name)
+                    })
                 }
                 Over::Values(sequence) => {
-                    let Some(header) =
-                        emitter.collection_header(scope, &names, &sequence, at, &indent)
-                    else {
+                    let Some(header) = emitter.with_inside(&sequence.inside, |emitter| {
+                        emitter.collection_header(scope, &names, &sequence.value, at, &indent)
+                    }) else {
                         return;
                     };
                     header
                 }
-                Over::Positions { list, count } => {
+                // CTRL-12: a condition binds no name, and its body is no pass
+                // composed for a position.
+                Over::While(condition) => {
+                    let Some(header) = emitter.with_inside(&condition.inside, |emitter| {
+                        emitter.while_header(scope, &condition.value, at)
+                    }) else {
+                        return;
+                    };
+                    text.push_str(&format!("{indent}{header}\n{indent}{{\n"));
+                    emitter.with_bound(bound, |emitter| {
+                        emitter.write_steps(scope, &pass, depth + 1, text);
+                    });
+                    text.push_str(&format!("{indent}}}\n"));
+                    return;
+                }
+                Over::Positions {
+                    list,
+                    count,
+                    bound: before,
+                } => {
                     emitter.position_passes(
                         scope,
-                        (names[0], &list, count),
-                        &pass,
+                        (names[0], &list, count, &before),
+                        (&pass, &bound),
                         at,
                         depth,
                         text,
@@ -57,8 +80,8 @@ impl Emitter<'_> {
                 }
             };
             text.push_str(&format!("{indent}{header}\n"));
-            emitter.with_unrolled_bindings(&names, |emitter| {
-                emitter.write_steps(scope, pass, depth + 1, text);
+            emitter.with_unrolled_bindings(&bound, &names, |emitter| {
+                emitter.write_steps(scope, &pass, depth + 1, text);
             });
             text.push_str(&format!("{indent}}}\n"));
         });
@@ -71,8 +94,8 @@ impl Emitter<'_> {
     fn position_passes(
         &mut self,
         scope: &mut Scope,
-        (item, sequence, size): (usize, &Expr, u64),
-        pass: &[Step],
+        (item, sequence, size, before): (usize, &Expr, u64, &[usize]),
+        (pass, bound): (&[Step], &[usize]),
         at: Location,
         depth: usize,
         text: &mut String,
@@ -89,7 +112,9 @@ impl Emitter<'_> {
                 let mut held = Vec::with_capacity(entries.len());
                 for entry in entries {
                     let name = names::temporary("each_entry", self.temporary());
-                    let port = self.connection(scope, entry, element);
+                    let port = self.with_bound(before.to_vec(), |emitter| {
+                        emitter.connection(scope, entry, element)
+                    });
                     scope
                         .before
                         .push(format!("const ::hgraph::Port<{schema}> {name} = {port};"));
@@ -99,7 +124,9 @@ impl Emitter<'_> {
             } else {
                 // CTRL-2, TIME-10, FN-16: selecting children needs the
                 // structural port even when a switch also carries a reference.
-                let port = self.wiring_projection_parent(scope, sequence);
+                let port = self.with_bound(before.to_vec(), |emitter| {
+                    emitter.wiring_projection_parent(scope, sequence)
+                });
                 let held = names::temporary("each_source", self.temporary());
                 scope
                     .before
@@ -117,8 +144,8 @@ impl Emitter<'_> {
             text.push_str(&format!(
                 "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
             ));
-            self.with_unrolled_bindings(&[item], |emitter| {
-                emitter.write_steps(scope, pass.iter().cloned(), depth + 1, text);
+            self.with_unrolled_bindings(bound, &[item], |emitter| {
+                emitter.write_steps(scope, pass, depth + 1, text);
             });
             text.push_str(&format!("{indent}}}\n"));
         }

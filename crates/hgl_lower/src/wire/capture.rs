@@ -122,9 +122,7 @@ impl Builder<'_, '_> {
                 captures.configured.push(inputs.len());
                 given.push((position, None));
                 (
-                    Ok(Operand::Value {
-                        value: Box::new(arg.clone()),
-                    }),
+                    Ok(self.ordinary(arg)),
                     arg.ty.clone(),
                     arg.at,
                     CaptureSource::Configuration(parameter.name.clone()),

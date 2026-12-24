@@ -31,6 +31,7 @@ and not the whole book each time.
 - A dictionary of whole events, `dict<str, atomic<Fill>>`, each entry
   given whole to its child of `map` ([TYPE-9][types], [TYPE-16][types],
   [MAP-2][core-mapping]).
+- A dictionary keyed by an enum, `dict<Side, i64>` ([TYPE-1][types]).
 - A loop form with two names over a dictionary, one reporting row for each
   entry ([EXPR-17][expressions], [CTRL-12][control]).
 - A loop form over fees fixed when the graph is built, an ordinary list
@@ -254,6 +255,43 @@ test the_last_fill_of_each_instrument_is_kept_whole {
         ["AAPL": 100],
         ["AAPL": 100, "MSFT": 50],
         ["AAPL": -40, "MSFT": 50],
+    ]
+}
+```
+
+A key need not be a scalar. `traded` keeps a total for each side of the
+market, its key an enum ([TYPE-1][types]); a struct or a tuple can be
+one too:
+
+```hgl
+export enum Side { buy, sell }
+```
+
+```hgl
+fn sizes(fill: atomic<Fill>) -> dict<Side, i64> {
+    when {
+        if fill.quantity < 0 { return delta<dict<Side, i64>>(updated: [Side.sell: -fill.quantity]) }
+        return delta<dict<Side, i64>>(updated: [Side.buy: fill.quantity])
+    }
+}
+```
+
+```hgl
+export fn traded(fill: atomic<Fill>) -> dict<Side, i64> => map(net, sizes(fill))
+```
+
+A fill changes the total of its own side alone:
+
+```hgl
+test each_side_of_the_market_keeps_its_own_total {
+    assert eval traded(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        delta<dict<Side, i64>>(updated: [Side.buy: 100]),
+        delta<dict<Side, i64>>(updated: [Side.buy: 150]),
+        delta<dict<Side, i64>>(updated: [Side.sell: 40]),
     ]
 }
 ```
@@ -534,6 +572,7 @@ passed   executable  examples.positions::exposure_needs_a_position_and_a_price
 passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
+passed   executable  examples.positions::each_side_of_the_market_keeps_its_own_total
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::configured_fees_are_charged_per_lot
@@ -544,7 +583,7 @@ passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 15 passed, 0 failed, 0 not run
+executable cases: 16 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

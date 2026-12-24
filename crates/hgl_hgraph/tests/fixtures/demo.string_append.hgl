@@ -103,3 +103,4 @@ test other_places {
     assert eval append_temporal(input: ["1", "2"]) == ["S1C1", "S12C12"]
     assert eval append_hook_local(input: ["1", "2"]) == ["hook1", "hook2"]
 }
+# eval-run: compiler, 3 tests: baseline 2026-12-06

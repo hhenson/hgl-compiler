@@ -27,6 +27,7 @@ use std::borrow::Cow;
 
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
+use crate::statement::{self, Ordinary};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
@@ -38,8 +39,7 @@ use hgl_diagnostics::Location;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Temp(pub u32);
 
-/// Something available before the step. Only value code and forms
-/// awaiting their move to lowering retain expressions.
+/// Something available before the step. Only value code retains expressions.
 #[derive(Debug, Clone)]
 pub enum Operand {
     /// The current binding, including a rebound variable (CTRL-14).
@@ -64,7 +64,7 @@ pub enum Operand {
     #[non_exhaustive]
     Value {
         /// The expression in the caller's scope.
-        value: Box<Expr>,
+        value: Box<Ordinary>,
     },
     /// A default is evaluated in its own enclosing scope (UNIT-7).
     #[non_exhaustive]
@@ -77,12 +77,6 @@ pub enum Operand {
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
     Null {},
-    /// An ordinary conditional or a block with statements awaiting the graph walk.
-    #[non_exhaustive]
-    Hir {
-        /// Its analysed form.
-        value: Box<Expr>,
-    },
 }
 
 /// What a graph declaration introduces (EXPR-15, ERR-7).
@@ -469,17 +463,18 @@ fn temporal(program: &Program, callee: &Callee) -> bool {
         })
 }
 
-struct Builder<'a, 'p> {
+/// One run while it is lowered.
+pub(crate) struct Builder<'a, 'p> {
     site: &'a Site<'p>,
     // EXPR-2: a run can bind additional locals between arguments.
     bound: Cow<'p, [LocalId]>,
-    steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     // GEN-21e.3: the compound left operand's members, leaf to root.
     save_parents: Vec<Location>,
 }
 
 impl<'a, 'p> Builder<'a, 'p> {
-    fn new(site: &'a Site<'p>) -> Self {
+    pub(crate) fn new(site: &'a Site<'p>) -> Self {
         Self {
             site,
             bound: Cow::Borrowed(site.bound),
@@ -488,11 +483,32 @@ impl<'a, 'p> Builder<'a, 'p> {
         }
     }
 
-    fn next(&self) -> Temp {
+    /// The site, with what this run has bound so far (EXPR-2).
+    pub(crate) fn here(&self) -> Site<'_> {
+        Site {
+            bound: &self.bound,
+            ..*self.site
+        }
+    }
+
+    /// The operand that is the ordinary value `value`.
+    fn ordinary(&self, value: &Expr) -> Operand {
+        Operand::Value {
+            value: Box::new(statement::ordinary(&self.here(), value)),
+        }
+    }
+
+    pub(crate) fn next(&self) -> Temp {
         Temp(u32::try_from(self.steps.len()).expect("graph run fits in a source file"))
     }
 
-    fn push(&mut self, at: Location, what: Wired, ty: &Type, sequenced: bool) -> Operand {
+    pub(crate) fn push(
+        &mut self,
+        at: Location,
+        what: Wired,
+        ty: &Type,
+        sequenced: bool,
+    ) -> Operand {
         let name = self.next();
         self.steps.push(Step::Wire(Wire {
             at,
@@ -511,11 +527,11 @@ impl<'a, 'p> Builder<'a, 'p> {
 
     // EXPR-15: preserve the initializer's refusal until its use, so the
     // declaration still reaches the target for a separate type check.
-    fn refused(&mut self, value: &Expr, error: Unwritten) -> Operand {
+    pub(crate) fn refused(&mut self, value: &Expr, error: Unwritten) -> Operand {
         self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
     }
 
-    fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
+    pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
         // it as it is.
@@ -549,9 +565,7 @@ impl<'a, 'p> Builder<'a, 'p> {
         {
             return self.port(expr);
         }
-        let value = Operand::Value {
-            value: Box::new(expr.clone()),
-        };
+        let value = self.ordinary(expr);
         Ok(self.push(
             expr.at,
             Wired::Constant {
@@ -648,18 +662,21 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ));
                     return Ok(Operand::Temp { name });
                 }
-                // CTRL-1, CTRL-10: only these two forms await the graph walk.
                 let reason = match &expr.kind {
-                    ExprKind::If { condition, .. } if !condition.is_connection() => {
-                        return Ok(Operand::Hir {
-                            value: Box::new(expr.clone()),
-                        });
+                    // CTRL-1, CTRL-13. One over a connection is a selection.
+                    ExprKind::If {
+                        condition,
+                        then,
+                        otherwise,
+                        ..
+                    } => {
+                        let branches = [Some(&**then), otherwise.as_deref()];
+                        return Ok(self.chosen(expr, condition, branches));
                     }
-                    ExprKind::Block { statements, .. } if !statements.is_empty() => {
-                        return Ok(Operand::Hir {
-                            value: Box::new(expr.clone()),
-                        });
-                    }
+                    ExprKind::Block {
+                        statements,
+                        value: Some(tail),
+                    } => return Ok(self.block(expr, statements, tail)),
                     ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
                     ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
                     ExprKind::Construct { .. } | ExprKind::Tuple(_) => &reasons::WIRE_SEQUENCE,

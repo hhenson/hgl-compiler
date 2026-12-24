@@ -162,7 +162,7 @@ impl<'a> Typer<'a> {
     pub(super) fn untyped_parameter(&self, value: &Expr) -> Option<Location> {
         match &value.kind {
             ExprKind::GenericValue { at, .. } => Some(*at),
-            ExprKind::Local(local) => self.flow.untyped_locals.get(local).copied(),
+            ExprKind::Local(local) => self.flow.untyped_locals().get(local).copied(),
             _ => None,
         }
     }
@@ -510,7 +510,7 @@ impl<'a> Typer<'a> {
     /// are one type there, and under `requires n == m` so are a
     /// `list<i64, n>` and a `list<i64, m>`.
     fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
-        let equated = &self.flow.equated;
+        let equated = self.flow.equated();
         if equated.is_empty() {
             return None;
         }

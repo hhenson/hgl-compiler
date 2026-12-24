@@ -191,9 +191,7 @@ impl Builder<'_, '_> {
             let from = match supplied {
                 Some(index) => Ok(Operand::Input { index }),
                 None if input_ty.is_some() => self.port(raw),
-                None => Ok(Operand::Value {
-                    value: Box::new(arg.clone()),
-                }),
+                None => Ok(self.ordinary(arg)),
             };
             if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);

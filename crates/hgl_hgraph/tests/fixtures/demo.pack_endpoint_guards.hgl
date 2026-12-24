@@ -112,3 +112,4 @@ test only_the_selected_pack_entry_is_active {
     assert eval positional_activity(first: [5, _, 7], other: [_, 8, _]) == [(true, false), _, (true, false)]
     assert eval named_activity(first: [5, _, 7], other: [_, 8, _]) == [false, _, false]
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

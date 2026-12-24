@@ -203,3 +203,4 @@ test an_entry_of_a_dictionary_is_read_checked {
         delta<dict<str, i64>>(updated: ["A": 4]),
     ]) == [1, _, 4]
 }
+# eval-run: compiler, 11 tests: baseline 2026-12-06

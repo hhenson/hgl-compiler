@@ -333,7 +333,7 @@ impl Typer<'_> {
         else {
             return None;
         };
-        self.flow.declared.get(at).copied().filter(|&local| {
+        self.flow.declared().get(at).copied().filter(|&local| {
             !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
         })
     }

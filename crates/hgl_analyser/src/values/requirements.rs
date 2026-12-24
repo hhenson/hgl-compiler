@@ -1068,7 +1068,7 @@ impl<'a> Typer<'a> {
         if memberships.is_empty() {
             combinations.push(Vec::new());
         }
-        let bound = self.flow.bound.clone();
+        let bound = self.flow.bound().to_vec();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
@@ -2159,7 +2159,7 @@ impl<'a> Typer<'a> {
             .generics
             .iter()
             .map(|generic| generic.at)
-            .chain(self.flow.field_items.iter().map(|(item, _, _)| *item))
+            .chain(self.flow.field_items().iter().map(|(item, _, _)| *item))
             .collect()
     }
 
@@ -2196,7 +2196,7 @@ impl<'a> Typer<'a> {
         // being read. They follow the others, which `answers` gives in
         // order.
         let mut index = calls.len();
-        for (item, name, over) in &self.flow.field_items {
+        for (item, name, over) in self.flow.field_items() {
             let Type::Parameter { at: subject, .. } = over else {
                 continue;
             };

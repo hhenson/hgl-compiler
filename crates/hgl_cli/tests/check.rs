@@ -9,6 +9,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
+use common::cases::{annotated_cases, sources_below};
 use common::{argument, hgl, scratch, text, write};
 
 /// UNIT-1: a program is every `.hgl` file under its source roots, and a
@@ -550,6 +551,46 @@ const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
     ),
 ];
 
+/// TST-12, TST-18: the count that the pack is held to is of cases, not of
+/// annotations: each item or file that owns one (hgl-compiler#2685).
+#[test]
+fn the_cases_of_a_source_are_counted_by_what_owns_them() {
+    let directory = scratch("counted_cases");
+    let source = |name: &str, text: &str| write(&directory, name, text);
+    source(
+        "items.hgl",
+        concat!(
+            "module m\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn a() -> bool => 1\n",
+            "test {\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    const fn b() -> bool => 1\n",
+            "    test c {\n",
+            "        # expect-error(type, \"type.mismatch\")\n",
+            "        assert 1\n",
+            "        # expect-error(type, \"type.mismatch\")\n",
+            "        assert 2\n",
+            "    }\n",
+            "}\n",
+            "# not one: expect-error\n",
+            "const fn d() -> bool => true\n",
+        ),
+    );
+    source(
+        "file.hgl",
+        concat!(
+            "# expect-error(name, \"module.duplicate_part\")\n",
+            "module m part p\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn e() -> bool => 1\n",
+        ),
+    );
+    // Three items of the first file, and the second file whole.
+    assert_eq!(annotated_cases(&sources_below(&directory)), 4);
+}
+
 /// UNIT-1, CONF-3: core's conformance packs are modules of named parts,
 /// each in its own directory: the language pack's accepted cases, the
 /// runtime cases and the real-time tier each assemble alone. The language
@@ -578,10 +619,13 @@ fn each_conformance_pack_is_its_own_module() {
     assert_eq!(failed, listed, "{stdout}");
     let code = if listed.is_empty() { 0 } else { 1 };
     assert_eq!(tested.status.code(), Some(code), "{stdout}");
+    // Every case the pack annotates is run, whatever the pin holds.
+    let annotated = annotated_cases(&sources_below(&rejections));
+    assert!(annotated > 0, "the pack annotates no case");
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            643 - listed.len(),
+            annotated - listed.len(),
             listed.len()
         )),
         "{stdout}"

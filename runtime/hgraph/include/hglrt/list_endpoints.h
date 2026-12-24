@@ -496,6 +496,37 @@ void invalidated(const O& child) {
     }
 }
 
+/// Clears what `part` still holds of a position or an entry that was dropped
+/// and is given again in one evaluation (TIME-7: it is a new one). hgraph's
+/// `invalidate` leaves alone a fixed list that is not valid, though a growing
+/// list in it that lost every value still has its size (TYPE-16), so the parts
+/// are cleared one by one. An empty collection holds nothing to clear, and
+/// stays as it is: an empty value given again changes nothing (END-5).
+void renewed(const hgraph::TSOutputView& part);
+
+/// The same of a child of any form: one with parts by its schema, through its
+/// `base()`; a scalar's or a reference's, which has none, by its value alone.
+template <class O>
+void renewed_child(const O& child) {
+    if constexpr (requires { renewed(child.base()); }) {
+        renewed(child.base());
+    } else if (child.valid()) {
+        invalidated(child);
+    }
+}
+
+/// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
+/// position that a smaller size drops until the cycle ends, and gives the same
+/// child back, with what it held, where the list grows over it again.
+template <class O>
+void resized(const O& out, std::size_t size) {
+    const std::size_t held = out.size();
+    out.resize(size);
+    for (std::size_t index = held; index < size; ++index) {
+        renewed_child(out[index]);
+    }
+}
+
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
 /// The catalogue assigns no code to this size change.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
@@ -518,7 +549,7 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class O>
     static void whole(const O& out, const L& value, std::source_location where) {
         if constexpr (Shape::growing) {
-            out.resize(value.size());
+            detail::resized(out, value.size());
         } else if constexpr (Shape::size == 0) {
             publish_empty(out);
         }
@@ -574,7 +605,15 @@ struct publisher<hgraph::TSL<C, N>> {
                                  delta.updated.rbegin()->first, size),
                      where);
             }
-            out.resize(size);
+            const std::size_t held = out.size();
+            detail::resized(out, size);
+            // TYPE-16: a position grown over and given nothing is not valid,
+            // whatever a dropped one held there, an empty value included.
+            for (std::size_t index = held; index < size; ++index) {
+                if (!delta.updated.contains(static_cast<i64>(index)) && out[index].valid()) {
+                    detail::invalidated(out[index]);
+                }
+            }
         } else {
             size = Shape::size;
             for (const auto& [index, element] : delta.updated) {

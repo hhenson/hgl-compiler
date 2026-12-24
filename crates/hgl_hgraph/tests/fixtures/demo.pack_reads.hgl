@@ -208,3 +208,4 @@ test a_packed_dictionary_reports_a_partial_entry {
         delta<dict<str, tuple<i64, str>>>(updated: ["x": completed]),
     ]) == [false, true]
 }
+# eval-run: compiler, 15 tests: baseline 2026-12-06

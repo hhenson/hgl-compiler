@@ -76,8 +76,9 @@ class LinkBook {
         std::optional<error> failure{};
     };
 
-    /// `called` is whether a call names the instance (CSVC-39).
-    explicit LinkBook(bool called) : called_(called) {}
+    /// `named` is whether a call written in the graph that calls names the
+    /// instance (CSVC-39).
+    explicit LinkBook(bool named) : named_(named) {}
     LinkBook(const LinkBook&) = delete;
     LinkBook& operator=(const LinkBook&) = delete;
     virtual ~LinkBook() = default;
@@ -92,6 +93,12 @@ class LinkBook {
     /// A call of the instance receives as `form` (SVC-16), which is said as the
     /// run is composed, wherever the call stands.
     void receives(Form form);
+    /// The run composes a call of the instance, or may compose one in a child
+    /// under way. Until this is said, no arrival is held (CSVC-39): an ordinary
+    /// value may leave out a call that is written (CTRL-15).
+    void called() noexcept { called_ = true; }
+    /// None is after all, and what was said of its form is of no call.
+    void uncalled() noexcept;
 
     /// The call is live from `now` (CSVC-19), and `take` takes for it, where the
     /// channel has a result. Gives what `stopped` takes.
@@ -115,7 +122,8 @@ class LinkBook {
     [[nodiscard]] const Setting* delivered(datetime now) const;
 
   protected:
-    [[nodiscard]] bool called() const noexcept { return called_; }
+    /// Whether what the adaptor assigns is an arrival (CSVC-39).
+    [[nodiscard]] bool holds() const noexcept { return named_ && called_; }
     /// Whether every call said how it receives, and each as `conflate`.
     [[nodiscard]] bool conflated() const noexcept { return form_ == Form::conflate; }
     /// Has `close` run in this cycle.
@@ -129,7 +137,8 @@ class LinkBook {
         datetime since;
     };
 
-    const bool called_;
+    const bool named_;
+    bool called_ = false;
     /// `conflate` where that is the form of every call, `uncalled` until one
     /// says its form.
     Form form_ = Form::uncalled;
@@ -184,12 +193,12 @@ class ChannelBook final : public LinkBook {
     /// What this cycle sends, once.
     [[nodiscard]] std::optional<value> sending() { return std::exchange(sending_, std::nullopt); }
 
-    /// What the adaptor assigns ticks with `change`. An instance that no call
-    /// names holds nothing (CSVC-39). Where `conflate` alone reads it and a later
-    /// arrival replaces an earlier, it holds the last of the earlier cycles, which
-    /// this cycle may take yet, and this one (CSVC-11, item 1).
+    /// What the adaptor assigns ticks with `change`. An instance that no composed
+    /// call names holds nothing (CSVC-39). Where `conflate` alone reads it and a
+    /// later arrival replaces an earlier, it holds the last of the earlier cycles,
+    /// which this cycle may take yet, and this one (CSVC-11, item 1).
     void arrive(delta change, datetime now) {
-        if (called()) {
+        if (holds()) {
             if constexpr (replaces<R>::value) {
                 while (conflated() && arrivals_.size() > 1) {
                     arrivals_.pop_front();
@@ -596,6 +605,7 @@ struct Channel {
   private:
     auto received(hgraph::Wiring& wiring, detail::Instance& instance) const {
         detail::composed_site(name, site);
+        instance.link->called();
         detail::count_call(wiring, name, site);
         const bool in_child = detail::in_child(wiring, name, instance);
         const auto note = [&](const hgraph::WiringPortRef& node) {

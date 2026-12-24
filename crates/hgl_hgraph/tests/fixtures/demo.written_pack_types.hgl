@@ -315,3 +315,4 @@ test concrete_keys_supply_nominal_arguments_at_the_call {
     assert check_named(named_field)
     assert check_positions(IndexedField<0>(value: 4), IndexedField<1>(value: 8))
 }
+# eval-run: compiler, 12 tests: baseline 2026-12-06

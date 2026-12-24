@@ -14,3 +14,4 @@ fn stored_nullable(value: i64?) -> bool {
 test a_written_null_is_a_success {
     assert eval stored_nullable(value: [null, 7]) == [true, false]
 }
+# eval-run: compiler, 1 test: baseline 2026-12-06
