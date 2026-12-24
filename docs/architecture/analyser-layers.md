@@ -116,8 +116,10 @@ defined, and what a macro expands to is not read.
 | `largest_cycle` | The most units that reach one another |
 | `largest_cycle_without_doors` | The same, with the calls of the listed doors left out |
 
-`Results` has private fields but for `diagnostics`, so the compiler refuses a
-write elsewhere and `results_writers` stays 1 (#2718). The count does not see a
+`Modes` has private fields, and `Results` too but for `diagnostics`, so the
+compiler refuses a write elsewhere and `modes_writers` and `results_writers`
+stay 1 (#2718). A mode held for a time is a `Position` of `values/modes`, which
+`Typer::with_position` puts back. The count of `Results` does not see a
 write through a parameter: inside `values`, a function given a read's
 `diagnostics` may add and look, not take out. The field's comment names the one
 exception, and the reviewer checks it.

@@ -225,7 +225,7 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
-        let lifted = self.modes.graph
+        let lifted = self.modes.graph()
             && candidate.role == Role::Value
             && !declared.parameters.iter().any(|p| p.var)
             && parameters
@@ -350,7 +350,8 @@ impl<'a> Typer<'a> {
             at: value.at,
             name: argument.key.name().map(str::to_owned),
             ty: ty.clone(),
-            connection: self.modes.graph && self.category(value) == hir::ValueCategory::Connection,
+            connection: self.modes.graph()
+                && self.category(value) == hir::ValueCategory::Connection,
             taken: widening.map_or(out::Taken::Exact, out::Taken::Widened),
             reads,
             reading,

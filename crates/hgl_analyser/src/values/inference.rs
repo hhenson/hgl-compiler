@@ -1572,7 +1572,7 @@ impl<'a> Typer<'a> {
             }
             // GEN-10b, GEN-13: a literal cannot settle its own place
             // ahead of a witness in an unfinished pack.
-            if self.modes.graph
+            if self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && generics
                     .iter()
@@ -1894,8 +1894,8 @@ impl<'a> Typer<'a> {
             // or a wider one for a parameter an argument decided.
             let listed = slots[index].listed;
             let mut learn = |this: &Self, value: &Expr, found: &mut Vec<Option<Argument>>| {
-                let unsettled = this.modes.graph
-                    && this.modes.hook.is_none()
+                let unsettled = this.modes.graph()
+                    && this.modes.hook().is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
@@ -2097,7 +2097,7 @@ impl<'a> Typer<'a> {
         // endpoint mismatch when the value has no fault of its own.
         if let Some((result, place)) = result_fallback
             && (!matches!(place, Type::Nullable(_))
-                || self.modes.designating == Some(Location::new(self.env.file, name.span)))
+                || self.modes.designating() == Some(Location::new(self.env.file, name.span)))
         {
             infer(
                 result,
@@ -2400,7 +2400,7 @@ impl<'a> Typer<'a> {
         // unfinished members. Values are collected after this pass.
         // They can supply a pack to a sibling parameter, but cannot
         // give another entry in the same value pack its type (GEN-8).
-        let generic_body = self.modes.graph && !self.env.signature.generics.is_empty();
+        let generic_body = self.modes.graph() && !self.env.signature.generics.is_empty();
         let program = self.env.program;
         let pack_supplies_context = |pattern: &Type, value_pack: Option<usize>| {
             let Some((module, declaration, _)) = *callable else {
@@ -2690,7 +2690,7 @@ impl<'a> Typer<'a> {
             (&assigned, slots, patterns),
             generics,
         ));
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             // FN-17, CTRL-12: this reading, kept while part checks wait,
             // keeps no callback its packs rejected, so that a kept
             // lambda's replay does not check it, while another reading,

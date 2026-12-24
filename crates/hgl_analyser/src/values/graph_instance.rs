@@ -281,7 +281,7 @@ impl GraphDestinations {
         };
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.sources = self.sources.clone();
-        typer.modes.graph = true;
+        typer.modes.enter_graph();
         record_with(program, body, true, Some(&mut typer), Some(place_required));
         typer.flow.locals.clone_from(&body.locals);
         let rejected = self.reject_changing_sequences(&mut typer, &body.statements);

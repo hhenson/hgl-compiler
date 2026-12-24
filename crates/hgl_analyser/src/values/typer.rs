@@ -480,7 +480,7 @@ impl<'a> Typer<'a> {
     /// (CTRL-12); a reading with the checks on has made them, so it clears
     /// the earlier ones. A trial's `take_back` drops what it kept.
     pub(super) fn keep_deferred_body(&mut self, at: Location, statements: &[hir::Stmt]) {
-        if !self.modes.defer_parts {
+        if !self.modes.defer_parts() {
             self.deferred_bodies.push((at, None));
         } else if !self
             .deferred_bodies(at)

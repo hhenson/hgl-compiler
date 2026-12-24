@@ -370,7 +370,7 @@ impl<'a> Typer<'a> {
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
             .report_calls(Some(reports), Part::Default);
         reader.modes = self.modes.clone();
-        reader.modes.reporting_default_slots = true;
+        reader.modes.enter_default_slots();
         reader.expression_use(written, Some(declared));
     }
 
@@ -459,7 +459,7 @@ impl<'a> Typer<'a> {
             reports.push(Event::Site(Rc::new(
                 self.report_header(operator, call, at, form, expected),
             )));
-            if self.modes.reporting_default_slots
+            if self.modes.reporting_default_slots()
                 && expected.is_some_and(|ty| mentions(ty, &self.env.generic_locations()))
             {
                 reports.push(Event::OpenPlace(at));
@@ -521,9 +521,9 @@ impl<'a> Typer<'a> {
             origin: Origin::Written,
             operator: identity(module, declaration),
             exported: declaration.exported,
-            setting: if self.modes.graph {
+            setting: if self.modes.graph() {
                 Setting::Composition
-            } else if self.modes.value_code {
+            } else if self.modes.value_code() {
                 Setting::ValueCode
             } else {
                 Setting::ValueBody

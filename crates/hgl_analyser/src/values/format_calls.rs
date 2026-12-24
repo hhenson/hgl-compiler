@@ -143,8 +143,7 @@ pub(super) fn retry_module_patterns(
                 {
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
-                    typer.modes.graph = read.graph;
-                    typer.modes.value_code = read.value_code;
+                    typer.modes.enter_pattern(read.graph, read.value_code);
                     let id = term.owner();
                     let owner = owners
                         .iter()
@@ -459,15 +458,15 @@ impl Typer<'_> {
                         .term_key_at(self.env.read_root().owner, pattern.value.at)
                 {
                     let read = PendingPattern {
-                        graph: self.modes.graph,
-                        value_code: self.modes.value_code,
+                        graph: self.modes.graph(),
+                        value_code: self.modes.value_code(),
                         sites: sites.into(),
                     };
                     self.env
                         .program
                         .record_patterns([(pattern_key(key, arguments), read)]);
                 }
-                if (self.modes.graph || self.modes.value_code)
+                if (self.modes.graph() || self.modes.value_code())
                     && !self.is_fixed(&pattern.value, &[])
                 {
                     self.results.diagnostics.emit(error(
@@ -498,7 +497,7 @@ impl Typer<'_> {
             // but its trace cells and const operands remain value code.
             if place.name == "engine_time"
                 && clock.is_none()
-                && (!self.modes.graph || self.modes.value_code)
+                && (!self.modes.graph() || self.modes.value_code())
             {
                 missing = true;
                 self.format_fault(

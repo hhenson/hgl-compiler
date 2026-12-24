@@ -50,8 +50,8 @@ impl Typer<'_> {
     /// Keep an immutable value that later direct calls can read. A graph
     /// with no such call needs no additional constant evaluation.
     pub(super) fn remember_immediate_local(&mut self, local: LocalId, value: &Expr) {
-        if !self.modes.graph
-            || self.modes.type_query
+        if !self.modes.graph()
+            || self.modes.type_query()
             || self.flow.locals[local].category == ValueCategory::Connection
         {
             return;
@@ -212,7 +212,7 @@ impl Typer<'_> {
         let capture_keys_before = self.results.capture_key_reads().map_or(0, <[_]>::len);
         let first_local = mark.flow.locals.len();
         let immediate_values = direct_call
-            .filter(|_| self.modes.graph && !self.modes.type_query)
+            .filter(|_| self.modes.graph() && !self.modes.type_query())
             .map(|(_, arguments)| {
                 let mut known = self
                     .anonymous_flow
@@ -292,8 +292,8 @@ impl Typer<'_> {
             {
                 typer.fixed_body(body, reported);
             }
-            let live_result = typer.modes.graph
-                && !typer.modes.type_query
+            let live_result = typer.modes.graph()
+                && !typer.modes.type_query()
                 && typer
                     .anonymous_flow
                     .as_ref()
@@ -325,8 +325,8 @@ impl Typer<'_> {
             let nested_call = direct_call
                 .filter(|_| {
                     !needs_pack_inputs
-                        && typer.modes.graph
-                        && !typer.modes.type_query
+                        && typer.modes.graph()
+                        && !typer.modes.type_query()
                         && outer_knows_values
                 })
                 .and_then(|(at, _)| {
@@ -394,7 +394,7 @@ impl Typer<'_> {
     /// code, not a graph's composition or a `type(...)` query's cold
     /// operand (FN-7, TYPE-18).
     fn closes_direct(&self) -> bool {
-        !self.modes.graph && !self.modes.type_query
+        !self.modes.graph() && !self.modes.type_query()
     }
 
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter

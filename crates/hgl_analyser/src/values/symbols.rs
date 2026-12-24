@@ -4,6 +4,7 @@
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::modes::Modes;
 use super::written::Written;
 use crate::body::{
     Term,
@@ -55,7 +56,7 @@ impl<'a> Typer<'a> {
                 if config.is_some() {
                     return (ExprKind::Unread, Type::Unknown);
                 }
-                if self.modes.graph
+                if self.modes.graph()
                     && let Some(identity) = identity
                 {
                     return self.graph_logic(
@@ -153,7 +154,7 @@ impl<'a> Typer<'a> {
         }
         // A graph operand can gain its type from an instance selection.
         // Remember what the minus asks of its candidate until then (GEN-7).
-        if self.modes.graph
+        if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
@@ -208,7 +209,7 @@ impl<'a> Typer<'a> {
         let mut links = vec![node.clone()];
         loop {
             let last = links.last().expect("never empty");
-            if unread_link(last) || self.modes.graph && logical_operator(last).is_some() {
+            if unread_link(last) || self.modes.graph() && logical_operator(last).is_some() {
                 break;
             }
             match last.operand(Operand::Left) {
@@ -272,7 +273,7 @@ impl<'a> Typer<'a> {
             if config.is_some() {
                 return (ExprKind::Unread, Type::Unknown);
             }
-            if self.modes.graph {
+            if self.modes.graph() {
                 let operands = logical_operands(node, operator);
                 let identity = logical_call(operator, operands.len());
                 if let Some(identity) = self.symbol_operator(identity, operator_at) {
@@ -522,7 +523,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let mark = self.mark();
         let reported = mark.results.diagnostics;
-        let probing = self.modes.probing_logic;
+        let probing = self.modes.probing_logic();
         // EXPR-6: learn the whole tree's categories without recursively
         // retrying each inner connective's scalar flow. The real read below
         // keeps the graph phase and supplies each short-circuit path's facts.
@@ -531,16 +532,16 @@ impl<'a> Typer<'a> {
                 .operations()
                 .any(|part| logical_operator(&part).is_some())
         });
-        self.modes.probing_logic = true;
-        let mut given: Vec<_> = operands
-            .into_iter()
-            .enumerate()
-            .map(|(position, node)| {
-                let value = self.read_source(&node, Some(&BOOL));
-                Given::read(position, node.clone(), value)
-            })
-            .collect();
-        self.modes.probing_logic = probing;
+        let mut given: Vec<_> = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
+            operands
+                .into_iter()
+                .enumerate()
+                .map(|(position, node)| {
+                    let value = typer.read_source(&node, Some(&BOOL));
+                    Given::read(position, node.clone(), value)
+                })
+                .collect()
+        });
         let scalar = given
             .iter()
             .all(|given| self.category(&given.value) == ValueCategory::Value);
@@ -859,7 +860,7 @@ impl<'a> Typer<'a> {
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
         if blocked
-            && self.modes.graph
+            && self.modes.graph()
             && !faulty
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
@@ -1215,7 +1216,7 @@ impl<'a> Typer<'a> {
                 // GEN-5, FN-17: not while an enclosing call's candidates
                 // are ranked; the selected reading checks it, a kept
                 // lambda's replay included.
-                if !self.modes.defer_parts {
+                if !self.modes.defer_parts() {
                     self.check_parts(ty, symbol.at);
                 }
             }
@@ -1799,7 +1800,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if self.modes.designating != Some(symbol.at) => {
+            Some(Type::Nullable(payload)) if self.modes.designating() != Some(symbol.at) => {
                 Some(payload.as_ref())
             }
             _ => None,

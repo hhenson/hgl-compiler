@@ -304,7 +304,7 @@ impl<'a> Typer<'a> {
             let mut locals = Vec::with_capacity(entries.len());
             for entry in entries {
                 let local = self.flow.locals.len();
-                let category = if self.modes.graph {
+                let category = if self.modes.graph() {
                     self.category(&entry.value)
                 } else {
                     ValueCategory::Value
@@ -371,7 +371,7 @@ impl<'a> Typer<'a> {
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals[pack].category;
         // FN-20: and so in a node's condition (FN-12).
-        let reads_payload = self.modes.hook.is_some() || self.node_condition();
+        let reads_payload = self.modes.hook().is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
                 super::held::held_type(self.env.program, ty.omission_removed())
@@ -412,7 +412,7 @@ impl<'a> Typer<'a> {
         // pack's membership is fixed before any of its connections tick.
         let size = self
             .modes
-            .graph
+            .graph()
             .then(|| i64::try_from(entries.len()).ok())
             .flatten()
             .map(|count| Constant {
@@ -839,7 +839,7 @@ impl<'a> Typer<'a> {
             // does, and reads each entry's payload (FN-12, TYPE-11).
             let condition = self.node_condition() && self.is_temporal_input(local);
             let temporal = (condition
-                || (self.modes.hook.is_some() && self.is_temporal_input(local)))
+                || (self.modes.hook().is_some() && self.is_temporal_input(local)))
             .then_some(local);
             for input in inputs
                 .values

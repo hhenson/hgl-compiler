@@ -3,6 +3,7 @@
 //! operator's value candidates (GEN-5, GEN-6, EXPR-2). Part of the typing
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
+use super::modes::Modes;
 pub(super) use crate::program_tables::ReflectedCall;
 use std::collections::HashSet;
 
@@ -612,7 +613,7 @@ impl<'a> Typer<'a> {
             &explicit,
             pack.as_ref(),
         );
-        let expected = if self.modes.reporting_default_slots {
+        let expected = if self.modes.reporting_default_slots() {
             expected.and_then(|ty| self.default_operator_place(operator, public, &explicit, ty))
         } else {
             expected
@@ -764,7 +765,7 @@ impl<'a> Typer<'a> {
                 && open(given.ty())
                 && !self.forwarded_function(given)
         });
-        if self.modes.graph
+        if self.modes.graph()
             && replay.is_none()
             && !faulty
             && given.iter().any(|given| {
@@ -791,7 +792,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|given| given.by_place || given.by_function)
                     .collect(),
-                captured: self.modes.callable.is_some(),
+                captured: self.modes.callable().is_some(),
             };
             let mut kind = self.unselected(given, Form::Named);
             if let ExprKind::Call { callee, .. } = &mut kind {
@@ -914,7 +915,7 @@ impl<'a> Typer<'a> {
                     // OPS-2: a callback whose own pack holds keeps its
                     // part check beside a sibling's pack fault.
                     self.check_reflected_public_callbacks(public, &given, Some(&fitting));
-                    if self.modes.defer_parts {
+                    if self.modes.defer_parts() {
                         // FN-17, CTRL-12: this reading keeps no callback
                         // its own pack rejected, for a kept lambda's
                         // replay (#1786).
@@ -1096,7 +1097,7 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span);
         let nullable_place = match wanted.place {
             Some(Type::Nullable(payload))
-                if !wanted.explicit_result && self.modes.designating != Some(at) =>
+                if !wanted.explicit_result && self.modes.designating() != Some(at) =>
             {
                 Some(payload.as_ref())
             }
@@ -1885,7 +1886,7 @@ impl<'a> Typer<'a> {
         });
         self.index_instance_locals();
         let selected = self.with_position(
-            |modes| &mut modes.callable,
+            Modes::CALLABLE,
             callable.as_ref().map(|node| node.site()),
             |typer| {
                 typer.call_operator_with(
@@ -2304,8 +2305,8 @@ impl<'a> Typer<'a> {
         // parts are checked (`check_reflected_public_callbacks`).
         let read = |typer: &mut Self, template: &FunctionType| {
             typer.with_position(
-                |modes| &mut modes.defer_parts,
-                typer.modes.defer_parts || template.named_pack.is_some(),
+                Modes::DEFER_PARTS,
+                typer.modes.defer_parts() || template.named_pack.is_some(),
                 |typer| {
                     if unselectable {
                         typer.function_argument_with_inputs(node, template, inputs)
@@ -2483,7 +2484,7 @@ impl<'a> Typer<'a> {
             // GEN-5: "A call in a value function or a runtime body selects
             // among the value candidates"; one in composition or in value
             // code selects among all of them.
-            let all = self.modes.graph || self.modes.value_code;
+            let all = self.modes.graph() || self.modes.value_code();
             let message = if !any && !all {
                 format!(
                     "operator `{}` has no value candidate, and a value function selects \
@@ -2644,7 +2645,7 @@ impl<'a> Typer<'a> {
     /// and in composition and value code its temporal ones too. GEN-5:
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
-        let all = self.modes.graph || self.modes.value_code;
+        let all = self.modes.graph() || self.modes.value_code();
         self.selection.candidates(
             self.env.program,
             self.env.declaration,

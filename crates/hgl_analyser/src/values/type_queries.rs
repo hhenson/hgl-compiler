@@ -1507,7 +1507,7 @@ impl<'a> Typer<'a> {
         }
         let mut mark = self.mark();
         // A cold block may assign an existing local or its capability alias (TYPE-18).
-        let querying = self.modes.type_query;
+        let querying = self.modes.type_query();
         let enclosing_selection = self.results.set_nested_query_selects(false);
         let selections_before = self.results.selections().len();
         let (ty, new_errors, selects, operand) = self.in_type_query(|typer| {

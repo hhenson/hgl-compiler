@@ -1,5 +1,6 @@
 //! Checks FN-17 templates and records the static target of a function argument.
 
+use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
@@ -68,11 +69,9 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
-        self.with_position(
-            |modes| &mut modes.defer_parts,
-            true,
-            |typer| typer.operator_function_argument(node, template, inputs),
-        )
+        self.with_position(Modes::DEFER_PARTS, true, |typer| {
+            typer.operator_function_argument(node, template, inputs)
+        })
     }
 
     /// OPS-2, GEN-5, GEN-16: the part check of a callback read while it
@@ -85,7 +84,7 @@ impl<'a> Typer<'a> {
     /// `requires` is tested first where its reading did not test it
     /// (`check_function_callback`).
     pub(super) fn check_selected_callback(&mut self, value: &Expr) {
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             return;
         }
         let ExprKind::StaticCallable(callee) = &value.kind else {
@@ -356,7 +355,7 @@ impl<'a> Typer<'a> {
         tested: bool,
         at: Location,
     ) {
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             return;
         }
         let packed;
@@ -1031,7 +1030,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts {
+            if matches_template(template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -1238,17 +1237,14 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         read: impl FnOnce(&mut Self, Role) -> T,
     ) -> T {
-        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         let role = if template.value {
             Role::Value
         } else {
             Role::Temporal
         };
-        let result = read(self, role);
-        self.modes.graph = graph;
-        self.modes.value_code = value_code;
-        result
+        self.with_position(Modes::GRAPH, !template.value, |typer| {
+            typer.with_position(Modes::VALUE_CODE, false, |typer| read(typer, role))
+        })
     }
 
     /// Resolve the public signature of an explicit operator reference
@@ -1683,7 +1679,7 @@ impl<'a> Typer<'a> {
         // graph's phase. A node's and a value function's callbacks
         // the phase pass has already judged.
         if template.value
-            && (self.modes.graph || self.declaration_phase() == Some(Phase::Graph))
+            && (self.modes.graph() || self.declaration_phase() == Some(Phase::Graph))
             && self.declaration_phase() != Some(Phase::Node)
             && !matches!(
                 self.env.declaration.kind,
@@ -1776,28 +1772,22 @@ impl<'a> Typer<'a> {
             result_admits_none: false,
             reference: false,
         };
-        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         // A value callback written in a hook reads captures under that
         // hook's admission. A temporal callback composes its own graph.
-        let hook = self.modes.hook.filter(|_| template.value);
+        let hook = self.modes.hook().filter(|_| template.value);
         // FN-4: during a role probe the template supplies the types
         // and lets the body compose. Its own parameters do not make a
         // call temporal merely because this template is temporal.
-        let definition = self.with_position(
-            |modes| &mut modes.hook,
-            hook,
-            |typer| {
+        let definition = self.with_callback_role(template, |typer, _| {
+            typer.with_position(Modes::HOOK, hook, |typer| {
                 typer.anonymous_definition(
                     node,
                     parameters,
                     (result.as_ref(), infer_result),
                     !template.value && !probing_role,
                 )
-            },
-        );
-        self.modes.value_code = value_code;
-        self.modes.graph = graph;
+            })
+        });
         // FN-17 and GEN-2: known inputs can settle the body's result, even
         // if the enclosing call still needs that type.
         let (
@@ -1839,7 +1829,7 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
     ) -> (ExprKind, Type) {
         let at = Location::new(self.env.file, name.span);
-        if !self.modes.graph && !template.value {
+        if !self.modes.graph() && !template.value {
             self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,

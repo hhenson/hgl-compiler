@@ -180,7 +180,7 @@ impl<'a> Typer<'a> {
         // This also applies inside its branches (CTRL-10) and inferred
         // arguments (GEN-2). Rejecting one here would make the private
         // reader retry the entire operand without its closed contexts.
-        if self.modes.reporting_default_slots
+        if self.modes.reporting_default_slots()
             && open_slot(expected)
             && names_one_of(expected, &self.env.generic_locations())
         {
@@ -217,7 +217,7 @@ impl<'a> Typer<'a> {
         // TYPE-9: an ordinary value is held to the V of each atomic in the
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
-        let ordinary = (!self.modes.graph && !self.admits(expected, &value.ty))
+        let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         let value = self.relayed(value, expected);
@@ -253,7 +253,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
         // read there, once its type is known. A T that cannot fit reports now.
-        if self.modes.graph
+        if self.modes.graph()
             && !self.env.signature.generics.is_empty()
             && !whole(&value.ty)
             && !self.admits(expected, &value.ty)
@@ -1139,7 +1139,7 @@ impl<'a> Typer<'a> {
     /// The rule that says what an `if` is where this one stands:
     /// CTRL-13 in a graph, CTRL-10 in a value function and a hook.
     pub(super) fn conditional_rule(&self) -> &'static str {
-        if self.modes.graph {
+        if self.modes.graph() {
             "CTRL-13"
         } else {
             "CTRL-10"

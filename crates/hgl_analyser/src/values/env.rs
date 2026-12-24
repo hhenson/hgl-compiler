@@ -275,7 +275,7 @@ impl<'a> Typer<'a> {
     /// (TIME-9). `scheduled()` asks the node the hook is of, and an
     /// anonymous function is none, wherever it is written.
     pub(super) fn hook_operation(&self, name: &str) -> Option<EndpointOperation> {
-        self.modes.hook?;
+        self.modes.hook()?;
         EndpointOperation::language_form(name).filter(|operation| {
             *operation != EndpointOperation::Scheduled || self.env.anonymous.is_none()
         })
