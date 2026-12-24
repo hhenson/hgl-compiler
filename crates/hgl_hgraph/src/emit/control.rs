@@ -718,7 +718,7 @@ impl Emitter<'_> {
                     scope.scalar_label(*local)
                 ));
             }
-            let deferred = branch.body.built.on_activation();
+            let deferred = branch.built.on_activation();
             // A deferred child's declared boundary must match the terminal
             // it builds. A multi-output arm publishes a reference to the
             // separately bound fields (FN-9, CTRL-4).
@@ -1039,7 +1039,7 @@ impl Emitter<'_> {
                 "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
             ));
         }
-        if branch.body.built.on_activation() {
+        if branch.built.on_activation() {
             for &store in &branch.body.captures.stores {
                 text.push_str(&store_binding(&indent, &scope.local(store)));
             }
@@ -1076,7 +1076,7 @@ impl Emitter<'_> {
         if let [output] = branch.body.gives.as_slice() {
             context.result = Some(output.ty(locals).clone());
         }
-        context.owns_result = branch.body.built.on_activation();
+        context.owns_result = branch.built.on_activation();
         context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
         for (&local, ref_port) in branch_ref_ports {
@@ -1188,7 +1188,7 @@ impl Emitter<'_> {
             "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
             children.join(", ")
         );
-        let port = if branch.body.built.on_activation() {
+        let port = if branch.built.on_activation() {
             // Materialize hgraph's structural REF terminal even if the fields
             // reconstruct an input. A deferred arm must own its terminal.
             let refs = format!("::hgraph::REF<{schema}>");
