@@ -253,24 +253,40 @@ pub(super) fn tuple_delta(program: &Program, result: &Type, given: &Type) -> boo
     let delta = matches!(given, Type::Delta(_))
         || *given == Type::delta(result.clone())
         || payload.is_some_and(|inner| *given == Type::delta(inner.clone()));
-    delta && holds_nullable_tuple(program, result, &mut Vec::new())
+    delta && holds_nullable_tuple(program, result)
 }
 
-/// True where `ty` is a nullable tuple or holds one at any depth: through a
+/// True where `ty` is a nullable tuple or holds one at any depth
+/// ([`holds_part`]).
+fn holds_nullable_tuple(program: &Program, ty: &Type) -> bool {
+    holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::Nullable(inner) if matches!(**inner, Type::Tuple(_))),
+        &mut Vec::new(),
+    )
+}
+
+/// True where `wanted` holds of `ty` or of a part of it at any depth: a
 /// tuple's positions, a list's elements, a dictionary's values, a
 /// nullable's payload and a struct's fields. An atomic, which publishes
 /// whole (TYPE-16), and a set, whose elements are whole, are not looked
 /// into. `seen` holds each struct looked into, so each is looked into once.
-fn holds_nullable_tuple(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+pub(super) fn holds_part(
+    program: &Program,
+    ty: &Type,
+    wanted: &dyn Fn(&Type) -> bool,
+    seen: &mut Vec<Type>,
+) -> bool {
+    if wanted(ty) {
+        return true;
+    }
+    let mut holds = |part: &Type| holds_part(program, part, wanted, seen);
     match ty {
-        Type::Nullable(inner) => {
-            matches!(**inner, Type::Tuple(_)) || holds_nullable_tuple(program, inner, seen)
-        }
-        Type::Tuple(positions) => positions
-            .iter()
-            .any(|position| holds_nullable_tuple(program, position, seen)),
-        Type::List { element, .. } => holds_nullable_tuple(program, element, seen),
-        Type::Dict { value, .. } => holds_nullable_tuple(program, value, seen),
+        Type::Nullable(inner) => holds(inner),
+        Type::Tuple(positions) => positions.iter().any(holds),
+        Type::List { element, .. } => holds(element),
+        Type::Dict { value, .. } => holds(value),
         Type::Named {
             kind: NamedKind::Struct,
             ..
@@ -282,7 +298,7 @@ fn holds_nullable_tuple(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> b
             fields_of(program, ty).is_some_and(|fields| {
                 fields
                     .iter()
-                    .any(|(_, field)| holds_nullable_tuple(program, field, seen))
+                    .any(|(_, field)| holds_part(program, field, wanted, seen))
             })
         }
         _ => false,
@@ -321,7 +337,7 @@ pub(super) fn published_tuple_delta(
     result: &Type,
     publication: Publication,
 ) -> bool {
-    publication.is_delta() && holds_nullable_tuple(program, result, &mut Vec::new())
+    publication.is_delta() && holds_nullable_tuple(program, result)
 }
 
 /// [`refuses_tuple_delta`], where the value's `publication` says whether it

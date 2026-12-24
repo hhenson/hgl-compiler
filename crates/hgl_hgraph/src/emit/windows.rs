@@ -22,11 +22,12 @@
 //! pending arrival directly. Reads of its window use a detached preview
 //! through `WindowArrival::observe` (TIME-7, END-9).
 //! The target reports windows of nullables, lists, other compound V and unbundled structs, and windows whose bounds
-//! are unknown, handlers that select on their own window result, and a
-//! native call borrowing that window in a `when`.
+//! are unknown, handlers that select on their own window result, a
+//! native call borrowing that window in a `when`, and a window given whole
+//! inside another value ([`refuses_whole`], hgl-compiler#2417).
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
-use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Scalar, Type};
+use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
@@ -35,6 +36,8 @@ use super::Emitter;
 use super::forms::Family;
 use super::names;
 use super::nodes::{Kind, OUT, Role};
+use super::nullables::holds_part;
+use super::reasons;
 use super::statements::Scope;
 use super::structs::{bundled, enumeration};
 use super::types::cpp_type;
@@ -63,6 +66,51 @@ struct Window {
     element: String,
     /// Its bounds.
     bounds: Bounds,
+}
+
+/// TIME-7, TYPE-11: reports `given`, a value published to a result or to a
+/// part of one, where it is whole and holds a window, and gives whether it
+/// did. hgraph replaces the samples of a window it is given whole, all at
+/// the present time: no arrival is in its delta, and a window of a duration
+/// is not all valid after it. What changed, `delta_value(book)`, is
+/// published as the arrival it is. Passing an input on will be that change
+/// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
+/// library gives it the change that each cell of a trace makes (TST-9).
+pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
+    let replay = emitter
+        .temporal
+        .as_ref()
+        .is_some_and(|context| context.replay);
+    let refused = !replay && gives_window(emitter.program, given);
+    if refused {
+        emitter.refuse(
+            given.at,
+            reasons::with(&reasons::WHOLE_WINDOW, &[&given.ty]),
+        );
+    }
+    refused
+}
+
+/// True where the value `given` is whole and holds a window. A delta is a
+/// type of its own and holds none, and a whole value comes from reading an
+/// endpoint: nothing constructs a window. `[]` and `{:}` hold none either,
+/// whatever type their place gives them.
+fn gives_window(program: &Program, given: &Expr) -> bool {
+    if let Some(values) = given.kind.branch_values() {
+        return values.iter().any(|value| gives_window(program, value));
+    }
+    let empty = match &given.kind {
+        ExprKind::Sequence(items) => items.is_empty(),
+        ExprKind::Pairs(entries) => entries.is_empty(),
+        _ => false,
+    };
+    !empty
+        && holds_part(
+            program,
+            &given.ty,
+            &|part| matches!(part, Type::RollingWindow { .. }),
+            &mut Vec::new(),
+        )
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a

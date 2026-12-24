@@ -56,17 +56,61 @@ fn kept(x: i64) -> Recent {
 fn mapped(xs: dict<str, i64>) -> list<i64> => recent_held(map(kept, xs))
 test a_mapped_window { assert eval mapped(xs: [["a": 1], ["a": 2], ["a": 3, "b": 9]]) == [[1], [1, 2], [1, 2, 3]] }
 
-# A dictionary read whole and given again gives the samples it held.
-fn again(book: dict<str, Recent>) -> dict<str, Recent> { when { return book } }
-fn again_held(step: i64) -> list<i64> => recent_held(again(recent(step)))
-test a_window_given_whole { assert eval again_held(step: [1, 2, 3, 5]) == [[10], [10, 20], [10, 20, 30], [20, 30, 50]] }
-fn paired(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 3, 1>>> {
-    when { return delta<dict<str, tuple<i64, rolling_window<i64, 3, 1>>>>(updated: ["a": (step, step * 10)]) }
+# TIME-7, TYPE-11: a node passes a window on by its change, which is one arrival: the
+# window keeps the times of what it holds, so that one of a duration is all valid. The
+# same given whole, `return book`, is refused (hgl-compiler#2417).
+struct Timed {
+    last: i64
+    held: rolling_window<i64, 5us, 1us>
 }
-fn paired_again(book: dict<str, tuple<i64, rolling_window<i64, 3, 1>>>) -> dict<str, tuple<i64, rolling_window<i64, 3, 1>>> { when { return book } }
-fn paired_held(book: dict<str, tuple<i64, rolling_window<i64, 3, 1>>>) -> list<i64> { when { if valid(book["a"][1]) { return book["a"][1] } } }
-fn pair_held(step: i64) -> list<i64> => paired_held(paired_again(paired(step)))
-test a_window_of_a_tuple_given_whole { assert eval pair_held(step: [1, 2, 3, 5]) == [[10], [10, 20], [10, 20, 30], [20, 30, 50]] }
+# A tick of `step` alone: a value that leaves a window by age ticks too.
+fn heard(step: i64, arrived: bool, whole: bool) -> str {
+    when modified(step) { return format("{} {}", if arrived { "arrival" } else { "none" }, if whole { "whole" } else { "part" }) }
+}
+fn timed(step: i64) -> dict<str, Timed> { when { return delta<dict<str, Timed>>(updated: ["a": delta<Timed>(last: step, held: step)]) } }
+fn timed_on(book: dict<str, Timed>) -> dict<str, Timed> { when { return delta_value(book) } }
+fn timed_arrived(book: dict<str, Timed>) -> bool { when { for key, moved in delta_value(book).updated { return moved.held != null } } }
+fn timed_whole(book: dict<str, Timed>) -> bool { when { return all_valid(book["a"].held) } }
+fn a_struct_on(step: i64) -> str {
+    let book = timed_on(timed(step))
+    return heard(step, timed_arrived(book), timed_whole(book))
+}
+test a_window_of_a_struct_passed_on { assert eval a_struct_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+fn paired(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> {
+    when { return delta<dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>>(updated: ["a": (step, step * 10)]) }
+}
+fn paired_on(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> { when { return delta_value(book) } }
+fn paired_arrived(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { return moved[1] != null } } }
+fn paired_whole(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { return all_valid(book["a"][1]) } }
+fn a_tuple_on(step: i64) -> str {
+    let book = paired_on(paired(step))
+    return heard(step, paired_arrived(book), paired_whole(book))
+}
+test a_window_of_a_tuple_passed_on { assert eval a_tuple_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+fn rowed(step: i64) -> dict<str, list<rolling_window<i64, 5us, 1us>>> {
+    when { return delta<dict<str, list<rolling_window<i64, 5us, 1us>>>>(updated: ["a": delta<list<rolling_window<i64, 5us, 1us>>>(updated: [0: step])]) }
+}
+fn rowed_on(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> dict<str, list<rolling_window<i64, 5us, 1us>>> { when { return delta_value(book) } }
+fn rowed_arrived(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { for at, value in moved.updated { return true } } } }
+fn rowed_whole(book: dict<str, list<rolling_window<i64, 5us, 1us>>>) -> bool { when { return all_valid(book["a"][0]) } }
+fn a_list_on(step: i64) -> str {
+    let book = rowed_on(rowed(step))
+    return heard(step, rowed_arrived(book), rowed_whole(book))
+}
+test a_window_of_a_list_passed_on { assert eval a_list_on(step: [1, 2, 3]) == ["arrival part", "arrival whole", "arrival whole"] }
+
+# An empty value holds no window, and is given whole.
+fn cleared(step: i64) -> dict<str, Timed> {
+    inject out
+    when { if step == 0 { out = {:} } else { out = delta<dict<str, Timed>>(updated: ["a": delta<Timed>(last: step, held: step)]) } }
+}
+fn name_count(names: set<str>) -> i64 { when { var n = 0
+        for name in names { n += 1 }
+        return n } }
+fn counted(step: i64) -> i64 => name_count(keys(cleared(step)))
+test an_empty_value_given_whole { assert eval counted(step: [1, 0, 2]) == [1, 0, 1] }
 
 # ---- Structs and lists inside one another -------------------------------------------
 
@@ -230,4 +274,4 @@ test a_mapped_struct {
         [["a": Quote(bid: 1, size: 2), "b": Quote(bid: 2, size: 3)], ["a": Quote(bid: 5, size: 6)]]
 }
 
-# eval-run: compiler, 23 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708
+# eval-run: compiler, 25 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708
