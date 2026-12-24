@@ -24,7 +24,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("apps.rs", 1, 0),
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
-    ("keyed.rs", 83, 83),
+    ("keyed.rs", 84, 84),
 ];
 
 fn reads(stream: TokenStream) -> usize {
