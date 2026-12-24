@@ -46,7 +46,7 @@ catalogue! {
     ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(1296);
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
-    NATIVE_TYPE = "a native type", Some("NATIVE-7"), Some(519);
+    NATIVE_TYPE = "the native type `{}`{}", Some("NATIVE-7"), Some(519);
     TEMPORAL_SCHEMA = "a temporal value of `{}`", Some("TYPE-9"), None;
     TEMPORAL_READ = "a read of a temporal value of `{}`", Some("TIME-1"), None;
     TEMPORAL_PUBLICATION = "a publication of `{}`", Some("TIME-7"), None;
@@ -184,6 +184,7 @@ mod tests {
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
             include_str!("mapping.rs"),
+            include_str!("natives.rs"),
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),

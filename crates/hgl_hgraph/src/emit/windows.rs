@@ -35,6 +35,7 @@ use hgl_lower::nodes::Handler;
 use super::Emitter;
 use super::forms::Family;
 use super::names;
+use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::nullables::holds_part;
 use super::reasons;
@@ -139,6 +140,7 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     let element = match value.as_ref() {
         Type::Scalar(Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,
+        _ if is_native_value(emitter.program, value) => cpp_type(emitter.program, value)?,
         Type::Named {
             kind: NamedKind::Enum,
             ..

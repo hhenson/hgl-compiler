@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <memory>
+#include <semaphore>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -10,6 +13,10 @@ namespace hgl_native::examples_hgl::venue_link_hgl::n_
 {
 namespace
 {
+/// How many quotes the program may have that it is not done with. The reader of
+/// a socket would read no more while it has as many.
+constexpr ::std::ptrdiff_t window = 2;
+
 /// A venue played by a thread, as a socket's reader would be one.
 class Venue final : public simulated_venue_hgl
 {
@@ -27,7 +34,12 @@ class Venue final : public simulated_venue_hgl
         out_.set_status(::hglrt::channel_status::connected);
     }
 
-    void stop() override { stopped_ = true; }
+    void stop() override
+    {
+        stopped_ = true;
+        // The reader may be waiting for the program to be done with a quote.
+        room_->release();
+    }
 
     /// Asked for its symbols, once in a run: their quotes come from a thread,
     /// and not from here. The run waits for this call, and only the run makes
@@ -44,9 +56,16 @@ class Venue final : public simulated_venue_hgl
                 const double middle = given_.first_hgl + 0.5 * static_cast<double>(quote);
                 for (const ::hgraph::Str& symbol : symbols)
                 {
+                    room_->acquire();
+                    if (stopped_) { return; }
+                    // Its end makes room for another quote: when the cycle that
+                    // took this one has ended. It owns the count, as it may go
+                    // after this venue has.
+                    ::hglrt::token done{room_.get(), [room = room_](void*) { room->release(); }};
                     // Waits while `max_pending` quotes are pending, and
-                    // returns at once when the run stops.
-                    out_.send_blocking({symbol, middle - 0.25, middle + 0.25});
+                    // returns at once when the run stops. The token is moved: a
+                    // copy kept here would put off its end.
+                    out_.send_blocking({symbol, middle - 0.25, middle + 0.25}, ::std::move(done));
                 }
             }
         }};
@@ -56,6 +75,7 @@ class Venue final : public simulated_venue_hgl
     const options given_;
     connector& out_;
     ::std::atomic<bool> stopped_{false};
+    ::std::shared_ptr<::std::counting_semaphore<>> room_{::std::make_shared<::std::counting_semaphore<>>(window)};
     ::std::thread reader_;
 };
 }

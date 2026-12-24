@@ -42,8 +42,8 @@ pub mod runtime;
 /// The header and the first source of a module's provider (NATIVE-7).
 pub mod provider {
     pub use crate::emit::provider::{
-        Committed, FORMAT, Function, Provider, ProviderFiles, ProviderRoot, marked, no_provider,
-        providers,
+        Committed, Defined, FORMAT, Function, Provider, ProviderFiles, ProviderRoot, marked,
+        no_provider, providers,
     };
 }
 

@@ -296,6 +296,35 @@ TEST_CASE("CSVC-30: a failure names the adaptor and its phase, and every node st
     CHECK(wire.saw.texts("node error stop").size() == 1);
 }
 
+TEST_CASE("CSVC-9, item 9: a run lets every token go, as its cycles end and where one fails") {
+    Wire wire;
+    std::vector<i64> ended;
+    // The first is let go in the run, and the others by its failure.
+    std::vector<std::size_t> ended_at_take;
+    const auto with = [&](i64 number) {
+        return hglrt::token(&ended, [&ended, number](void*) { ended.push_back(number); });
+    };
+    wire_hgl::on_start = [&](auto& out) {
+        for (const i64 number : {1, 2, 3}) {
+            CHECK(out.try_send(number, with(number)));
+        }
+    };
+    wire_hgl::on_value = [&](auto&, i64 value) {
+        ended_at_take.push_back(ended.size());
+        if (value == 2) {
+            throw std::runtime_error("the second");
+        }
+    };
+    const error failure = failure_of([&](hgraph::Wiring& wiring, datetime) {
+        const auto woken = wire.wake(wiring);
+        channels::live(wiring, wire.channel);
+        channels::give(wiring, channels::take<Form::plain, TS<i64>>(wiring, woken, wire.channel), wire.channel);
+    });
+    CHECK(failure.message == "the second");
+    CHECK(ended_at_take == std::vector<std::size_t>{0, 1});
+    CHECK(ended == std::vector<i64>{1, 2, 3});
+}
+
 // A list of deltas that are `bool` holds bits.
 TEST_CASE("SVC-16: a burst of `bool` crosses at the provider") {
     Wire wire;
