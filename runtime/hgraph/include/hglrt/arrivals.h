@@ -25,9 +25,15 @@
 // the size that the result will have is not known, what such an offer drops is not
 // either. It starts a step of its own, as does a delta that no list can take,
 // so that the run fails on it as it would alone (TYPE-16f).
+//
+// Each also holds the tokens that came with the offers (connector.h; CSVC-9,
+// item 9), and lets none go itself: the end of a token is the provider's code,
+// which may call the connector, and here its lock is held. `give_up` hands over
+// those that are due.
 #pragma once
 
 #include <hglrt/collections.h>
+#include <hglrt/connector.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
@@ -41,7 +47,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <source_location>
 #include <tuple>
@@ -733,6 +741,17 @@ class Merging {
     std::vector<Step> steps_{};
 };
 
+/// Whether `with` is a token. One that points at nothing may own what runs code
+/// as it ends, as `token(nullptr, end)` does.
+inline bool given(const token& with) noexcept { return with.use_count() != 0; }
+
+/// Moves every token of `from` to the end of `to`.
+template <class Tokens>
+void move_tokens(Tokens& from, std::vector<token>& to) {
+    to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
+    from.clear();
+}
+
 } // namespace detail
 
 /// What waits for the plain call and for `burst`, the earliest first.
@@ -746,70 +765,150 @@ class Arrivals {
 
     /// Holds an accepted offer. It joins the last arrival where that was not
     /// pending as the cycle under way began and the two do not conflict, and is
-    /// an arrival of its own otherwise (CSVC-20, items 5 and 6).
-    void push(D&& delta) {
-        if constexpr (detail::Collapsing<Schema>::ever) {
-            if (pending_.size() > fixed_ && !detail::Collapsing<Schema>::conflict(pending_.back(), delta)) {
-                detail::Collapsing<Schema>::join(pending_.back(), std::move(delta));
-                return;
-            }
+    /// an arrival of its own otherwise (CSVC-20, items 5 and 6). The arrival
+    /// holds `with`, where it is given, beside those it has.
+    void push(D&& delta, token with = {}) {
+        if (!joined(delta)) {
+            pending_.push_back(Arrival{std::move(delta), 0});
         }
-        pending_.push_back(std::move(delta));
+        if (detail::given(with)) {
+            tokens_.push_back(std::move(with));
+            ++pending_.back().tokens;
+        }
     }
 
-    /// Takes the earliest, which the cycle under way may take.
+    /// Takes the earliest, which the cycle under way may take. Its tokens are
+    /// due when that cycle has ended.
     [[nodiscard]] D pop() {
-        D taken = std::move(pending_.front());
+        Arrival& first = pending_.front();
+        D taken = std::move(first.delta);
+        for (; first.tokens > 0; --first.tokens) {
+            due_.push_back(std::move(tokens_.front()));
+            tokens_.pop_front();
+        }
         pending_.pop_front();
         --fixed_;
         return taken;
     }
+
+    /// Drops all that is pending, whose tokens are due.
+    void drop() {
+        pending_.clear();
+        fixed_ = 0;
+        detail::move_tokens(tokens_, due_);
+    }
+
+    /// Moves the tokens that are due to `to`.
+    void give_up(std::vector<token>& to) { detail::move_tokens(due_, to); }
 
     /// A cycle begins, which may take what is pending, and ends.
     void begin_cycle() noexcept { fixed_ = pending_.size(); }
     void end_cycle() noexcept { fixed_ = 0; }
 
   private:
-    std::deque<D> pending_{};
+    /// An arrival, and how many tokens it holds.
+    struct Arrival {
+        D delta;
+        std::size_t tokens;
+    };
+
+    /// Whether `delta` joined the last arrival, which then has moved from it.
+    bool joined(D& delta) {
+        if constexpr (detail::Collapsing<Schema>::ever) {
+            if (pending_.size() > fixed_ && !detail::Collapsing<Schema>::conflict(pending_.back().delta, delta)) {
+                detail::Collapsing<Schema>::join(pending_.back().delta, std::move(delta));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::deque<Arrival> pending_{};
+    /// The tokens of the arrivals pending, in their order.
+    std::deque<token> tokens_{};
+    /// Those of the arrivals taken or dropped.
+    std::vector<token> due_{};
     std::size_t fixed_ = 0;
 };
 
 /// What waits for `conflate`: one arrival, and beside the candidate of the cycle
-/// under way what is accepted until that is taken (CSVC-11).
+/// under way what is accepted until that is taken (CSVC-11). Each of the two
+/// holds one token, the last that was given with an offer merged into it, as
+/// nothing bounds how many offers do.
 template <class D, class Schema = void>
 class Conflated {
   public:
-    [[nodiscard]] bool empty() const noexcept { return pending_.empty() && beside_.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return pending_.offers.empty() && beside_.offers.empty(); }
 
     /// Merges an accepted offer into the one arrival, or beside the candidate.
-    void push(D&& delta) { (candidate_ ? beside_ : pending_).merge(std::move(delta)); }
+    /// It gives back the token to let go now, the one that `with` replaces, or
+    /// none.
+    token push(D&& delta, token with = {}) {
+        Held& held = candidate_ ? beside_ : pending_;
+        held.offers.merge(std::move(delta));
+        return held.replace(std::move(with));
+    }
 
     /// Takes the cycle's candidate, where it has one still: the deltas to publish
-    /// in order, in one evaluation.
+    /// in order, in one evaluation. Its token is due when that cycle has ended.
     [[nodiscard]] std::vector<D> take() {
         if (!std::exchange(candidate_, false)) {
             return {};
         }
-        std::vector<D> taken = pending_.take();
+        std::vector<D> taken = pending_.offers.take();
+        due(std::move(pending_.last));
         std::swap(pending_, beside_);
         return taken;
     }
 
+    /// Drops all that is held, whose tokens are due.
+    void drop() {
+        for (Held* held : {&pending_, &beside_}) {
+            due(std::move(held->last));
+            *held = Held{};
+        }
+        candidate_ = false;
+    }
+
+    /// Moves the tokens that are due to `to`.
+    void give_up(std::vector<token>& to) { detail::move_tokens(due_, to); }
+
     /// A cycle begins, whose candidate is what is pending.
-    void begin_cycle() noexcept { candidate_ = !pending_.empty(); }
+    void begin_cycle() noexcept { candidate_ = !pending_.offers.empty(); }
     /// It ends: a candidate not taken merges with what was held beside it.
     void end_cycle() {
         if (std::exchange(candidate_, false)) {
             // Of a `std::vector<bool>` each is a reference to a bit, made as it is read.
-            for (auto&& delta : beside_.take()) {
-                pending_.merge(D(std::move(delta)));
+            for (auto&& delta : beside_.offers.take()) {
+                pending_.offers.merge(D(std::move(delta)));
             }
+            due(pending_.replace(std::exchange(beside_.last, nullptr)));
         }
     }
 
   private:
-    detail::Merging<D, Schema> pending_{};
-    detail::Merging<D, Schema> beside_{};
+    /// Offers that have merged, and the last token given with one of them.
+    struct Held {
+        detail::Merging<D, Schema> offers{};
+        token last{};
+
+        /// Holds `with`, where it is given, and gives back the one before.
+        token replace(token with) {
+            return detail::given(with) ? std::exchange(last, std::move(with)) : token{};
+        }
+    };
+
+    void due(token with) {
+        if (detail::given(with)) {
+            due_.push_back(std::move(with));
+        }
+    }
+
+    Held pending_{};
+    Held beside_{};
+    /// The tokens of what was taken or dropped, and those replaced as a cycle
+    /// ended.
+    std::vector<token> due_{};
     bool candidate_ = false;
 };
 

@@ -360,6 +360,7 @@ if(BUILD_TESTING)
         tests/composing_tests.cpp
         tests/control_tests.cpp
         tests/connector_tests.cpp
+        tests/connector_token_tests.cpp
         tests/conversion_tests.cpp
         tests/endpoint_tests.cpp
         tests/failure_tests.cpp

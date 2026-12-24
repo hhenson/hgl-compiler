@@ -270,6 +270,13 @@ struct file_reader_hgl
   another module is in `m_::` and that module's path inside the namespace.
   The generated call converts at the boundary.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
+- An offer may come with a token (CSVC-9, item 9), a `std::shared_ptr` to an
+  object of the author's: `out.try_send(piece, room)`. The connector lets it go when the cycle that took
+  the offer has ended, or by the time the call returns where the offer is
+  refused, so its destructor tells the adaptor that the program is done with the
+  piece. Under `conflate` only the last one given is kept. The destructor may run
+  on any thread and after the adaptor has gone. It may call `try_send` and set
+  the status, and may not wait or throw.
 - A `make` that gives no object fails the run, naming the adaptor. An
   application or an integration test that binds the adaptor runs it
   ([example](../examples/venue-link/README.md)).

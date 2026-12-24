@@ -147,8 +147,10 @@ class Instance {
     void stop_ended(datetime now);
 
     /// The cycle under way has ended: what is left makes the next one due,
-    /// arrivals only where the call is live (CSVC-19).
-    void end_cycle();
+    /// arrivals only where the call is live (CSVC-19). The tokens of what the
+    /// cycle took are moved to `done`, to be let go with no lock held once the
+    /// cycle has ended for every instance of the run (CSVC-9, item 9).
+    void end_cycle(std::vector<token>& done);
 
     /// The run stops: closes the instance, and stops the adaptor where it is
     /// started (CSVC-18).
@@ -156,6 +158,15 @@ class Instance {
 
     /// Closes the instance, stopping nothing.
     void close();
+
+    /// The run is over, and the instance closed: drops the arrivals that no
+    /// cycle took (CSVC-31, item 3), and moves every token still held to `left`,
+    /// those of a cycle that never ended among them.
+    void drop_arrivals(std::vector<token>& left);
+
+    /// Destroys the provider's object, whose destructor joins its threads: they
+    /// may still call a connector of the run.
+    virtual void drop_adaptor() = 0;
 
     // ---- The call ----
 
@@ -195,7 +206,9 @@ class Instance {
     // The arrivals, which a channel with a result type has. Each is called with
     // the lock held.
     virtual void fix_arrivals() {}
-    virtual void settle_arrivals() {}
+    /// The cycle has ended, or the run where `over`: moves the tokens that are
+    /// due to `done`.
+    virtual void settle_arrivals(bool /*over*/, std::vector<token>& /*done*/) {}
     virtual void release_waiting() {}
     [[nodiscard]] virtual bool arrivals_pending() const { return false; }
 
@@ -294,32 +307,35 @@ class Receiving : public Linked<connector<D>> {
   public:
     using Linked<connector<D>>::Linked;
 
-    [[nodiscard]] bool try_send(D delta) final { return try_send(std::move(delta), std::nullopt); }
-    void send_blocking(D delta) final { send_blocking(std::move(delta), std::nullopt); }
+    // Of either offer, `with` ends as what is to be let go: itself where the
+    // offer is no arrival, and under `conflate` the one it replaced. That is done
+    // with the lock free, as the end of a token may call the connector.
+
+    [[nodiscard]] bool try_send(D delta, token with = {}) final {
+        return try_send(std::move(delta), std::move(with), std::nullopt);
+    }
+    void send_blocking(D delta, token with = {}) final {
+        send_blocking(std::move(delta), std::move(with), std::nullopt);
+    }
 
     /// Offers `delta` to the opening `opening` of the channel alone, where one
     /// is given (`Instance::opening`).
-    [[nodiscard]] bool try_send(D delta, std::optional<std::size_t> opening) {
-        const auto held = this->locked();
-        return this->open_in(opening, held) && accepted(delta, held);
+    [[nodiscard]] bool try_send(D delta, token with, std::optional<std::size_t> opening) {
+        auto held = this->locked();
+        const bool taken = this->open_in(opening, held) && accepted(delta, with, held);
+        held.unlock();
+        with.reset();
+        return taken;
     }
     /// `delta` is a reference, so that an offer is moved only with the lock held,
     /// as it is accepted or begins to wait.
-    void send_blocking(D&& delta, std::optional<std::size_t> opening) {
+    void send_blocking(D&& delta, token with, std::optional<std::size_t> opening) {
         auto held = this->locked();
-        if (!this->open_in(opening, held)) {
-            return;
+        if (this->open_in(opening, held)) {
+            accept_or_wait(delta, with, held);
         }
-        if (this->called_here(held)) {
-            throw std::logic_error("hglrt: `send_blocking` on the thread on which the run is calling the "
-                                   "adaptor, which may not wait");
-        }
-        if (accepted(delta, held)) {
-            return;
-        }
-        Waiter waiter{std::move(delta)};
-        waiters_.push_back(&waiter);
-        waiter.served.wait(held, [&] { return waiter.done; });
+        held.unlock();
+        with.reset();
     }
 
     /// The arrival a cycle takes under the call alone (CSVC-3): the earliest
@@ -363,9 +379,16 @@ class Receiving : public Linked<connector<D>> {
         conflated_.begin_cycle();
     }
 
-    void settle_arrivals() final {
-        arrivals_.end_cycle();
-        conflated_.end_cycle();
+    void settle_arrivals(bool over, std::vector<token>& done) final {
+        if (over) {
+            arrivals_.drop();
+            conflated_.drop();
+        } else {
+            arrivals_.end_cycle();
+            conflated_.end_cycle();
+        }
+        arrivals_.give_up(done);
+        conflated_.give_up(done);
     }
 
     void release_waiting() final {
@@ -379,9 +402,11 @@ class Receiving : public Linked<connector<D>> {
     }
 
   private:
-    /// An offer that waits for room, on its own thread's stack.
+    /// An offer that waits for room, on its own thread's stack. Its token stays
+    /// the call's, which lets it go where the offer is not let in.
     struct Waiter {
         D delta;
+        token& with;
         bool done = false;
         std::condition_variable served{};
     };
@@ -390,15 +415,32 @@ class Receiving : public Linked<connector<D>> {
         return arrivals_.size() < static_cast<std::size_t>(this->settings_.max_pending.value_or(default_max_pending));
     }
 
-    /// Whether an open instance takes `delta`, which it then moves from. No
-    /// offer waits while there is room, so none is overtaken.
+    /// Has an open instance take `delta`, once there is room for it or the
+    /// instance closes.
     template <class Lock>
-    bool accepted(D& delta, const Lock& held) {
+    void accept_or_wait(D& delta, token& with, Lock& held) {
+        if (this->called_here(held)) {
+            throw std::logic_error("hglrt: `send_blocking` on the thread on which the run is calling the "
+                                   "adaptor, which may not wait");
+        }
+        if (accepted(delta, with, held)) {
+            return;
+        }
+        Waiter waiter{std::move(delta), with};
+        waiters_.push_back(&waiter);
+        waiter.served.wait(held, [&] { return waiter.done; });
+    }
+
+    /// Whether an open instance takes `delta`, which it then moves from, and
+    /// `with`, which is then what to let go. No offer waits while there is room,
+    /// so none is overtaken.
+    template <class Lock>
+    bool accepted(D& delta, token& with, const Lock& held) {
         switch (this->settings_.form) {
         case Form::uncalled:
             return true;
         case Form::conflate:
-            conflated_.push(std::move(delta));
+            with = conflated_.push(std::move(delta), std::move(with));
             break;
         case Form::plain:
         case Form::burst:
@@ -406,7 +448,7 @@ class Receiving : public Linked<connector<D>> {
             if (!room()) {
                 return false;
             }
-            arrivals_.push(std::move(delta));
+            arrivals_.push(std::move(delta), std::move(with));
             break;
         }
         this->arrived(held);
@@ -416,7 +458,7 @@ class Receiving : public Linked<connector<D>> {
     /// An offer let in is accepted then, and collapses as any other.
     void admit_waiting() {
         while (!waiters_.empty() && room()) {
-            arrivals_.push(std::move(waiters_.front()->delta));
+            arrivals_.push(std::move(waiters_.front()->delta), std::move(waiters_.front()->with));
             serve_first();
         }
     }
@@ -472,14 +514,19 @@ class Crossing<connector<D>, To, Received> final : public connector<D> {
     void set_status(channel_status status) override { to_.set_status(status); }
     void set_failed(error failure) override { to_.set_failed(std::move(failure)); }
     void end_failed(error failure) override { to_.end_failed(std::move(failure)); }
-    [[nodiscard]] bool try_send(D delta) override {
-        const auto opening = to_.opening();
-        return opening.has_value() && to_.try_send(received_(std::move(delta)), opening);
-    }
-    void send_blocking(D delta) override {
+    // `reset`, as a parameter may outlive the call until the caller's statement ends.
+    [[nodiscard]] bool try_send(D delta, token with = {}) override {
         if (const auto opening = to_.opening(); opening.has_value()) {
-            to_.send_blocking(received_(std::move(delta)), opening);
+            return to_.try_send(received_(std::move(delta)), std::move(with), opening);
         }
+        with.reset();
+        return false;
+    }
+    void send_blocking(D delta, token with = {}) override {
+        if (const auto opening = to_.opening(); opening.has_value()) {
+            to_.send_blocking(received_(std::move(delta)), std::move(with), opening);
+        }
+        with.reset();
     }
 
   private:
@@ -604,9 +651,10 @@ class Channel final : public detail::offered<typename P::connector, Result>::tem
     Channel(typename P::options options, Settings settings, Received received = {})
         : Base(std::move(settings)), options_(std::move(options)), out_(*this, std::move(received)) {}
 
-    /// The provider's object goes first: its destructor joins its threads,
-    /// which may still call the connector.
+    /// The provider's object goes first, where `Adaptors` has not dropped it.
     ~Channel() override { adaptor_.reset(); }
+
+    void drop_adaptor() override { adaptor_.reset(); }
 
     /// Sends `value`, a whole value of the parameter's type, whose form is
     /// `Schema`: gives it to the adaptor where publishing it over the last
@@ -705,11 +753,13 @@ class Adaptors final : private hgraph::LifecycleObserver {
     void start(datetime now);
     /// A cycle begins: for every instance, before any `stop` that one asks for.
     void begin_cycle(datetime now);
-    /// The cycle under way has ended.
+    /// The cycle under way has ended: for every instance, before any token of
+    /// what it took is let go, whose end may offer to another (CSVC-9, item 9).
     void end_cycle();
     /// No node has stopped yet. Every adaptor is stopped, whatever fails. The
     /// first failure is kept for `stopped`, as one thrown here would leave
-    /// hgraph's nodes started.
+    /// hgraph's nodes started. Then every token still held is let go: nothing
+    /// says that a cycle that fails has an `end_cycle`.
     void stop(datetime now) noexcept;
     /// Every node has stopped: throws what `stop` kept.
     void stopped();
@@ -721,8 +771,14 @@ class Adaptors final : private hgraph::LifecycleObserver {
     void on_before_stop_graph(const hgraph::GraphView& graph) override;
     void on_after_stop_graph(const hgraph::GraphView& graph) override;
 
+    /// Drops what is pending on every instance, each closed, and lets the
+    /// tokens go.
+    void drop_arrivals() noexcept;
+
     std::vector<std::shared_ptr<void>> kept_;
     std::vector<std::unique_ptr<Instance>> instances_;
+    /// The tokens to let go, empty but while they are gathered and let go.
+    std::vector<token> done_;
     std::exception_ptr stop_failure_;
     bool observing_ = false;
 };

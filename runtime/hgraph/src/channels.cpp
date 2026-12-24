@@ -149,12 +149,12 @@ void Instance::stop_ended(datetime now) {
     stop_where_due(held, evaluation_phase, now);
 }
 
-void Instance::end_cycle() {
+void Instance::end_cycle(std::vector<token>& done) {
     const Lock held = locked();
     if (!std::exchange(in_cycle_, false)) {
         return;
     }
-    settle_arrivals();
+    settle_arrivals(false, done);
     if (!waiting_.empty() || (live_since_.has_value() && arrivals_pending())) {
         wake(held);
     }
@@ -169,6 +169,11 @@ void Instance::stop(datetime now) {
 
 void Instance::close() {
     close(locked());
+}
+
+void Instance::drop_arrivals(std::vector<token>& left) {
+    const Lock held = locked();
+    settle_arrivals(true, left);
 }
 
 void Instance::close(const Lock&) {
@@ -272,6 +277,12 @@ Adaptors::~Adaptors() {
     for (const auto& instance : instances_) {
         instance->close();
     }
+    drop_arrivals();
+    // Every provider's object goes before any connector: a thread of one may let
+    // a token go whose end offers to another channel.
+    for (const auto& instance : instances_ | std::views::reverse) {
+        instance->drop_adaptor();
+    }
     while (!instances_.empty()) {
         instances_.pop_back();
     }
@@ -309,6 +320,7 @@ void Adaptors::start(datetime now) {
                 } catch (...) {
                 }
             }
+            drop_arrivals();
             throw;
         }
     }
@@ -327,8 +339,16 @@ void Adaptors::begin_cycle(datetime now) {
 
 void Adaptors::end_cycle() {
     for (const auto& instance : instances_) {
-        instance->end_cycle();
+        instance->end_cycle(done_);
     }
+    done_.clear();
+}
+
+void Adaptors::drop_arrivals() noexcept {
+    for (const auto& instance : instances_) {
+        instance->drop_arrivals(done_);
+    }
+    done_.clear();
 }
 
 void Adaptors::stop(datetime now) noexcept {
@@ -341,6 +361,7 @@ void Adaptors::stop(datetime now) noexcept {
             }
         }
     }
+    drop_arrivals();
 }
 
 void Adaptors::stopped() {

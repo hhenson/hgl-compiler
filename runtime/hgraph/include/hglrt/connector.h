@@ -7,7 +7,8 @@
 // `link` is every channel's, and `connector<D>` that of a channel with a
 // result type. Each is an interface: channels.h implements it.
 //
-// The connector outlives the provider's object. Each call here is safe from
+// The connector outlives the provider's object, that of every channel of the
+// run until the last of these objects has gone. Each call here is safe from
 // any thread, but for `send_blocking`, which waits: no thread on which the run
 // is calling `start`, `on_input` or `stop` may make it (CSVC-9, item 3). While
 // the channel is closed, before a `start`, and from a `stop` or a terminal
@@ -16,6 +17,8 @@
 
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
+
+#include <memory>
 
 namespace hglrt {
 
@@ -60,6 +63,27 @@ class link {
     ~link() = default;
 };
 
+/// What may come with an offer (CSVC-9, item 9): an object of the provider's
+/// that the connector lets go once, by which the provider learns that the
+/// program has done with what it offered. It is let go
+///
+///   - when the cycle that took the arrival has ended;
+///   - by the time the call returns, where the offer is refused, does nothing,
+///     or is made to a channel that no call names;
+///   - when the run ends, with an arrival that no cycle took.
+///
+/// An arrival that stands for several offers holds the token of each. Under
+/// `conflate` it holds the last that was given, and lets the one before go as
+/// that comes: there a token let go does not say that the program has had the
+/// offer.
+///
+/// Its end runs on any thread, with no lock of the connector's held, and may
+/// come after the adaptor's `stop`, after the `start` of a reset, and after the
+/// provider's object has gone: so a token owns what it uses. Its end may
+/// neither block nor fail. It may make a setting and a `try_send`, on any
+/// channel of the run, and no `send_blocking`.
+using token = std::shared_ptr<void>;
+
 /// The connector of a channel with a result type R: D is the C++ type of
 /// `delta<R>`, which for a scalar, a `result` and an `atomic<V>` is the value
 /// (CSVC-20, item 4).
@@ -68,14 +92,15 @@ class connector : public link {
   public:
     /// Offers `delta`, and returns at once: whether it was accepted. One is
     /// refused where `max_pending` arrivals wait (CSVC-2), and by a closed
-    /// channel.
-    [[nodiscard]] virtual bool try_send(D delta) = 0;
+    /// channel. `with` is let go as `token` says.
+    [[nodiscard]] virtual bool try_send(D delta, token with = {}) = 0;
 
     /// Offers `delta`, and waits for room, the offer that has waited longest
     /// served first (CSVC-2). It returns having done nothing where the channel
     /// is closed, or closes while it waits (CSVC-31). On a thread on which the
-    /// run is calling the adaptor it throws `std::logic_error`.
-    virtual void send_blocking(D delta) = 0;
+    /// run is calling the adaptor it throws `std::logic_error`. `with` is kept
+    /// while the offer waits, and let go as `token` says.
+    virtual void send_blocking(D delta, token with = {}) = 0;
 
   protected:
     connector() = default;
