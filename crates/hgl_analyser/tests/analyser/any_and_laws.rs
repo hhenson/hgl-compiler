@@ -1188,15 +1188,20 @@ fn a_function_given_on_without_its_law_is_unmet_at_that_call() {
     }
 }
 
-/// The programs of [`given_on`] with an operator that gives a function `plus`
-/// for its first parameter `g` itself, and leaves `g` out of the pack that a
-/// call of the operator supplies (FN-8d).
+/// The programs of [`given_on`] with an operator `first` that gives a function
+/// `plus` for its first parameter `g` itself, and leaves `g` out of the pack
+/// that a call of the operator supplies (FN-8d). `first_minus` gives `minus`,
+/// and `held` is the same as a plain function.
 fn given_without(asked: &str, body: &str) -> String {
+    let heads = "<R, G, ...Ps, ...As, const skip: str = \"g\">(f: const fn(g: G, ...{Ps}) -> R, args: ...{As for f without skip}) -> R";
     given_on(
         asked,
         &format!(
-            "operator first<R, G, ...Ps, ...As, const skip: str = \"g\">(f: const fn(g: G, ...{{Ps}}) -> R, args: ...{{As for f without skip}}) -> R\n\
-             impl const fn first<R, G, ...Ps, ...As, const skip: str = \"g\">(f: const fn(g: G, ...{{Ps}}) -> R, args: ...{{As for f without skip}}) -> R => f(plus, ...args)\n\
+            "operator first{heads}\n\
+             impl const fn first{heads} => f(plus, ...args)\n\
+             operator first_minus{heads}\n\
+             impl const fn first_minus{heads} => f(minus, ...args)\n\
+             const fn held{heads} => f(minus, ...args)\n\
              const fn both(g: const fn(i64, i64) -> i64, h: const fn(i64, i64) -> i64, a: i64) -> i64 requires associative(g) && associative(h) => g(a, h(a, a))\n\
              const fn packed<T, ...Ts>(g: const fn(T, T) -> T, a: T, rest: ...Ts) -> T requires associative(g) => g(a, a)\n\
              {body}"
@@ -1205,14 +1210,19 @@ fn given_without(asked: &str, body: &str) -> String {
 }
 
 #[test]
-fn a_law_of_a_parameter_the_pack_leaves_out_is_not_asked() {
-    // GEN-18, FN-8d (#2794): the call binds no function to `g`.
+fn a_law_of_a_parameter_the_pack_leaves_out_is_not_asked_of_the_pack() {
+    // GEN-18, FN-8d (#2794): the call binds no function to `g`, and the one
+    // that the operator gives has what is asked.
     let law = "associative(g)";
     for (asked, body) in [
         (law, "const fn top() -> i64 => first(twice_by<i64>, 2)"),
         (
             "!associative(g)",
-            "const fn top() -> i64 => first(twice_by<i64>, 2)",
+            "const fn top() -> i64 => first_minus(twice_by<i64>, 2)",
+        ),
+        (
+            "!associative(g)",
+            "const fn top() -> i64 => held(twice_by<i64>, 2)",
         ),
         (
             "associative(g) && T == i64",
@@ -1222,6 +1232,10 @@ fn a_law_of_a_parameter_the_pack_leaves_out_is_not_asked() {
         (law, "const fn top() -> i64 => first(both, plus, 2)"),
         // The same of a function with a type pack, and of a body's own `T`.
         (law, "const fn top() -> i64 => count(packed<i64, i64>)"),
+        (
+            "!associative(g)",
+            "const fn top() -> i64 => count(twice_by<i64>)",
+        ),
         (
             law,
             "const fn top() -> i64 => pass(packed<i64, i64>, plus, 2, 3)",
@@ -1238,10 +1252,30 @@ fn a_law_of_a_parameter_the_pack_leaves_out_is_not_asked() {
     }
 }
 
+/// One `requires.unmet` that does not hold, at `call` alone in `top`.
+fn assert_unmet_at(asked: &str, call: &str) -> String {
+    let source = given_without(asked, &format!("const fn top() -> i64 => {call}"));
+    let rejected = check(&[("m.hgl", &source)]);
+    assert_eq!(
+        rejected.findings.len(),
+        1,
+        "{asked}: {call}: {}",
+        rejected.report
+    );
+    assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        rejected.report.contains("does not hold for this call"),
+        "{asked}: {call}: {}",
+        rejected.report
+    );
+    rejected.report
+}
+
 #[test]
 fn a_condition_false_whatever_the_left_out_law_is_rejects() {
     // GEN-3, GEN-18, FN-8d (#2794).
     let law = "associative(g)";
+    let neither = "associative(g) && !associative(g)";
     for (asked, call) in [
         ("associative(g) && T == str", "first(twice_by<i64>, 2)"),
         ("!associative(g) && T == str", "first(twice_by<i64>, 2)"),
@@ -1249,25 +1283,30 @@ fn a_condition_false_whatever_the_left_out_law_is_rejects() {
             "(associative(g) && T == str) || T == f64",
             "first(twice_by<i64>, 2)",
         ),
+        // One law of one function has one answer (#2809).
+        (neither, "first(twice_by<i64>, 2)"),
+        (neither, "count(twice_by<i64>)"),
         // `h` is bound to a function without the law.
         (law, "first(both, minus, 2)"),
         (law, "pass(packed<i64, i64>, minus, 2, 3)"),
     ] {
-        let rejected = check(&[(
-            "m.hgl",
-            &given_without(asked, &format!("const fn top() -> i64 => {call}")),
-        )]);
-        assert_eq!(
-            rejected.findings.len(),
-            1,
-            "{asked}: {call}: {}",
-            rejected.report
-        );
-        assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+        assert_unmet_at(asked, call);
+    }
+}
+
+#[test]
+fn a_function_the_body_gives_its_parameter_has_the_law_asked_of_it() {
+    // GEN-7p, GEN-18 conditions 2 to 4, FN-19b condition 4 (#2794): the
+    // instance knows both functions, and rejects at the call that makes it.
+    for (asked, call) in [
+        ("associative(g)", "first_minus(twice_by<i64>, 2)"),
+        ("associative(g)", "held(twice_by<i64>, 2)"),
+        ("!associative(g)", "first(twice_by<i64>, 2)"),
+    ] {
+        let report = assert_unmet_at(asked, call);
         assert!(
-            rejected.report.contains("does not hold for this call"),
-            "{asked}: {call}: {}",
-            rejected.report
+            report.contains("the instance's body rejects here"),
+            "{asked}: {call}: {report}"
         );
     }
 }

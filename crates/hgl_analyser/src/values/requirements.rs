@@ -38,7 +38,7 @@ pub(in crate::values) use instances::{
     IndependentSourceBodies, Made, MakingPath, called_or_referenced, contains_location, cycle,
     cycle_flip, cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
     made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
-    rejected_instance, report_instance_result_uses,
+    rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
@@ -830,8 +830,13 @@ impl<'a> Typer<'a> {
     /// GEN-3, GEN-18 condition 2, FN-17e condition 2: the `requires` of
     /// `callee` where it is itself given as an argument, with the functions
     /// that `arguments` are known to bind to its own parameters. There are
-    /// none where it is read, before the call binds them, and the law of a
-    /// parameter bound to none is not asked ([`Typer::laws_where_bound`]).
+    /// none where it is read, before the call binds them.
+    ///
+    /// The law of a parameter bound to none, as one that a pack leaves out
+    /// (FN-8d), has either answer: the call is refused only where the
+    /// condition holds with neither. One law of one parameter has one answer
+    /// through the whole condition. A body that gives that parameter a
+    /// function is judged in its instance ([`given_law_unmet`]).
     pub(super) fn given_on_requires_met(
         &mut self,
         at: Location,
@@ -839,12 +844,44 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         arguments: &[hir::Argument],
     ) {
-        let laws = self.laws_where_bound(callee, arguments);
-        if type_packs.is_empty() {
-            self.requires_met_with_laws(at, callee, generics, &laws);
-        } else {
-            self.pack_requires_met_with_laws(at, callee, generics, type_packs, &laws);
+        let judge = |typer: &mut Self, laws: &[LawAnswer]| {
+            if type_packs.is_empty() {
+                typer.requires_met_with_laws(at, callee, generics, laws);
+            } else {
+                typer.pack_requires_met_with_laws(at, callee, generics, type_packs, laws);
+            }
+        };
+        let answers = self.laws_where_bound(callee, arguments);
+        let [first, rest @ ..] = &answers[..] else {
+            return judge(self, &[]);
+        };
+        if rest.is_empty() {
+            return judge(self, first);
         }
+        let mut open = Vec::new();
+        for laws in &answers {
+            let mark = self.mark();
+            let told = self.requires_told_with_laws(callee, generics, type_packs, None, laws);
+            self.take_back(mark, false);
+            match told {
+                Some((_, Some(true), _)) => return judge(self, laws),
+                Some((_, None, _)) => open.push(laws),
+                _ => {}
+            }
+        }
+        // GEN-7c: one not told is judged by what the body states, and one
+        // that is refused is reported with the first answers that leave it
+        // open.
+        for laws in &open {
+            let mark = self.mark();
+            let reported = self.results.diagnostics.len();
+            judge(self, laws);
+            if self.results.diagnostics.len() == reported {
+                return;
+            }
+            self.take_back(mark, false);
+        }
+        judge(self, open.first().copied().unwrap_or(first));
     }
 
     /// GEN-3 and GEN-10: a function that receives resolved type packs
@@ -2184,42 +2221,72 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-18, FN-17e: [`Typer::function_laws`] where `callee` is itself given
-    /// as an argument, and `arguments` are the functions the call is known to
-    /// bind to its parameters. The law of a parameter bound to none, one the
-    /// callback is read before or a pack leaves out (FN-8d), is not asked: it
-    /// takes the answer that lets the condition hold ([`favourable`]).
-    ///
-    /// [`favourable`]: super::law_calls::favourable
+    /// GEN-18: [`Typer::function_laws`] where `callee` is itself given as an
+    /// argument, once for each way to answer the laws of the parameters that
+    /// `arguments` give no function. Empty where the condition asks no law.
     fn laws_where_bound(
         &self,
         callee: (usize, usize),
         arguments: &[hir::Argument],
-    ) -> Vec<LawAnswer> {
+    ) -> Vec<Vec<LawAnswer>> {
+        let known = self.function_laws(callee, arguments);
+        if known.is_empty() {
+            return Vec::new();
+        }
         let module = &self.env.program.modules[callee.0];
-        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return Vec::new();
-        };
         let Detail::Callable(signature) = &module.details[callee.1] else {
-            return Vec::new();
+            return vec![known];
         };
-        let favourable = super::law_calls::favourable(&condition);
-        super::law_calls::verdicts(&condition, &|node| {
-            self.law_answer(
-                callee,
-                signature,
-                node,
-                &|typer, parameter, law| match arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                {
-                    Some(argument) => typer.law_value(law, &argument.value),
-                    None => favourable
-                        .iter()
-                        .find_map(|(site, answer)| (*site == node.site()).then_some(*answer)),
-                },
-            )
-        })
+        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
+            return vec![known];
+        };
+        // The laws of a parameter given no function, each with its sites.
+        let mut unasked: Vec<((usize, crate::laws::Law), Vec<crate::body::Site>)> = Vec::new();
+        for node in condition.operations().filter(|node| node.constraint_call()) {
+            let Some((law, name)) =
+                crate::laws::query(module, (node.owner, node.body()), node.used)
+            else {
+                continue;
+            };
+            let Some(parameter) = crate::laws::parameter(signature, &name) else {
+                continue;
+            };
+            if arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(parameter))
+            {
+                continue;
+            }
+            match unasked
+                .iter_mut()
+                .find(|(asked, _)| *asked == (parameter, law))
+            {
+                Some((_, sites)) => sites.push(node.site()),
+                None => unasked.push(((parameter, law), vec![node.site()])),
+            }
+        }
+        let mut answers = vec![known];
+        for (_, sites) in &unasked {
+            // A condition on more laws than this leaves the rest unknown,
+            // which refuses the call.
+            if answers.len() * 2 > crate::INSTANCES {
+                break;
+            }
+            answers = [true, false]
+                .into_iter()
+                .flat_map(|answer| {
+                    answers.iter().cloned().map(move |mut laws| {
+                        for (site, law) in &mut laws {
+                            if sites.contains(site) {
+                                *law = Some(answer);
+                            }
+                        }
+                        laws
+                    })
+                })
+                .collect();
+        }
+        answers
     }
 
     /// The `requires` of `callee`, where it asks a law, at a call that passes
@@ -4073,6 +4140,68 @@ const LAW_UNKNOWN: &str = "the function's declared law is not known for this cal
 /// Whether a law the condition asks is not known for the function given.
 fn law_unknown(laws: &[LawAnswer]) -> bool {
     laws.iter().any(|(_, answer)| answer.is_none())
+}
+
+/// GEN-18 conditions 2 to 4, FN-19b condition 4: the rejection of `call`, in
+/// the body of an instance that `functions` were given to, where it calls one
+/// of them with a function whose law its `requires` asks and does not hold.
+/// The body that names its parameter `f` knows nothing of that `requires`
+/// (FN-17e), so `f(plus, ...args)` is judged where `f` is known.
+pub(super) fn given_law_unmet(
+    program: &Program,
+    call: &Expr,
+    functions: &[(usize, Callee)],
+    test_candidates: Option<crate::TestCandidateScope>,
+) -> Option<Diagnostic> {
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                ..
+            },
+        arguments,
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let target = (*module, *declaration);
+    let unit = &program.modules[target.0];
+    let item = &unit.declarations[target.1];
+    let given = functions
+        .iter()
+        .any(|(_, function)| function.declaration() == Some(target));
+    if !given || item.requirement(program).is_none() {
+        return None;
+    }
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let (written, applications) = super::tables(unit);
+    let selecting = RefCell::new(Vec::new());
+    let found = super::Tables {
+        annotations: &written,
+        applications: &applications,
+        selecting: &selecting,
+    };
+    let env =
+        super::Env::new(program, unit, item, &empty, found).with_test_candidates(test_candidates);
+    // What the reading itself reports has been told where `f` was given.
+    let mut unread = Diagnostics::new();
+    let mut typer = Typer::from_env(env, found.selecting, &mut unread);
+    let laws = typer.function_laws(target, arguments);
+    if laws.is_empty() {
+        return None;
+    }
+    let (condition, held, _) =
+        typer.requires_told_with_laws(target, generics, type_packs, None, &laws)?;
+    (held == Some(false)).then(|| unmet(program, target, call.at, &condition))
 }
 
 /// The rejection of a call of a function, or an application of a
