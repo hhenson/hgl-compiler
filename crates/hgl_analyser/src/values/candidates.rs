@@ -779,6 +779,7 @@ impl<'a> Typer<'a> {
                     constant: &|_, _| None,
                     equal: &|_, _, _| None,
                     type_of: &|written| (written == name).then(|| ty.clone()),
+                    declared: &|_| None,
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
@@ -2938,7 +2939,11 @@ impl<'a> Typer<'a> {
         // the one it takes ([`selection::rank`]). A requirement the
         // condition names can be what is not judged.
         let earlier = typer.borrow_mut().solver.replace_unjudged(None);
+        let misdeclared = typer.borrow().solver.misdeclared();
         let verdict = |held: Option<bool>, unvalued: Option<Unvalued>| {
+            // ERR-9: the operator the condition names is reported where
+            // it is declared.
+            let reported = typer.borrow().solver.misdeclared() > misdeclared;
             let below = typer.borrow_mut().solver.replace_unjudged(earlier);
             match held {
                 Some(true) => Admits::Yes,
@@ -2967,10 +2972,11 @@ impl<'a> Typer<'a> {
                                     })
                                 })
                     };
-                    let own = (constant || below.is_none() && known()).then_some(Unjudged {
-                        candidate: (module, declaration),
-                        constant,
-                    });
+                    let own =
+                        (constant || below.is_none() && !reported && known()).then_some(Unjudged {
+                            candidate: (module, declaration),
+                            constant,
+                        });
                     Admits::Unknown(own.or(below))
                 }
             }
@@ -3009,6 +3015,10 @@ impl<'a> Typer<'a> {
                 )
             },
             type_of: &type_of,
+            declared: &|name| {
+                let ty = program.specialize_type(&option_type(name)?, &map);
+                (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            },
             annotation: &supplied,
             callable: &callable,
             category: &|node, category| {

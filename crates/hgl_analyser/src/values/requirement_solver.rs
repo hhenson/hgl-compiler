@@ -81,6 +81,9 @@ struct SolverProgress {
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
     past_requiring: u32,
+    /// How many requirements were not told because a declaration of the
+    /// operator they name is rejected where it is written (ERR-9).
+    misdeclared: u32,
     /// How many times a test of a requirement has come, with a
     /// negation on the way, back to a requirement still being tested
     /// in this reading (GEN-16). Each check that found one is not told,
@@ -569,6 +572,16 @@ impl Solver {
     /// Number of tests whose recursion passed the configured bound (GEN-13).
     pub(in crate::values) fn past_requiring(&self) -> u32 {
         self.progress.past_requiring
+    }
+
+    /// Notes a requirement of an operator with a rejected declaration.
+    pub(in crate::values) fn note_misdeclared(&mut self) {
+        self.progress.misdeclared += 1;
+    }
+
+    /// Number of requirements [`Solver::note_misdeclared`] has noted.
+    pub(in crate::values) fn misdeclared(&self) -> u32 {
+        self.progress.misdeclared
     }
 
     /// The number of candidate requirements currently under test (GEN-13).
@@ -1311,6 +1324,7 @@ mod tests {
         let mut solver = Solver {
             progress: SolverProgress {
                 past_requiring: 1,
+                misdeclared: 0,
                 cycles: 2,
                 flips: 1,
                 unjudged: None,

@@ -1468,6 +1468,7 @@ impl<'a> Typer<'a> {
             )
         });
         if unreadable(public, &candidates) {
+            self.solver.note_misdeclared();
             return None;
         }
         // GEN-16 and GEN-3: the requirement holds where a candidate takes
