@@ -1,0 +1,79 @@
+# EXPR-2, FN-16, TIME-10: an operand is routed with what is bound where it is
+# written, and a later operand that rebinds it changes nothing (#1657).
+module demo.argument_order
+
+struct P {
+    x: f64
+    y: f64
+}
+
+fn kept(ref x: f64, y: f64) {
+    when valid(x) {}
+}
+
+fn whole(ref x: P) {
+    when valid(x) {}
+}
+
+fn both(x: P, y: f64) {
+    kept(x.x, y)
+    whole(x)
+}
+
+fn on_each_arm(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        kept(z, if n > 0 {
+            z = q
+            p
+        } else {
+            z = q
+            p
+        })
+    }
+}
+
+fn on_one_arm(p: f64, q: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        kept(z, if n > 0 {
+            z = q
+            p
+        } else { p })
+    }
+}
+
+fn by_selection(p: f64, q: f64, b: bool, c: bool) {
+    var z = p
+    if b {
+        kept(z, if c {
+            z = q
+            p
+        } else { p })
+    }
+}
+
+fn projected(p: P, q: P, v: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        both(z, if n > 0 {
+            z = q
+            v
+        } else { v })
+    }
+}
+
+# GEN-21e.2: the value of the part is evaluated before the root is read.
+fn replaced(p: P, q: P, v: f64, b: bool, const n: i64) {
+    var z = p
+    if b {
+        z.x = (if n > 0 {
+            z = q
+            v
+        } else {
+            z = q
+            v
+        })
+        whole(z)
+    }
+}
