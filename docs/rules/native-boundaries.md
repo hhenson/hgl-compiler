@@ -51,7 +51,8 @@ hgraph: partial
 - Selects the bundled C++ runtime bindings by core identity and signature, checking for
   a provider before emitting a native call.
 - Writes a deterministic provider header for a module's native value functions of
-  scalars, nullables and growing lists, and its native adaptors (SVC-30), calls its
+  scalars, nullables, growing lists, structs and native types, its native types
+  (NATIVE-6) and its native adaptors (SVC-30), calls its
   functions as values and lifted (FN-6), and links the providers an executable needs.
 - Left: Selection and matching of user native implementation parts, including native
   temporal hooks, remains pending.
@@ -77,6 +78,15 @@ analyser: partial
 - Assigning a native property is `binding.immutable`, including through a struct field or list index. A call of a native type's name is `call.not_callable`.
 - Left: provider identity and capabilities as a payload or key
 
+lowering: done
+
+- A property of a connection is read by a node of its own, as an error's part is (FN-6), and is no child endpoint.
+
+hgraph: partial
+
+- A native type of a module is its provider's own C++ type, whose author defines its equality, hash, text and properties. It is a payload and a key where an enum is one.
+- Left: one in a struct's bundle (#2832), and one that crosses a native adaptor's channel.
+
 ## NATIVE-7
 
 analyser: done
@@ -97,6 +107,8 @@ hgraph: partial
 - A build refuses a provider whose committed header is not what the declarations give,
   before it compiles any C++, and one that lacks a declared function or defines it with
   another signature, before anything is linked or run.
-- Left: user-supplied native candidates and types, non-HGL temporal bodies,
+- A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
+- A native type with no provider is reported where it is used, as a function without one is.
+- Left: user-supplied native candidates, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
   for further core operations are tracked under those operations.

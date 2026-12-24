@@ -61,7 +61,7 @@ pub(super) fn entry(ty: &Type) -> bool {
     ) || matches!(
         inner.as_ref(),
         Type::Named {
-            kind: NamedKind::Enum,
+            kind: NamedKind::Enum | NamedKind::Native,
             ..
         } | Type::Error
             | Type::Result { .. }

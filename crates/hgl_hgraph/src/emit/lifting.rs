@@ -260,6 +260,10 @@ impl Emitter<'_> {
                     };
                     format!("({value}).{member}")
                 }
+                // NATIVE-6: the module's function of the property.
+                ReadKind::Property(member) => {
+                    self.native_property_read(&read.input, member, &value, read.at)
+                }
                 // ERR-3: the tag of the whole result; a success holding
                 // null is still a success.
                 ReadKind::TagTest(true) => format!("({value}).has_value()"),

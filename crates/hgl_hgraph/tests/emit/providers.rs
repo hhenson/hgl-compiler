@@ -180,8 +180,8 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
     let (found, reported) = provided(&[(
         "mixed.hgl",
         "module mixed\n\
-         native type Handle\n\
-         struct Pair { a: i64 }\n\
+         native type Handle { zone: timezone }\n\
+         struct Pair { a: timezone }\n\
          operator weld(a: Pair, b: Pair) -> Pair\n\
          native impl const fn weld(a: Pair, b: Pair) -> Pair\n\
          native const fn good(value: i64) -> i64\n\
@@ -204,7 +204,10 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
     assert_eq!(
         reported,
         [
-            of("2:13", "type `Handle`"),
+            of(
+                "2:13",
+                "type `Handle` (whose `zone` is a value of `timezone`)"
+            ),
             of("5:22", "candidate `weld`"),
             of("7:11", "function `tick` (temporal)"),
             of("8:17", "function `same` (generic)"),
@@ -214,7 +217,10 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
                 "11:17",
                 "function `tuned` (a configuration parameter, `mode`)"
             ),
-            of("12:17", "function `pair` (a value of `Pair`)"),
+            of(
+                "12:17",
+                "function `pair` (a value of `Pair`, whose `a` is `timezone`)"
+            ),
             of("13:17", "function `fixed` (a value of `list<i64, 2>`)"),
             of("14:17", "function `nested` (a value of `list<i64?>`)"),
             of(
@@ -298,11 +304,14 @@ struct file_reader_hgl
         .functions
         .iter()
         .map(|function| {
+            let [defined] = function.defined.as_slice() else {
+                panic!("each has one function: {function:?}");
+            };
             (
                 function.kind,
                 &*function.name,
-                &*function.defined,
-                &*function.symbol,
+                &*defined.name,
+                &*defined.symbol,
             )
         })
         .collect();
@@ -527,7 +536,7 @@ struct client_hgl
 }
 "
     );
-    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
+    assert_eq!(marked(provider.text.as_bytes()), Some(2));
 }
 
 /// The table of section 1 of the same comment: `delta<R>` for each form of R.
@@ -1060,7 +1069,7 @@ fn a_call_is_of_the_providers_function() {
         panic!("only `trim` is written: {native:?}");
     };
     assert_eq!(
-        function.symbol,
+        function.defined[0].symbol,
         "_ZN10hgl_native8demo_hgl9words_hgl2n_8trim_hgl"
     );
     let file = |path: &str| {
@@ -1071,7 +1080,7 @@ fn a_call_is_of_the_providers_function() {
     // LIB-15f: the author's own header, and none written in its place.
     let included = format!(
         "//   {}\n#include \"/lib/native/hgraph/demo/words.hpp\"\n",
-        function.prototype
+        function.defined[0].prototype
     );
     assert!(unit.contains(&included), "{unit}");
     assert!(output.files.iter().all(|file| !file.path.contains("prov-")));
@@ -1132,5 +1141,272 @@ fn a_call_with_no_provider_says_why() {
         );
         let runs = output.tests.iter().filter(|test| test.blocked.is_none());
         assert_eq!(runs.count(), usize::from(!given));
+    }
+}
+
+/// Analyses, lowers and writes `source` with `files`, and gives what was
+/// reported with the output.
+fn written(source: &str, files: ProviderFiles) -> (Vec<String>, hgl_hgraph::Output) {
+    let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let name = |_| "m.hgl".to_string();
+    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
+    let said = diagnostics.as_slice().iter();
+    (said.map(|one| one.message.clone()).collect(), output)
+}
+
+/// NATIVE-6, NATIVE-7: a native type is a pointer to data of the author's,
+/// with a function for each property and for what the target needs of a value.
+/// The structs and the types come before the functions that name them, and a
+/// struct that an adaptor names too is declared once, with its delta.
+#[test]
+fn a_header_declares_a_native_type() {
+    let (found, reported) = provided(&[(
+        "wires.hgl",
+        "module demo.wires\n\
+         native const fn wire(number: i64, peer: Address) -> Wire\n\
+         native const fn number_of(one: Wire) -> i64\n\
+         struct Address { host: str }\n\
+         export native type Wire {\n    peer: Address\n    size: i64?\n}\n\
+         channel heard() -> Address\n\
+         native adaptor socket serves heard\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    assert_eq!(
+        provider.text,
+        "\
+// Written by hgl prepare, format 3: the provider of module demo.wires for hgraph. Do not edit.
+#pragma once
+
+#include <cstddef>
+#include <hglrt/collections.h>
+#include <hglrt/connector.h>
+#include <hgraph/types/primitive_types.h>
+#include <memory>
+#include <optional>
+
+namespace hgl_native::demo_hgl::wires_hgl::n_
+{
+struct Address_hgl
+{
+    ::hgraph::Str host_hgl;
+
+    struct delta
+    {
+        ::std::optional<::hgraph::Str> host_hgl{};
+        ::hglrt::set<::hgraph::Str> removed{};
+    };
+};
+
+struct Wire_hgl
+{
+    /// What a value holds. The author defines it, and the functions below.
+    struct data;
+
+    static bool same(const data& lhs, const data& rhs);
+    static ::std::size_t hash(const data& value);
+    static ::hgraph::Str text(const data& value);
+    static ::hgl_native::demo_hgl::wires_hgl::n_::Address_hgl peer_hgl(const data& value);
+    static ::std::optional<::hgraph::Int> size_hgl(const data& value);
+
+    ::std::shared_ptr<const data> held;
+
+    friend bool operator==(const Wire_hgl& lhs, const Wire_hgl& rhs)
+    {
+        return lhs.held == rhs.held || (lhs.held && rhs.held && same(*lhs.held, *rhs.held));
+    }
+};
+
+::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl wire_hgl(::hgraph::Int number_hgl, const ::hgl_native::demo_hgl::wires_hgl::n_::Address_hgl& peer_hgl);
+::hgraph::Int number_of_hgl(const ::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl& one_hgl);
+
+struct socket_hgl
+{
+    struct options
+    {
+    };
+    using connector = ::hglrt::connector<::hgl_native::demo_hgl::wires_hgl::n_::Address_hgl::delta>;
+
+    /// The one function the author defines.
+    static ::std::unique_ptr<socket_hgl> make(const options& given, connector& out);
+
+    virtual ~socket_hgl() = default;
+    virtual void start() = 0;
+    virtual void stop() = 0;
+};
+}
+"
+    );
+    let defined: Vec<_> = provider.functions[2]
+        .defined
+        .iter()
+        .map(|defined| (defined.part.as_deref(), &*defined.name))
+        .collect();
+    assert_eq!(
+        defined,
+        [
+            (Some("same"), "Wire_hgl::same"),
+            (Some("hash"), "Wire_hgl::hash"),
+            (Some("text"), "Wire_hgl::text"),
+            (Some("peer"), "Wire_hgl::peer_hgl"),
+            (Some("size"), "Wire_hgl::size_hgl"),
+        ]
+    );
+}
+
+/// NATIVE-7: what a header has no native type for is reported, and so is a
+/// function of such a type.
+#[test]
+fn a_native_type_not_written_yet_is_reported_and_left_out() {
+    let (found, reported) = provided(&[
+        ("other.hgl", "module other\nexport native type Far\n"),
+        (
+            "wire.hgl",
+            "module wire\n\
+             use other::{Far}\n\
+             native type Good\n\
+             native type Zoned { zone: timezone }\n\
+             native type Named { Named: i64 }\n\
+             native type Holds { good: Good }\n\
+             struct Pair { good: Good }\n\
+             native const fn zoned(value: Zoned) -> i64\n\
+             native const fn far(value: Far) -> i64\n\
+             native const fn pair(value: Pair) -> i64\n\
+             native const fn maybe(value: i64) -> Good?\n\
+             native const fn good(value: i64) -> Good\n",
+        ),
+    ]);
+    let said: Vec<_> = reported
+        .iter()
+        .map(|report| report.split_once("of the native ").expect(report).1)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "type `Zoned` (whose `zone` is a value of `timezone`) yet",
+            "type `Named` (whose property `Named` has its own name) yet",
+            "type `Holds` (whose `good` is a value of `Good`) yet",
+            "function `zoned` (a value of `Zoned`, which has no provider) yet",
+            "function `far` (a value of `Far`, a native type of another module) yet",
+            "function `pair` (a value of `Pair`, whose `good` is `Good`) yet",
+            "function `maybe` (a value of `Good?`) yet",
+        ]
+    );
+    let names: Vec<Vec<_>> = found
+        .iter()
+        .map(|provider| provider.functions.iter().map(|it| &*it.name).collect())
+        .collect();
+    assert_eq!(names, [vec!["Far"], vec!["Good", "good"]]);
+}
+
+/// NATIVE-7: a header of an earlier format is accepted, and a native type or
+/// a function it leaves out is reported where the program uses it. A
+/// declaration that nothing uses is no reason to report.
+#[test]
+fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
+    let declared = "module demo.wires\n\
+         native type Wire { number: i64 }\n\
+         native const fn wire(number: i64) -> Wire\n\
+         native const fn one() -> i64\n";
+    let used = format!(
+        "{declared}fn made(n: i64) -> Wire => wire(n)\n\
+         test uses {{ let seen = eval made(n: [1]) }}\n\
+         test other {{ assert one() == 1 }}\n"
+    );
+    let run = |source: &str, committed: Committed| {
+        let files = ProviderFiles {
+            root: &|_| Ok("/lib".to_string()),
+            header: &move |_| committed,
+        };
+        let (said, output) = written(source, files);
+        let runs = output.tests.iter().filter(|test| test.blocked.is_none());
+        let formats: Vec<_> = output
+            .providers
+            .iter()
+            .map(|native| marked(native.provider.text.as_bytes()).unwrap())
+            .collect();
+        (said, runs.count(), formats)
+    };
+    for format in [1, 2] {
+        let committed = Committed::Format(format);
+        assert_eq!(run(declared, committed), (vec![], 0, vec![1]));
+        let (said, runs, formats) = run(&used, committed);
+        let why = format!(
+            "(its header has format {format}, which leaves it out: `hgl prepare` writes it again)"
+        );
+        assert!(
+            said.contains(&format!(
+                "the hgraph target does not write the native type `Wire` {why} yet"
+            )),
+            "{said:?}"
+        );
+        assert!(said.iter().all(|said| said.contains(&why)), "{said:?}");
+        assert_eq!((runs, formats), (1, vec![1]));
+    }
+    assert_eq!(
+        run(&used, Committed::Format(FORMAT)),
+        (vec![], 2, vec![FORMAT])
+    );
+}
+
+/// NATIVE-6, NATIVE-7: the program's type is the provider's own. The types
+/// header of its module tells the library of it, once. A property and a
+/// function that gives one or takes a struct are read through the module's
+/// functions, and the check asks the provider for each function.
+#[test]
+fn a_program_names_the_providers_type() {
+    let source = "module demo.wires\n\
+         struct Address { host: str }\n\
+         native type Wire { peer: Address }\n\
+         native const fn wire(peer: Address) -> Wire\n\
+         native const fn number_of(one: Wire) -> i64\n\
+         test uses {\n    let one = wire(Address(host: \"a\"))\n    \
+         assert one.peer.host == \"a\"\n    assert number_of(one) == 1\n}\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let file = |path: &str| {
+        let found = output.files.iter().find(|file| file.path == path);
+        &found.unwrap_or_else(|| panic!("{path} is written")).text
+    };
+    let theirs = "::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl";
+    let types = file("modules/type-demo-wires.h");
+    assert!(
+        types.contains("#include \"/lib/demo/wires.hpp\"\n"),
+        "{types}"
+    );
+    for traits in [
+        format!("struct hglrt::value_form<{theirs}>"),
+        format!("struct std::hash<{theirs}>"),
+        format!("struct hgraph::scalar_descriptor<{theirs}>"),
+    ] {
+        assert_eq!(types.matches(&traits).count(), 1, "{types}");
+    }
+    let unit = file("modules/mod-demo-wires.cpp");
+    for part in [
+        "::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl(one_hgl)",
+        "::hgl::demo_hgl::wires_hgl::m_::wire_hgl(",
+        "::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl(one_hgl)",
+        "the native function `demo.wires::wire` gives no value",
+    ] {
+        assert!(unit.contains(part), "{part} in {unit}");
+    }
+    let [native] = output.providers.as_slice() else {
+        panic!("one module has a provider: {:?}", output.providers);
+    };
+    let check = file(&native.check);
+    for member in ["same", "hash", "text", "peer_hgl"] {
+        assert!(
+            check.contains(&format!("= &{theirs}::{member};\n")),
+            "{check}"
+        );
     }
 }

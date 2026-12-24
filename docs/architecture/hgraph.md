@@ -673,9 +673,13 @@ and a command without the flag leaves it alone.
 The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
-of each function its author defines, an adaptor's `make` among them. A unit that calls one includes the author's header by its
+of each function its author defines, an adaptor's `make` and a native type's
+`same`, `hash`, `text` and properties among them. A unit that calls one includes the author's header by its
 absolute path (LIB-15f), and repeats its declarations in a comment, so that
-it is compiled again when one changes. The driver (`hgraph/providers.rs`)
+it is compiled again when one changes. The types header of a module with a native
+type includes it too, and `emit/natives.rs` writes there what the library asks of
+a value. That file also writes, in the module's own unit, the functions that
+convert the struct of a property or of a native function's call. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes
 `modules/prov-MODULE.inputs`, a digest of what the provider is compiled
 from, which its object depends on: Ninja compares times, and a file put back

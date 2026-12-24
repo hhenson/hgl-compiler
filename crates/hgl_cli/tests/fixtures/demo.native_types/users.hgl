@@ -1,0 +1,74 @@
+# What a program does with a native type of another module.
+module demo.wire_users
+
+# eval-run: compiler, 5 tests: a native type of a provider of this repository, in each place a program has for a value #2833
+
+use demo.wires::{Address, Wire, at, number_of, wire}
+
+subscribe seen(stream: Wire) -> i64
+publish sent(stream: Wire)
+feed heard() -> i64
+
+fn made(n: i64) -> Wire => at(n)
+fn held(n: i64) -> dict<i64, Wire> {
+    when modified(n) { return delta<dict<i64, Wire>>(updated: {n: at(n)}) }
+}
+fn all(n: i64) -> dict<i64, Wire> => held(n)
+fn peer(n: i64) -> Address => made(n).peer
+fn port(n: i64) -> i64 => made(n).peer.port
+fn doubled(n: i64) -> i64 {
+    let one = made(n)
+    return twice(one)
+}
+fn twice(one: Wire) -> i64 { when modified(one) { return one.number + one.peer.port } }
+
+test a_dictionary_holds_one {
+    assert eval all(n: [1, 2]) == [{1: at(1)}, {1: at(1), 2: at(2)}]
+}
+test a_property_lifts {
+    assert eval peer(n: [1]) == [Address(host: "h", port: 1)]
+    assert eval port(n: [1, 2]) == [1, 1]
+    assert eval doubled(n: [1, 2]) == [2, 3]
+}
+fn changes(n: i64) -> bool {
+    state last: Wire? = null
+    when modified(n) {
+        let next = at(n, port: n + 10)
+        let same = last == next
+        last = next
+        return same
+    }
+}
+test a_state_holds_one {
+    assert eval changes(n: [1, 1, 2]) == [false, true, false]
+}
+
+fn seen_of(keys: set<Wire>) -> dict<Wire, i64> {
+    when modified(keys) {
+        var next: dict<Wire, i64> = {:}
+        for one in delta_value(keys).added { next[one] = number_of(one) * 10 }
+        return delta<dict<Wire, i64>>(updated: next)
+    }
+}
+adaptor watching serves seen { seen = seen_of(seen.keys) }
+fn one_of(stream: Wire) -> i64 => number_of(stream) + seen(stream)
+fn watched(n: i64) -> dict<i64, i64> => map(one_of, held(n))
+test a_subscribe_takes_one_as_its_key {
+    bind watching
+    assert eval watched(n: [1]) == [_, {1: 11}]
+}
+
+const fn total(streams: dict<requestor_id, Wire>) -> i64 {
+    var sum = 0
+    for client, one in streams { sum += number_of(one) }
+    return sum
+}
+adaptor sending serves sent, heard { heard = total(sent.stream) }
+fn told(n: i64) -> i64 {
+    sent(made(n))
+    return heard()
+}
+test a_publish_sends_one {
+    bind sending
+    assert eval told(n: [4, 5]) == [0, 4, 5]
+}

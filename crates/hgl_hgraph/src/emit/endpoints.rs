@@ -403,12 +403,17 @@ impl Family for Endpoints {
                 else {
                     return None;
                 };
-                capability_type(emitter.program, *module, *declaration)?;
                 let Some(Detail::Native(native)) =
                     emitter.program.modules[*module].details.get(*declaration)
                 else {
                     return None;
                 };
+                // NATIVE-6: a type of the program's own is its provider's.
+                if Some(*module) != emitter.program.core() {
+                    let read = emitter.expression(scope, base);
+                    return Some(emitter.native_property_read(&base.ty, *member, &read, value.at));
+                }
+                capability_type(emitter.program, *module, *declaration)?;
                 // The library names each capability method directly as core
                 // names the property (`evaluation_time`, `start`, `end`, `length`).
                 let property = &native.properties.get(*member)?.name;

@@ -49,14 +49,14 @@ use super::statements::Scope;
 use super::types::{enum_member, enum_name};
 
 /// The library's namespace for channels.
-const LIBRARY: &str = "::hglrt::channels";
+pub(super) const LIBRARY: &str = "::hglrt::channels";
 
 /// What crosses a part that both sides have one C++ type for.
 const AS_IT_IS: &str = "::std::identity{}";
 
 /// Which way a value crosses between a provider and the program.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Way {
+pub(super) enum Way {
     /// What arrives.
     In,
     /// What a call sends.
@@ -261,12 +261,7 @@ impl Emitter<'_> {
             return None;
         }
         let types = self.channel_types(&ends, bind.at)?;
-        let mut made = Converters {
-            module,
-            at: bind.at,
-            named: BTreeMap::new(),
-            declared: Vec::new(),
-        };
+        let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
             Some(ty) => self.changed(&mut made, ty, 0)?,
             None => None,
@@ -335,7 +330,7 @@ impl Emitter<'_> {
     /// The function that makes the other side's value of one of type `ty`, or
     /// `Some(None)` where both sides have one C++ type for it. It stands inside
     /// `depth` others, each with a parameter `value_NN_` of its own.
-    fn crossed(
+    pub(super) fn crossed(
         &mut self,
         made: &mut Converters,
         ty: &Type,
@@ -558,7 +553,7 @@ enum Crossed {
 /// The functions that convert between the program and one provider. Each struct
 /// and each enum has one for each [`Crossed`], however many fields are of it: a
 /// type that several others share would else be written again in each.
-struct Converters {
+pub(super) struct Converters {
     /// The provider's module.
     module: usize,
     /// Where the provider is bound.
@@ -566,7 +561,20 @@ struct Converters {
     /// The name of each, by what it converts.
     named: BTreeMap<(Crossed, (usize, usize)), String>,
     /// Their declarations, each after those it names.
-    declared: Vec<String>,
+    pub(super) declared: Vec<String>,
+}
+
+impl Converters {
+    /// None yet, for the provider of `module`. What has no C++ is reported at
+    /// `at`.
+    pub(super) fn new(module: usize, at: Location) -> Self {
+        Self {
+            module,
+            at,
+            named: BTreeMap::new(),
+            declared: Vec::new(),
+        }
+    }
 }
 
 /// Whether the delta of the result type `ty` is a type of its own, and no value
@@ -600,7 +608,7 @@ fn field(name: &str) -> String {
 }
 
 /// `part` as the other side has it, which the function `made` gives.
-fn applied(made: Option<String>, part: String) -> String {
+pub(super) fn applied(made: Option<String>, part: String) -> String {
     match made {
         Some(made) => format!("{made}({part})"),
         None => part,

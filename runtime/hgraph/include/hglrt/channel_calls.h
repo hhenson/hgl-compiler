@@ -51,7 +51,7 @@ template <class From, class To, std::size_t N>
             return to;
         }
     }
-    fail_uncoded("a channel's value has an enum value that is none of its members");
+    fail_uncoded("a provider's value has an enum value that is none of its members");
 }
 
 /// `value` with `convert` applied to what it holds, where it holds any.
