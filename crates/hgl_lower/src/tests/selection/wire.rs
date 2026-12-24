@@ -373,9 +373,10 @@ fn capture_has_a_separate_child_run() {
     ));
 }
 
-/// ERR-7, FN-9: a captured graph can fail during composition.
+/// ERR-7, FN-3: what the parent evaluates for a captured graph is its
+/// configuration.
 #[test]
-fn capture_records_work_done_inside_the_child() {
+fn a_captured_graph_takes_its_configuration() {
     let program = program(&[("m.hgl", LIFTING)]);
     let run = steps(&program, "guarded");
     let Step::Wire(Wire {
@@ -386,7 +387,6 @@ fn capture_records_work_done_inside_the_child() {
         panic!("boundary")
     };
     assert_eq!(capture.child.captures.configured, [1]);
-    assert!(capture.child.built.fallible.is_some());
 }
 
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a

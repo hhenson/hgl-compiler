@@ -1305,6 +1305,26 @@ fn an_enums_numbers_are_integers_no_two_alike() {
 
 // ---- Integer literals ----
 
+/// LEX-7: each of many least integers in one list is under its own minus,
+/// and those that are not reject in source order.
+#[test]
+fn many_least_integers_are_each_judged_by_their_own_minus() {
+    let least = "-9223372036854775808, ".repeat(1000);
+    let checked = module(&format!(
+        "const fn least() -> list<i64> => [{least}\n9223372036854775808, {least}\n\
+         -(9223372036854775808)]\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:1 parse/number.integer_range LEX-7",
+            "m.hgl:4:3 parse/number.integer_range LEX-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// LEX-7: "Minus is an operator, not part of a numeric literal. Required
 /// literal range checks use the i64/f64 domains." 2^63 is in the domain
 /// only as the operand of a minus.
