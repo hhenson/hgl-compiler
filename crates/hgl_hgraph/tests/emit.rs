@@ -2398,7 +2398,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
 /// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
 /// field or a tuple position of a `var` connection, at any depth, is a new
 /// structural port that the `var` is given; the `let` taken before keeps
-/// the port it took (#944). A fixed list's element is not written yet.
+/// the port it took (#944). A fixed list's element is replaced in the same
+/// way, at the index read before the value (GEN-21e, #1577). An unsized
+/// list's is not written yet.
 #[test]
 fn a_field_assignment_rebinds_the_var() {
     let emitted = emit_with(
@@ -2417,6 +2419,11 @@ fn a_field_assignment_rebinds_the_var() {
                     "    held[0] = second\n",
                     "    return held[0]\n",
                     "}\n",
+                    "fn growing(items: list<i64>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
                 ),
             ),
         ],
@@ -2425,7 +2432,7 @@ fn a_field_assignment_rebinds_the_var() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:5 the hgraph target does not write an assignment to this part of a connection yet"
+            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
         ]
     );
     let unit = &emitted

@@ -1778,7 +1778,7 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
                 match by.as_ref() {
-                    wire::Selector::At(index) => {
+                    wire::Selector::At { index, .. } => {
                         self.collect_hir_expr(
                             &index.value,
                             None,
@@ -1821,12 +1821,29 @@ impl<'a> RefUseAnalysis<'a> {
                         self.result_node(entry, run, locals, demand);
                     }
                 }
+                wire::Parts::Members(members) => {
+                    for member in members {
+                        self.result_node(&member.from, run, locals, demand);
+                    }
+                }
+                wire::Parts::Keyed(entries) => {
+                    for (key, entry) in entries {
+                        self.operand_node(key, run, locals, demand);
+                        self.result_node(entry, run, locals, demand);
+                    }
+                }
                 wire::Parts::Compound { part, .. } => {
                     self.result_node(part, run, locals, demand);
                 }
                 // EXPR-15, GEN-21e.2: the parts beside the replaced one are
                 // children of the connection that the part's value leaves.
                 wire::Parts::Replaced { place, part } => {
+                    for position in place.iter().flat_map(wire::Replacement::positions) {
+                        if let wire::Position::At(index) = position {
+                            let index = &index.value;
+                            self.collect_hir_expr(index, None, None, locals, None, false, demand);
+                        }
+                    }
                     self.result_node(part, run, locals, demand);
                     if let Ok(replacement) = place
                         && let Some(node) =

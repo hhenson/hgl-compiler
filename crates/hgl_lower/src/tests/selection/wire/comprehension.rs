@@ -49,7 +49,7 @@ fn comprehension_has_separate_source_and_entry_runs() {
         Some(Entry {
             from: Operand::Temp { name: Temp(0) },
             gives: Output::Value { name: Temp(1), .. },
-            count: 2,
+            count: Some(2),
         })
     ));
     assert!(matches!(
@@ -116,19 +116,18 @@ fn comprehension_preserves_binding_category_and_zero_extent() {
             count: 0
         }
     ));
-    assert_eq!(empty.entry.unwrap().count, 0);
+    assert_eq!(empty.entry.unwrap().count, Some(0));
 }
 
-/// EXPR-17, CTRL-1, CTRL-10: an unsized comprehension has a named
-/// refusal. A choice over an ordinary condition and a block with statements
+/// EXPR-17, CTRL-1, CTRL-10: an unsized comprehension has the count it is
+/// built with. A choice over an ordinary condition and a block with statements
 /// are steps of the run that takes what they give.
 #[test]
 fn a_choice_and_a_block_are_steps_of_a_run() {
     let source = include_str!("../../fixtures/comprehension/refusals/m.hgl");
     let program = program(&[("m.hgl", source)]);
     assert!(matches!(steps(&program, "entries").as_slice(),
-        [Step::Wire(Wire {what: Wired::Alias {of: Err(error)}, ..})]
-            if error.reason == &crate::reasons::UNSIZED_COMPOSED_LIST));
+        [Step::Each(each)] if matches!(each.entry, Some(Entry { count: None, .. }))));
     let at = At::new(&program, "choose", 0);
     let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     assert!(matches!(run.steps.as_slice(), [Step::Choice(_)]));

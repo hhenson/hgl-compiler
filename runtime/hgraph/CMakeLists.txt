@@ -246,6 +246,7 @@ add_library(hglrt SHARED
     src/host.cpp
     src/key_sets.cpp
     src/list_endpoints.cpp
+    src/made.cpp
     src/map_entries.cpp
     src/output.cpp
     src/scalar.cpp

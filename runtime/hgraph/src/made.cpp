@@ -1,0 +1,93 @@
+// The children of a growing list and of a dictionary made of connections
+// (EXPR-9, EXPR-17), each in step with the connection it was given.
+
+#include <hglrt/made.h>
+
+#include "map_entries.h"
+
+#include <hgraph/types/subgraph_wiring.h>
+
+#include <cstddef>
+
+namespace hglrt::detail {
+namespace {
+
+/// Whether `part` has something for its child: a change, the loss of its
+/// value, or another connection than last cycle's (CTRL-2).
+bool has_news(const hgraph::TSInputView& part) {
+    return !part.valid() || part.modified() || part.delta_is_sampled_rebind();
+}
+
+/// EXPR-17, TIME-9: bring the growing list `target` in step with the fixed
+/// list `parts`, whose positions it has. It has them from the first cycle in
+/// which one is valid, and is not valid before.
+void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts) {
+    const auto size = parts.data_view().indexed_child_count();
+    const auto held = target.data_view().indexed_child_count();
+    if (held != size) {
+        bool some = false;
+        for (std::size_t at = 0; at < size && !some; ++at) {
+            some = parts.indexed_child_at(at).valid();
+        }
+        if (!some) {
+            return;
+        }
+        target.as_list().resize(size);
+    }
+    for (std::size_t at = 0; at < size; ++at) {
+        const auto part = parts.indexed_child_at(at);
+        if (held != size ? part.valid() : has_news(part)) {
+            keyed_detail::forward_map_entry(target.indexed_child_at(at), part);
+        }
+    }
+}
+
+/// The node of a growing list made of connections ([`made_list`]).
+struct MadeList {
+    using Element = hgraph::TsVar<"C">;
+    static constexpr auto name = "hgl.made_list";
+
+    static void eval(hgraph::In<"parts", hgraph::TSL<Element, hgraph::SIZE<"N">>, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Out<hgraph::TSL<Element>> out) {
+        publish_made_list(out.base(), parts.base());
+    }
+};
+
+} // namespace
+
+hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts) {
+    return hgraph::wire<MadeList>(wiring, hgraph::Port<void>{wiring, parts}).erased();
+}
+
+void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts,
+                          std::span<const hgraph::Value> keys) {
+    const auto entries = target.as_dict();
+    const auto now = target.evaluation_time();
+    const bool fresh = entries.empty();
+    if (fresh) {
+        for (const auto& key : keys) {
+            keyed_detail::hold_key(target, key.view());
+        }
+    }
+    bool some = false;
+    for (std::size_t at = 0; at < keys.size(); ++at) {
+        const auto part = parts.indexed_child_at(at);
+        const auto key = keys[at].view();
+        if (part.valid()) {
+            some = true;
+            if (fresh || has_news(part) || !entries.at(key).valid()) {
+                auto mutation = entries.begin_mutation(now);
+                keyed_detail::forward_map_entry({target.output(), mutation.at(key), now}, part);
+            }
+        } else {
+            // SET-1: an entry that loses its value keeps its key.
+            keyed_detail::forward_map_entry(entries.at(key), part);
+        }
+    }
+    if (!some && target.valid()) {
+        keyed_detail::withdraw_value(target);
+    }
+    keyed_detail::pass_keys_on(target);
+}
+
+} // namespace hglrt::detail

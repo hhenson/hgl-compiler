@@ -5,9 +5,41 @@ use hgl_analyser::Type;
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
 use hgl_lower::types::fixed_list_size;
-use hgl_lower::wire::{Follow, Operand, Parts, Selector, Unwritten, Wire};
+use hgl_lower::wire::{
+    Follow, Member, Operand, Parts, Position, Replacement, Selector, Unwritten, Wire,
+};
 
 use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
+
+/// GEN-21e: where a part is in the connection an assignment rebinds.
+pub(in crate::emit) enum Slot {
+    /// A field of a struct or a position of a tuple.
+    Field(usize),
+    /// The C++ of an index into a fixed list, evaluated once already.
+    Element(String),
+}
+
+impl Slot {
+    /// The part of the connection `parent` that this is.
+    fn read(&self, parent: &str) -> String {
+        let ns = runtime::NAMESPACE;
+        match self {
+            Self::Field(index) => format!("::{ns}::field_port<{index}>({parent})"),
+            Self::Element(index) => format!("::{ns}::element_port({parent}, {index})"),
+        }
+    }
+
+    /// EXPR-15: the connection that is `parent` with this part from `part`.
+    fn replaced(self, parent: &str, part: &str) -> String {
+        let ns = runtime::NAMESPACE;
+        match self {
+            Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
+            Self::Element(index) => {
+                format!("::{ns}::replaced_element({parent}, {index}, {part})")
+            }
+        }
+    }
+}
 
 impl Printer<'_> {
     /// EXPR-7, TYPE-9: check the target's parent form before taking the
@@ -43,13 +75,18 @@ impl Printer<'_> {
                         emitter.missing_reason(at, reason)
                     });
             }
-            Selector::At(index) => {
+            Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
-                if wire.sequenced {
+                if wire.sequenced || *save_parent {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
                     let index = emitter.ordinary(scope, index);
                     let at = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
-                    return format!("::{ns}::element_port({held}, {at})");
+                    let child = format!("::{ns}::element_port({held}, {at})");
+                    // GEN-21e.3: the write back is at the same parent and key.
+                    if *save_parent {
+                        self.saved.save(held, Slot::Element(at));
+                    }
+                    return child;
                 }
                 let index = emitter.ordinary(scope, index);
                 return format!("::{ns}::element_port({port}, {index})");
@@ -113,10 +150,7 @@ impl Printer<'_> {
         ty: &Type,
         parts: &Parts,
     ) -> String {
-        let ns = runtime::NAMESPACE;
-        let replace = |parent: String, index, part: String| {
-            format!("::{ns}::replaced_field<{index}>({parent}, {part})")
-        };
+        let replace = |parent: String, slot: Slot, part: String| slot.replaced(&parent, &part);
         match parts {
             Parts::Compound { parents, part } => {
                 let part = self.supply(emitter, scope, part);
@@ -125,7 +159,7 @@ impl Printer<'_> {
                     .unwrap_or_else(|| {
                         // NATIVE-7: a refused call can skip all inputs. Only
                         // report the write if a parent itself disallows it.
-                        if parents.iter().all(|ty| emitter.structural_parent(ty)) {
+                        if parents.iter().all(|ty| emitter.rebound_parent(ty)) {
                             "0".into()
                         } else {
                             emitter.missing_reason(at, &WIRE_PLACE)
@@ -133,7 +167,27 @@ impl Printer<'_> {
                     })
             }
             Parts::Entries(entries) => emitter.list_literal_port(scope, self, at, ty, entries),
+            Parts::Members(members) => self.members(emitter, scope, at, ty, members),
+            Parts::Keyed(entries) => self.keyed(emitter, scope, at, ty, entries),
             Parts::Replaced { place, part } => {
+                // GEN-21e.2: "each key is evaluated once, in written order,
+                // then the value assigned".
+                let mut slots = Vec::new();
+                for position in place.iter().flat_map(Replacement::positions) {
+                    slots.push(match position {
+                        Position::Member(index) => Slot::Field(*index),
+                        Position::At(index) => {
+                            let index = emitter.ordinary(scope, index);
+                            Slot::Element(Self::hold(
+                                emitter,
+                                scope,
+                                "index",
+                                "::hgraph::Int",
+                                index,
+                            ))
+                        }
+                    });
+                }
                 // GEN-21e.2: even an ordinary choice can rebind the root.
                 let written = self.supply(emitter, scope, part);
                 let part = if matches!(part, Ok(Operand::Temp { .. })) && !self.holds(part) {
@@ -147,11 +201,11 @@ impl Printer<'_> {
                 };
                 // GEN-21e.2: an unsupported parent stops the replacement
                 // before we need the selected root or its index (EXPR-7).
-                if !emitter.structural_parent(ty)
+                if !emitter.rebound_parent(ty)
                     || place
                         .path
                         .iter()
-                        .any(|(_, parent)| !emitter.structural_parent(parent))
+                        .any(|(_, parent)| !emitter.rebound_parent(parent))
                 {
                     return emitter.missing_reason(at, &WIRE_PLACE);
                 }
@@ -162,14 +216,15 @@ impl Printer<'_> {
                 place
                     .rebuild(
                         root,
+                        slots,
                         part,
-                        |parent, index, _| {
+                        |parent, slot, _| {
                             Some(Self::hold(
                                 emitter,
                                 scope,
                                 "parent",
                                 "auto",
-                                format!("::{ns}::field_port<{index}>({parent})"),
+                                slot.read(parent),
                             ))
                         },
                         replace,
@@ -177,5 +232,83 @@ impl Printer<'_> {
                     .unwrap_or_else(|| emitter.missing_reason(at, &WIRE_PLACE))
             }
         }
+    }
+
+    /// TYPE-5, EXPR-8: a struct or a tuple made of connections. Its fields
+    /// are evaluated as lowering orders them and given in their own order.
+    fn members(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        at: Location,
+        ty: &Type,
+        members: &[Member],
+    ) -> String {
+        let Some(schema) = emitter.temporal_schema(ty, at) else {
+            return "0".into();
+        };
+        scope.acted = true;
+        let mut fields = vec![String::new(); members.len()];
+        for member in members {
+            fields[member.index] = self.held_part(emitter, scope, &member.from);
+        }
+        format!(
+            "::{}::made<{schema}>({WIRING}, {})",
+            runtime::NAMESPACE,
+            fields.join(", ")
+        )
+    }
+
+    /// EXPR-9: a dictionary of ordinary keys whose values are connections.
+    fn keyed(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        at: Location,
+        ty: &Type,
+        entries: &[(Operand, Result<Operand, Unwritten>)],
+    ) -> String {
+        let Type::Dict { key, value } = ty else {
+            return emitter.missing_reason(at, &WIRE_CHILD);
+        };
+        let (Some(_), Some(value)) = (
+            emitter.temporal_schema(ty, at),
+            emitter.temporal_schema(value, at),
+        ) else {
+            return "0".into();
+        };
+        let Some(written) = emitter.written_type(key, at) else {
+            return "0".into();
+        };
+        scope.acted = true;
+        let mut keys = Vec::new();
+        let mut children = Vec::new();
+        for (key, from) in entries {
+            let key = self.operand(emitter, scope, key).unwrap_or_default();
+            keys.push(Self::hold(emitter, scope, "key", &written, key));
+            let part = self.held_part(emitter, scope, from);
+            children.push(format!("({part}).erased()"));
+        }
+        format!(
+            "::{}::made_dictionary<{written}, {value}>({WIRING}, {{{}}}, {{{}}})",
+            runtime::NAMESPACE,
+            keys.join(", "),
+            children.join(", ")
+        )
+    }
+
+    /// EXPR-2: a part as it is where it is written, which a later part's
+    /// statements cannot change.
+    fn held_part(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, Unwritten>,
+    ) -> String {
+        let port = self.supply(emitter, scope, from);
+        if self.holds(from) {
+            return port;
+        }
+        Self::hold(emitter, scope, "part", "auto", port)
     }
 }

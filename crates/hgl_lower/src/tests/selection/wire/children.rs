@@ -1,9 +1,10 @@
 //! Inspect the flat graph runs for child reads, construction and rebinding.
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, steps, wire};
-use crate::wire::{Follow, Parts, Selector};
+use crate::wire::{Follow, Parts, Position, Selector};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
+const MADE: &str = include_str!("../../fixtures/made/m.hgl");
 
 fn child(step: &Step) -> (&Operand, &Selector) {
     let Step::Wire(Wire {
@@ -97,11 +98,16 @@ fn replacement_saves_each_parent_before_writing_back() {
 
     let mut reads = Vec::new();
     let mut writes = Vec::new();
+    let positions = place.positions().map(|position| match position {
+        Position::Member(index) => *index,
+        Position::At(_) => panic!("a field of a struct"),
+    });
     let result = place.rebuild(
         "drawing",
+        positions.collect(),
         "rhs",
         |parent, index, _| {
-            reads.push((*parent, index));
+            reads.push((*parent, *index));
             match *parent {
                 "drawing" => Some("segment"),
                 "segment" => Some("start"),
@@ -201,7 +207,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
     for name in ["fixed", "direct"] {
         let run = steps(&program, name);
         assert_eq!(run.len(), 1);
-        assert!(matches!(child(&run[0]).1, Selector::At(_)));
+        assert!(matches!(child(&run[0]).1, Selector::At { .. }));
     }
     for name in ["last", "unknown", "entry"] {
         let run = steps(&program, name);
@@ -342,4 +348,121 @@ fn compound_assignment_keeps_the_left_parents_across_a_rebinding() {
     );
     assert_eq!(result, Some("original"));
     assert_eq!(update.gives, Some(Output::Var(root)));
+}
+
+/// The members of the connection that `step` makes: the position of each
+/// with the temporary it is.
+fn members(step: &Step) -> Vec<(usize, Option<u32>)> {
+    let Step::Wire(Wire {
+        what: Wired::Made { parts, .. },
+        ..
+    }) = step
+    else {
+        panic!("a made connection")
+    };
+    let Parts::Members(members) = &**parts else {
+        panic!("members")
+    };
+    members
+        .iter()
+        .map(|member| match &member.from {
+            Ok(Operand::Temp { name }) => (member.index, Some(name.0)),
+            Ok(Operand::Local { .. }) => (member.index, None),
+            _ => panic!("the member's connection"),
+        })
+        .collect()
+}
+
+/// TYPE-5, EXPR-2, UNIT-8: fields are taken in written order, then what is
+/// left out: the constant of a default, or a child that is never valid. A
+/// `null` written for a `T?` is a constant.
+#[test]
+fn a_constructor_is_a_connection_of_its_fields() {
+    let program = program(&[("m.hgl", MADE)]);
+    let run = steps(&program, "swapped");
+    let [
+        Step::Wire(Wire {
+            what: Wired::Constant { .. },
+            ..
+        }),
+        Step::Wire(Wire {
+            what: Wired::Constant { .. },
+            ..
+        }),
+        Step::Wire(Wire {
+            what: Wired::Silent { .. },
+            ..
+        }),
+        quote,
+    ] = run.as_slice()
+    else {
+        panic!("the constant written, the default and the silent child: {run:#?}")
+    };
+    assert_eq!(
+        members(quote),
+        [(1, None), (0, Some(0)), (2, Some(1)), (3, Some(2))]
+    );
+    let run = steps(&program, "nulled");
+    assert!(matches!(
+        &run[0],
+        Step::Wire(Wire {
+            what: Wired::Constant { .. },
+            ..
+        })
+    ));
+    // `note` is written, and `venue` left out.
+    let made = members(run.last().unwrap());
+    assert_eq!(made, [(0, None), (1, None), (3, Some(0)), (2, Some(1))]);
+    let run = steps(&program, "pair");
+    assert_eq!(members(&run[0]), [(0, None), (1, None)]);
+}
+
+/// EXPR-9: a dictionary with ordinary keys holds the connection written for
+/// each of them, a constant among them.
+#[test]
+fn a_dictionary_with_ordinary_keys_is_a_connection_of_its_values() {
+    let program = program(&[("m.hgl", MADE)]);
+    let run = steps(&program, "keyed");
+    let [Step::Wire(_), Step::Wire(made)] = run.as_slice() else {
+        panic!("the constant and the dictionary")
+    };
+    let Wired::Made { parts, .. } = &made.what else {
+        panic!("a made connection")
+    };
+    assert!(matches!(
+        &**parts,
+        Parts::Keyed(entries) if matches!(entries.as_slice(), [
+            (_, Ok(Operand::Local { .. })),
+            (_, Ok(Operand::Temp { name: Temp(0) })),
+        ])
+    ));
+}
+
+/// EXPR-15, GEN-21e: an ordinary index into a fixed list is a place, kept by
+/// the assignment for its write. A compound one saves the list it reads.
+#[test]
+fn an_element_of_a_fixed_list_is_a_place() {
+    let program = program(&[("m.hgl", MADE)]);
+    let at = At::new(&program, "element", 1);
+    let run = at.lower(1).steps;
+    let Some(Step::Wire(update)) = run.last() else {
+        panic!("the replacement")
+    };
+    let Wired::Made { parts, .. } = &update.what else {
+        panic!("a made connection")
+    };
+    let Parts::Replaced {
+        place: Ok(place), ..
+    } = &**parts
+    else {
+        panic!("a replaced element")
+    };
+    assert!(place.path.is_empty() && matches!(place.member, Position::At(_)));
+    let at = At::new(&program, "added", 1);
+    let run = at.lower(1).steps;
+    assert!(run.iter().any(|step| matches!(
+        step,
+        Step::Wire(Wire { what: Wired::Child { by, .. }, .. })
+            if matches!(**by, Selector::At { save_parent: true, .. })
+    )));
 }
