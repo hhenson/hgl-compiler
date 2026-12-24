@@ -1,22 +1,31 @@
 //! What a generic body's own `requires` says of a call the body makes
 //! (GEN-7c), beyond the finite domains ([`super::finite`]): a condition the
 //! callee states as the body does holds for everything the body admits,
-//! and a trial the body's own condition excludes is not one it admits.
+//! and a trial the body's own condition excludes is not one it admits. Also
+//! the relation `T is S` (GEN-3e), judged of a type of the body by the same
+//! condition: what the body states of a T holds for the callee, and lets it
+//! be given where an S is expected (GEN-7d).
 
-use super::required;
 use super::{
-    FiniteDomains, conjoined_terms, declared_requirement, field_view, forwarded_parameter, identity,
+    Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
+    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    strip_null_where_resolved,
 };
 use crate::body::Site;
-use crate::body::terms::{Operand, Predicate};
+use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::constant::Scope;
-use crate::declared::{same_type, substitute_within};
-use crate::program::{Binding, LocalKind};
-use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Type};
-use crate::values::fit::whole;
+use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::program::{Binding, LocalKind, Program};
+use crate::types::{
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
+};
+use crate::values::fit::{is_or_inherits, parents_above, whole};
 use crate::values::inference::unsaid;
+use crate::values::read_flow::StatedOf;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
+use hgl_source::Span;
+use std::cell::RefCell;
 
 /// The callee's side of a comparison: its generic parameters and what the
 /// call gives each, with each quantifier's name as the body's own.
@@ -322,4 +331,561 @@ impl Typer<'_> {
             _ => None,
         }
     }
+}
+
+impl Typer<'_> {
+    /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration
+    /// being read says a type of its body is, or inherits from: under
+    /// `T is S` S itself, and under a membership each that "every listed
+    /// type that the rest of the `requires` does not rule out" is. Only a
+    /// struct the condition names, or one above it, can be one.
+    pub(super) fn structs_stated(&self) -> Vec<(StatedOf, Type)> {
+        let program = self.env.program;
+        let generics = &self.env.signature.generics;
+        let mut found: Vec<(StatedOf, Type)> = Vec::new();
+        let Some(condition) = self.env.declaration.written_condition(program) else {
+            return found;
+        };
+        let named = structs_named(program, &condition);
+        if named.is_empty() {
+            return found;
+        }
+        let trials: Vec<_> = {
+            let domains = self.finite_domains();
+            let memberships = domains.memberships();
+            let trials = self.admitted_trials(&domains, &memberships);
+            // More than the limit are incomplete, and prove nothing.
+            (trials.len() <= crate::INSTANCES).then_some(trials)
+        }
+        .unwrap_or_default();
+        let listed = |at: Location, parent: &Type| {
+            !trials.is_empty()
+                && trials.iter().all(|trial| {
+                    trial.iter().any(|(of, given)| {
+                        *of == at
+                            && matches!(given, Argument::Type(given)
+                                if is_or_inherits(program, given, parent) == Some(true))
+                    })
+                })
+        };
+        // The type of a field has a name that no condition writes.
+        let field = Type::Parameter {
+            name: "_".to_string(),
+            at: Location::new(condition.view().at().file, Span::empty(0)),
+        };
+        let types = generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Type | GenericKind::Plain));
+        let mut subjects = Vec::new();
+        for generic in types {
+            subjects.push((StatedOf::Fields(generic.at), &field, Some(generic.at)));
+        }
+        let own = self.own_types(&condition);
+        for ty in &own {
+            subjects.push((StatedOf::Type(ty.clone()), ty, None));
+        }
+        for (of, ty, fields_of) in subjects {
+            for parent in &named {
+                let known = |(known, above): &(StatedOf, Type)| {
+                    *known == of && is_or_inherits(program, above, parent) == Some(true)
+                };
+                let subject = Subject {
+                    program,
+                    ty,
+                    other: parent,
+                    asked: Question::Inherits,
+                    followed: FOLLOWED,
+                    fields_of,
+                    condition: &condition,
+                };
+                let holds = !found.iter().any(known)
+                    && (subject.said_by(&condition, true) == Some(true)
+                        || fields_of.is_none()
+                            && matches!(ty, Type::Parameter { at, .. } if listed(*at, parent)));
+                if holds {
+                    found.push((of.clone(), parent.clone()));
+                }
+            }
+        }
+        found
+    }
+}
+
+impl Typer<'_> {
+    /// The types of the body that `condition` can speak of: each type
+    /// parameter, and each member of a pack that the condition or the
+    /// signature names, each once.
+    fn own_types(&self, condition: &SourceUse) -> Vec<Type> {
+        let signature = &self.env.signature;
+        let found = RefCell::new(Vec::new());
+        for generic in &signature.generics {
+            if matches!(generic.kind, GenericKind::Type | GenericKind::Plain) {
+                found.borrow_mut().push(Type::Parameter {
+                    name: generic.name.clone(),
+                    at: generic.at,
+                });
+            }
+        }
+        let members = |ty: &Type| {
+            ty.any_part(
+                &|part| {
+                    let mut found = found.borrow_mut();
+                    if matches!(part, Type::PackMember { .. }) && !found.contains(part) {
+                        found.push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+        };
+        let parameters = signature.parameters.iter().map(|parameter| &parameter.ty);
+        parameters.chain(&signature.result).for_each(members);
+        for relation in condition.operations().filter(SourceUse::relation) {
+            if let Some((left, _)) = relation.predicate_pair()
+                && let Some(read) = self.env.program.written_of(left.owner, left.used)
+            {
+                members(&read.ty);
+            }
+        }
+        found.into_inner()
+    }
+}
+
+/// The structs that the relations of `condition` name, each once, then
+/// those they inherit from.
+fn structs_named(program: &Program, condition: &SourceUse) -> Vec<Type> {
+    let mut found: Vec<Type> = Vec::new();
+    let is_struct = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    };
+    for relation in condition.operations().filter(SourceUse::relation) {
+        let Some((left, right)) = relation.predicate_pair() else {
+            continue;
+        };
+        let right = right.ungrouped();
+        let sides = if right.constraint_set() {
+            right.parts().collect()
+        } else {
+            vec![left, right]
+        };
+        for side in sides {
+            let side = side.ungrouped();
+            if let Some(read) = program.written_of(side.owner, side.used)
+                && is_struct(&read.ty)
+                && !found.contains(&read.ty)
+            {
+                found.push(read.ty.clone());
+            }
+        }
+    }
+    for index in 0..found.len() {
+        let named = found[index].clone();
+        parents_above(program, &named, &mut |above| {
+            if let Some(above) = above
+                && is_struct(above)
+                && !found.contains(above)
+            {
+                found.push(above.clone());
+            }
+            found.len() < crate::INSTANCES
+        });
+    }
+    found
+}
+
+/// What the equality or the membership `node` comes to by a `T is S` that the
+/// caller states of a type it names, `of_caller` reading each operand: under
+/// `T is Flat` no T is a `Round` that inherits from `Shape` alone (GEN-7c,
+/// condition 2).
+pub(super) fn stated_equality(
+    node: &SourceUse,
+    program: &Program,
+    of_caller: &dyn Fn(&SourceUse) -> Option<Type>,
+) -> Option<bool> {
+    let (left, right) = node.predicate_pair()?;
+    let (left, right) = (left.ungrouped(), right.ungrouped());
+    let symbolic = |operand: &SourceUse| of_caller(operand).filter(names_parameter);
+    let is = |ty: &Type, other: &SourceUse| {
+        let other = of_caller(other)?;
+        (whole(&other) && !names_parameter(&other))
+            .then(|| stated(program, ty, &other, FOLLOWED, Question::Equal))?
+    };
+    match node.predicate()? {
+        relation @ (Predicate::Equal | Predicate::NotEqual) => {
+            let same = match symbolic(&left) {
+                Some(ty) => is(&ty, &right),
+                None => is(&symbolic(&right)?, &left),
+            }?;
+            Some(same == (relation == Predicate::Equal))
+        }
+        Predicate::Membership if right.constraint_set() => {
+            let ty = symbolic(&left)?;
+            let mut held = Some(false);
+            for member in right.parts() {
+                match is(&ty, &member) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => held = None,
+                }
+            }
+            held
+        }
+        _ => None,
+    }
+}
+
+/// How far one parameter's bound is followed to another's, `T == U`: a
+/// `requires` may state such equalities in a ring.
+const FOLLOWED: usize = 4;
+
+/// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it. A type
+/// that names a generic parameter of the caller is told by what the caller
+/// states of it (GEN-7c). `None` where that does not say.
+pub(super) fn is_or_inherits_as_stated(
+    program: &Program,
+    ty: &Type,
+    parent: &Type,
+) -> Option<bool> {
+    let read = |ty: &Type| strip_null_where_resolved(ty.clone());
+    told(program, &read(ty), &read(parent), FOLLOWED)
+}
+
+fn told(program: &Program, ty: &Type, parent: &Type, followed: usize) -> Option<bool> {
+    let known = is_or_inherits(program, ty, parent);
+    if known.is_some() || !whole(parent) {
+        return known;
+    }
+    stated(program, ty, parent, followed, Question::Inherits).or_else(|| match ty {
+        // A struct has no `?` to lose, so `strip_null(T)` is that T.
+        Type::StripNull(inner) => told(program, inner, parent, followed).filter(|held| *held),
+        _ => None,
+    })
+}
+
+/// What is asked of a type and another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Question {
+    /// Whether it is that one, or inherits from it.
+    Inherits,
+    /// Whether it is that one.
+    Equal,
+}
+
+/// What the declaration of the generic parameter that `ty` names states of
+/// `ty`, a `T`, a `Ps[k]` or a type written with one: the answer to `asked`
+/// about `ty` and `other` for every type its `requires` admits.
+fn stated(
+    program: &Program,
+    ty: &Type,
+    other: &Type,
+    followed: usize,
+    asked: Question,
+) -> Option<bool> {
+    let left = followed.checked_sub(1)?;
+    let at = parameter_named(ty)?;
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declaration) in module.declarations.iter().enumerate() {
+            if declaration.at.file != at.file {
+                continue;
+            }
+            let Some((parameters, condition)) = required(program, (index, position)) else {
+                continue;
+            };
+            if parameters.iter().any(|generic| generic.at == at) {
+                let subject = Subject {
+                    program,
+                    ty,
+                    other,
+                    asked,
+                    followed: left,
+                    fields_of: None,
+                    condition: &condition,
+                };
+                return subject.said_by(&condition, true);
+            }
+        }
+    }
+    None
+}
+
+/// The one generic parameter that `ty` names. `None` for a type that names
+/// none, or more.
+fn parameter_named(ty: &Type) -> Option<Location> {
+    let named = RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } = part {
+                let mut named = named.borrow_mut();
+                if !named.contains(at) {
+                    named.push(*at);
+                }
+            }
+            false
+        },
+        &|_| false,
+    );
+    match named.into_inner().as_slice() {
+        [at] => Some(*at),
+        _ => None,
+    }
+}
+
+/// A type that a `requires` may speak of, and what is asked of it.
+#[derive(Clone, Copy)]
+struct Subject<'a> {
+    program: &'a Program,
+    ty: &'a Type,
+    other: &'a Type,
+    asked: Question,
+    followed: usize,
+    /// The struct parameter that `ty` is the type of a field of, in a loop
+    /// over them.
+    fields_of: Option<Location>,
+    /// The whole `requires` that states it.
+    condition: &'a SourceUse,
+}
+
+impl Subject<'_> {
+    /// The answer that holds wherever `node` does, or, with `positive`
+    /// false, wherever it does not. GEN-15: a conjunction says what either
+    /// side does; a disjunction only what both say.
+    fn said_by(&self, node: &SourceUse, positive: bool) -> Option<bool> {
+        let node = &node.condition_term();
+        match node.predicate() {
+            Some(Predicate::Not) => self.said_by(&node.operand(Operand::Sole)?, !positive),
+            Some(Predicate::And | Predicate::Or) => {
+                let (left, right) = node.predicate_pair()?;
+                let left = self.said_by(&left, positive);
+                if (node.predicate() == Some(Predicate::And)) == positive {
+                    return left.or_else(|| self.said_by(&right, positive));
+                }
+                left.filter(|_| left == self.said_by(&right, positive))
+            }
+            Some(
+                relation @ (Predicate::Is
+                | Predicate::Equal
+                | Predicate::NotEqual
+                | Predicate::Membership),
+            ) => self.said_by_relation(node, relation, positive),
+            None if positive && node.quantifier() == Some(CollectionMode::All) => {
+                self.said_by_each(node)
+            }
+            _ => None,
+        }
+    }
+
+    fn said_by_relation(
+        &self,
+        node: &SourceUse,
+        relation: Predicate,
+        positive: bool,
+    ) -> Option<bool> {
+        let (left, right) = node.predicate_pair()?;
+        let written = |node: &SourceUse| {
+            let node = node.ungrouped();
+            Some(&self.program.written_of(node.owner, node.used)?.ty)
+        };
+        let names = |node: &SourceUse| written(node).is_some_and(|ty| self.is_subject(ty));
+        // GEN-7c: which one type it is, a call is tried for with each that an
+        // equality or a membership lists ([`Typer::admitted_trials`]).
+        if self.asked == Question::Equal && relation != Predicate::Is {
+            return None;
+        }
+        match relation {
+            Predicate::Is => {
+                if !names(&left) {
+                    return None;
+                }
+                let parent = written(&right)?;
+                if positive {
+                    self.under(parent)
+                } else {
+                    // Where it is no S, it is nothing that is one.
+                    let within = told(self.program, self.other, parent, self.followed);
+                    (within == Some(true)).then_some(false)
+                }
+            }
+            Predicate::Equal | Predicate::NotEqual => {
+                let other = if names(&left) {
+                    written(&right)?
+                } else if names(&right) {
+                    written(&left)?
+                } else {
+                    return None;
+                };
+                if positive == (relation == Predicate::Equal) {
+                    self.of(other)
+                } else {
+                    self.excluded(same_type(self.other, other)?)
+                }
+            }
+            _ => {
+                if !names(&left) {
+                    return None;
+                }
+                let right = right.ungrouped();
+                if right.category_operand() {
+                    return self.in_category(Categories::written(&right), positive);
+                }
+                if !right.constraint_set() {
+                    return None;
+                }
+                let members: Vec<_> = right.parts().collect();
+                if positive {
+                    let mut said = members.iter().map(|member| self.of(written(member)?));
+                    let first = said.next()??;
+                    return said.all(|next| next == Some(first)).then_some(first);
+                }
+                self.excluded(members.iter().any(|member| {
+                    written(member).is_some_and(|ty| same_type(self.other, ty) == Some(true))
+                }))
+            }
+        }
+    }
+
+    /// Whether `ty`, as a `requires` writes it, is the type asked about.
+    fn is_subject(&self, ty: &Type) -> bool {
+        names_parameter(ty) && same_type(ty, self.ty) == Some(true)
+    }
+
+    /// The answer of a type that is `ty`.
+    fn of(&self, ty: &Type) -> Option<bool> {
+        if self.is_subject(ty) {
+            return None;
+        }
+        match self.asked {
+            Question::Inherits => told(self.program, ty, self.other, self.followed),
+            Question::Equal => same_type(ty, self.other),
+        }
+    }
+
+    /// The answer of every type that is `parent`, or inherits from it.
+    fn under(&self, parent: &Type) -> Option<bool> {
+        if !abstract_struct(self.program, parent)? {
+            // GEN-3e, condition 3: "the relation holds for that type alone".
+            return self.of(parent);
+        }
+        if self.asked == Question::Inherits
+            && told(self.program, parent, self.other, self.followed) == Some(true)
+        {
+            return Some(true);
+        }
+        // A struct may inherit from two abstract ones. Any other type is one
+        // of these only where it is under `parent` itself.
+        let alone = self.asked == Question::Equal || !abstract_struct(self.program, self.other)?;
+        (alone && is_or_inherits(self.program, self.other, parent) == Some(false)).then_some(false)
+    }
+
+    /// The answer where the subject is known not to be the type asked
+    /// about, `outside` being whether that is known. A child of an abstract
+    /// struct may still be one of it.
+    fn excluded(&self, outside: bool) -> Option<bool> {
+        (outside && abstract_struct(self.program, self.other) == Some(false)).then_some(false)
+    }
+
+    /// GEN-3b: what the category of the subject says of it.
+    fn in_category(&self, category: Categories, positive: bool) -> Option<bool> {
+        let own = category_holds(self.program, self.other, category)?;
+        let open = abstract_struct(self.program, self.other)?
+            && !category.intersection(Categories::ANY_STRUCT).is_empty();
+        (own != positive && !open).then_some(false)
+    }
+
+    /// GEN-17: whether every instance has the member of `pack` at `key`: a
+    /// position below its minimum, or a key that the `requires` says it has,
+    /// `k in arg_keys(Ps)`.
+    fn present(&self, pack: Location, key: &Constant) -> bool {
+        let local = |name: &SourceUse| match self.program.binding_of(name.owner, name.used) {
+            Some(Binding::Local { at, .. }) => Some(*at),
+            _ => None,
+        };
+        let mut relations = Vec::new();
+        conjoined_terms(self.condition, &SourceUse::relation, &mut relations);
+        guaranteed_member(self.program, pack, key)
+            || relations.iter().any(|relation| {
+                let ConstantValue::Parameter { at, .. } = &key.value else {
+                    return false;
+                };
+                relation.predicate() == Some(Predicate::Membership)
+                    && relation.predicate_pair().is_some_and(|(left, right)| {
+                        local(&left.ungrouped()) == Some(*at)
+                            && pack_view(right).is_some_and(|(view, name)| {
+                                view.bare_name() == Some("arg_keys") && local(&name) == Some(pack)
+                            })
+                    })
+            })
+    }
+
+    /// GEN-10, GEN-17: what an `each` over the pack that the subject is a
+    /// member of states of each member, and one over the fields of a struct
+    /// of each field. "Within an `each` whose view may be empty it states
+    /// nothing of a type parameter of the declaration."
+    fn said_by_each(&self, node: &SourceUse) -> Option<bool> {
+        let bound = node.quantifier_name()?;
+        let at = Location::new(node.view().at().file, bound.span);
+        let one = Type::Parameter {
+            name: bound.text.to_string(),
+            at,
+        };
+        let domain = node.iteration_domain()?;
+        let body = node.iteration_body()?;
+        if let Some((_, subject)) = field_view(domain.clone()) {
+            let Binding::Local { at: over, .. } =
+                self.program.binding_of(subject.owner, subject.used)?
+            else {
+                return None;
+            };
+            let same = self.fields_of? == *over;
+            let field = Subject {
+                ty: &one,
+                fields_of: None,
+                ..*self
+            };
+            return same.then(|| field.said_by(&body, true))?;
+        }
+        let (view, name) = pack_view(domain)?;
+        let Binding::Local { at: pack, .. } = self.program.binding_of(name.owner, name.used)?
+        else {
+            return None;
+        };
+        let Type::PackMember {
+            pack: of,
+            key,
+            name,
+        } = self.ty
+        else {
+            return None;
+        };
+        // An `each` says nothing of a member the pack may not have.
+        if of != pack || !self.present(*pack, key) {
+            return None;
+        }
+        let ty = if view.bare_name() == Some("arg_keys") {
+            Type::PackMember {
+                pack: *pack,
+                name: name.clone(),
+                key: Constant {
+                    text: bound.text.to_string(),
+                    value: ConstantValue::Parameter {
+                        name: bound.text.to_string(),
+                        at,
+                    },
+                },
+            }
+        } else {
+            one
+        };
+        Subject { ty: &ty, ..*self }.said_by(&body, true)
+    }
+}
+
+/// Whether `ty` is an abstract struct. `None` where it is not known.
+fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+    Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
 }

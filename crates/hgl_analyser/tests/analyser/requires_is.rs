@@ -1,0 +1,233 @@
+//! The analyser against GEN-3e: `requires T is S` holds where T is the
+//! struct S, or a struct that inherits from it. It is judged at a call, of a
+//! candidate and of a struct's application, and in a body by what the
+//! `requires` states of a T (GEN-7b, GEN-7c, GEN-7d; hgl-compiler#2773).
+
+use crate::common;
+
+use common::{check, expected_rejections, marked};
+
+/// Checks a complete module against its own `# expect-error` lines.
+#[track_caller]
+fn as_annotated(name: &str, text: &str) {
+    let checked = check(&[(name, text)]);
+    let mut found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let mut at = finding.at.rsplit(':');
+            let line = at.nth(1).and_then(|line| line.parse::<usize>().ok());
+            (line.expect("a line"), finding.code.clone())
+        })
+        .collect();
+    found.sort();
+    let mut wanted = expected_rejections(text);
+    wanted.sort();
+    assert_eq!(found, wanted, "{}", checked.report);
+}
+
+/// GEN-3e: the example of the rule. Its test runs once the target reads a
+/// field through a type parameter (#2777).
+#[test]
+fn the_example_of_the_rule_is_judged_as_it_says() {
+    as_annotated(
+        "examples.requires_parent.hgl",
+        include_str!("fixtures/examples.requires_parent.hgl"),
+    );
+}
+
+/// GEN-3e, conditions 1 to 4: a call, a candidate, an operator's own
+/// `requires`, a struct's, a pack's and the fields of a struct.
+#[test]
+fn the_relation_is_judged_where_the_types_are_known() {
+    as_annotated(
+        "requires_is.calls.hgl",
+        include_str!("fixtures/requires_is.calls.hgl"),
+    );
+}
+
+/// GEN-3e, condition 5, GEN-7b, GEN-7c, GEN-7d: what a body states of a T.
+#[test]
+fn a_body_uses_what_it_states() {
+    as_annotated(
+        "requires_is.bodies.hgl",
+        include_str!("fixtures/requires_is.bodies.hgl"),
+    );
+}
+
+/// The structs and callees that the cases below share.
+const SHAPES: &str = "\
+module m
+abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+abstract struct Tagged { tag: i64 }
+struct Round : Shape { radius: f64 }
+struct Square : Flat { side: f64 }
+struct Other { size: i64 }
+abstract struct Base<T> { v: T }
+struct Whole : Base<i64> { n: i64 }
+struct Gen<T> : Base<T> { n: i64 }
+abstract struct Many<...Ts> { t: tuple<...Ts> }
+struct Two<A, B> : Many<A, B> { n: i64 }
+struct Fwd<...Ts> : Many<...Ts> { n: i64 }
+const fn name_of(shape: Shape) -> str => shape.name
+const fn kept<T>(x: T) -> T requires T is Shape => x
+const fn not_round<T>(x: T) -> T requires T is Shape && T != Round => x
+const fn no_flat<T>(x: T) -> T requires !(T is Flat) => x
+const fn no_square<T>(x: T) -> T requires !(T is Square) => x
+const fn no_tagged<T>(x: T) -> T requires !(T is Tagged) => x
+const fn no_other<T>(x: T) -> T requires !(T is Other) => x
+const fn based<T, A>(x: T, a: A) -> T requires T is Base<A> => x
+const fn many<T>(x: T) -> T requires T is Many<i64, str> => x
+const fn all_shapes<...Ts>(xs: ...Ts) -> i64 requires each T in types(Ts) { T is Shape } => 1
+const fn listed<T>(x: T) -> T requires T in {Shape, Round, Square, Flat} => x
+const fn bare<T>(x: T) -> T requires strip_null(T) is Shape => x
+";
+
+#[track_caller]
+fn shapes(text: &str) {
+    marked(&[("m.hgl", &format!("{SHAPES}{text}"))]);
+}
+
+/// GEN-3e, condition 1, TYPE-3: a parent has the arguments the struct below
+/// gives it, those of a type pack among them.
+#[test]
+fn a_parents_arguments_count() {
+    shapes(
+        "const fn whole(w: Whole) -> Whole => based(w, 1)
+const fn text(w: Whole) -> Whole => based(w, \"a\") #! constraint/requires.unmet GEN-3
+const fn own<A>(x: Gen<A>, a: A) -> Gen<A> => based(x, a)
+const fn fixed<A>(x: Gen<A>) -> Gen<A> => based(x, 1) #! constraint/requires.unmet GEN-7
+const fn two(t: Two<i64, str>) -> i64 => many(t).n
+const fn turned(t: Two<str, i64>) -> i64 => many(t).n #! constraint/requires.unmet GEN-3
+const fn passed(t: Fwd<i64, str>) -> i64 => many(t).n
+const fn short(t: Fwd<i64>) -> i64 => many(t).n #! constraint/requires.unmet GEN-3
+",
+    );
+}
+
+/// GEN-7c, condition 2: what a body states makes the callee's `requires`
+/// known where it holds "for S and for every struct that may inherit from
+/// it", which a module not read here may add to.
+#[test]
+fn a_callee_is_known_to_be_met_for_every_struct_that_may_inherit() {
+    shapes(
+        "const fn a<T>(x: T) -> T requires T is Flat => not_round(x)
+const fn b<T>(x: T) -> T requires !(T is Flat) => no_square(x)
+const fn c<T>(x: T) -> T requires !(T is Square) => no_flat(x) #! constraint/requires.unmet GEN-7
+const fn d<T>(x: T) -> T requires T is Shape => no_other(x)
+const fn e<T>(x: T) -> T requires T is Shape => no_tagged(x) #! constraint/requires.unmet GEN-7
+const fn f<T>(x: T) -> T requires T is Shape => listed(x) #! constraint/requires.unmet GEN-7
+const fn g<T, U>(x: T, y: U) -> T requires T == U && U is Shape => kept(x)
+const fn h<T, U>(x: T, y: U) -> T requires U is Shape => kept(x) #! constraint/requires.unmet GEN-7
+const fn i<T, A>(x: T, a: A) -> T requires T is Base<A> => based(x, a)
+const fn j<T>(x: T) -> T requires T is Flat || T is Round => kept(x)
+const fn k<T>(x: T) -> T requires T is Flat || T is Tagged => kept(x) #! constraint/requires.unmet GEN-7
+const fn l<T>(x: T) -> T requires T is Shape => bare(x)
+const fn m<...Ts>(xs: ...Ts) -> i64 requires each T in types(Ts) { T is Shape } => all_shapes(...xs)
+",
+    );
+}
+
+/// GEN-7d, conditions 1 and 3: a T is given where a parent of what the body
+/// states is expected, under a membership too, where each listed type that
+/// the rest of the `requires` does not rule out is one.
+#[test]
+fn a_stated_t_is_given_where_a_parent_is_expected() {
+    shapes(
+        "const fn a<T>(x: T) -> str requires T is Flat || T is Round => name_of(x)
+const fn b<T>(x: T) -> str requires T is Flat || T is Tagged => name_of(x) #! type/type.mismatch EXPR-5
+const fn c<T>(x: T) -> str requires T in {Round, Square} => name_of(x)
+const fn d<T>(x: T) -> str requires T in {Round, Other} => name_of(x) #! type/type.mismatch EXPR-5
+const fn e<T>(x: T) -> str requires T in {Round, Other} && T != Other => name_of(x)
+const fn f<T>(x: T) -> Shape requires T == Round => x
+const fn g<T>(x: T) -> Flat requires T is Shape => x #! type/type.mismatch EXPR-5
+const fn h<T>(x: T) -> Shape? requires T is Shape => x
+const fn i<T>(x: T?) -> Shape? requires T is Shape => x
+const fn j<T>(x: T) -> T requires T is Shape => Round(name: \"a\", radius: 1.0) #! type/type.mismatch EXPR-5
+fn k<T>(x: atomic<T>) -> atomic<Shape> requires T == Round => x
+",
+    );
+}
+
+/// GEN-3e, condition 5, GEN-10h: an `each` states as much of what it ranges
+/// over in a loop over the same fields, and of nothing else.
+#[test]
+fn an_each_states_it_in_a_loop_over_the_same_fields() {
+    shapes(
+        "const fn fields<S>(x: S) -> i64 requires each U in field_types(S) { U is Shape } {
+    for name, value in x { let s: Shape = value }
+    return 1
+}
+const fn alternatives<S>(x: S) -> i64 requires each U in field_types(S) { U is Shape || U == i64 } {
+    for name, value in x {
+        let s: Shape = value #! type/type.mismatch EXPR-5
+    }
+    return 1
+}
+const fn another<S, R>(x: S, y: R) -> i64 requires S in struct && each U in field_types(R) { U is Shape } {
+    for name, value in x {
+        let s: Shape = value #! type/type.mismatch EXPR-5
+    }
+    return 1
+}
+const fn itself<S>(x: S) -> i64 requires S is Shape {
+    for name, value in x {
+        let s: Shape = value #! type/type.mismatch EXPR-5
+    }
+    return 1
+}
+",
+    );
+}
+
+/// GEN-17: the member of a pack at a key is a type that a `requires` speaks of
+/// too, by its key, or by an `each` where the pack is known to have that key.
+#[test]
+fn a_member_of_a_pack_is_what_is_stated_of_it() {
+    let member = |name: &str, body: &str, condition: &str| {
+        let result = if body == "kept(x)" { "Ps[k]" } else { "str" };
+        format!(
+            "const fn {name}<const k: str, ...Ps>(f: const fn(...{{Ps}}) -> i64, x: Ps[k]) \
+             -> {result} requires {condition} => {body}"
+        )
+    };
+    let has = "k in arg_keys(Ps)";
+    let mut text = String::new();
+    for (index, (condition, met)) in [
+        (has.to_string(), false),
+        (format!("{has} && Ps[k] is Shape"), true),
+        (
+            format!("{has} && each j in arg_keys(Ps) {{ Ps[j] is Flat }}"),
+            true,
+        ),
+        (
+            format!("{has} && each U in types(Ps) {{ U is Shape }}"),
+            true,
+        ),
+        (
+            format!("{has} && any j in arg_keys(Ps) {{ Ps[j] is Shape }}"),
+            false,
+        ),
+        // The pack may have no such key.
+        (
+            "each j in arg_keys(Ps) { Ps[j] is Shape }".to_string(),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (kind, body, refused) in [
+            ("given", "name_of(x)", "type/type.mismatch EXPR-5"),
+            ("called", "kept(x)", "constraint/requires.unmet GEN-7"),
+        ] {
+            text += &member(&format!("{kind}_{index}"), body, &condition);
+            if !met {
+                text += &format!(" #! {refused}");
+            }
+            text += "\n";
+        }
+    }
+    shapes(&text);
+}

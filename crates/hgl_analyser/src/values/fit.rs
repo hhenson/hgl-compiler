@@ -16,10 +16,13 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::forms::received_type;
 use super::held::ordinary_place;
+use super::read_flow::StatedOf;
 use super::slots::Takes;
 use super::{Typer, Written};
 use crate::body::{TokenSite, walk};
-use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
+use crate::declared::{
+    agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
+};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
@@ -536,8 +539,9 @@ impl<'a> Typer<'a> {
 
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
-    /// (TYPE-14: "either a T or null"); or a struct where an abstract
-    /// struct it inherits from is expected.
+    /// (TYPE-14: "either a T or null"); a struct where an abstract struct it
+    /// inherits from is expected; or a generic parameter that the `requires`
+    /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
         if open(expected) || open(ty) || agree(expected, ty) {
             return true;
@@ -577,13 +581,14 @@ impl<'a> Typer<'a> {
                 Type::Nullable(payload) => self.admits(inner, payload),
                 _ => self.admits(inner, ty),
             },
-            Type::Named { .. } => self.inherits(ty, expected),
+            Type::Named { .. } => self.inherits(ty, expected) || self.stated_as(ty, expected),
             // TYPE-3, TYPE-9: an atomic connection carries one whole struct,
             // which is a value of each abstract struct it inherits from.
             // Nothing inside a payload widens: "a `list<Child>` is no
             // `list<Base>`".
             Type::Atomic(parent) => {
-                matches!(ty, Type::Atomic(child) if self.inherits(child, parent))
+                matches!(ty, Type::Atomic(child)
+                    if self.inherits(child, parent) || self.stated_as(child, parent))
             }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
@@ -666,6 +671,128 @@ impl<'a> Typer<'a> {
             }
         }
         false
+    }
+
+    /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
+    /// generic parameter, a member of a pack or the value of a loop over a
+    /// struct's fields, is `expected` or a struct that inherits from it.
+    fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+        let over = (self.flow.field_names().iter())
+            .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
+        let stated_of = |of: &StatedOf| match (of, over) {
+            (StatedOf::Type(of), None) => same_type(of, ty) == Some(true),
+            (StatedOf::Fields(at), Some(Type::Parameter { at: over, .. })) => at == over,
+            _ => false,
+        };
+        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+            && self.flow.stated_structs().iter().any(|(of, stated)| {
+                stated_of(of) && is_or_inherits(self.env.program, stated, expected) == Some(true)
+            })
+    }
+}
+
+/// The most parents one question looks at. Structs that inherit from one
+/// another have been reported; the count ends the walk for them.
+const PARENTS: usize = 100_000;
+
+/// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it, "through
+/// any number of parents, each with the arguments the struct below gives
+/// it". `None` where a type is not known far enough: [`Typer::inherits`]
+/// takes that for a yes, and a `requires` may not.
+pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Option<bool> {
+    // ERR-9: a type that is not known agrees with any. That proves nothing.
+    let same = |ty: &Type| match same_type(ty, parent) {
+        Some(true) if !whole(ty) || !whole(parent) => None,
+        Some(false) if member_open(ty, parent) => None,
+        answer => answer,
+    };
+    // An unresolved `strip_null(T)` may be any type that has no `?`.
+    if matches!(ty, Type::StripNull(_)) || matches!(parent, Type::StripNull(_)) {
+        return (same(ty) == Some(true)).then_some(true);
+    }
+    let itself = same(ty);
+    if itself == Some(true) {
+        return itself;
+    }
+    let mut told = itself.is_some();
+    let mut found = false;
+    parents_above(program, ty, &mut |above| {
+        match above.map(same) {
+            Some(Some(true)) => found = true,
+            Some(Some(false)) => {}
+            Some(None) | None => told = false,
+        }
+        !found
+    });
+    if found {
+        return Some(true);
+    }
+    told.then_some(false)
+}
+
+/// Whether two types that [`same_type`] tells apart may be one in an instance
+/// all the same: it takes the `Ps[k]` of a pack for a type of its own.
+fn member_open(ty: &Type, other: &Type) -> bool {
+    let member =
+        |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
+    match (ty, other) {
+        (Type::PackMember { .. }, _) | (_, Type::PackMember { .. }) => true,
+        (Type::Named { .. }, Type::Named { .. }) => {
+            same_declaration(ty, other) && (member(ty) || member(other))
+        }
+        _ => false,
+    }
+}
+
+/// Gives `visit` each struct that `ty` inherits from until it answers
+/// `false`, and `None` for parents that are not known.
+pub(super) fn parents_above(
+    program: &Program,
+    ty: &Type,
+    visit: &mut dyn FnMut(Option<&Type>) -> bool,
+) {
+    // The structs whose parents are still to look at, and those whose have
+    // been. One reached by two lines is looked at once for each application,
+    // so a ladder of diamonds is walked in step with its length.
+    let mut to_do = vec![ty.clone()];
+    let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
+    let mut budget = PARENTS;
+    while let Some(current) = to_do.pop() {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } = &current
+        else {
+            continue;
+        };
+        let applications = followed.entry((*module, *declaration)).or_default();
+        if applications.contains(&current) {
+            continue;
+        }
+        applications.push(current.clone());
+        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+            continue;
+        };
+        let Some(parents) = program.specialized_parents(read, arguments) else {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        };
+        for above in parents {
+            if budget == 0 {
+                visit(None);
+                return;
+            }
+            budget -= 1;
+            if !visit(Some(&above)) {
+                return;
+            }
+            to_do.push(above);
+        }
     }
 }
 
