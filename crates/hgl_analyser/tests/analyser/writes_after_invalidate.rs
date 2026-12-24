@@ -376,10 +376,7 @@ fn a_loop_reads_a_list_as_an_earlier_pass_leaves_it() {
     );
     // One that grows with each pass has no size the program shows.
     assert_eq!(
-        body(&format!(
-            "for i in 0..<step {{\nout = delta<list<i64>>(size_modified: -1)\nout[i] = 1\n}}"
-        ))
-        .len(),
+        body("for i in 0..<step {\nout = delta<list<i64>>(size_modified: -1)\nout[i] = 1\n}").len(),
         1
     );
     // No pass moves it before the empty one, or each clears it again.
