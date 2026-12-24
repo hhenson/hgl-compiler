@@ -16,15 +16,18 @@
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
-//! A set's element and a dictionary's key are a scalar, which hgraph
-//! holds as a value of its own; a dictionary's value is a scalar, a window, a set,
+//! A set's element and a dictionary's key are a scalar, an enum, a bundled
+//! struct, a tuple or a growing list of such, which hgraph holds as a value of
+//! its own (TYPE-1); a dictionary's value is a scalar, an enum, a result, an
+//! error, a window, a set,
 //! a dictionary or a tuple of such positions, whose form the library
 //! converts (TIME-1), a struct or a list, whose entry its own form's
-//! publisher publishes part by part (TIME-7), a nullable of a scalar or an enum, whose form is
-//! the `nullables` family's (TYPE-14), and an atomic struct, whose form,
-//! the `structs` family's `TS<S>`, publishes whole: its entry's delta is
-//! the struct (TYPE-16). This family reports unsupported temporal forms,
-//! and a trace of a dictionary of atomic structs (hgl-compiler#1429).
+//! publisher publishes part by part (TIME-7), a nullable of a scalar, an enum, a result or an error, whose form is
+//! the `nullables` family's (TYPE-14), and an atomic, whose form, the
+//! `structs` or the `wholes` family's `TS`, publishes whole: its entry's
+//! delta is the whole value (TYPE-16). This family reports unsupported
+//! temporal forms, and a trace of a dictionary that holds an atomic
+//! (hgl-compiler#1429).
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
 //! A key's child as a graph connection (EXPR-7) is the `references`
@@ -34,7 +37,7 @@ use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Publication, Stmt,
     walk_statement_nodes,
 };
-use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
@@ -44,46 +47,75 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
+use super::structs::bundled;
 use super::types::cpp_type;
 use super::values::INDENT;
+use super::wholes::holds_atomic;
 use crate::runtime;
 
 /// The family of sets and dictionaries.
 pub(super) struct Keyed;
 
 /// The C++ type of `ty` where it is a set's element or a dictionary's key
-/// this family writes: a scalar, but `timezone`, `zoned_time` and `any`
-/// (TYPE-14: "A set's element and a dictionary's key are never null"),
-/// which hgraph holds as a value of its own; the id of a client or of a
-/// request of a service, or a tuple of such, which is the key of a request
-/// (CSVC-6).
-fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
+/// this family writes (TYPE-1, TYPE-14: "A set's element and a dictionary's
+/// key are never null"): a scalar, but `timezone`, `zoned_time` and `any`,
+/// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
+/// such, and the id of a client or of a request of a service (CSVC-6).
+fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    keyable(emitter.program, ty).then_some(())?;
+    emitter.named_type(ty)
+}
+
+/// True where hgraph holds a value of `ty` as a member of a set ([`key`]).
+fn keyable(program: &Program, ty: &Type) -> bool {
     match ty {
-        Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
-        Type::Scalar(_) => cpp_type(emitter.program, ty),
-        _ if id_key(emitter, ty) => cpp_type(emitter.program, ty),
-        _ => None,
+        Type::Scalar(scalar) => {
+            !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+        }
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } => true,
+        Type::Tuple(positions) => {
+            !positions.is_empty() && positions.iter().all(|position| keyable(program, position))
+        }
+        Type::List {
+            element,
+            size: None,
+        } => keyable(program, element),
+        _ => id(program, ty) || bundled(program, ty).is_some(),
     }
 }
 
-/// True where `ty` is core's `requestor_id` or `request_id`, or a tuple of
-/// them (CSVC-6, CSVC-23).
-fn id_key(emitter: &Emitter, ty: &Type) -> bool {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => {
-            let declared = &emitter.program.modules[*module].declarations[*declaration];
-            is_id(&declared.name)
-                && capability_type(emitter.program, *module, *declaration).is_some()
-        }
-        Type::Tuple(positions) => {
-            !positions.is_empty() && positions.iter().all(|position| id_key(emitter, position))
-        }
-        _ => false,
-    }
+/// The type of the connection that a `subscribe` takes a key of the dictionary
+/// `ty` on, which is one endpoint: its key, or an atomic of it ([`whole_key`]).
+pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
+    let Type::Dict { key, .. } = ty else {
+        return None;
+    };
+    Some(whole_key(program, key).unwrap_or_else(|| (**key).clone()))
+}
+
+/// The atomic of `key`, a dictionary's key, where its own temporal form has
+/// parts: a struct's, a tuple's or a list's (TYPE-9).
+pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
+    (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some())
+        .then(|| Type::Atomic(Box::new(key.clone())))
+}
+
+/// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
+/// CSVC-23).
+fn id(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    is_id(&program.modules[*module].declarations[*declaration].name)
+        && capability_type(program, *module, *declaration).is_some()
 }
 
 /// True where `ty` is a dictionary's value whose form the library
@@ -108,34 +140,12 @@ fn entry_form(ty: &Type) -> bool {
             | Type::Result { .. }
             | Type::List { .. }
             | Type::Named {
-                kind: NamedKind::Struct,
+                kind: NamedKind::Struct | NamedKind::Enum,
                 ..
             }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
-        || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
-}
-
-/// True where `ty` is a dictionary whose value is an atomic struct, or a
-/// dictionary of such, at any depth. Its C++ value is the struct's
-/// (`composites`), so a trace of it, which is of the C++ type, would take
-/// the struct's own delta, field by field, for an entry's, which is the
-/// whole struct (TYPE-16: "`atomic<V>`: V"); the endpoint's delta says so
-/// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
-fn atomic_entries(ty: &Type) -> bool {
-    match ty {
-        Type::Dict { value, .. } => match &**value {
-            Type::Atomic(payload) => matches!(
-                **payload,
-                Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-            ),
-            other => atomic_entries(other),
-        },
-        _ => false,
-    }
+        || matches!(ty, Type::Atomic(_))
 }
 
 /// hgraph's schema of a temporal value of `ty`, where it is a set or a
@@ -440,20 +450,21 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
 
 // Keyed deltas can cancel inside a keyed child. A tuple, struct or list child
 // publishes each write through its own form, and is not staged.
-// An atomic struct's child is one endpoint of the whole struct, `TS<S>`, as
-// a scalar's is, and stages as a scalar's does (TIME-7).
+// A child that is one endpoint, an atomic, an enum, a result, an error or a
+// nullable, stages as a scalar's does (TIME-7).
 fn staged_shape(ty: &Type) -> bool {
     match ty {
         Type::Dict { value, .. } => staged_shape(value),
-        Type::Atomic(payload) => matches!(
-            **payload,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-        ),
-        Type::Set(_) | Type::Scalar(_) => true,
-        _ => false,
+        Type::Atomic(_)
+        | Type::Set(_)
+        | Type::Scalar(_)
+        | Type::Error
+        | Type::Result { .. }
+        | Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } => true,
+        _ => super::nullables::entry(ty),
     }
 }
 
@@ -502,9 +513,9 @@ impl Family for Keyed {
         schema(emitter, ty)
     }
 
-    // TST-5: a trace of a dictionary of atomic structs ([`atomic_entries`]).
+    // TST-5: a trace of a dictionary of atomic structs ([`holds_atomic`]).
     fn untraced(&self, emitter: &mut Emitter<'_>, ty: &Type) -> bool {
-        atomic_entries(ty) && schema(emitter, ty).is_some()
+        holds_atomic(ty) && schema(emitter, ty).is_some()
     }
 
     // FN-3: the ordinary collection publishes once in its keyed form.

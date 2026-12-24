@@ -191,8 +191,9 @@ hgraph: partial
 - A key removed and set again in one evaluation starts a new entry on either path: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
-- Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
-  leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
+- Otherwise a set or dictionary of sets, atomics or dictionaries (nested
+  leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
+  or a nullable) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct

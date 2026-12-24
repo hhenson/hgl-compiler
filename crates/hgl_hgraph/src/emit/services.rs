@@ -312,7 +312,9 @@ impl<'a> Emitter<'a> {
                     instance.interface,
                     (&instance.generics, &instance.type_packs),
                 )?;
-                let (entry, _) = self.selected_entry(at, &output, at)?;
+                // SVC-42: a key with parts is given as an atomic.
+                let key = super::keyed::key_connection(program, &output)?;
+                let (entry, _) = self.selected_entry(at, &output, (&key, at))?;
                 ("Subscribe", format!("{}, {entry}", written.called))
             }
         };
