@@ -1,0 +1,405 @@
+//! What a named operator requirement asks for beside its types: the options
+//! it names in braces (GEN-16h), and whether the declaration that states it
+//! is a graph, whose operators may select a temporal candidate (GEN-16b).
+
+use super::{OperatorRef, RequirementType, SourceUse, names_value_parameter};
+use crate::body::{TokenSite, terms::Role as InputRole};
+use crate::constant::{Fault, Typed};
+use crate::program::{Binding, DeclarationKind, Phase, Program};
+use crate::program_tables::{Given, Key};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Scalar, Signature,
+    Type,
+};
+use crate::values::Typer;
+use crate::values::call_terms::options_of;
+use crate::values::fit::is_integer_literal;
+use crate::values::operands::constant_text;
+use crate::values::requirement_solver::{Asking, RequiredOption};
+use crate::{codes, error};
+use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_source::FileId;
+
+impl RequiredOption {
+    /// The argument a call that gives this option has for it. `public` and
+    /// the candidates say which of their parameters the name is.
+    fn argument(&self, key: Key, value: crate::hir::Expr) -> Given {
+        Given {
+            node: Some(self.node.clone()),
+            constant: match &self.given {
+                Argument::Constant(constant) => Some(Box::new(constant.clone())),
+                Argument::Type(_) | Argument::NoResult => None,
+            },
+            ..Given::witness(key, value)
+        }
+    }
+}
+
+/// How the candidates of an operator declare an option of one name
+/// (GEN-6e), for what a requirement may give it.
+pub(super) enum Declared {
+    /// As a generic value parameter, of one of these types: it is given a
+    /// constant.
+    Constant(Vec<Type>),
+    /// As a parameter: it is given a type.
+    Type,
+    /// By none of them.
+    Nowhere,
+}
+
+/// How `operator` and its candidates, of either kind, declare the option
+/// `name` (GEN-16h, conditions 2 and 4).
+pub(super) fn declared(program: &Program, operator: OperatorRef, name: &str) -> Declared {
+    let Some(Detail::Callable(public)) = program.modules[operator.module]
+        .details
+        .get(operator.declaration)
+    else {
+        return Declared::Nowhere;
+    };
+    let candidates = candidates(program, operator);
+    let key = options_of(public, &candidates).name_key(name, true);
+    match &key {
+        Key::Generic(_) => {
+            let mut types: Vec<Type> = Vec::new();
+            for signature in std::iter::once(public).chain(candidates.iter().map(|found| found.2)) {
+                if let Some(index) = key.generic_parameter(signature)
+                    && let GenericKind::Value(ty) = &signature.generics[index].kind
+                    && !types.contains(ty)
+                {
+                    types.push(ty.clone());
+                }
+            }
+            Declared::Constant(types)
+        }
+        key if options_of(public, &candidates).accepts_name(key) => Declared::Type,
+        _ => Declared::Nowhere,
+    }
+}
+
+/// Every candidate of `operator` in the program. A requirement's options
+/// are read from what each declares, whether or not it answers.
+fn candidates(program: &Program, operator: OperatorRef) -> Vec<(usize, usize, &Signature)> {
+    let mut found = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (index, declaration) in unit.declarations.iter().enumerate() {
+            if matches!(declaration.kind.candidate(), Some((_, Some(of))) if of == operator)
+                && let Some(Detail::Callable(signature)) = unit.details.get(index)
+            {
+                found.push((module, index, signature));
+            }
+        }
+    }
+    found
+}
+
+/// The options written in the braces of the constraint call `call`, each
+/// with its name.
+pub(super) fn written_options(call: &SourceUse) -> Vec<(TokenSite, SourceUse)> {
+    call.view()
+        .inputs()
+        .iter()
+        .filter_map(|input| {
+            let InputRole::Configuration(label) = &input.role else {
+                return None;
+            };
+            let given = call.view().child_use(input.value)?.retain();
+            Some((label.clone(), given))
+        })
+        .collect()
+}
+
+/// GEN-16h: rejects, where a requirement is written, an option named twice,
+/// one that no candidate of the operator declares, and one given a type
+/// where it takes a constant or a constant where it takes a type.
+pub(super) fn check_options(
+    program: &Program,
+    (file, generics): (FileId, &[GenericParameter]),
+    (operator, call): (OperatorRef, &SourceUse),
+    diagnostics: &mut Diagnostics,
+) {
+    let of = &program.modules[operator.module].declarations[operator.declaration].name;
+    let mut named: Vec<String> = Vec::new();
+    for (name, given) in written_options(call) {
+        let text = name.text.to_string();
+        let at = Location::new(file, name.span);
+        if named.contains(&text) {
+            diagnostics.emit(error(
+                Category::Name,
+                codes::ARGUMENT_DUPLICATE,
+                at,
+                format!("`{text}` is given twice"),
+                "GEN-16h, EXPR-2",
+            ));
+            continue;
+        }
+        let declared = declared(program, operator, &text);
+        let constant = match declared {
+            Declared::Constant(_) => true,
+            Declared::Type => false,
+            Declared::Nowhere => {
+                diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_UNKNOWN,
+                    at,
+                    format!("no candidate of `{of}` declares an option `{text}`"),
+                    "GEN-16h",
+                ));
+                named.push(text);
+                continue;
+            }
+        };
+        if supplies_type(program, generics, &given) == constant {
+            let (takes, what) = if constant {
+                ("a constant", "a type")
+            } else {
+                ("a type", "a value")
+            };
+            diagnostics.emit(error(
+                Category::Constraint,
+                codes::REQUIREMENT_OPERAND,
+                Location::new(file, given.span()),
+                format!(
+                    "a requirement gives the option `{text}` of `{of}` {takes}, and this is {what}"
+                ),
+                "GEN-16h",
+            ));
+        }
+        named.push(text);
+    }
+}
+
+/// Whether what an option is given is a type: one written as a type, and no
+/// name of a constant or of a generic value parameter.
+fn supplies_type(program: &Program, generics: &[GenericParameter], given: &SourceUse) -> bool {
+    if given.index_operand() {
+        return program.written_of(given.owner, given.used).is_some();
+    }
+    let constant = matches!(
+        program.binding_of(given.owner, given.used),
+        Some(Binding::Declarations { module, declarations })
+            if declarations.iter().any(|&named| {
+                program.modules[*module].declarations[named].kind == DeclarationKind::Constant
+            })
+    );
+    given.source_type() && !constant && !names_value_parameter(program, generics, given)
+}
+
+/// GEN-16b, conditions 1 and 2: whether a requirement of this declaration
+/// is tested against temporal candidates too. A graph's is, and so is that
+/// of a candidate that is a graph and of an adaptor with a body.
+pub(in crate::values) fn asks_as_graph(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    program.modules[module].phases.get(declaration) == Some(&Some(Phase::Graph))
+}
+
+impl Typer<'_> {
+    /// What the constraint call `call` asks of `operator` beside its types,
+    /// `temporal` where a graph states it. `written` reads a type and
+    /// `bound` gives the declaration's generic parameters. `None` where an
+    /// option is not one to read: it is reported where it is written.
+    pub(super) fn asking(
+        &self,
+        (temporal, operator): (bool, OperatorRef),
+        call: &SourceUse,
+        written: &RequirementType<'_>,
+        bound: &[(Location, &Argument)],
+    ) -> Option<Asking> {
+        let program = self.env.program;
+        let mut options = Vec::new();
+        for (name, node) in written_options(call) {
+            let (given, ty) = match declared(program, operator, &name.text) {
+                Declared::Constant(types) => {
+                    let (value, ty) = types.into_iter().find_map(|ty| {
+                        let value = self.source_constant(&node, Some(&ty)).ok()?;
+                        Some((value, ty))
+                    })?;
+                    let value = value.substituted(&|at| {
+                        bound
+                            .iter()
+                            .find(|(declared, _)| *declared == at)
+                            .and_then(|(_, given)| match given {
+                                Argument::Constant(given) => Some(given.value.clone()),
+                                Argument::Type(_) | Argument::NoResult => None,
+                            })
+                    });
+                    let text = constant_text(&node);
+                    (Argument::Constant(Constant { text, value }), ty)
+                }
+                Declared::Type => {
+                    let ty = written(&node)?;
+                    (Argument::Type(ty.clone()), ty)
+                }
+                Declared::Nowhere => return None,
+            };
+            options.push(RequiredOption {
+                name: name.text.to_string(),
+                node,
+                given,
+                ty,
+            });
+        }
+        options.sort_by(|left, right| left.name.cmp(&right.name));
+        Some(Asking { options, temporal })
+    }
+
+    /// The arguments that the options of a requirement are at the call it
+    /// names (GEN-16h, condition 3).
+    pub(super) fn option_arguments(
+        &self,
+        public: &Signature,
+        operator: OperatorRef,
+        options: &[RequiredOption],
+    ) -> Vec<Given> {
+        if options.is_empty() {
+            return Vec::new();
+        }
+        let candidates = candidates(self.env.program, operator);
+        let known = options_of(public, &candidates);
+        options
+            .iter()
+            .map(|option| {
+                let value = crate::hir::Expr {
+                    kind: crate::hir::ExprKind::Unread,
+                    ty: option.ty.clone(),
+                    at: option.node.at(),
+                    category: match option.given {
+                        Argument::Constant(_) => crate::hir::ValueCategory::Value,
+                        _ => crate::hir::ValueCategory::Unsettled,
+                    },
+                    widened: false,
+                };
+                option.argument(known.name_key(&option.name, true), value)
+            })
+            .collect()
+    }
+
+    /// What a call of the operator `public` with the arguments `given` asks
+    /// for beside its operands, as a requirement of the same call would: a
+    /// requirement can come back to it (GEN-16d).
+    pub(super) fn call_asking<'g>(
+        &self,
+        (operator, public): (OperatorRef, &Signature),
+        given: impl IntoIterator<Item = &'g Given>,
+    ) -> Asking {
+        let mut options: Vec<RequiredOption> = given
+            .into_iter()
+            .filter(|given| {
+                matches!(given.key, Key::Generic(_) | Key::Configuration(_))
+                    || given.key.name().is_some() && given.key.public_parameter(public).is_none()
+            })
+            .filter_map(|given| {
+                let name = given.key.name()?.to_string();
+                let node = given.node.clone()?;
+                let (given, ty) = match declared(self.env.program, operator, &name) {
+                    Declared::Constant(types) => {
+                        let read = types.into_iter().find_map(|ty| {
+                            let value = self.option_constant(given, Some(&ty))?.ok()?;
+                            Some((value, ty))
+                        });
+                        let (value, ty) =
+                            read.unwrap_or_else(|| (ConstantValue::Unknown, given.ty().clone()));
+                        let text = constant_text(&node);
+                        (Argument::Constant(Constant { text, value }), ty)
+                    }
+                    _ => {
+                        // EXPR-5: an integer literal is an `f64` where the
+                        // option takes one.
+                        let ty = self
+                            .literal_option(operator, given)
+                            .unwrap_or_else(|| given.ty().clone());
+                        (Argument::Type(ty.clone()), ty)
+                    }
+                };
+                Some(RequiredOption {
+                    name,
+                    node,
+                    given,
+                    ty,
+                })
+            })
+            .collect();
+        options.sort_by(|left, right| left.name.cmp(&right.name));
+        Asking {
+            options,
+            temporal: self.modes.graph() || self.modes.value_code(),
+        }
+    }
+
+    /// The `f64` that an integer literal `given` is as an option, where every
+    /// candidate of `operator` that declares the option takes one (EXPR-5).
+    fn literal_option(&self, operator: OperatorRef, given: &Given) -> Option<Type> {
+        let float = Type::Scalar(Scalar::F64);
+        let name = given.key.name()?;
+        let mut declaring = candidates(self.env.program, operator)
+            .into_iter()
+            .flat_map(|(_, _, signature)| &signature.parameters)
+            .filter(|parameter| parameter.name == name)
+            .peekable();
+        (is_integer_literal(&given.value)
+            && declaring.peek().is_some()
+            && declaring.all(|parameter| parameter.ty == float))
+        .then_some(float)
+    }
+
+    /// The constant `given` supplies an option of the type `expected`: what
+    /// a requirement has read already (GEN-16h), or what the call writes.
+    /// `None` where it has no node to read.
+    pub(in crate::values) fn option_constant(
+        &self,
+        given: &Given,
+        expected: Option<&Type>,
+    ) -> Option<Result<ConstantValue, Fault>> {
+        if let Some(constant) = &given.constant {
+            let read = Typed::of(constant.value.clone(), Some(given.ty().clone()));
+            return Some(crate::constant::fit(read, expected, self.env.program));
+        }
+        Some(self.given_constant(given.node.as_ref()?, expected))
+    }
+}
+
+/// GEN-16 names ordinary operand types, and GEN-16h the options. Output
+/// inference takes a slot for every declared parameter, so a configuration
+/// slot (FN-18) has the type that an option of its name gives it.
+pub(in crate::values) fn requirement_inputs<'a>(
+    signature: &Signature,
+    operands: impl IntoIterator<Item = &'a Type>,
+    options: &'a [RequiredOption],
+) -> Vec<Option<&'a Type>> {
+    let mut operands = operands.into_iter();
+    signature
+        .parameters
+        .iter()
+        .map(|parameter| {
+            if parameter.configuration {
+                let named = options
+                    .iter()
+                    .find(|option| option.name == parameter.name)?;
+                Some(&named.ty)
+            } else {
+                operands.next()
+            }
+        })
+        .collect()
+}
+
+/// The operator's own generic value parameters that `options` give, in the
+/// order declared, each other `None`: what a call that writes them says of
+/// its output (GEN-8).
+pub(super) fn options_of_operator(
+    public: &Signature,
+    options: &[RequiredOption],
+) -> Vec<Option<Argument>> {
+    public
+        .generics
+        .iter()
+        .map(|generic| {
+            let GenericKind::Value(_) = generic.kind else {
+                return None;
+            };
+            let named = options.iter().find(|option| option.name == generic.name)?;
+            Some(named.given.clone())
+        })
+        .collect()
+}

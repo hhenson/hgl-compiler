@@ -3,6 +3,7 @@
 //! operator's value candidates (GEN-5, GEN-6, EXPR-2). Part of the typing
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
+use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
     typed_by_place, unreadable,
@@ -231,7 +232,10 @@ impl<'a> Typer<'a> {
         // candidate an argument is given to, and what a call may leave
         // out, is each candidate's to say (GEN-6: "A call is matched
         // against each candidate's own signature").
-        let options = options_of(public, &candidates);
+        // GEN-7b, condition 5: an option that a candidate of either kind
+        // declares is one of the operator's, whichever kind this call takes.
+        let declaring = self.requirement_candidates(operator, true);
+        let options = options_of(public, &declaring);
         let reported = self.results.diagnostics.len();
         let unit = &program.modules[operator.module];
         let dependent = dependent_slot(unit, public);
@@ -1171,6 +1175,7 @@ impl<'a> Typer<'a> {
                 let (key, node, ready) = &inputs[index];
                 match ready {
                     Some(value) => Given {
+                        constant: None,
                         key: key.clone(),
                         node: Some(node.clone()),
                         value: value.clone(),
@@ -1341,6 +1346,7 @@ impl<'a> Typer<'a> {
                 if let Some(replayed) = replay {
                     let by_place = replayed.contextual[position] && !by_function;
                     Given {
+                        constant: None,
                         key,
                         node: Some(node),
                         value: replayed.arguments[position].value.clone(),
@@ -1354,6 +1360,7 @@ impl<'a> Typer<'a> {
                     }
                 } else if let Some(value) = ready {
                     Given {
+                        constant: None,
                         key,
                         node: Some(node),
                         value,
@@ -1397,6 +1404,7 @@ impl<'a> Typer<'a> {
                     // candidate's template reads.
                     let open_callback = unselectable && !whole(&value.ty);
                     Given {
+                        constant: None,
                         key,
                         node: Some(node),
                         value,
@@ -1413,6 +1421,7 @@ impl<'a> Typer<'a> {
                     // template (FN-17).
                     let at = node.at();
                     Given {
+                        constant: None,
                         key,
                         node: Some(node),
                         value: Expr {
@@ -1434,6 +1443,7 @@ impl<'a> Typer<'a> {
                     let value = self.read_source(&node, Some(ty));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
+                        constant: None,
                         key,
                         node: Some(node),
                         value,
@@ -1454,6 +1464,7 @@ impl<'a> Typer<'a> {
                     // function goes to that function's own parameters,
                     // one of which may take a function.
                     Given {
+                        constant: None,
                         key,
                         value: self.unknown_operand(&node),
                         node: Some(node),
@@ -1729,6 +1740,7 @@ impl<'a> Typer<'a> {
             self.take_back(mark, true);
         }
         Given {
+            constant: None,
             key,
             by_place,
             by_function: false,
@@ -2306,93 +2318,6 @@ fn with_operator_packs(
         *operator_type_packs = packs;
     }
     (kind, ty)
-}
-
-/// The names available before selection, across the operator and its candidates.
-pub(super) struct OperatorOptions<'a> {
-    /// Generic value parameters used as candidate selectors (GEN-6).
-    selecting: HashSet<&'a str>,
-    /// Parameters that only the braces can supply (FN-18).
-    configuration: HashSet<&'a str>,
-    /// Ordinary candidate-only options (GEN-6).
-    ordinary: HashSet<&'a str>,
-    /// The largest number of positional arguments any candidate can take,
-    /// or no limit here because a signature has a positional pack.
-    positional_limit: Option<usize>,
-}
-
-impl OperatorOptions<'_> {
-    /// An EXPR-10 brace entry first names a configuration parameter.
-    /// Otherwise the existing generic and ordinary option binding applies.
-    pub(super) fn name_key(&self, name: &str, brace: bool) -> Key {
-        if brace && self.configuration.contains(name) {
-            Key::Configuration(name.to_string())
-        } else if self.selecting.contains(name) {
-            Key::Generic(name.to_string())
-        } else if brace {
-            Key::Brace(name.to_string())
-        } else {
-            Key::Name(name.to_string())
-        }
-    }
-
-    /// Whether the name belongs to an option in the argument's section.
-    pub(super) fn accepts_name(&self, key: &Key) -> bool {
-        key.name().is_some_and(|name| match key {
-            Key::Configuration(_) | Key::Generic(_) => true,
-            Key::Callback(_) => false,
-            _ => self.ordinary.contains(name),
-        })
-    }
-}
-
-pub(super) fn options_of<'a>(
-    public: &'a Signature,
-    candidates: &[Candidate<'a>],
-) -> OperatorOptions<'a> {
-    let mut options = OperatorOptions {
-        selecting: HashSet::new(),
-        configuration: HashSet::new(),
-        ordinary: HashSet::new(),
-        positional_limit: Some(0),
-    };
-    for signature in
-        std::iter::once(public).chain(candidates.iter().map(|(_, _, signature)| *signature))
-    {
-        options.selecting.extend(
-            signature
-                .generics
-                .iter()
-                .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-                .map(|generic| generic.name.as_str()),
-        );
-        options.configuration.extend(
-            signature
-                .parameters
-                .iter()
-                .filter(|parameter| parameter.configuration)
-                .map(|parameter| parameter.name.as_str()),
-        );
-        options.positional_limit = options.positional_limit.and_then(|maximum| {
-            (!signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.pack == Some(Pack::Positional)))
-            .then(|| maximum.max(signature.positional_parameters().count()))
-        });
-    }
-    for &(_, _, signature) in candidates {
-        let shared: HashSet<_> = public.candidate_parameters(signature).flatten().collect();
-        options.ordinary.extend(
-            signature
-                .parameters
-                .iter()
-                .enumerate()
-                .filter(|(index, parameter)| !parameter.configuration && !shared.contains(index))
-                .map(|(_, option)| option.name.as_str()),
-        );
-    }
-    options
 }
 
 /// An inherited configuration default can read the operator's generic

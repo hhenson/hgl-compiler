@@ -21,6 +21,7 @@ use super::dependent_packs::PackTypes;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
+use super::requirement_solver::Asking;
 use super::slots::{Slot, Takes};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
@@ -340,9 +341,17 @@ impl<'a> Typer<'a> {
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
             .collect();
+        // GEN-7b, condition 5: whatever options the requirement names.
+        let types: Vec<&Type> = template
+            .ordinary_parameters()
+            .map(|input| input.ty())
+            .collect();
+        if template.value && self.states_function(operator, &types, template.result.as_ref()) {
+            return true;
+        }
         template.value
             && self.callable(
-                operator,
+                (operator, &Asking::default()),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
@@ -671,7 +680,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|parameter| parameter.pack == Some(Pack::Named))
         {
-            let options = super::operators::options_of(public, &candidates);
+            let options = super::call_terms::options_of(public, &candidates);
             for argument in &given {
                 if let Key::Name(unknown) = &argument.key
                     && argument.key.public_parameter(public).is_none()

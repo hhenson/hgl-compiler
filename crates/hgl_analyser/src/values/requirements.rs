@@ -13,6 +13,7 @@ mod identity;
 mod instances;
 mod line_reports;
 mod omitted;
+mod options;
 mod rejections;
 mod solving;
 mod stated;
@@ -26,6 +27,8 @@ use constants::{compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
+pub(super) use options::requirement_inputs;
+use options::{asks_as_graph, check_options, options_of_operator};
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
 
 pub(crate) use categories::Categories;
@@ -53,6 +56,7 @@ use std::rc::Rc;
 use type_pass::type_pass;
 
 use super::SourceUse;
+use super::requirement_solver::{Asking, Tested};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -2272,11 +2276,13 @@ impl<'a> Typer<'a> {
         else {
             return Some(arrow.cloned());
         };
-        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        let options = &requirement.asking.options;
+        let mut found = options_of_operator(public, options);
+        let said = found.iter().any(Option::is_some);
         from_place(public, arrow, &mut found);
-        let supplied = requirement_inputs(public, &requirement.operands);
+        let supplied = requirement_inputs(public, &requirement.operands, options);
         let Requested { place, unfit, .. } =
-            self.output_requested(operator, public, found, &supplied, false);
+            self.output_requested(operator, public, found, &supplied, said);
         if unfit.is_some() {
             return None;
         }
@@ -2321,12 +2327,13 @@ impl<'a> Typer<'a> {
             .iter()
             .enumerate()
             .filter_map(|(index, call)| {
-                let (operator, operands, result) = self.requirement_of(call, &[])?;
+                let (operator, operands, result, asking) = self.requirement_of(call, &[])?;
                 Some(Requirement {
                     index,
                     operator,
                     operands,
                     result,
+                    asking,
                 })
             })
             .collect();
@@ -2343,13 +2350,15 @@ impl<'a> Typer<'a> {
                 name: name.clone(),
                 at: *item,
             };
-            for (operator, operands, result) in self.field_guarantees(&condition, *subject, &field)
+            for (operator, operands, result, asking) in
+                self.field_guarantees(&condition, *subject, &field)
             {
                 found.push(Requirement {
                     index,
                     operator,
                     operands,
                     result,
+                    asking,
                 });
                 index += 1;
             }
@@ -2362,7 +2371,7 @@ impl<'a> Typer<'a> {
     /// in its `requires`, or joined to the rest by `&&`.
     pub(in crate::values) fn states_unmet(
         &self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         operands: &[(SourceUse, Type)],
         result: Option<&Type>,
     ) -> bool {
@@ -2373,8 +2382,9 @@ impl<'a> Typer<'a> {
         refused_calls(&condition, &mut calls);
         calls.iter().any(|call| {
             self.requirement_of(call, &[])
-                .is_some_and(|(stated, types, arrow)| {
+                .is_some_and(|(stated, types, arrow, stated_asking)| {
                     stated == operator
+                        && stated_asking.options == asking.options
                         && types.iter().eq(operands.iter().map(|(_, ty)| ty))
                         && arrow.as_ref() == result
                 })
@@ -2386,11 +2396,7 @@ impl<'a> Typer<'a> {
     /// the type its arrow states, with `binding` in place of a
     /// quantifier's name. `None` for one that names no operator, or is
     /// supplied with what is no type.
-    fn requirement_of(
-        &self,
-        call: &SourceUse,
-        binding: &[(Location, Argument)],
-    ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
+    fn requirement_of(&self, call: &SourceUse, binding: &[(Location, Argument)]) -> Option<Tested> {
         let program = self.env.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
@@ -2414,14 +2420,14 @@ impl<'a> Typer<'a> {
             operands.push(type_at(&part)?);
         }
         let result = call.requirement_result(type_at)?;
-        Some((
-            OperatorRef {
-                module,
-                declaration,
-            },
-            operands,
-            result,
-        ))
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
+        // GEN-16b, condition 5: which kind of candidate the body's own
+        // requirement asks for says nothing of a use it states.
+        let asking = self.asking((false, operator), call, &type_at, &[])?;
+        Some((operator, operands, result, asking))
     }
 
     /// GEN-10: the named operator requirements `node` cannot hold
@@ -2432,12 +2438,7 @@ impl<'a> Typer<'a> {
     /// disjunction those both alternatives have, compared as resolved
     /// operations: the quantifier's name and how each is written do
     /// not matter.
-    fn field_guarantees(
-        &self,
-        node: &SourceUse,
-        subject: Location,
-        field: &Type,
-    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+    fn field_guarantees(&self, node: &SourceUse, subject: Location, field: &Type) -> Vec<Tested> {
         let node = &node.condition_term();
         match node.predicate() {
             Some(Predicate::And | Predicate::Or) => {
@@ -2489,11 +2490,7 @@ impl<'a> Typer<'a> {
     /// cannot hold without, its name bound by `binding`. A conjunction
     /// has both sides', and a disjunction those both alternatives
     /// resolve to alike.
-    fn stated_guarantees(
-        &self,
-        node: &SourceUse,
-        binding: &[(Location, Argument)],
-    ) -> Vec<(OperatorRef, Vec<Type>, Option<Type>)> {
+    fn stated_guarantees(&self, node: &SourceUse, binding: &[(Location, Argument)]) -> Vec<Tested> {
         let node = &node.condition_term();
         match node.predicate() {
             Some(Predicate::Call) => self.requirement_of(node, binding).into_iter().collect(),
@@ -2538,6 +2535,11 @@ impl<'a> Typer<'a> {
     /// `written` is the operator's generic arguments as far as the call
     /// writes them, `make<T>()`: the requirement is one those agree
     /// with.
+    ///
+    /// GEN-7b, conditions 5 and 7: a use that gives an option, one that only
+    /// requirements with options state, and one that several state with
+    /// different results are none of this. [`Typer::stated_use`] says what
+    /// those come to, and each instance selects their candidate.
     pub(super) fn required(
         &mut self,
         operator: OperatorRef,
@@ -2545,30 +2547,103 @@ impl<'a> Typer<'a> {
         (requested, expected): (Option<&Type>, Option<&Type>),
         written: Option<&[Option<Argument>]>,
     ) -> Option<Required> {
-        let own = self.stated_for();
-        if own.is_empty() {
-            return None;
-        }
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
             return None;
         };
+        if given
+            .iter()
+            .any(|argument| argument.key.public_parameter(public).is_none())
+        {
+            return None;
+        }
+        let mut stating = self.stating(operator, given, (requested, expected), written);
+        if stating.is_empty() {
+            return None;
+        }
+        let options = self
+            .call_asking((operator, public), given.iter().copied())
+            .options;
+        if !options.is_empty() && stating.iter().any(|said| said.asking.options == options) {
+            return None;
+        }
+        stating.retain(|said| said.asking.options.is_empty());
+        let result = said_result(&stating).ok()?;
+        let chosen = stating
+            .into_iter()
+            .find(|said| said.required.result == result)?;
+        Some(chosen.required)
+    }
+
+    /// GEN-7b, conditions 4 to 7: what a use of `operator` that a
+    /// requirement of the body states gives there, whatever options either
+    /// names. The requirements that name the options of the use decide its
+    /// type, and where none does, all that state it. It is unknown where
+    /// those write different results or none. `None` where no requirement
+    /// states the use.
+    pub(super) fn stated_use(
+        &mut self,
+        (operator, public): (OperatorRef, &Signature),
+        given: &[Given],
+        (requested, expected): (Option<&Type>, Option<&Type>),
+    ) -> Option<Type> {
+        let operands: Vec<&Given> = given
+            .iter()
+            .filter(|argument| argument.key.generic_parameter(public).is_none())
+            .collect();
+        let mut stating = self.stating(operator, &operands, (requested, expected), None);
+        if stating.is_empty() {
+            return None;
+        }
+        let options = self.call_asking((operator, public), given).options;
+        if stating.iter().any(|said| said.asking.options == options) {
+            stating.retain(|said| said.asking.options == options);
+        }
+        Some(
+            said_result(&stating)
+                .ok()
+                .flatten()
+                .unwrap_or(Type::Unknown),
+        )
+    }
+
+    /// The requirements of the body that state a call of `operator` with the
+    /// arguments `given`, whatever options either names (GEN-7b): see
+    /// [`Typer::required`] for the others.
+    fn stating(
+        &mut self,
+        operator: OperatorRef,
+        given: &[&Given],
+        (requested, expected): (Option<&Type>, Option<&Type>),
+        written: Option<&[Option<Argument>]>,
+    ) -> Vec<Stating> {
+        let own = self.stated_for();
+        if own.is_empty() {
+            return Vec::new();
+        }
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return Vec::new();
+        };
         // EXPR-2: "Named arguments use the selected public callable's
         // parameter names". Each argument is given to one of the
         // operator's own parameters, by its position or by that
         // parameter's name (GEN-4). A name the operator does not
-        // declare is an option of a candidate, which no requirement
-        // speaks for.
+        // declare is an option of a candidate, which has no place here.
         let mut places: Vec<RequiredPlace> = Vec::with_capacity(given.len());
         for argument in given {
+            let Some(parameter) = argument.key.public_parameter(public) else {
+                continue;
+            };
             // One read as the type of its place whose first reading
             // stands was reported itself: the call is not judged here.
             if argument.by_place && !argument.retried {
-                return None;
+                return Vec::new();
             }
-            let parameter = argument.key.public_parameter(public)?;
             // A requirement names ordinary operands (GEN-16). Their
             // positions skip the configuration slots from FN-18.
             let operand = (!public.parameters[parameter].configuration).then(|| {
@@ -2582,14 +2657,15 @@ impl<'a> Typer<'a> {
         // Past the function's bound no argument is tried, and the call
         // is left to be not judged where its candidates are read.
         if self.rereads == 0 && given.iter().any(|argument| argument.retried) {
-            return None;
+            return Vec::new();
         }
         // What the call's place expects, where that is known.
         let wanted = expected.filter(|expected| !open(expected));
-        let mut first: Option<Required> = None;
+        let mut found: Vec<Stating> = Vec::new();
         // The argument given to each place, in the operator's order.
         let mut ordered: Vec<_> = given
             .iter()
+            .filter(|argument| argument.key.public_parameter(public).is_some())
             .zip(&places)
             .filter_map(|(&argument, place)| Some((place.operand?, argument)))
             .collect();
@@ -2599,7 +2675,7 @@ impl<'a> Typer<'a> {
             .enumerate()
             .any(|(index, &(operand, _))| index != operand)
         {
-            return None;
+            return Vec::new();
         }
         for requirement in self.requirements() {
             // One that names a generic parameter of the declaration,
@@ -2706,14 +2782,64 @@ impl<'a> Typer<'a> {
                 operands: requirement.operands,
                 places: places.clone(),
             };
-            if gives {
-                return Some(required);
-            }
-            // With none that gives it, the first supplied stands, and
-            // its type is reported where it does not fit.
-            first.get_or_insert(required);
+            found.push(Stating {
+                required,
+                asking: requirement.asking,
+                gives,
+            });
         }
-        first
+        // With none that gives it, those supplied alike stand, and their
+        // type is reported where it does not fit.
+        if found.iter().any(|said| said.gives) {
+            found.retain(|said| said.gives);
+        }
+        found
+    }
+
+    /// GEN-7b, conditions 4 and 5: whether the body's `requires` states a use
+    /// of `operator` as a function that takes `operands` and gives `result`,
+    /// whatever options the requirement names.
+    pub(super) fn states_function(
+        &self,
+        operator: OperatorRef,
+        operands: &[&Type],
+        result: Option<&Type>,
+    ) -> bool {
+        self.requirements().iter().any(|requirement| {
+            requirement.operator == operator
+                && requirement.operands.iter().eq(operands.iter().copied())
+                && match (&requirement.result, result) {
+                    (Some(stated), Some(result)) => self.admits(result, stated),
+                    _ => true,
+                }
+        })
+    }
+}
+
+/// A requirement of the body that states a use of its operator (GEN-7b).
+struct Stating {
+    /// What it says of the use.
+    required: Required,
+    /// The options it names.
+    asking: Asking,
+    /// Whether it gives what the use's place expects.
+    gives: bool,
+}
+
+/// GEN-7b, condition 7: the one result that `stating` write, `None` where
+/// they write none. `Err` where they write more than one, and so say nothing
+/// of the type: the order they are written in decides nothing.
+fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
+    let mut results = stating
+        .iter()
+        .filter_map(|said| said.required.result.as_ref());
+    let Some(first) = results.next() else {
+        return Ok(None);
+    };
+    if results.all(|result| result == first) {
+        Ok(Some(first.clone()))
+    } else {
+        Err(())
     }
 }
 
@@ -2726,30 +2852,10 @@ fn determined_public_result(public: &Signature) -> Option<Type> {
     (!mentions(result, &own) && whole(result)).then(|| result.clone())
 }
 
-/// GEN-16 names ordinary operand types. Output inference takes a slot
-/// for every declared parameter, including FN-18 configuration slots.
-pub(super) fn requirement_inputs<'a>(
-    signature: &Signature,
-    operands: impl IntoIterator<Item = &'a Type>,
-) -> Vec<Option<&'a Type>> {
-    let mut operands = operands.into_iter();
-    signature
-        .parameters
-        .iter()
-        .map(|parameter| {
-            if parameter.configuration {
-                None
-            } else {
-                operands.next()
-            }
-        })
-        .collect()
-}
-
 /// A requirement as it is read at a call ([`Typer::requirements_read`]):
 /// the operator it names, the types it is supplied with, each with
-/// where it is written, and the type its arrow states.
-type Read = (OperatorRef, Vec<(SourceUse, Type)>, Option<Type>);
+/// where it is written, the type its arrow states, and what else it asks.
+type Read = (OperatorRef, Vec<(SourceUse, Type)>, Option<Type>, Asking);
 
 type RequirementType<'a> = dyn Fn(&SourceUse) -> Option<Type> + 'a;
 
@@ -2773,13 +2879,16 @@ fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
     })
 }
 
-/// Read a GEN-16 requirement using the types in scope at this occurrence.
+/// Read a GEN-16 requirement of the declaration `owner` using the types in
+/// scope at this occurrence, and `bound`, what its generic parameters are.
 pub(super) fn read_requirement(
-    program: &Program,
+    typer: &Typer<'_>,
+    owner: (usize, usize),
     call: &SourceUse,
     written: &RequirementType<'_>,
+    bound: &[(Location, &Argument)],
 ) -> Option<Read> {
-    let operator = named_operator(program, call)?;
+    let operator = named_operator(typer.env.program, call)?;
     let mut operands = Vec::new();
     for part in call.requirement_operands() {
         if !part.source_type() && !part.index_operand() {
@@ -2789,7 +2898,9 @@ pub(super) fn read_requirement(
         operands.push((part, ty));
     }
     let result = call.requirement_result(written)?;
-    Some((operator, operands, result))
+    let temporal = asks_as_graph(typer.env.program, owner);
+    let asking = typer.asking((temporal, operator), call, written, bound)?;
+    Some((operator, operands, result, asking))
 }
 
 /// GEN-16: "a named operator requirement tests callability with the
@@ -2846,6 +2957,9 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                         diagnostics.emit(uncallable(&name, "GEN-16"));
                     }
                     continue;
+                }
+                if let Some(operator) = named_operator(program, &call) {
+                    check_options(program, (file, generics), (operator, &call), diagnostics);
                 }
                 for operand in call.requirement_operands() {
                     // GEN-17: a resolved pack member supplies a type.
@@ -2936,6 +3050,8 @@ struct Requirement {
     operands: Vec<Type>,
     /// The result its arrow states, when it has one.
     result: Option<Type>,
+    /// The options it names (GEN-16h), and which candidates it asks for.
+    asking: Asking,
 }
 
 /// The requirement of the enclosing declaration that a call is

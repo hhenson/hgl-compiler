@@ -2197,14 +2197,13 @@ fn a_required_call_requests_what_its_defaults_say() {
     );
 }
 
-/// GEN-16: "a named operator requirement tests callability with the
-/// supplied types." Core's OPS-9 has its requirements name value
-/// operations, "Addition requires a value `add_(T, T) -> T`", which a
-/// node's hook calls (FN-3). So a requirement is tested against the
-/// value candidates whatever declares it, and what a graph states meets
-/// what a node's candidate asks (GEN-7).
+/// GEN-16b: a graph's requirement is tested against temporal and value
+/// candidates, a node's and a value function's against value ones alone.
+/// So `pass`, a graph, takes the `i64` that only a node answers, and what a
+/// graph states makes known what a node's candidate asks (GEN-7b,
+/// condition 6).
 #[test]
-fn a_requirement_names_a_value_operation() {
+fn a_graphs_requirement_takes_a_temporal_candidate() {
     let checked = module(concat!(
         "operator tick<V>(value: V) -> V\n",
         // A temporal candidate alone for an `i64`; a value one for an
@@ -2228,10 +2227,7 @@ fn a_requirement_names_a_value_operation() {
     ));
     assert_eq!(
         checked.summary(),
-        [
-            "m.hgl:10:17 operator/operator.no_candidate GEN-5",
-            "m.hgl:18:30 operator/operator.no_candidate GEN-5",
-        ]
+        ["m.hgl:18:30 operator/operator.no_candidate GEN-5"]
     );
 }
 

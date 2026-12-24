@@ -192,6 +192,17 @@ pub(crate) fn select_in_instance(
     changed_results
 }
 
+/// The public signature of `operator`.
+fn program_callable(program: &crate::Program, operator: OperatorRef) -> Option<&Signature> {
+    match program.modules[operator.module]
+        .details
+        .get(operator.declaration)?
+    {
+        Detail::Callable(public) => Some(public),
+        _ => None,
+    }
+}
+
 impl<'a> Typer<'a> {
     /// The call of the candidate `chosen` of `operator` with the
     /// arguments `given`, written as `form` says. Each argument is of
@@ -671,6 +682,32 @@ impl<'a> Typer<'a> {
             return Settled::Elsewhere;
         }
         self.report_per_instance(name);
+        // GEN-7b, conditions 5 and 7: a requirement states the use whatever
+        // options either names, and each instance selects its candidate with
+        // the options given (GEN-7e).
+        let stated = match program_callable(self.env.program, operator) {
+            Some(public) => self.stated_use((operator, public), given, (requested, wanted.place)),
+            None => None,
+        };
+        if let Some(gives) = stated {
+            self.results.record_selection(Selecting {
+                at,
+                name,
+                operator,
+                operator_generics: operator_generics.to_vec(),
+                form,
+                arguments: given.to_vec(),
+                place: wanted.place.cloned(),
+                among: wanted.among.clone(),
+                explicit_result: wanted.explicit_result,
+                graph: self.modes.graph(),
+                scope: None,
+                result: Some(gives.clone()),
+                result_read: None,
+                tag_test: None,
+            });
+            return Settled::Deferred(gives);
+        }
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
@@ -1077,7 +1114,7 @@ impl<'a> Typer<'a> {
             // cannot redefine the generic type of an ordinary operand.
             let mut inferred = vec![None; public.generics.len()];
             from_place(public, result.as_ref(), &mut inferred);
-            let supplied = requirement_inputs(public, &operands);
+            let supplied = requirement_inputs(public, &operands, &[]);
             if implicit_configuration {
                 // A symbol has no written generic arguments. Resolve defaults
                 // in the public signature with the requirement's operand types.
