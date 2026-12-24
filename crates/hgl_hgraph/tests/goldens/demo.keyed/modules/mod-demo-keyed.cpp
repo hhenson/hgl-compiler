@@ -66,8 +66,22 @@ struct impl_
 {
     static constexpr auto name = "demo.keyed::members_valid";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"members", ::hgraph::TSS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    // The node's `state` and `cache` (TIME-6).
+    struct state_type_
     {
+        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
+        bool input_valid_0_{false};
+    };
+
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    {
+        state_.set(state_type_{});
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"members", ::hgraph::TSS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> members_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{members_hgl, state_.modify().input_valid_0_};
+        if (!((::hglrt::fn_is_active(members_hgl) && ::hglrt::ticked(members_hgl, input_loss_0_)))) return;
         // when, line 29 (TIME-3)
         {
             out_.set(::hglrt::fn_valid(members_hgl));
@@ -76,6 +90,21 @@ struct impl_
     }
 };
 }  // namespace n_::members_valid_hgl
+}  // namespace hgl::demo_hgl::keyed_hgl::m_
+
+// The state of the node, as hgraph holds it (TIME-6).
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::keyed_hgl::m_::n_::members_valid_hgl::impl_::state_type_>
+{
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta()
+    {
+        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::keyed_hgl::m_::n_::members_valid_hgl::impl_::state_type_>("hgl:demo.keyed::members_valid.state");
+    }
+};
+
+namespace hgl::demo_hgl::keyed_hgl::m_
+{
 namespace w_
 {
 // members_valid(members: set<i64>) -> bool (node), module demo.keyed, line 28
@@ -331,8 +360,22 @@ struct impl_
 {
     static constexpr auto name = "demo.keyed::book_valid";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"book", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    // The node's `state` and `cache` (TIME-6).
+    struct state_type_
     {
+        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
+        bool input_valid_0_{false};
+    };
+
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    {
+        state_.set(state_type_{});
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"book", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> book_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{book_hgl, state_.modify().input_valid_0_};
+        if (!((::hglrt::fn_is_active(book_hgl) && ::hglrt::ticked(book_hgl, input_loss_0_)))) return;
         // when, line 104 (TIME-3)
         {
             out_.set(::hglrt::fn_valid(book_hgl));
@@ -341,6 +384,21 @@ struct impl_
     }
 };
 }  // namespace n_::book_valid_hgl
+}  // namespace hgl::demo_hgl::keyed_hgl::m_
+
+// The state of the node, as hgraph holds it (TIME-6).
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::keyed_hgl::m_::n_::book_valid_hgl::impl_::state_type_>
+{
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta()
+    {
+        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::keyed_hgl::m_::n_::book_valid_hgl::impl_::state_type_>("hgl:demo.keyed::book_valid.state");
+    }
+};
+
+namespace hgl::demo_hgl::keyed_hgl::m_
+{
 namespace w_
 {
 // book_valid(book: dict<str, i64>) -> bool (node), module demo.keyed, line 103

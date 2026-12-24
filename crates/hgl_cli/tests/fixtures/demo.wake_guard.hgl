@@ -1,0 +1,359 @@
+module demo.wake_guard
+# eval-run: compiler, 58 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
+
+# TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
+# loss or a due timer. hgraph also evaluates it for a list with no value given
+# another size, for a branch that starts with nothing, and for a connection
+# changed from one with no value to another.
+
+errors { "list.closed", "child.closed", "price.closed" }
+
+fn ordinary_0(xs: list<i64>) -> bool {
+    when valid([]) { return valid(xs) }
+}
+fn checked_0(xs: list<i64>, permit: i64) -> bool
+    expect permit == 1 raises "list.closed"
+{
+    when modified(xs) && valid([]) { return true }
+}
+
+test no_value_yet_0 {
+    assert eval ordinary_0(xs: [_, delta<list<i64>>(size_modified: 3), _, [1]]) == [_,_,_,true]
+}
+test not_checked_0 {
+    assert eval checked_0(xs: [_,delta<list<i64>>(size_modified: 3),[7]], permit: [0,_,1]) == [_,_,true]
+}
+test fail_on_loss_0 {
+    assert raises("list.closed") {
+        let trace = eval checked_0(xs: [[1],delta<list<i64>>(removed: {0,})], permit: [1,0])
+    }
+}
+
+fn list_with_permit_1(xs: list<i64>, permit: i64) -> bool
+    expect permit > 0 raises "numeric.out_of_range"
+{
+    when modified(xs) && valid(permit) { return true }
+}
+
+test a_required_passive_input_can_become_valid_on_a_loss_1 {
+    assert raises("numeric.out_of_range") {
+        let trace = eval list_with_permit_1(
+            xs: [[1], delta<list<i64>>(removed: {0,})],
+            permit: [_, 0],
+        )
+    }
+}
+
+fn issue_list_permit_1(command: i64) -> i64 {
+    inject out
+    when {
+        if command == 2 { invalidate(out) }
+        else { return command }
+    }
+}
+
+fn change_list_permit_1(xs: list<i64>, command: i64) -> bool =>
+    list_with_permit_1(xs, issue_list_permit_1(command))
+
+test a_required_passive_input_can_become_valid_after_a_loss_1 {
+    assert eval change_list_permit_1(
+        xs: [[1], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2), [3]],
+        command: [1, 2, 0, 1],
+    ) == [true, _, _, true]
+}
+
+fn choose_2(other: bool, ref a: i64, ref b: i64) -> ref i64 {
+    when modified(other) {
+        if other { return b }
+        return a
+    }
+}
+
+fn buyer_2(price: i64) -> i64 {
+    when valid([]) {
+        if valid(price) { return price }
+        if modified(price) { return -2 }
+        return -1
+    }
+}
+
+fn purchase_2(other: bool, a: i64, b: i64) -> i64 =>
+    buyer_2(choose_2(other, a, b))
+
+fn explicit_2(price: i64) -> i64 {
+    when modified(price) && valid([]) { return price }
+}
+fn ticks_2(other: bool, a: i64, b: i64) -> i64 =>
+    explicit_2(choose_2(other, a, b))
+
+fn ref_tick_2(ref price: i64) -> bool {
+    when modified(price) { return true }
+}
+fn change_2(other: bool, a: i64, b: i64) -> bool =>
+    ref_tick_2(choose_2(other, a, b))
+fn alarmed_2(price: i64) -> i64 {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return -3 }
+    when valid([]) {
+        if valid(price) { return price }
+        return -1
+    }
+}
+fn due_2(other: bool, a: i64, b: i64) -> i64 =>
+    alarmed_2(choose_2(other, a, b))
+fn index_2(i:i64, a:i64, b:i64) -> i64 {
+    let pair: list<i64, 2> = [a, b]
+    return buyer_2(pair[i])
+}
+
+test miss_2 { assert eval purchase_2([false, true], [_, 7], [_, _, 9]) == [_, _, 9] }
+test plain_2 { assert eval purchase_2([false, true], [_, _, 7], [_, _, 9]) == [_, _, 9] }
+test lose_2 { assert eval purchase_2([false, true], [6, 7], [_, _, 9]) == [6, -1, 9] }
+test still_lost_2 { assert eval purchase_2([false, true], [6], [_, _, 9]) == [6, -1, 9] }
+test take_2 { assert eval purchase_2([false, true], [_, 7], [_, 9]) == [_, 9] }
+test first_2 { assert eval purchase_2([false, false], [_, 7], [_, _, 9]) == [_, 7, _] }
+test returning_2 { assert eval purchase_2([false, true, false], [_, 7], [_, _, 9]) == [_, _, 7] }
+test ref_changed_2 { assert eval change_2([false, true], [_, 7], [_, _, 9]) == [true, true, _] }
+test tick_2 { assert eval ticks_2([false, true], [_, 7], [_, _, 9]) == [_, _, 9] }
+test alarm_first_2 { assert eval due_2([false, true], [_, 7], [_, _, 9]) == [_, -3, 9] }
+test alarm_loss_2 { assert eval due_2([false, true], [6, 7], [_, _, 9]) == [6, -1, 9] }
+test from_index_2 { assert eval index_2([0,1], [_, 7], [_, _, 9]) == [_, _, 9] }
+test from_index_loss_2 { assert eval index_2([0,1], [6, 7], [_, _, 9]) == [6,-1,9] }
+fn checked_2(price: i64, permit: i64) -> i64
+    expect permit == 1 raises "price.closed"
+{
+    when modified(price) && valid([]) { return price }
+}
+fn pay_2(other: bool, a: i64, b: i64, permit: i64) -> i64 =>
+    checked_2(choose_2(other, a, b), permit)
+test no_check_2 { assert eval pay_2([false, true], [_, 7], [_, _, 9], [0, _, 1]) == [_, _, 9] }
+test must_check_2 {
+    assert raises("price.closed") {
+        let trace = eval pay_2([false, true], [6, 7], [_, _, 9], [1, 0, 1])
+    }
+}
+test on_late_key_2 { assert eval purchase_2([_, true], [_, 7], [_, _, 9]) == [_, _, 9] }
+test next_departs_2 {assert eval purchase_2([false, true, false, true], [_, 7], [_, _, _, _, 9]) == [_, _, 7, -1, 9]}
+test trailing_switch_2 {assert eval purchase_2([false, true, false, true], [6, 7], [_, _, _, _, 9]) == [6, -1, 7, -1, 9]}
+test other_silent_2 {assert eval purchase_2([false, true, false, true], [_, _, 7], [_, _, _, _, 9]) == [_, _, 7, -1, 9]}
+test new_price_ready_2 {assert eval purchase_2([false, true], [_, 7], [9]) == [_, 9]}
+test before_start_2 {assert eval purchase_2([_, false, true], [_, _, 7], [_, _, _, 9]) == [_, _, _, 9]}
+
+fn select_price_3(move: bool, ref a: i64, ref b: i64) -> ref i64 {
+    when modified(move) {
+        if move { return b }
+        return a
+    }
+}
+
+fn issue_3(cmd: i64) -> i64 {
+    inject out
+    when {
+        if cmd == -1 { invalidate(out) }
+        else { return cmd }
+    }
+}
+
+fn guarded_3(price: i64, permit: i64) -> i64
+    expect permit > 0 raises "price.closed"
+{
+    when modified(price) && valid(permit) { return price }
+}
+
+fn buy_3(move: bool, a: i64, b: i64, permit: i64) -> i64 =>
+    guarded_3(select_price_3(move, issue_3(a), b), issue_3(permit))
+
+test missing_at_start_3 {
+    assert raises("price.closed") {
+        let trace = eval buy_3([false, true], [6, 7], [_, _, 9], [_, 0, 1])
+    }
+}
+test no_opening_price_3 {
+    assert eval buy_3([false, true], [_, 7], [_, _, 9], [_, 0, 1]) == [_, _, 9]
+}
+test earlier_loss_3 {
+    assert eval buy_3([false, true, false], [6, -1, _, 9], [_, _, 7], [1, -1, 0, 1]) == [6, _, _, 9]
+}
+test earlier_loss_quiet_source_3 {
+    assert eval buy_3([false, true, false], [6, -1, _, 9], [_, _, _], [1, -1, 0, 1]) == [6, _, _, 9]
+}
+test earlier_publication_3 {
+    assert raises("price.closed") {
+        let trace = eval buy_3([false, _, true], [4, 6, 7], [_, _, _, 9], [1, -1, 0, 1])
+    }
+}
+test admitted_without_loss_3 {
+    assert eval buy_3([false, true], [_, 7], [_, _, 9], [1, 0, 1]) == [_, _, 9]
+}
+test admitted_with_loss_3 {
+    assert raises("price.closed") {
+        let trace = eval buy_3([false, true], [6, 7], [_, _, 9], [1, 0, 1])
+    }
+}
+test same_price_3 {
+    assert eval buy_3([false, true], [6, 7], [6, _, 9], [1]) == [6, 6, 9]
+}
+
+fn alarmed_3(enable: bool, price: i64) -> i64 {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() { return -3 }
+    when modified(enable) && valid(enable) {
+        if enable { activate(price) } else { passivate(price) }
+        return -2
+    }
+    when valid([]) {
+        if valid(price) { return price }
+        if modified(price) { return -5 }
+        return -1
+    }
+}
+fn scheduled_price_3(enable: bool, price: i64) -> i64 {
+    inject scheduler
+    start { schedule(scheduler, 3us) }
+    when modified(enable) && valid(enable) {
+        if enable { activate(price) } else { passivate(price) }
+        return -2
+    }
+    when valid([]) {
+        if scheduled() { return -4 }
+        if valid(price) { return price }
+        return -1
+    }
+    when scheduled() { return -3 }
+}
+fn contest_3(enable: bool, move: bool, a: i64, b: i64) -> i64 =>
+    alarmed_3(enable, select_price_3(move, issue_3(a), b))
+fn simultaneous_3(enable: bool, move: bool, a: i64, b: i64) -> i64 =>
+    scheduled_price_3(enable, select_price_3(move, issue_3(a), b))
+
+test gained_passive_3 { assert eval contest_3([false, _, true], [false, _, _, true], [_, 6, _, 7], [_, _, _, _, 9]) == [-2, _, -2, -1, 9] }
+test lost_passive_3 { assert eval contest_3([false, _, true], [false, _, _, true], [6, -1, _, 7], [_, _, _, _, 9]) == [-2, _, -2, -3, 9] }
+test gained_at_resume_3 { assert eval contest_3([false, _, true], [false, _, _, true], [_, _, 6, 7], [_, _, _, _, 9]) == [-2, _, -2, -1, 9] }
+test lost_at_resume_3 { assert eval contest_3([false, _, true], [false, _, _, true], [6, _, -1, 7], [_, _, _, _, 9]) == [-2, _, -2, -3, 9] }
+test stayed_passive_3 { assert eval contest_3([false], [false, _, _, true], [_, 6, _, 7], [_, _, _, _, 9]) == [-2, _, _, -3, _] }
+test stayed_active_3 { assert eval contest_3([true], [false, _, _, true], [_, 6, _, 7], [_, _, _, _, 9]) == [-2, 6, _, -1, 9] }
+test new_sample_3 { assert eval contest_3([false, _, true], [false, _, _, true], [_, 6, _, 7], [6, _, _, _, 9]) == [-2, _, -2, 6, 9] }
+test scheduler_gain_3 { assert eval simultaneous_3([false, _, true], [false, _, _, true], [_, 6, _, 7], [_, _, _, _, 9]) == [-2, _, -2, -4, 9] }
+test scheduler_loss_3 { assert eval simultaneous_3([false, _, true], [false, _, _, true], [6, -1, _, 7], [_, _, _, _, 9]) == [-2, _, -2, -3, 9] }
+test scheduler_passive_3 { assert eval simultaneous_3([false], [false, _, _, true], [_, 6, _, 7], [_, _, _, _, 9]) == [-2, _, _, -3, _] }
+
+fn see_5(x: i64) -> bool { when valid([]) { return valid(x) } }
+fn read_when_5(open: bool, x: i64) -> bool {
+    if open { see_5(x) }
+}
+test root_5 { assert eval see_5([_, _, 7]) == [_, _, true] }
+test later_5 { assert eval read_when_5([false, true, _], [_, _, 7]) == [_, _, true] }
+test held_5 { assert eval read_when_5([false, true, _], [7, _, 7]) == [_, true, true] }
+
+fn permitted_6(x: i64, permit: i64) -> bool
+    expect permit == 1 raises "child.closed"
+{
+    when modified(x) && valid([]) { return true }
+}
+fn gated_6(open: bool, x: i64, permit: i64) -> bool { if open { permitted_6(x,permit) } }
+test startup_6 { assert eval gated_6([false,true,_], [_,_,7],[0,_,1]) == [_,_,true] }
+
+# A struct or a dictionary that loses a part and keeps another ticks.
+struct Sides {
+    bid: list<i64>
+    ask: list<i64>
+}
+fn sides(quote: Sides) -> i64 {
+    when valid([]) {
+        if valid(quote.bid) && valid(quote.ask) { return 2 }
+        if valid(quote) { return 1 }
+        return 0
+    }
+}
+test a_part_lost_is_a_wake {
+    assert eval sides(
+        quote: [
+            Sides(bid: [1], ask: [2]),
+            delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
+            delta<Sides>(ask: delta<list<i64>>(removed: {0,})),
+            delta<Sides>(ask: delta<list<i64>>(updated: [0: 3])),
+        ],
+    ) == [2, 1, 0, 1]
+}
+fn held(book: dict<i64, i64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+test a_key_lost_is_a_wake {
+    assert eval held(book: [{1: 1, 2: 2}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(removed: {2,})])
+        == [true, true, true]
+}
+
+# A list's own life, with another input and with none.
+fn listed(xs: list<i64>) -> bool {
+    when valid([]) { return valid(xs) }
+}
+test only_the_loss_wakes {
+    assert eval listed(
+        xs: [[1], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2), [7]],
+    ) == [true, false, _, true]
+}
+test a_list_cut_to_nothing_is_valid {
+    assert eval listed(
+        xs: [[1], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 0)],
+    ) == [true, false, true]
+}
+fn pulsed(xs: list<i64>, pulse: i64) -> bool {
+    when valid([]) { return valid(xs) }
+}
+test another_inputs_tick_still_wakes {
+    assert eval pulsed(xs: [_, delta<list<i64>>(size_modified: 2)], pulse: [_, 1]) == [_, false]
+}
+
+# Both inputs' changes are recorded, whichever wakes the node.
+fn both(a: list<i64>, b: list<i64>, y: i64, permit: i64) -> i64
+    expect permit == 1 raises "list.closed"
+{
+    when modified(a, b) && valid(y) { return y }
+}
+test a_loss_beside_a_publication_is_checked {
+    assert raises("list.closed") {
+        eval both(a: [[10], _], b: [[20], delta<list<i64>>(removed: {0,})], y: [7, _], permit: [1, 0])
+    }
+}
+test a_loss_beside_a_publication_is_over {
+    assert eval both(
+        a: [_, [10], _],
+        b: [[20], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2)],
+        y: [7, 8, 9],
+        permit: [1, _, 0],
+    ) == [7, 8, _]
+}
+test a_loss_alone_is_checked {
+    assert raises("list.closed") {
+        eval both(a: [_, _], b: [[20], delta<list<i64>>(removed: {0,})], y: [7, _], permit: [1, 0])
+    }
+}
+test a_resize_alone_is_not_checked {
+    assert eval both(a: [_, _], b: [_, delta<list<i64>>(size_modified: 2)], y: [7, _], permit: [1, 0]) == [_, _]
+}
+
+# TIME-4, TIME-11: a loss while a required input held the node back is over
+# when the alarm comes due.
+fn cleared(command: i64) -> i64 {
+    inject out
+    when { if command == 0 { invalidate(out) } else { return command } }
+}
+fn late(xs: list<i64>, permit: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() && valid(permit) { return "alarm" }
+    when valid(permit) {
+        passivate(permit)
+        if valid(xs) { return "valid" }
+        return "loss"
+    }
+}
+fn late_with(xs: list<i64>, command: i64) -> str => late(xs, cleared(command))
+test a_loss_while_held_back_is_over {
+    assert eval late_with(
+        xs: [[1], delta<list<i64>>(removed: {0,}), _, _],
+        command: [1, 0, 1, _],
+    ) == ["valid", _, _, "alarm"]
+}

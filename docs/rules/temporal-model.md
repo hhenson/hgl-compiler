@@ -82,6 +82,12 @@ hgraph: partial
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
   block expressions can run in handler conditions.
+- hgraph also evaluates a node for what is no wake: a list with no valid
+  position given another size, a branch's input that holds nothing at entry, a
+  switch between entries with no value. A node with an `expect` line that reads
+  an input, or a handler with no `modified` selector, leaves such an evaluation
+  before either runs, unless an input it subscribes to lost its value
+  (CTRL-2, FN-20, TIME-10, #2053, #2089).
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
