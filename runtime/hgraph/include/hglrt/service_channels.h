@@ -339,12 +339,18 @@ template <class S, class R>
 struct GiveBeside {
     static constexpr auto name = "hgl.service.give_beside";
 
-    static void start(InstanceOf<ChannelBook<S, R>> instance, hgraph::NodeView node) {
-        instance.value().book->beside_started(Wake{node});
+    using Site = hgraph::Scalar<"site", Shared<Chosen>>;
+
+    static void start(InstanceOf<ChannelBook<S, R>> instance, Site site, hgraph::NodeView node) {
+        if (site.value().book->call) {
+            instance.value().book->beside_started(Wake{node});
+        }
     }
-    static void eval(InstanceOf<ChannelBook<S, R>> instance,
+    static void eval(InstanceOf<ChannelBook<S, R>> instance, Site site,
                      hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument, hgraph::DateTime now) {
-        Give<S, R>::send(*instance.value().book, argument, now);
+        if (site.value().book->call) {
+            Give<S, R>::send(*instance.value().book, argument, now);
+        }
     }
 };
 
@@ -544,18 +550,21 @@ void set_status(hgraph::Wiring& wiring, std::string_view name,
 }
 
 /// Sends `argument` for the call of the channel `name`, which stands in a child
-/// that `wiring` is to compose, and does not read it.
+/// that `wiring` is to compose, and does not read it. The call is that of the
+/// site `site` where the graph has several.
 template <class S, class R>
-void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument) {
+void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument,
+                 std::size_t site = 0) {
     detail::Instance& instance = detail::found_channel<S, R>(name);
-    instance.beside.push_back(
-        detail::add<detail::GiveBeside<S, R>>(wiring, detail::channel_of<S, R>(instance), argument).peered_node());
+    const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
+        wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
+    instance.beside.push_back(node.peered_node());
 }
 
 /// The call of the channel `name` in the form `F`, as what the compiler calls a
 /// graph with: given the argument where it `sends` one, as not where the channel
 /// has no parameter or `send_beside` sends it. `max_burst` is that of a `burst`,
-/// or none.
+/// or none, and `site` the call's place among those of its graph.
 ///
 /// An adaptor of HGL is started again by nothing (SVC-47), so a `reset` that the
 /// call is given last does nothing.
@@ -565,6 +574,7 @@ struct Channel {
 
     std::string_view name;
     std::optional<i64> max_burst{};
+    std::size_t site = 0;
 
     auto operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& argument, const auto&...) const
         requires sends
@@ -585,7 +595,8 @@ struct Channel {
 
   private:
     auto received(hgraph::Wiring& wiring, detail::Instance& instance) const {
-        detail::count_call(wiring, name);
+        detail::composed_site(name, site);
+        detail::count_call(wiring, name, site);
         const bool in_child = detail::in_child(wiring, name, instance);
         const auto note = [&](const hgraph::WiringPortRef& node) {
             if (!in_child) {

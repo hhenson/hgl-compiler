@@ -55,7 +55,7 @@ mod connections;
 pub mod flow;
 mod timing;
 
-pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ServedBody, ServiceTypes};
+pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ChosenMember, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,

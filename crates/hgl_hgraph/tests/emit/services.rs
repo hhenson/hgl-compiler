@@ -95,6 +95,8 @@ fn a_child_that_holds_a_client_is_named() {
     in_order(
         &text,
         &[
+            "const ::hglrt::services::Children children_;",
+            "branches_.push_back(",
             "::hglrt::services::holding(wiring_, ",
             "{\"market::ticks\"})",
         ],
@@ -103,6 +105,18 @@ fn a_child_that_holds_a_client_is_named() {
         "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
     ));
     assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
+    // One composed while the run is under way says what it may hold (FN-9).
+    let text = written(&format!(
+        "fn read(x: bool, const by: i64 = 2) -> i64 {{\n    if x {{ return if 6 / by > 2 {{ market::ticks() }} else {{ 1 }} }}\n    return 1\n}}\n{bind}"
+    ));
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::deferred_composer([",
+            "; }, {\"market::ticks\"})",
+            "::hglrt::services::holding(wiring_, ",
+        ],
+    );
     // A child with none is as it was.
     let text = written(&format!(
         "fn read(x: bool) -> i64 {{\n    let level = market::ticks()\n    if x {{ return level }}\n    return 1\n}}\n{bind}"
@@ -468,6 +482,56 @@ test t {{
             ".wake, \"market::wire at \\\"b\\\"\", channel_",
             ".wake);",
         ],
+    );
+}
+
+/// SVC-13 item 2, SVC-16, SVC-17, CTRL-15 (hgl-compiler#2729): the calls of
+/// one channel that an ordinary value chooses between are said together, and
+/// each names its place among them, in a child too. A member is chosen from
+/// that of each.
+#[test]
+fn the_calls_an_ordinary_value_chooses_between_are_told_apart() {
+    let text = written(&format!(
+        "{CHANNELS}fn sees(value: i64, status: channel_status) -> i64 {{ when {{ }} }}
+adaptor either{{on: bool}} serves market::heard {{
+    let open = opened()
+    let x = market::ticks()
+    let got = if open {{ if on {{ market::wire{{path: \"a\"}}(x) }} else {{ conflate(market::wire{{path: \"b\"}}(x)) }} }}
+    market::heard = sees(got, market::wire.status)
+}}
+test t {{
+    bind either{{on: true}}
+    bind opens
+    bind market::steady{{level: 1}}
+    bind echo at \"a\"
+    bind echo at \"b\"
+    assert eval read() == []
+}}
+"
+    ));
+    let types = "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>";
+    in_order(
+        &text,
+        &[
+            &format!("Form::plain, {types}, false, false>{{0}}(wiring_, "),
+            &format!("Form::conflate, {types}, false, false>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &[
+            "const ::hglrt::channels::CallSites sites_",
+            "::hglrt::channels::Form::plain}, {",
+            "::hglrt::channels::Form::conflate}};",
+            " = sites_",
+            ".member(wiring_, {",
+            &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
+            &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &["::hglrt::services::holding(wiring_, ", ", 0}, {", ", 1}});"],
     );
 }
 

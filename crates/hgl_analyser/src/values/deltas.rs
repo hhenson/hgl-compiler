@@ -263,7 +263,7 @@ impl<'a> Typer<'a> {
             if forbidden {
                 // The operand is already rejected; what the property's
                 // type reports of the argument is not kept.
-                self.results.diagnostics.truncate(before);
+                self.results.drop_diagnostics(before);
             }
             arguments.push(hir::Argument {
                 parameter: Some(position),

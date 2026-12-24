@@ -121,7 +121,7 @@ impl<'a> Typer<'a> {
             sinks: self.results.sinks(),
             solver,
             spent: self.spent,
-            reports: self.results.reports.map_or(0, super::Reports::len),
+            reports: self.results.reports().map_or(0, super::Reports::len),
             patterns: self.env.program.pattern_mark(),
             footprint: self.footprint(),
         })
@@ -205,7 +205,7 @@ impl<'a> Typer<'a> {
     /// context. Using an impure one is counted ([`Readings::unapplied`]).
     fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
         let found = self.kept_reading(at, expected, pure)?;
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.replay(&found.reports);
         }
         if !found.patterns.is_empty() {
@@ -250,7 +250,7 @@ impl<'a> Typer<'a> {
         self.readings.by_node.entry(at).or_default().push(Reading {
             reports: self
                 .results
-                .reports
+                .reports()
                 .filter(|_| pure)
                 .map(|reports| reports.since(context.reports))
                 .unwrap_or_default(),
