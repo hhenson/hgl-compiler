@@ -7,6 +7,7 @@ use super::fit::whole;
 use super::inference::mentions;
 use super::operands::generic_default;
 use super::{Candidate, Typer};
+use crate::body::terms::{Operand, Predicate};
 use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
@@ -246,4 +247,32 @@ pub(super) fn verdicts(
         .filter(|node| node.constraint_call())
         .filter_map(|node| Some((node.site(), query(&node)?)))
         .collect()
+}
+
+/// GEN-3: each constraint call `condition` writes, and the answer to it that
+/// lets the condition hold: that it does not hold, for one under a `!`.
+pub(super) fn wanted(condition: &SourceUse) -> Vec<(SourceUse, bool)> {
+    let mut found = Vec::new();
+    let mut left = vec![(condition.condition_term(), true)];
+    while let Some((node, wanted)) = left.pop() {
+        match node.predicate() {
+            Some(Predicate::Call) => found.push((node, wanted)),
+            Some(Predicate::Not) => left.extend(
+                node.operand(Operand::Sole)
+                    .map(|negated| (negated.condition_term(), !wanted)),
+            ),
+            Some(Predicate::And | Predicate::Or) => left.extend(
+                [Operand::Right, Operand::Left]
+                    .into_iter()
+                    .filter_map(|side| node.operand(side))
+                    .map(|side| (side.condition_term(), wanted)),
+            ),
+            None if node.quantifier().is_some() => left.extend(
+                node.iteration_body()
+                    .map(|body| (body.condition_term(), wanted)),
+            ),
+            _ => {}
+        }
+    }
+    found
 }
