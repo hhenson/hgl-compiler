@@ -3,13 +3,11 @@
 
 use super::calls::Order;
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner, reader_operand};
-use crate::calls::may_fail;
-use crate::graphs::{composes_store, computed_while_built};
 use crate::reasons;
-use crate::selection::{Built, Captures, Graph, Output, Step, bind_expression};
+use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
 use hgl_analyser::hir::{Expr, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, Phase, Role, Type};
+use hgl_analyser::{DeclarationKind, Detail, Role, Type};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
@@ -190,55 +188,11 @@ impl Builder<'_, '_> {
         debug_assert_eq!(name.0 as usize, producers.len());
         last.gives = result.cloned().map(Output::Returned);
         let gives = last.gives.iter().cloned().collect();
-        // FN-9, ERR-5: only omitted arguments and a composed graph's
-        // body run here. Supplied arguments belong to the parent.
-        let target = match &last.what {
-            Wired::Call { call } => call.as_ref(),
-            Wired::Lifted { lifted } => &lifted.call,
-            Wired::Alias { of: Err(_), .. } => {
-                return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
-            }
-            _ => unreachable!("capture ends in a call"),
-        };
-        let defaults = target
-            .inputs
-            .iter()
-            .filter_map(|input| input.from.as_ref().ok());
-        let constants = producers.iter().filter_map(|step| match step {
-            Step::Wire(super::Wire {
-                what: Wired::Constant { value, .. },
-                ..
-            }) => Some(value),
-            _ => None,
-        });
-        let can_fail = defaults.chain(constants).any(
-            |operand| matches!(operand, Operand::Default { value, .. } if may_fail(&value.value)),
-        );
-        let mut built = Built {
-            live_store: false,
-            fallible: can_fail.then_some(call.at),
-        };
-        if unit.phases[origin.1] == Some(Phase::Graph)
-            && let Some(body) = target
-                .instance
-                .and_then(|i| site.instances.at(i))
-                .map(|item| &item.body)
-                .or_else(|| unit.bodies[origin.1].as_ref())
-        {
-            built.live_store = composes_store(
-                site.program,
-                site.instances,
-                &body.locals,
-                &body.statements,
-                &[],
-            );
-            built.fallible = built.fallible.or_else(|| {
-                computed_while_built(site.program, site.instances, &body.statements, &[])
-            });
+        if matches!(last.what, Wired::Alias { of: Err(_), .. }) {
+            return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
         }
         let child = Graph {
             captures: Rc::new(captures),
-            built,
             body: vec![Statement {
                 at: call.at,
                 steps: child.steps,
