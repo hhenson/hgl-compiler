@@ -11,6 +11,7 @@ mod forwarded_callbacks;
 mod function_names;
 mod generic_defaults;
 mod lifted_callbacks;
+mod literal_precision;
 mod nullable_reads;
 mod obligations;
 mod operator_defaults;

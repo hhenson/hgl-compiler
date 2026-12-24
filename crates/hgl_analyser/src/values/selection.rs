@@ -218,6 +218,36 @@ impl<'a, P> Selector<'a, P> {
     }
 }
 
+/// Which reading of a call's integer literals R1 and R3 leave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LiteralReading {
+    /// Every one is the `i64` it is.
+    Kept,
+    /// One is taken as an `f64`, by a candidate that reads fewer results.
+    Widened,
+    /// None: a candidate that its condition alone excludes keeps every
+    /// literal, beside those that read the fewest results.
+    Neither,
+}
+
+/// R1, then R3 (GEN-5f, GEN-5h, GEN-5i): the fewest result reads of a
+/// candidate admitted with every literal `kept` and with one `widened`,
+/// and of one whose types are `fitting` with every literal kept.
+pub(super) fn literal_reading(
+    kept: Option<usize>,
+    fitting: Option<usize>,
+    widened: Option<usize>,
+) -> LiteralReading {
+    match (kept, widened) {
+        (_, None) => LiteralReading::Kept,
+        (Some(kept), Some(widened)) if kept <= widened => LiteralReading::Kept,
+        (_, Some(widened)) if fitting.is_some_and(|reads| reads <= widened) => {
+            LiteralReading::Neither
+        }
+        _ => LiteralReading::Widened,
+    }
+}
+
 /// Rank admitted readings by result reads, nullable reads, exactness and
 /// specificity, and give the pending candidates that could change the
 /// selection (ERR-15, GEN-5, GEN-7, GEN-12).
@@ -861,6 +891,23 @@ mod tests {
             );
             assert_eq!(selected, [1]);
             assert_eq!(pending.is_empty(), generic_operand);
+        }
+    }
+
+    // GEN-5f, GEN-5h, GEN-5i: R1 stands before R3, a candidate that its
+    // condition excludes counts at R3 alone, and what R1 discards stays out.
+    #[test]
+    fn literals_are_settled_among_the_fewest_result_reads() {
+        for (kept, fitting, widened, left) in [
+            (Some(1), Some(1), None, LiteralReading::Kept),
+            (Some(1), Some(1), Some(1), LiteralReading::Kept),
+            (Some(1), Some(1), Some(0), LiteralReading::Widened),
+            (None, Some(1), Some(0), LiteralReading::Widened),
+            (None, Some(1), Some(1), LiteralReading::Neither),
+            (Some(1), Some(0), Some(0), LiteralReading::Neither),
+            (None, None, Some(1), LiteralReading::Widened),
+        ] {
+            assert_eq!(literal_reading(kept, fitting, widened), left);
         }
     }
 

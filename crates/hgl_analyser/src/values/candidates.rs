@@ -81,7 +81,7 @@ use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::{Condition, Unvalued, holds};
 pub(super) use super::selection::Settled;
-use super::selection::{self, Specific};
+use super::selection::{self, LiteralReading, Specific};
 use super::slots::Takes;
 use super::unification::{bare_parameter, infer, type_pack};
 use super::{Candidate, Typer};
@@ -128,7 +128,9 @@ struct Admissions<'s> {
     known: Vec<(Vec<usize>, Chosen<'s>)>,
     possible: Vec<(usize, Chosen<'s>)>,
     untold: bool,
-    fits: bool,
+    /// The fewest result reads of a reading whose types fit, one whose
+    /// condition alone excludes it included; `None` where none fits.
+    fits: Option<usize>,
 }
 
 #[derive(Default)]
@@ -161,6 +163,11 @@ struct AdmissionOptions<'a> {
     frame: Option<AdmissionFrame>,
 }
 
+/// The fewer of two counts, where there is one.
+fn fewest(left: Option<usize>, right: Option<usize>) -> Option<usize> {
+    left.into_iter().chain(right).min()
+}
+
 impl<'s> Admissions<'s> {
     /// Keep each candidate's best arrangement across inference passes.
     fn include(&mut self, next: Self) {
@@ -179,7 +186,30 @@ impl<'s> Admissions<'s> {
         }
         self.possible.extend(next.possible);
         self.untold |= next.untold;
-        self.fits |= next.fits;
+        self.fits = fewest(self.fits, next.fits);
+    }
+
+    /// What R1 and R3 leave of `self`, admitted with every integer literal
+    /// an `i64`, and `widened`, admitted with one taken as an `f64`, and
+    /// whether that is `widened` (GEN-5f, GEN-5h, GEN-5i). A candidate not
+    /// told of either way counts where it could still change that.
+    fn settle_literals(mut self, mut widened: Self) -> (Self, bool) {
+        let reads = |admitted: &Self| admitted.known.iter().map(|(reads, _)| reads.len()).min();
+        let (kept, fewer) = (reads(&self), reads(&widened));
+        let left = selection::literal_reading(kept, self.fits, fewer);
+        if left == LiteralReading::Widened {
+            widened.untold |= self.untold;
+            return (widened, true);
+        }
+        if left == LiteralReading::Neither {
+            self.known.clear();
+            self.possible
+                .retain(|(reads, _)| fewer.is_some_and(|fewer| *reads <= fewer));
+        }
+        let settled = reads(&self).or(self.fits);
+        self.untold |= (widened.possible.iter())
+            .any(|(reads, _)| settled.is_none_or(|settled| *reads < settled));
+        (self, false)
     }
 }
 
@@ -190,7 +220,8 @@ impl<'a> Typer<'a> {
     ///
     /// EXPR-5: an integer literal is an `f64` where one is expected; it
     /// selects as the `i64` it is where a candidate takes one. So the
-    /// candidates are tried first with no literal widened.
+    /// candidates are tried first with no literal widened, and those that
+    /// read the fewest results settle it (GEN-5f, GEN-5h).
     ///
     /// ERR-15: "An operand of an operator expects the T where the
     /// operator's candidates take one ... Where a candidate takes the
@@ -361,9 +392,16 @@ impl<'a> Typer<'a> {
         } else {
             &[ArgumentForms::Whole][..]
         };
+        // GEN-5e: R1 stands before R3, so a call that reads a result does
+        // not settle its literals before a candidate that takes one as an
+        // `f64` is known to read no fewer. The first pass waits here.
+        let has_literals = given
+            .iter()
+            .any(|argument| argument.by_place || is_integer_literal(&argument.value));
+        let mut kept: Option<Admissions> = None;
         let mut untold = false;
         for widening in [false, true] {
-            let mut fits = false;
+            let mut fits = None;
             let mut result_forms = Admissions::default();
             for &form in forms {
                 let admitted = if let Some(trials) = &function_trials {
@@ -396,8 +434,10 @@ impl<'a> Typer<'a> {
                 } else {
                     self.admitted_as(operator, group, given, wanted, (widening, form, options))
                 };
-                fits |= admitted.fits;
-                if has_checked_children || has_results && form != ArgumentForms::Whole {
+                fits = fewest(fits, admitted.fits);
+                if has_checked_children
+                    || has_results && (form != ArgumentForms::Whole || kept.is_some())
+                {
                     // A more general inference pass can find an admitted
                     // candidate that reads fewer operands (ERR-15). A
                     // checked child can already be read in the whole pass.
@@ -408,7 +448,7 @@ impl<'a> Typer<'a> {
                     }
                     continue;
                 }
-                let takes_types = admitted.fits;
+                let takes_types = admitted.fits.is_some();
                 let (selected, unknown) =
                     self.rank_admitted(operator, given, widening, admitted, options.template_role);
                 if !selected.is_empty() || unknown && takes_types {
@@ -416,7 +456,20 @@ impl<'a> Typer<'a> {
                 }
                 untold |= unknown;
             }
-            let takes_types = result_forms.fits;
+            result_forms.fits = fits;
+            if let Some(kept) = kept.take() {
+                let (admitted, widening) = kept.settle_literals(result_forms);
+                let (selected, unknown) =
+                    self.rank_admitted(operator, given, widening, admitted, options.template_role);
+                let unknown = unknown || selected.is_empty() && untold;
+                return ((selected, unknown), Failure::default());
+            }
+            let reads_results = has_results || has_checked_children;
+            let reads_none = result_forms.known.iter().any(|(reads, _)| reads.is_empty());
+            if !widening && has_literals && reads_results && fits.is_some() && !reads_none {
+                kept = Some(result_forms);
+                continue;
+            }
             let (selected, unknown) = self.rank_admitted(
                 operator,
                 given,
@@ -424,14 +477,14 @@ impl<'a> Typer<'a> {
                 result_forms,
                 options.template_role,
             );
-            if !selected.is_empty() || unknown && takes_types {
+            if !selected.is_empty() || unknown && fits.is_some() {
                 return ((selected, unknown), Failure::default());
             }
             untold |= unknown;
             // GEN-5: at this precision, a type fit decides whether to
             // widen literals when an option guard fails. A failed type or
             // named-operator requirement on a generic candidate does not.
-            if fits {
+            if fits.is_some() {
                 return ((Vec::new(), untold), Failure::default());
             }
         }
@@ -1178,7 +1231,23 @@ impl<'a> Typer<'a> {
                         (widening, converting, options),
                     )
                 });
-                admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                let reads: Vec<usize> = given
+                    .iter()
+                    .zip(&bound)
+                    .enumerate()
+                    .filter_map(|(position, (given, &place))| {
+                        let ty = parameter_type(&taken, &type_packs, place)?;
+                        (!given.by_place
+                            && given.explicit.is_none()
+                            && (given.reads_child()
+                                || matches!(given.ty(), Type::Result { .. })
+                                    && self.taken(ty, given.ty()).is_some()))
+                        .then_some(position)
+                    })
+                    .collect();
+                if !matches!(admits, Admits::Misfit | Admits::No) {
+                    admitted.fits = fewest(admitted.fits, Some(reads.len()));
+                }
                 // GEN-7b: the operator's own condition is every candidate's.
                 if (public_holds == Some(false) || matches!(admits, Admits::No | Admits::Guarded))
                     && let Some(refused) = options.refused
@@ -1250,20 +1319,6 @@ impl<'a> Typer<'a> {
                             .unwrap_or(defaults::Read::No)
                     },
                 );
-                let reads: Vec<usize> = given
-                    .iter()
-                    .zip(&bound)
-                    .enumerate()
-                    .filter_map(|(position, (given, &place))| {
-                        let ty = parameter_type(&taken, &type_packs, place)?;
-                        (!given.by_place
-                            && given.explicit.is_none()
-                            && (given.reads_child()
-                                || matches!(given.ty(), Type::Result { .. })
-                                    && self.taken(ty, given.ty()).is_some()))
-                        .then_some(position)
-                    })
-                    .collect();
                 // GEN-5k (R4): whether it reads the T of a `T?` operand.
                 let reads_nullable = given.iter().zip(&bound).any(|(given, &place)| {
                     // CTRL-10: an `if` its place types can be a `T?` too.
