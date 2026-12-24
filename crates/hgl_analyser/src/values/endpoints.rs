@@ -5,13 +5,12 @@
 //! named as an endpoint is read in [`super::children`].
 
 use super::SourceUse;
+use super::arguments::endpoint_argument;
 use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
-use super::forwarded_packs::ForwardedInput;
-use super::operands::ungrouped;
 use super::references::RefRead;
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
@@ -146,7 +145,7 @@ impl<'a> Typer<'a> {
         }
         let at = Location::new(self.env.file, name.span);
         self.reject_configuration(name, list);
-        let arguments: Vec<_> = super::calls::arguments_of(list)
+        let arguments: Vec<_> = super::operands::arguments_of(list)
             .into_iter()
             .map(|(_, argument)| argument.ungrouped())
             .collect();
@@ -658,122 +657,6 @@ if only.sequence() && only.view().entries().next().is_none());
         self.read_endpoint_given(node, false)
     }
 
-    /// For core's activity query, defer a child's shape until its pack
-    /// entry is fitted, then apply the direct-input rule (TIME-9, GEN-7).
-    pub(super) fn read_endpoint_given(&mut self, node: &SourceUse, defer_child: bool) -> Expr {
-        let at = node.at();
-        let named = endpoint_argument(node);
-        // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
-        // `parts[i]`", in a hook.
-        let reported = self.results.diagnostics.len();
-        if self.modes.hook().is_some()
-            && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
-        {
-            if let Some(child) = found {
-                self.child_in_start(at, &child);
-                let ty = Type::Endpoint(Box::new(child.ty.clone()));
-                return Expr {
-                    kind: ExprKind::ChildEndpointOf(Box::new(child)),
-                    ty,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                };
-            }
-            if self.results.diagnostics.len() != reported {
-                return Expr {
-                    kind: ExprKind::Unread,
-                    ty: Type::Unknown,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                };
-            }
-        }
-        let local = named
-            .is_name()
-            .then(|| self.source_local(&named))
-            .flatten()
-            .filter(|&local| {
-                self.modes.hook().is_some()
-                    && (self.is_temporal_input(local) || Some(local) == self.flow.out())
-            });
-        let Some(local) = local else {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    at,
-                    "an `endpoint<T>` parameter takes a temporal input of the node by its \
-                     name, or `out`"
-                        .to_string(),
-                    "TIME-9",
-                )
-                .with_note(if self.modes.hook().is_some() {
-                    "a state, a `const` parameter and an expression have no endpoint"
-                } else {
-                    "an endpoint is given in a node's hook: a graph and a value function have \
-                     no input of their own to give"
-                }),
-            );
-            return Expr {
-                kind: ExprKind::Unread,
-                ty: Type::Unknown,
-                at,
-                category: ValueCategory::Unsettled,
-                widened: false,
-            };
-        };
-        Expr {
-            kind: ExprKind::EndpointOf(local),
-            ty: Type::Endpoint(Box::new(self.flow.locals()[local].ty.clone())),
-            at,
-            category: ValueCategory::Unsettled,
-            widened: false,
-        }
-    }
-
-    /// FN-19, TIME-9: forwarding a node input pack to a borrowed slot
-    /// takes its concrete entry’s endpoint without reading the payload.
-    pub(super) fn borrow_forwarded_entry(
-        &mut self,
-        entry: Expr,
-        input: Option<&ForwardedInput>,
-    ) -> Expr {
-        let at = entry.at;
-        // TIME-9: only a hook borrows an input's endpoint; a node's
-        // `expect` condition is no hook (FN-20), and borrows none.
-        if let Some(input) = input.filter(|_| self.modes.hook().is_some()) {
-            // The endpoint is of the input's own type, not of the payload
-            // a hook's ordinary read of the entry gives (FN-12).
-            let entry = Expr {
-                ty: input.raw.clone(),
-                ..entry
-            };
-            return Expr {
-                ty: Type::Endpoint(Box::new(entry.ty.clone())),
-                kind: ExprKind::ChildEndpointOf(Box::new(entry)),
-                at,
-                category: ValueCategory::Unsettled,
-                widened: false,
-            };
-        }
-        self.results.diagnostics.emit(error(
-            Category::Phase,
-            codes::ENDPOINT_ARGUMENT,
-            at,
-            "this forwarded value has no node input endpoint to borrow".to_string(),
-            "TIME-9",
-        ));
-        Expr {
-            kind: ExprKind::Unread,
-            ty: Type::Unknown,
-            category: ValueCategory::Unsettled,
-            at,
-            widened: false,
-        }
-    }
-
     /// The endpoint an argument of an endpoint operation names: a
     /// temporal parameter of the node, or its injected `out`. Any other
     /// is reported (`endpoint.argument`).
@@ -985,14 +868,6 @@ pub(crate) fn node_endpoint_reads(
         }
     });
     pending
-}
-
-/// An argument of an endpoint operation or an `endpoint<T>` parameter as
-/// every check reads it: EXPR-1, "Parentheses select grouping", so
-/// `valid((quote.bid))` names what `valid(quote.bid)` does, and grouping
-/// never changes what an argument is, its admission or its guard.
-pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
-    ungrouped(node.clone())
 }
 
 /// TIME-9: `all_valid` takes a window or a type with children. An unknown

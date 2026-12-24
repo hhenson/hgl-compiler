@@ -1,9 +1,13 @@
 //! A call's arguments, each given to a parameter of a function or to a
 //! field of a struct, and the construction of a struct (EXPR-2, TYPE-3,
-//! TYPE-5). Part of the typing pass ([`super`]).
+//! TYPE-5); the arguments of a call once checked, and one given to an
+//! endpoint. Part of the typing pass ([`super`]).
 
+use super::operands::ungrouped;
 use super::slots::{Assigned, Slot, Takes};
-use crate::body::TokenSite;
+use crate::body::{Site, TokenSite};
+use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value, ValueCategory};
+use crate::program::{DeclarationKind, Program};
 use crate::values::SourceUse;
 use std::collections::HashSet;
 
@@ -11,18 +15,15 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, placed, whole};
-use super::held::ordinary_place;
+use super::held::{holds_trace, ordinary_place, publications};
 use super::inference::{
     Inferred, Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
 use crate::declared::is_optional;
-use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
-use crate::program::DeclarationKind;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -186,10 +187,7 @@ impl<'a> Typer<'a> {
         };
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
-        if super::forwarded_packs::spread_operands(list)
-            .next()
-            .is_some()
-        {
+        if super::pack_entries::spread_operands(list).next().is_some() {
             let result =
                 (!inferring && !reported).then(|| structure(given.clone().unwrap_or_default()));
             if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
@@ -1150,7 +1148,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         slots: &[Slot],
         takes: Takes,
-        checked: &mut super::call_checks::CheckedArguments,
+        checked: &mut CheckedArguments,
     ) -> Vec<hir::Argument> {
         self.assign(callee, list, slots, takes, &[])
             .into_iter()
@@ -1403,4 +1401,129 @@ fn applies(read: &StructType, given: &[Argument]) -> bool {
                 (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
                 (_, Argument::Constant(_)) => false,
             })
+}
+
+/// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
+/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
+/// through the call checks.
+#[derive(Default)]
+pub(super) enum CheckedArguments {
+    /// No source check on this call.
+    #[default]
+    Skip,
+    /// Each bound argument and its original written occurrence.
+    Bound(Vec<Option<Site>>),
+    /// GEN-12: only typed arguments remain after graph inference.
+    Settled,
+}
+
+/// An argument of an endpoint operation or an `endpoint<T>` parameter as
+/// every check reads it: EXPR-1, "Parentheses select grouping", so
+/// `valid((quote.bid))` names what `valid(quote.bid)` does, and grouping
+/// never changes what an argument is, its admission or its guard.
+pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
+    ungrouped(node.clone())
+}
+
+impl CheckedArguments {
+    /// Only native renderers, schedule and a service have a source-based
+    /// call check.
+    pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
+        let declared = &program.modules[module].declarations[declaration];
+        let checked = declared.kind.interface().is_some()
+            || Some(module) == program.core()
+                && matches!(
+                    declared.name.as_str(),
+                    "schedule" | "format" | "_format" | "_format_value"
+                );
+        if checked {
+            Self::Bound(Vec::new())
+        } else {
+            Self::Skip
+        }
+    }
+
+    /// Keep the position of an unwritten witness too (GEN-6).
+    pub(super) fn push(&mut self, node: Option<&SourceUse>) {
+        if let Self::Bound(sites) = self {
+            sites.push(node.map(SourceUse::site));
+        }
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// For core's activity query, defer a child's shape until its pack
+    /// entry is fitted, then apply the direct-input rule (TIME-9, GEN-7).
+    pub(super) fn read_endpoint_given(&mut self, node: &SourceUse, defer_child: bool) -> Expr {
+        let at = node.at();
+        let named = endpoint_argument(node);
+        // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
+        // `parts[i]`", in a hook.
+        let reported = self.results.diagnostics.len();
+        if self.modes.hook().is_some()
+            && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
+        {
+            if let Some(child) = found {
+                self.child_in_start(at, &child);
+                let ty = Type::Endpoint(Box::new(child.ty.clone()));
+                return Expr {
+                    kind: ExprKind::ChildEndpointOf(Box::new(child)),
+                    ty,
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                };
+            }
+            if self.results.diagnostics.len() != reported {
+                return Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                };
+            }
+        }
+        let local = named
+            .is_name()
+            .then(|| self.source_local(&named))
+            .flatten()
+            .filter(|&local| {
+                self.modes.hook().is_some()
+                    && (self.is_temporal_input(local) || Some(local) == self.flow.out())
+            });
+        let Some(local) = local else {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    at,
+                    "an `endpoint<T>` parameter takes a temporal input of the node by its \
+                     name, or `out`"
+                        .to_string(),
+                    "TIME-9",
+                )
+                .with_note(if self.modes.hook().is_some() {
+                    "a state, a `const` parameter and an expression have no endpoint"
+                } else {
+                    "an endpoint is given in a node's hook: a graph and a value function have \
+                     no input of their own to give"
+                }),
+            );
+            return Expr {
+                kind: ExprKind::Unread,
+                ty: Type::Unknown,
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        };
+        Expr {
+            kind: ExprKind::EndpointOf(local),
+            ty: Type::Endpoint(Box::new(self.flow.locals()[local].ty.clone())),
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        }
+    }
 }

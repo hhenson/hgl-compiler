@@ -86,6 +86,7 @@ pub(super) struct Slot<'a> {
 }
 
 impl Slot<'_> {
+    /// True where a positional argument can be given to it (EXPR-2, FN-18).
     pub(super) fn takes_position(&self) -> bool {
         !self.configuration && self.pack.is_none()
     }

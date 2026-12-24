@@ -2365,7 +2365,7 @@ impl<'a> Typer<'a> {
         // expressions before the provisional candidate fits them. In
         // particular, an implicit result read here must not decide the
         // types used for the next selection (GEN-5, ERR-15).
-        let mut checked = super::call_checks::CheckedArguments::new(program, module, declaration);
+        let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = given
             .into_iter()
             .enumerate()
@@ -4740,7 +4740,7 @@ fn stated_member_types(
     let key = type_packs[literal.slot]
         .keys
         .get(literal.entry)
-        .and_then(super::forwarded_packs::pack_key_argument)?;
+        .and_then(super::pack_entries::pack_key_argument)?;
     let Argument::Constant(Constant {
         value: key_value, ..
     }) = &key

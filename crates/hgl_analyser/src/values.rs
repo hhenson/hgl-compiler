@@ -146,6 +146,8 @@ mod member_captures;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
+// The entries of a pack that a call passes on, read one by one (FN-19).
+mod pack_entries;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).

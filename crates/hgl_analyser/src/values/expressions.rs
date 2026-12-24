@@ -1690,33 +1690,6 @@ impl<'a> Typer<'a> {
             self.signal_position(entry.at, what, rule);
         }
     }
-
-    /// TYPE-12: "a signal is part of no other type". Reports the
-    /// connection of `signal` at `at`, which would be `what`, where
-    /// nothing else says what type that is (EXPR-8, EXPR-9, TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_position(&mut self, at: Location, what: &str, rule: &'static str) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::SIGNAL_POSITION,
-                at,
-                format!("this is a `signal`, and would be {what}"),
-                rule,
-            )
-            .with_note("a `signal` is the whole type of an input, and part of no other type"),
-        );
-    }
-
-    /// Reports each connection of `signal` at its place that would have
-    /// decided the type parameter of the field named with it (TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_fields(&mut self, fields: Vec<(Location, &str)>) {
-        for (at, field) in fields {
-            let what = format!("the type of the field `{field}`");
-            self.signal_position(at, &what, "TYPE-5");
-        }
-    }
 }
 
 /// What [`null_tests`] asks of the function a condition is read in.

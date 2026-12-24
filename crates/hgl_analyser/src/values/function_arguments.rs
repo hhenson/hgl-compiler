@@ -18,9 +18,9 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::forwarded_packs::spread_operands;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::operands::generic_default;
+use super::pack_entries::spread_operands;
 use super::slots::{Slot, Takes};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
@@ -1630,7 +1630,7 @@ impl<'a> Typer<'a> {
             target
                 .declaration()
                 .map_or_else(Default::default, |(module, declaration)| {
-                    super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
+                    super::arguments::CheckedArguments::new(self.env.program, module, declaration)
                 });
         let arguments = assigned
             .into_iter()

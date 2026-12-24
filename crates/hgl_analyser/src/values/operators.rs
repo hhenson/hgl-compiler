@@ -1039,7 +1039,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let callable = if deferred.captured {
-            Some(super::calls::arguments_of(&list).into_iter().next()?.1)
+            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
         } else {
             None
         };
@@ -1856,7 +1856,7 @@ impl<'a> Typer<'a> {
     /// The type the call writes at `index` of an operator's type pack
     /// (GEN-8), where it writes one there.
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
-        if super::calls::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
+        if super::shared_packs::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
             crate::pack_types::tuple_element(self.env.program, &pack.types, index)
         } else {

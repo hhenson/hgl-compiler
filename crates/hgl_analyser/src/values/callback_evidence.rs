@@ -6,6 +6,9 @@ use super::SourceUse;
 use super::call_terms::{CallbackLawInput, ResultRequirement};
 use super::fit::{matches_template, open, whole};
 use super::modes::Modes;
+use crate::body::Term;
+use crate::body::TokenSite;
+use crate::body::Use;
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::hir::{Expr, ExprKind, TypePackArgument, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Role};
@@ -1272,5 +1275,51 @@ impl<'a> Typer<'a> {
                 )
             })
             .then_some((module, first))
+    }
+}
+
+impl Typer<'_> {
+    /// The parameters of the anonymous function, each with its written
+    /// type if it has one (FN-7).
+    pub(super) fn anonymous_parameters(
+        &mut self,
+        function: &SourceUse,
+    ) -> Vec<(TokenSite, Option<Type>)> {
+        let Term::Lambda { params, .. } = function.term() else {
+            return Vec::new();
+        };
+        params
+            .iter()
+            .filter_map(|parameter| {
+                let name = parameter.name.clone()?;
+                let ty = parameter
+                    .annotation
+                    .and_then(|annotation| self.anonymous_type(function, annotation));
+                Some((name, ty))
+            })
+            .collect()
+    }
+
+    /// The type written on an anonymous parameter or result (FN-7).
+    pub(super) fn anonymous_type(&mut self, function: &SourceUse, annotation: Use) -> Option<Type> {
+        let written = function.to(annotation);
+        if !written.source_type() {
+            return None;
+        }
+        let resolved = self.written_type_at(written.owner, written.used);
+        let ty = resolved.as_deref().unwrap_or(&Type::Unknown);
+        let ty = self.project_pack_pass_type(ty, written.at());
+        if self.env.instance().is_empty() {
+            return Some(ty);
+        }
+        // GEN-7: a callback tested in a concrete instance reads its
+        // written annotations with the enclosing instance's types.
+        let map: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some(substitute_within(&ty, &map))
     }
 }
