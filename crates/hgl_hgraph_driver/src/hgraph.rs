@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_hgraph::Output;
+use hgl_hgraph::provider::ProviderFiles;
 use hgl_runner::{CaseSelection, Selection};
 use hgl_source::SourceMap;
 
@@ -74,8 +75,11 @@ impl TargetDriver for Hgraph {
             self.returning_passes(),
             &mut diagnostics,
         );
-        let root = |at: Location| providers::root(trees, at);
-        let files = hgl_hgraph::transpile(&lowered, &file_name, &root, &mut diagnostics).files;
+        let kept = ProviderFiles {
+            root: &|at: Location| providers::root(trees, at),
+            header: &providers::committed,
+        };
+        let files = hgl_hgraph::transpile(&lowered, &file_name, kept, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
@@ -431,7 +435,10 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     progress::begin(Phase::Lowering);
     // The lowered program holds every specialised body; it is dropped once
     // transpiled, before the native build starts.
-    let root = |at: Location| providers::root(&trees, at);
+    let kept = ProviderFiles {
+        root: &|at: Location| providers::root(&trees, at),
+        header: &providers::committed,
+    };
     let output = {
         let lowered = hgl_lower::lower(
             &program,
@@ -439,7 +446,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        hgl_hgraph::transpile(&lowered, &file_name, &root, &mut unwritten)
+        hgl_hgraph::transpile(&lowered, &file_name, kept, &mut unwritten)
     };
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };

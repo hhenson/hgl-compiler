@@ -111,8 +111,9 @@ struct Setting {
 /// A channel instance that a native adaptor serves, whatever its types: its
 /// life, its status and its reset. The run's calls are made on the run's
 /// thread, and the setters from any. `mutex_` guards every member but
-/// `delivered_`, `resets_` and `beside_`, which only the run's thread reads. No call of
-/// the adaptor's is made with it held.
+/// `delivered_` and `beside_`, which only the run's thread reads. That thread
+/// alone changes `resets_`, and so reads it without the lock. No call of the
+/// adaptor's is made with it held.
 class Instance {
   public:
     explicit Instance(Settings settings);
@@ -173,6 +174,13 @@ class Instance {
     /// `failed` ended it and has been delivered, and else does nothing.
     void reset(datetime now);
 
+    /// Which opening of the instance this is, or none where it is closed: a
+    /// reset opens another (CSVC-31, CSVC-42). It may be asked on any thread.
+    [[nodiscard]] std::optional<std::size_t> opening() const {
+        const Lock held = locked();
+        return open_ ? std::optional{resets_} : std::nullopt;
+    }
+
     /// The setting the cycle under way delivers, or none.
     [[nodiscard]] const std::optional<Setting>& delivered() const noexcept { return delivered_; }
 
@@ -212,6 +220,11 @@ class Instance {
     [[nodiscard]] bool called_here(const Lock& held) const;
 
     [[nodiscard]] Lock locked() const { return Lock{mutex_}; }
+
+    /// Whether the instance is open, and in `opening` where one is given.
+    [[nodiscard]] bool open_in(std::optional<std::size_t> opening, const Lock&) const {
+        return open_ && (!opening.has_value() || *opening == resets_);
+    }
 
     /// How many times a reset has started the adaptor: what was sent before
     /// one is forgotten after it (CSVC-42, item 5).
@@ -281,14 +294,18 @@ class Receiving : public Linked<connector<D>> {
   public:
     using Linked<connector<D>>::Linked;
 
-    [[nodiscard]] bool try_send(D delta) final {
-        const auto held = this->locked();
-        return this->open_ && accepted(delta, held);
-    }
+    [[nodiscard]] bool try_send(D delta) final { return try_send(std::move(delta), std::nullopt); }
+    void send_blocking(D delta) final { send_blocking(std::move(delta), std::nullopt); }
 
-    void send_blocking(D delta) final {
+    /// Offers `delta` to the opening `opening` of the channel alone, where one
+    /// is given (`Instance::opening`).
+    [[nodiscard]] bool try_send(D delta, std::optional<std::size_t> opening) {
+        const auto held = this->locked();
+        return this->open_in(opening, held) && accepted(delta, held);
+    }
+    void send_blocking(D delta, std::optional<std::size_t> opening) {
         auto held = this->locked();
-        if (!this->open_) {
+        if (!this->open_in(opening, held)) {
             return;
         }
         if (this->called_here(held)) {
@@ -419,18 +436,53 @@ class Receiving : public Linked<connector<D>> {
 };
 
 /// The D of a provider's `connector`: none for a `link`, a channel's with no
-/// result type. `Schema` is as `Receiving` has it.
+/// result type. `Schema` is as `Receiving` has it. `base` is the part of the
+/// channel that holds arrivals, each a Held, which is what the program has for a
+/// D.
 template <class C, class Schema>
 struct offered;
 template <>
 struct offered<link, void> {
     using type = void;
+    template <class>
     using base = Linked<link>;
 };
 template <class D, class Schema>
 struct offered<connector<D>, Schema> {
     using type = D;
-    using base = Receiving<D, Schema>;
+    template <class Held>
+    using base = Receiving<Held, Schema>;
+};
+
+/// The connector a provider is given where its header has types of its own: it
+/// makes each offer the program's with `Received`, and passes it on to `To`. That is
+/// done on the thread that offers and with no lock held, so what cannot be
+/// offered throws there. A closed channel makes nothing of an offer, and one
+/// that closes meanwhile takes nothing, though a reset opens it again
+/// (CSVC-9, item 3; CSVC-31).
+template <class C, class To, class Received>
+class Crossing;
+template <class D, class To, class Received>
+class Crossing<connector<D>, To, Received> final : public connector<D> {
+  public:
+    Crossing(To& to, Received received) : to_(to), received_(std::move(received)) {}
+
+    void set_status(channel_status status) override { to_.set_status(status); }
+    void set_failed(error failure) override { to_.set_failed(std::move(failure)); }
+    void end_failed(error failure) override { to_.end_failed(std::move(failure)); }
+    [[nodiscard]] bool try_send(D delta) override {
+        const auto opening = to_.opening();
+        return opening.has_value() && to_.try_send(received_(std::move(delta)), opening);
+    }
+    void send_blocking(D delta) override {
+        if (const auto opening = to_.opening(); opening.has_value()) {
+            to_.send_blocking(received_(std::move(delta)), opening);
+        }
+    }
+
+  private:
+    To& to_;
+    Received received_;
 };
 
 /// The S of a provider's `on_input(const S&)`: none where it has none, its
@@ -447,10 +499,27 @@ struct sent<P> {
     using type = decltype(input_type(&P::on_input));
 };
 
+/// Whether each value published whole in the form `Schema` ticks, whatever the
+/// connection held (TIME-7): a scalar's and an atomic's, and so a struct's, a
+/// tuple's or a list's that has one in every value. A growing list may be empty.
+template <class Schema>
+struct always_ticks : std::false_type {};
+template <class T>
+struct always_ticks<hgraph::TS<T>> : std::true_type {};
+template <class C, auto N>
+struct always_ticks<hgraph::TSL<C, N>>
+    : std::bool_constant<(N > 0) && N != hgraph::unbounded_tsl_size && always_ticks<C>::value> {};
+template <class S>
+    requires hglrt::detail::bundle<S>
+struct always_ticks<S>
+    : std::bool_constant<[]<std::size_t... I>(std::index_sequence<I...>) {
+          return (always_ticks<typename hglrt::detail::field_of<I, S>::schema>::value || ...);
+      }(std::make_index_sequence<hglrt::detail::field_count<S>>{})> {};
+
 /// Whether a T published whole over `held`, a T too, leaves nothing to publish
 /// in the form `Schema` (TIME-7, CSVC-33): a scalar and an atomic always
-/// tick, a set with the same members does not, and a list or a struct does
-/// where a part of it does.
+/// tick, a set with the same members does not, and a list, a dictionary or a
+/// struct does where a part of it does.
 template <class Schema>
 struct unchanged;
 template <class T>
@@ -465,6 +534,16 @@ struct unchanged<hgraph::TSS<K>> {
     template <class V>
     static bool by(const V& held, const V& value) {
         return held == value;
+    }
+};
+template <class K, class C>
+struct unchanged<hgraph::TSD<K, C>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return held.size() == value.size() && std::ranges::all_of(value, [&](const auto& entry) {
+                   const auto found = held.find(entry.first);
+                   return found != held.end() && unchanged<C>::by(found->second, entry.second);
+               });
     }
 };
 template <class C, auto N>
@@ -505,19 +584,23 @@ struct unchanged<S> {
 /// what the call sends, which the caller of `give` converts where the
 /// provider's header has a type of its own for it. `Result` is the form of the
 /// result type where its delta is a type of its own, and void where that is its
-/// value.
-template <class P, class Sent = typename detail::sent<P>::type, class Result = void>
-class Channel final : public detail::offered<typename P::connector, Result>::base {
-    using Base = typename detail::offered<typename P::connector, Result>::base;
+/// value. `Held` is `delta<R>` as the program has it, which `Received` makes of
+/// what the provider offers.
+template <class P, class Sent = typename detail::sent<P>::type, class Result = void,
+          class Held = typename detail::offered<typename P::connector, Result>::type, class Received = std::identity>
+class Channel final : public detail::offered<typename P::connector, Result>::template base<Held> {
+    using Base = typename detail::offered<typename P::connector, Result>::template base<Held>;
+    /// Whether the provider offers what the program has, and so to this.
+    static constexpr bool direct = std::is_same_v<Received, std::identity>;
 
   public:
     /// `delta<R>` of the result type R, or void.
-    using result_delta = typename detail::offered<typename P::connector, Result>::type;
+    using result_delta = Held;
     /// The parameter's type, or void.
     using parameter = Sent;
 
-    Channel(typename P::options options, Settings settings)
-        : Base(std::move(settings)), options_(std::move(options)) {}
+    Channel(typename P::options options, Settings settings, Received received = {})
+        : Base(std::move(settings)), options_(std::move(options)), out_(*this, std::move(received)) {}
 
     /// The provider's object goes first: its destructor joins its threads,
     /// which may still call the connector.
@@ -526,26 +609,36 @@ class Channel final : public detail::offered<typename P::connector, Result>::bas
     /// Sends `value`, a whole value of the parameter's type, whose form is
     /// `Schema`: gives it to the adaptor where publishing it over the last
     /// one given is a tick (CSVC-33), as `crossing` makes it the provider's.
+    /// Where each is a tick, none is kept: it may be large.
     template <class Schema, class S, class Crossing = std::identity>
         requires std::is_same_v<S, parameter>
     void give(const S& value, datetime now, const Crossing& crossing = {}) {
         if (!this->receives()) {
             return;
         }
-        if (last_resets_ != this->resets()) {
-            last_.reset();
-            last_resets_ = this->resets();
+        if constexpr (!detail::always_ticks<Schema>::value) {
+            if (last_resets_ != this->resets()) {
+                last_.reset();
+                last_resets_ = this->resets();
+            }
+            if (last_.has_value() && detail::unchanged<Schema>::by(*last_, value)) {
+                return;
+            }
+            last_ = value;
         }
-        if (last_.has_value() && detail::unchanged<Schema>::by(*last_, value)) {
-            return;
-        }
-        last_ = value;
         this->call_input(now, [&] { adaptor_->on_input(crossing(value)); });
     }
 
+    /// Whether a value sent is held, to be compared with the next.
+    [[nodiscard]] bool keeps_last() const noexcept { return last_.has_value(); }
+
   private:
     void make_adaptor() override {
-        adaptor_ = P::make(options_, *this);
+        if constexpr (direct) {
+            adaptor_ = P::make(options_, *this);
+        } else {
+            adaptor_ = P::make(options_, out_);
+        }
         if (adaptor_ == nullptr) {
             fail_uncoded("its `make` gives no adaptor");
         }
@@ -555,8 +648,14 @@ class Channel final : public detail::offered<typename P::connector, Result>::bas
 
     /// What stands for `last_` where the channel has no parameter.
     struct nothing {};
+    /// What stands for `out_` where the provider offers to this.
+    struct uncrossed {
+        uncrossed(Channel&, Received) {}
+    };
 
     const typename P::options options_;
+    /// What the provider offers to. It outlives the provider's object.
+    std::conditional_t<direct, uncrossed, detail::Crossing<typename P::connector, Base, Received>> out_;
     std::unique_ptr<P> adaptor_;
     /// The last value sent, which outlives the nodes of the call's child.
     std::optional<std::conditional_t<std::is_void_v<parameter>, nothing, parameter>> last_;
@@ -577,10 +676,14 @@ class Adaptors final : private hgraph::LifecycleObserver {
     ~Adaptors() override;
 
     /// Binds an instance that the provider `P` serves.
-    template <class P, class Sent = typename detail::sent<P>::type, class Result = void>
-    Channel<P, Sent, Result>& bind(typename P::options options, Settings settings) {
-        auto made = std::make_unique<Channel<P, Sent, Result>>(std::move(options), std::move(settings));
-        Channel<P, Sent, Result>& channel = *made;
+    template <class P, class Sent = typename detail::sent<P>::type, class Result = void,
+              class Held = typename detail::offered<typename P::connector, Result>::type,
+              class Received = std::identity>
+    Channel<P, Sent, Result, Held, Received>& bind(typename P::options options, Settings settings,
+                                                   Received received = {}) {
+        using Made = Channel<P, Sent, Result, Held, Received>;
+        auto made = std::make_unique<Made>(std::move(options), std::move(settings), std::move(received));
+        Made& channel = *made;
         instances_.push_back(std::move(made));
         return channel;
     }

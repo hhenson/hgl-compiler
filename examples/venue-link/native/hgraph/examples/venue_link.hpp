@@ -1,6 +1,7 @@
-// Written by hgl prepare, format 1: the provider of module examples.venue_link for hgraph. Do not edit.
+// Written by hgl prepare, format 2: the provider of module examples.venue_link for hgraph. Do not edit.
 #pragma once
 
+#include <hglrt/collections.h>
 #include <hglrt/connector.h>
 #include <hgraph/types/primitive_types.h>
 #include <memory>
@@ -29,6 +30,6 @@ struct simulated_venue_hgl
     virtual ~simulated_venue_hgl() = default;
     virtual void start() = 0;
     virtual void stop() = 0;
-    virtual void on_input(const ::hgraph::Str& value) = 0;
+    virtual void on_input(const ::hglrt::set<::hgraph::Str>& value) = 0;
 };
 }

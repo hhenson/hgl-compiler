@@ -3,6 +3,8 @@
 //! ```text
 //! adaptor + its generic arguments --[served_instances]--> the interfaces
 //!                                    it serves, each with its arguments
+//! native adaptor                  --[adaptor_channel]--> the types of the
+//!                                    channel it serves
 //! interface + its generic arguments --[adaptor_arguments]--> the
 //!                                    adaptor's own
 //! ```
@@ -17,10 +19,10 @@ use hgl_diagnostics::{Diagnostics, Location};
 use crate::declared::placed;
 use crate::hir::{Bind, Stmt, TypePackArgument};
 use crate::instance_set::bounded_instance_key;
-use crate::program::Program;
-use crate::services::{lone_parameter, signature_of};
-use crate::types::Argument;
-use crate::values::{ServedArguments, applied_bind};
+use crate::program::{DeclarationKind, InterfaceKind, Program};
+use crate::services::{kind_of, lone_parameter, sent, signature_of};
+use crate::types::{Argument, Type};
+use crate::values::{ServedArguments, applied_bind, interface_signature};
 
 /// An interface with its generic arguments, as an adaptor serves it.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +34,46 @@ pub struct ServedInstance {
     pub generics: Vec<Argument>,
     /// The types of its type pack, as a call has them.
     pub type_packs: Vec<TypePackArgument>,
+}
+
+/// The two types of the channel a native adaptor serves, with the generic
+/// arguments its `serves` writes in place: what "the typed interface the
+/// target code implements is derived from" (SVC-30 item 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdaptorChannel {
+    /// The type of the channel's parameter: what a call sends.
+    pub sent: Option<Type>,
+    /// The channel's result type: what arrives is a delta of it.
+    pub result: Option<Type>,
+}
+
+/// The channel that native adaptor `declaration` of `module` serves. `None`
+/// for any other declaration, and where what it serves is no channel, which
+/// has been reported.
+pub fn adaptor_channel(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+) -> Option<AdaptorChannel> {
+    let adaptor = program.modules[module].declarations.get(declaration)?;
+    if adaptor.kind != DeclarationKind::NativeAdaptor {
+        return None;
+    }
+    // With no arguments given, a generic adaptor's own parameters stay in place.
+    let served = program.served_instances((module, declaration), &[]);
+    let ServedInstance {
+        interface,
+        generics,
+        type_packs,
+    } = served.first()?;
+    if kind_of(program, *interface) != Some(InterfaceKind::Channel) {
+        return None;
+    }
+    let signature = interface_signature(program, *interface, generics, type_packs)?;
+    Some(AdaptorChannel {
+        sent: sent(&signature).map(|parameter| parameter.ty.clone()),
+        result: signature.result,
+    })
 }
 
 impl Program {

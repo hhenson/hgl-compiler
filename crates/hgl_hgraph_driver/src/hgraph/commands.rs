@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_hgraph::provider::ProviderFiles;
 use hgl_runner::Selection;
 use hgl_source::SourceMap;
 
@@ -277,7 +278,10 @@ impl<'a> BuildRequest<'a> {
             };
             Some((path, line))
         };
-        let root = |at: Location| providers::root(trees, at);
+        let kept = ProviderFiles {
+            root: &|at: Location| providers::root(trees, at),
+            header: &providers::committed,
+        };
         let mut unwritten = Diagnostics::new();
         let lowered = hgl_lower::lower(
             program,
@@ -286,11 +290,11 @@ impl<'a> BuildRequest<'a> {
             &mut unwritten,
         );
         let mut output = if !self.tests {
-            hgl_hgraph::transpile_production(&lowered, &position, self.debug, &root, &mut unwritten)
+            hgl_hgraph::transpile_production(&lowered, &position, self.debug, kept, &mut unwritten)
         } else if self.debug {
-            hgl_hgraph::transpile_for_debugger(&lowered, &position, &root, &mut unwritten)
+            hgl_hgraph::transpile_for_debugger(&lowered, &position, kept, &mut unwritten)
         } else {
-            hgl_hgraph::transpile_with_positions(&lowered, &position, &root, &mut unwritten)
+            hgl_hgraph::transpile_with_positions(&lowered, &position, kept, &mut unwritten)
         };
         if self.debug {
             output
