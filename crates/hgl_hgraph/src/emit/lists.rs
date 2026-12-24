@@ -230,8 +230,7 @@ impl Emitter<'_> {
                 self.ordinary_comprehension_header(scope, bindings, sequence)
             };
         let begin = std::mem::take(&mut scope.before).join("\n");
-        let entry =
-            self.with_unrolled_bindings(bindings, |emitter| emitter.expression(scope, entry));
+        let entry = self.expression(scope, entry);
         let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
         scope.conditional -= 1;
         scope.acted = true;
@@ -272,12 +271,18 @@ impl Emitter<'_> {
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
         let header = match each.over {
-            Over::Positions { .. } => unreachable!("positions of a statement loop"),
-            Over::Values(sequence) => {
-                self.ordinary_comprehension_header(scope, bindings, &sequence)
+            Over::Positions { .. } | Over::While(_) => {
+                unreachable!("a statement loop gives no list")
             }
+            Over::Values(sequence) => self.with_inside(&sequence.inside, |emitter| {
+                emitter.ordinary_comprehension_header(scope, bindings, &sequence.value)
+            }),
             Over::Range { lower, upper } => {
-                self.range_header(scope, &lower, &upper, &scope.local(bindings[0]))
+                let inside = [lower.inside, upper.inside].concat();
+                let name = scope.local(bindings[0]);
+                self.with_inside(&inside, |emitter| {
+                    emitter.range_header(scope, &lower.value, &upper.value, &name)
+                })
             }
             Over::Children {
                 list,
@@ -305,7 +310,7 @@ impl Emitter<'_> {
             scope.before = saved;
             (String::new(), String::new())
         } else {
-            let entry = self.with_unrolled_bindings(bindings, |emitter| {
+            let entry = self.with_unrolled_bindings(&each.bound, bindings, |emitter| {
                 Printer::entry(emitter, scope, each.pass, &entry.from)
             });
             let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");

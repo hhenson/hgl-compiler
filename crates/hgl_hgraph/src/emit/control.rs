@@ -2,9 +2,8 @@
 //! condition or selector is a connection (CTRL-2, CTRL-3, CTRL-5,
 //! CTRL-6, CTRL-13 to CTRL-15), a `for` over a connection of a fixed list
 //! (CTRL-7, CTRL-15), and a `var` that holds a connection.
-//! Part of the transpiler, the last stage; a family of the dispatch point
-//! (`forms`), which writes a graph's runs of statements so that it sees
-//! what follows each.
+//! Part of the transpiler, the last stage. It writes the steps lowering
+//! gives for a graph's statements.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -41,7 +40,11 @@
 //! selected is hgraph's, but for the sample as it is selected.
 //!
 //! Lowering decides the child graphs, their boundaries, continuations and
-//! composition timing (`hgl_lower::selection`). This family prints them.
+//! composition timing (`hgl_lower::selection`), and what the arms of an `if`
+//! or a `switch` over an ordinary value and a block hold
+//! (`hgl_lower::choice`). This module prints them. A graph's body, a child's
+//! and a loop's pass still come from the typed tree: `Emitter::walk` asks
+//! lowering for each statement (#1657).
 //!
 //! An `if` over an ordinary value whose value is a connection is C++'s
 //! `if`, where the graph is built (CTRL-1).
@@ -50,21 +53,21 @@
 //! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
 use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory};
-use hgl_analyser::{LocalKind, Type};
-use hgl_lower::graphs::{always_returns, may_return, parts, returning};
+use hgl_analyser::{LocalKind, Scalar, Type};
+use hgl_diagnostics::Location;
+use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{Branch, Key, Output, Selection, Site, Step};
+use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Site, Step, bind_statement};
 use hgl_lower::services::ChildKind;
-use hgl_lower::statement::{Evaluate, Statement, Walked};
+use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
 
 use super::Emitter;
-use super::forms::Family;
 use super::graphs::{Ports, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
 use super::services::Holds;
-use super::statements::Scope;
+use super::statements::{Alternatives, Otherwise, Scope};
 use super::values::INDENT;
 use crate::runtime;
 
@@ -116,198 +119,185 @@ pub(super) struct State {
     /// How many loops unrolled while the graph is built enclose what is
     /// written.
     unrolling: usize,
+    /// What wires of the value code being written.
+    inside: Vec<Inside>,
 }
 
-/// CTRL-11: wiring-time alternatives start from the bindings of the
-/// condition and keep only those shared by all paths that continue.
-#[derive(Default)]
-pub(super) struct AlternativeBindings {
-    common: Option<Vec<usize>>,
-}
+/// An `if` over an ordinary value that lowering gave (CTRL-1).
+impl<'i> Alternatives<'i> for &'i Choice {
+    type Arm = &'i [Statement];
 
-impl AlternativeBindings {
-    fn include(&mut self, bound: &[usize]) {
-        match &mut self.common {
-            Some(common) => common.retain(|var| bound.contains(var)),
-            None => self.common = Some(bound.to_vec()),
+    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
+        emitter
+            .check_any_conversion(&Type::Scalar(Scalar::Bool), &self.on.value)
+            .then(|| emitter.ordinary(scope, &self.on))
+    }
+
+    fn then(self) -> &'i [Statement] {
+        &self.arms[0].body
+    }
+
+    fn otherwise(self) -> Option<&'i [Statement]> {
+        self.arms.get(1).map(|arm| arm.body.as_slice())
+    }
+
+    fn else_if(arm: &'i [Statement]) -> Option<Self> {
+        let [Statement { steps, .. }] = arm else {
+            return None;
+        };
+        match steps.as_slice() {
+            [Step::Choice(next)] if next.else_if => Some(next),
+            _ => None,
         }
     }
 
-    /// Emit one arm without exposing its first assignments to its siblings.
-    pub(super) fn arm<'p, T>(
-        &mut self,
-        emitter: &mut Emitter<'p>,
-        continues: impl FnOnce() -> bool,
-        write: impl FnOnce(&mut Emitter<'p>) -> T,
-    ) -> T {
-        if emitter.kind() != Some(Kind::Graph) {
-            return write(emitter);
-        }
-        emitter.with_scoped_bindings(|emitter| {
-            let result = write(emitter);
-            if continues() {
-                self.include(&emitter.control.bound);
-            }
-            result
-        })
-    }
-
-    /// An omitted `else` also reaches the continuation with its input bindings.
-    pub(super) fn finish(self, emitter: &mut Emitter, falls_through: bool) {
-        if let Some(mut common) = self.common {
-            if falls_through {
-                common.retain(|var| emitter.control.bound.contains(var));
-            }
-            emitter.control.bound = common;
-        }
-    }
-}
-
-/// The control family.
-pub(super) struct Control;
-
-impl Family for Control {
-    // A graph's runs are this family's: a `return` in a branch selected
-    // at runtime needs what follows it (CTRL-14), and a branch takes what
-    // has a value where it is written (CTRL-7).
-    fn statements(
-        &self,
-        emitter: &mut Emitter<'_>,
-        scope: &mut Scope<'_>,
-        statements: &[Stmt],
+    fn write(
+        arm: &'i [Statement],
+        emitter: &mut Emitter,
+        scope: &mut Scope,
         depth: usize,
         text: &mut String,
-    ) -> bool {
-        if emitter.kind() != Some(Kind::Graph) {
-            return false;
-        }
-        // The graph's own body: its parameters have values.
-        if std::ptr::eq(statements, scope.body.statements.as_slice()) {
-            emitter.control.bound = (0..scope.body.locals.len())
-                .filter(|&local| scope.body.locals[local].kind == LocalKind::Parameter)
-                .collect();
-            emitter.control.unrolling = 0;
-        }
-        for (index, statement) in statements.iter().enumerate() {
-            let rest = &statements[index + 1..];
-            let in_value = scope.conditional != 0;
-            let Walked {
-                statement: Statement { at, steps },
-                ends,
-            } = emitter.at_site(scope, |site| {
-                hgl_lower::statement::lower(site, statement, rest, in_value)
-            });
-            // Each line is given the statement's HGL line, as
-            // `Emitter::statement` gives one's.
-            let mut written = String::new();
-            emitter.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
-                match steps.as_slice() {
-                    // Rewritten with the rest of the run in it, it is a
-                    // statement of its own (CTRL-5).
-                    [Step::Hir(kept)] if ends => emitter.statement(scope, kept, depth, text),
-                    [Step::Hir(kept)] => emitter.statement_text(scope, kept, depth, text),
-                    _ => emitter.write_steps(scope, steps, depth, text),
-                }
-            });
-            emitter.push_stamped(scope, at, &written, text);
-            if ends {
-                break;
-            }
-            emitter.bind_statement(statement);
-        }
-        true
+    ) {
+        emitter.body(scope, arm, depth, text);
     }
 }
 
 impl Emitter<'_> {
-    /// CTRL-1, CTRL-10: the two control forms awaiting the graph walk.
-    pub(super) fn composed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        match &value.kind {
-            ExprKind::If {
-                condition,
-                then,
-                otherwise,
-                ..
-            } => self.composed_if(scope, value, condition, then, otherwise.as_deref()),
-            ExprKind::Block { .. } => self.missing_reason(value.at, &lowering::WIRE_BLOCK),
-            _ => unreachable!("lowering retains only ordinary choices and blocks"),
-        }
-    }
-
-    /// Like [`Self::composed_value`], also carrying a paired reference-route
-    /// expression when either branch of a wiring-time `if` selects a
-    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10).
-    /// Each arm inherits the demand on the result, including projections.
-    pub(super) fn composed_value_with_ref(
+    /// The statements of a graph's own body, whose parameters have values.
+    pub(super) fn graph_body(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        demand: Demand,
-    ) -> Ports {
-        match &value.kind {
-            ExprKind::If {
-                condition,
-                then,
-                otherwise,
-                ..
-            } if !scope.ref_ports.is_empty() => self.composed_if_with_ref(
-                scope,
-                value,
-                condition,
-                then,
-                otherwise.as_deref(),
-                demand,
-            ),
-            _ => Ports::single(self.composed_value(scope, value)),
+        statements: &[Stmt],
+        depth: usize,
+        text: &mut String,
+    ) {
+        self.control = State {
+            bound: (0..scope.body.locals.len())
+                .filter(|&local| scope.body.locals[local].kind == LocalKind::Parameter)
+                .collect(),
+            ..State::default()
+        };
+        self.walk(scope, statements, depth, text);
+    }
+
+    /// Writes `statements`, a run of the typed tree, each lowered where it
+    /// stands. A `return` in a branch selected at runtime needs what follows
+    /// it (CTRL-14), and a branch takes what has a value where it is written
+    /// (CTRL-7).
+    fn walk(&mut self, scope: &mut Scope, statements: &[Stmt], depth: usize, text: &mut String) {
+        for (index, statement) in statements.iter().enumerate() {
+            let rest = &statements[index + 1..];
+            let in_value = scope.conditional != 0;
+            let lowered = self.at_site(scope, |site| {
+                hgl_lower::statement::lower(site, statement, rest, in_value)
+            });
+            self.lowered(scope, &lowered, depth, text);
+            if lowered.ends {
+                break;
+            }
+            bind_statement(self.program, &mut self.control.bound, statement);
         }
     }
 
-    /// Bindings established only in this path are usable while it is
-    /// emitted, but do not become definite in the enclosing graph (CTRL-11).
-    pub(super) fn with_scoped_bindings<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
-        if self.kind() != Some(Kind::Graph) {
-            return write(self);
-        }
-        let entry = self.control.bound.clone();
-        let result = write(self);
-        self.control.bound = entry;
-        result
-    }
-
-    /// Locals of an unrolled loop are in scope while its body is written
-    /// and can be taken by a temporal branch (CTRL-7, CTRL-15, EXPR-17).
-    pub(super) fn with_unrolled_bindings<T>(
+    /// Writes `statements`, a run lowering gave, `depth` levels in.
+    pub(super) fn body(
         &mut self,
-        names: &[usize],
-        write: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        if self.kind() != Some(Kind::Graph) {
-            return write(self);
+        scope: &mut Scope,
+        statements: &[Statement],
+        depth: usize,
+        text: &mut String,
+    ) {
+        for statement in statements {
+            self.lowered(scope, statement, depth, text);
         }
-        self.with_scoped_bindings(|emitter| {
-            emitter.control.bound.extend(names);
-            emitter.control.unrolling += 1;
-            let result = write(emitter);
-            emitter.control.unrolling -= 1;
-            result
+    }
+
+    /// Writes one statement lowering gave. Each line is given the
+    /// statement's HGL line, as `Emitter::statement` gives one's.
+    fn lowered(
+        &mut self,
+        scope: &mut Scope,
+        statement: &Statement,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let mut written = String::new();
+        self.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
+            match statement.steps.as_slice() {
+                // Rewritten with the rest of the run in it, it is a statement
+                // of its own (CTRL-5).
+                [Step::Choice(Choice { at, .. }) | Step::Block(Block { at, .. })]
+                    if statement.ends =>
+                {
+                    let mut again = String::new();
+                    emitter.with_statement_prelude(
+                        scope,
+                        depth,
+                        &mut again,
+                        |emitter, scope, text| {
+                            emitter.write_steps(scope, &statement.steps, depth, text);
+                        },
+                    );
+                    emitter.push_stamped(scope, *at, &again, text);
+                }
+                steps => emitter.write_steps(scope, steps, depth, text),
+            }
+        });
+        self.push_stamped(scope, statement.at, &written, text);
+    }
+
+    /// Value code of a graph, with what of it lowering says wires.
+    pub(super) fn ordinary(&mut self, scope: &mut Scope, value: &Ordinary) -> String {
+        self.with_inside(&value.inside, |emitter| {
+            emitter.expression(scope, &value.value)
         })
     }
 
-    /// Notes what `statement` gives a value: a local declared with one,
-    /// assigned, or a capability injected (FN-9).
-    fn bind_statement(&mut self, statement: &Stmt) {
-        let bound = match statement {
-            Stmt::Declare {
-                local,
-                value: Some(_),
-            }
-            | Stmt::Assign { local, .. }
-            | Stmt::Inject { local, .. } => *local,
-            _ => return,
-        };
-        if !self.control.bound.contains(&bound) {
-            self.control.bound.push(bound);
-        }
+    /// Writes value code of a graph whose `if`s and blocks `inside` lowers.
+    pub(super) fn with_inside<T>(
+        &mut self,
+        inside: &[Inside],
+        write: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = std::mem::replace(&mut self.control.inside, inside.to_vec());
+        let result = write(self);
+        self.control.inside = outer;
+        result
+    }
+
+    /// CTRL-10: the statements of the `if` or the block at `at` of the value
+    /// code being written, where they wire. A test's and an application's
+    /// value code wires nothing.
+    pub(super) fn wired_inside(&self, at: Location) -> Option<Vec<Statement>> {
+        let inside = self.control.inside.iter().find(|entry| entry.at == at)?;
+        (self.kind() == Some(Kind::Graph)).then(|| inside.body.clone())
+    }
+
+    /// Writes a loop's passes with `names`, the locals each binds, among what
+    /// has a value where the loop stands (CTRL-7, CTRL-15, EXPR-17).
+    pub(super) fn with_unrolled_bindings<T>(
+        &mut self,
+        bound: &[usize],
+        names: &[usize],
+        write: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.control.unrolling += 1;
+        let result = self.with_bound([bound, names].concat(), write);
+        self.control.unrolling -= 1;
+        result
+    }
+
+    /// Lowers what is still of the typed tree at a place where `bound` have
+    /// a value (#1657).
+    pub(super) fn with_bound<T>(
+        &mut self,
+        bound: Vec<usize>,
+        write: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = std::mem::replace(&mut self.control.bound, bound);
+        let result = write(self);
+        self.control.bound = outer;
+        result
     }
 
     /// Lowers what stands where the graph being written is, with `lower`
@@ -319,6 +309,8 @@ impl Emitter<'_> {
             program: self.program,
             instances: self.instances,
             locals,
+            statements: &scope.body.statements,
+            hoisted: &scope.hoisted,
             bound: &self.control.bound,
             is_connection: &|local| self.role(local) == Role::Connection,
             readers: self.readers,
@@ -331,12 +323,13 @@ impl Emitter<'_> {
         lower(&site)
     }
 
-    /// Walk adjacent HIR statements together so a return can see its
-    /// continuation in a branch or composition pass (CTRL-5, CTRL-14).
+    /// Writes the steps of one statement, a branch or a pass. Adjacent
+    /// statements of the typed tree are walked together so a return can see
+    /// its continuation in a branch or composition pass (CTRL-5, CTRL-14).
     pub(super) fn write_steps(
         &mut self,
         scope: &mut Scope,
-        steps: impl IntoIterator<Item = Step>,
+        steps: &[Step],
         depth: usize,
         text: &mut String,
     ) {
@@ -344,53 +337,113 @@ impl Emitter<'_> {
         let mut producers = Vec::new();
         for step in steps {
             match step {
-                Step::Hir(statement) => run.push(statement),
+                Step::Hir(statement) => run.push(statement.clone()),
                 step => {
-                    self.statements(scope, &run, depth, text);
+                    self.walk(scope, &run, depth, text);
                     run.clear();
                     if step.temp().is_some() {
-                        producers.push(step);
+                        producers.push(step.clone());
                     } else if let Step::Wire(wire) = step {
-                        self.wire_statement(
-                            scope,
-                            std::mem::take(&mut producers),
-                            wire,
-                            depth,
-                            text,
-                        );
+                        let producers = std::mem::take(&mut producers);
+                        self.wire_statement(scope, producers, wire, depth, text);
                     } else {
                         self.write_step(scope, step, depth, text);
                     }
                 }
             }
         }
-        self.statements(scope, &run, depth, text);
+        self.walk(scope, &run, depth, text);
     }
 
     /// Prints a step already decided by lowering.
-    fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
+    fn write_step(&mut self, scope: &mut Scope, step: &Step, depth: usize, text: &mut String) {
+        let indent = INDENT.repeat(depth);
         match step {
-            Step::Wire(wire) => self.wire_statement(scope, vec![], wire, depth, text),
+            Step::Wire(_) => unreachable!("a wire is written with its producers"),
             Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
             Step::Hir(_) => unreachable!("a run's typed-tree statements are written together"),
-            Step::Each(each) => self.composition_loop(scope, each, depth, text),
-            Step::Evaluate(Evaluate { statement }) => {
-                self.statement_text(scope, &statement, depth, text);
+            Step::Each(each) => self.composition_loop(scope, each.clone(), depth, text),
+            Step::Evaluate(Evaluate { statement, inside }) => {
+                self.with_inside(inside, |emitter| {
+                    emitter.statement_text(scope, statement, depth, text);
+                });
             }
-            Step::Reserve(local) => self.reserved(scope, local, depth, text),
-            Step::Leave => text.push_str(&format!("{}return;\n", INDENT.repeat(depth))),
+            Step::Choice(choice) => match choice.form {
+                Form::If => self.if_text(scope, choice, depth, text),
+                Form::Switch => self.choice_switch(scope, choice, depth, text),
+            },
+            Step::Block(block) => {
+                text.push_str(&format!("{indent}{{\n"));
+                self.body(scope, &block.body, depth + 1, text);
+                text.push_str(&format!("{indent}}}\n"));
+            }
+            Step::Reserve(local) => self.reserved(scope, *local, depth, text),
+            Step::Leave => text.push_str(&format!("{indent}return;\n")),
             Step::Refused { error, first } => {
-                for value in &first {
+                for value in first {
                     self.expression(scope, value);
                 }
-                self.unwritten_wire(&error);
+                self.unwritten_wire(error);
             }
             Step::Selection(selection) => {
-                if let Some(call) = self.selection(scope, selection) {
-                    text.push_str(&format!("{}{call};\n", INDENT.repeat(depth)));
+                if let Some(call) = self.selection(scope, selection.clone()) {
+                    text.push_str(&format!("{indent}{call};\n"));
                 }
             }
         }
+    }
+
+    /// CTRL-6, CTRL-15: a `switch` over an ordinary value, which composes the
+    /// one case selected. What its cases bind for the statements after it is
+    /// declared around it (UNIT-12).
+    fn choice_switch(
+        &mut self,
+        scope: &mut Scope,
+        choice: &Choice,
+        depth: usize,
+        text: &mut String,
+    ) {
+        for &local in &choice.binds {
+            let step = match self.role(local) {
+                Role::Connection => Step::Reserve(local),
+                _ => Step::Evaluate(Evaluate {
+                    statement: Stmt::Declare { local, value: None },
+                    inside: Vec::new(),
+                }),
+            };
+            let declared = Statement {
+                at: scope.body.locals[local].at,
+                steps: vec![step],
+                ends: false,
+            };
+            self.lowered(scope, &declared, depth, text);
+        }
+        let otherwise = match choice.arms.last() {
+            Some(Arm {
+                key: Key::Default,
+                body,
+                ..
+            }) => Otherwise::Default(body.as_slice()),
+            Some(Arm {
+                key: Key::Unmatched,
+                ..
+            }) => Otherwise::Unmatched,
+            _ => Otherwise::Covered,
+        };
+        let cases = choice.arms.iter().filter_map(|arm| match &arm.key {
+            Key::Label(label) => Some((&**label, arm.body.as_slice())),
+            _ => None,
+        });
+        self.switch_text(
+            scope,
+            (&choice.on.value.ty, choice.at, choice.binds.clone()),
+            |emitter, scope| emitter.ordinary(scope, &choice.on),
+            cases,
+            otherwise,
+            |emitter, scope, body, depth, text| emitter.body(scope, body, depth, text),
+            depth,
+            text,
+        );
     }
 
     /// A capability that hgraph cannot carry as a child configuration.
@@ -415,76 +468,78 @@ impl Emitter<'_> {
             })
     }
 
-    /// The `if` `value` over the ordinary value `condition`, whose value
-    /// is a connection (CTRL-1: "A wiring-time condition chooses which
-    /// branch to compose"; CTRL-13: "Under a wiring-time condition ... a
-    /// branch that is a connection makes it a connection of `T` that
-    /// never ticks where the branch is not composed"): C++'s `if` where
-    /// the graph is built, in a lambda called where it stands, each
-    /// branch its statements and then its value, an ordinary value wired
-    /// as a constant (FN-3).
-    fn composed_if(
+    /// `choice`, an `if` over an ordinary value whose value is a connection
+    /// (CTRL-1, CTRL-13), where `demand` is what is done with it. Where the
+    /// graph keeps separate reference routes, the `if` gives both.
+    pub(super) fn composed_if(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        condition: &Expr,
-        then: &Expr,
-        otherwise: Option<&Expr>,
-    ) -> String {
-        let (then_statements, then_value) = parts(then);
-        let other = otherwise.map(parts);
-        let returns = may_return(then_statements)
-            || returning(then_value)
-            || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
-        if returns {
-            return self.missing(value.at, "a `return` in an `if` whose value is used here");
-        }
-        let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
-            return "0".to_string();
+        choice: &Choice,
+        demand: Demand,
+    ) -> Option<Ports> {
+        let ty = choice.gives.as_ref()?.ty(&scope.body.locals);
+        let Some(schema) = self.temporal_schema(ty, choice.at) else {
+            return Some(Ports::single("0".into()));
         };
-        let tested = self.expression(scope, condition);
+        let tested = self.ordinary(scope, &choice.on);
         // Each branch's `return` gives the `if`'s value, from the lambda.
         let result = self
             .temporal
             .as_mut()
-            .map(|context| context.result.replace(value.ty.clone()));
+            .map(|context| context.result.replace(ty.clone()));
+        let ports = if scope.ref_ports.is_empty() {
+            Ports::single(self.composed_value(scope, choice, (&schema, &tested)))
+        } else {
+            self.composed_routes(scope, choice, (&schema, &tested), demand)
+        };
+        if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
+            context.result = result;
+        }
+        Some(ports)
+    }
+
+    /// CTRL-1: "A wiring-time condition chooses which branch to compose";
+    /// CTRL-13: "Under a wiring-time condition ... a branch that is a
+    /// connection makes it a connection of `T` that never ticks where the
+    /// branch is not composed": C++'s `if` where the graph is built, in a
+    /// lambda called where it stands, each branch its statements and then its
+    /// value, an ordinary value wired as a constant (FN-3).
+    fn composed_value(
+        &mut self,
+        scope: &mut Scope,
+        choice: &Choice,
+        (schema, tested): (&str, &str),
+    ) -> String {
         let mut text =
             format!("[&]() -> ::hgraph::Port<{schema}> {{\n{INDENT}if ({tested})\n{INDENT}{{\n");
-        let mut branch = |emitter: &mut Self,
-                          (statements, given): (&[Stmt], Option<&Expr>),
-                          text: &mut String| {
-            let mut all = statements.to_vec();
-            if let Some(given) = given {
-                all.push(Stmt::Return {
-                    value: Some(given.clone()),
-                    at: given.at,
-                });
+        for (index, arm) in choice.arms.iter().enumerate() {
+            if index > 0 {
+                text.push_str(&format!("{INDENT}}}\n{INDENT}else\n{INDENT}{{\n"));
             }
-            emitter.statements(scope, &all, 2, text);
-            if given.is_none() && !always_returns(emitter.program, &all) {
+            let Some((statements, last, from)) = arm.given() else {
+                unreachable!("an arm gives what its choice gives")
+            };
+            self.body(scope, statements, 2, &mut text);
+            if arm.silent() {
                 text.push_str(&format!(
                     "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
                     runtime::NAMESPACE
                 ));
+            } else if scope.conditional != 0 {
+                // FN-3: value code around it takes a `return` as its own, and
+                // a connection is not written there yet.
+                if !arm.constant() {
+                    self.missing_reason(last.at, &lowering::CONNECTION_HERE);
+                }
+            } else {
+                let mut written = String::new();
+                self.with_statement_prelude(scope, 2, &mut written, |emitter, scope, text| {
+                    emitter.returned_from(scope, &last.steps, from, 2, text);
+                });
+                self.push_stamped(scope, last.at, &written, &mut text);
             }
-        };
-        let mut bindings = AlternativeBindings::default();
-        bindings.arm(
-            self,
-            || true,
-            |emitter| branch(emitter, (then_statements, then_value), &mut text),
-        );
-        text.push_str(&format!("{INDENT}}}\n{INDENT}else\n{INDENT}{{\n"));
-        bindings.arm(
-            self,
-            || true,
-            |emitter| branch(emitter, other.unwrap_or((&[], None)), &mut text),
-        );
-        bindings.finish(self, false);
-        text.push_str(&format!("{INDENT}}}\n}}()"));
-        if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
-            context.result = result;
         }
+        text.push_str(&format!("{INDENT}}}\n}}()"));
         text
     }
 
@@ -492,91 +547,53 @@ impl Emitter<'_> {
     /// a `std::pair` held once whenever either arm carries a reference route
     /// (CTRL-1, CTRL-13, FN-16, TIME-10). Falls back to a single `Port<S>`
     /// lambda when neither arm produces a separate reference route.
-    fn composed_if_with_ref(
+    /// Each arm inherits the demand on the result, including projections.
+    fn composed_routes(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        condition: &Expr,
-        then: &Expr,
-        otherwise: Option<&Expr>,
+        choice: &Choice,
+        (schema, tested): (&str, &str),
         demand: Demand,
     ) -> Ports {
-        let (then_statements, then_value) = parts(then);
-        let other = otherwise.map(parts);
-        let returns = may_return(then_statements)
-            || returning(then_value)
-            || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
-        if returns {
-            return Ports::single(self.composed_if(scope, value, condition, then, otherwise));
-        }
-        let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
-            return Ports::single("0".into());
-        };
-        let tested = self.expression(scope, condition);
-        let result = self
-            .temporal
-            .as_mut()
-            .map(|context| context.result.replace(value.ty.clone()));
-        let render_arm = |emitter: &mut Self,
-                          (statements, given): (&[Stmt], Option<&Expr>)|
-         -> (String, Option<Ports>) {
+        let mut render_arm = |arm: &Arm| -> (String, Option<Ports>) {
+            let Some((statements, last, from)) = arm.given() else {
+                unreachable!("an arm gives what its choice gives")
+            };
             // This lambda stays inline inside the enclosing C++ function, so
             // it can read the enclosing `ref_ports` without mutating `scope`.
             let mut branch_scope =
-                Scope::with_names(emitter.program, scope.body, scope.local_names.clone());
+                Scope::with_names(self.program, scope.body, scope.local_names.clone());
             branch_scope.ref_ports = scope.ref_ports.clone();
             // CTRL-1, CTRL-13: the enclosing branch already followed both
             // routes through this arm's tail to every consumer of the choice.
             branch_scope.demands.clone_from(&scope.demands);
             branch_scope.conditional = scope.conditional;
             let mut body = String::new();
-            emitter.statements(&mut branch_scope, statements, 2, &mut body);
-            let tail = if let Some(given) = given {
-                let run = emitter.at_site(&branch_scope, |site| {
-                    hgl_lower::wire::connection(site, given, &value.ty)
-                });
-                let pair = match run {
-                    Ok(run) => {
-                        let mut printer = super::graphs::Printer::run(
-                            emitter,
-                            &mut branch_scope,
-                            run.steps,
-                            super::graphs::HeldInputs::default(),
-                        );
-                        printer
-                            .operand_with_demand(emitter, &mut branch_scope, &run.result, demand)
-                            .unwrap_or_else(|| Ports::single("0".into()))
-                    }
-                    Err(error) => Ports::single(emitter.unwritten_wire(&error)),
-                };
-                for line in std::mem::take(&mut branch_scope.before) {
-                    for part in line.lines() {
-                        body.push_str(&format!("{INDENT}{INDENT}{part}\n"));
-                    }
+            self.body(&mut branch_scope, statements, 2, &mut body);
+            if arm.silent() {
+                return (body, None);
+            }
+            let mut printer = super::graphs::Printer::run(
+                self,
+                &mut branch_scope,
+                last.steps.clone(),
+                super::graphs::HeldInputs::default(),
+            );
+            let pair = printer
+                .operand_with_demand(self, &mut branch_scope, from, demand)
+                .unwrap_or_else(|| Ports::single("0".into()));
+            for line in std::mem::take(&mut branch_scope.before) {
+                for part in line.lines() {
+                    body.push_str(&format!("{INDENT}{INDENT}{part}\n"));
                 }
-                Some(pair)
-            } else {
-                None
-            };
-            (body, tail)
+            }
+            (body, Some(pair))
         };
-        let mut bindings = AlternativeBindings::default();
-        let mut then_arm = (String::new(), None);
-        bindings.arm(
-            self,
-            || true,
-            |emitter| then_arm = render_arm(emitter, (then_statements, then_value)),
-        );
-        let mut else_arm = (String::new(), None);
-        bindings.arm(
-            self,
-            || true,
-            |emitter| else_arm = render_arm(emitter, other.unwrap_or((&[], None))),
-        );
-        bindings.finish(self, false);
-        if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
-            context.result = result;
-        }
+        let [then_arm, else_arm] = choice.arms.as_slice() else {
+            unreachable!("an `if` whose value is used has two arms")
+        };
+        let then_arm = render_arm(then_arm);
+        let else_arm = render_arm(else_arm);
         let saw_ref = then_arm
             .1
             .as_ref()
@@ -586,9 +603,7 @@ impl Emitter<'_> {
                 .as_ref()
                 .is_some_and(|ports| ports.reference.is_some());
         if saw_ref {
-            let mut format_arm = |(mut body, tail): (String, Option<Ports>),
-                                  stmts: &[Stmt]|
-             -> String {
+            let mut format_arm = |(mut body, tail): (String, Option<Ports>)| -> String {
                 match tail {
                     Some(Ports {
                         value: val,
@@ -606,7 +621,7 @@ impl Emitter<'_> {
                                  {INDENT}{INDENT}return {{{held}, {held}}};\n"
                         ));
                     }
-                    None if !always_returns(self.program, stmts) => {
+                    None => {
                         let never = names::temporary("never", self.temporary());
                         body.push_str(&format!(
                                 "{INDENT}{INDENT}const auto {never} = ::{}::never<{schema}>({WIRING});\n\
@@ -614,13 +629,11 @@ impl Emitter<'_> {
                                 runtime::NAMESPACE
                             ));
                     }
-                    None => {}
                 }
                 body
             };
-            let then_body = format_arm(then_arm, then_statements);
-            let else_stmts = other.map_or(&[][..], |(s, _)| s);
-            let else_body = format_arm(else_arm, else_stmts);
+            let then_body = format_arm(then_arm);
+            let else_body = format_arm(else_arm);
             let pair_ty =
                 format!("::std::pair<::hgraph::Port<{schema}>, ::hgraph::Port<{schema}>>");
             let lambda = format!(
@@ -632,25 +645,22 @@ impl Emitter<'_> {
                 reference: Some(format!("{held}.second")),
             }
         } else {
-            let format_arm =
-                |(mut body, tail): (String, Option<Ports>), stmts: &[Stmt]| -> String {
-                    match tail {
-                        Some(Ports { value: val, .. }) => {
-                            body.push_str(&format!("{INDENT}{INDENT}return {val};\n"))
-                        }
-                        None if !always_returns(self.program, stmts) => {
-                            body.push_str(&format!(
-                                "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
-                                runtime::NAMESPACE
-                            ));
-                        }
-                        None => {}
+            let format_arm = |(mut body, tail): (String, Option<Ports>)| -> String {
+                match tail {
+                    Some(Ports { value: val, .. }) => {
+                        body.push_str(&format!("{INDENT}{INDENT}return {val};\n"))
                     }
-                    body
-                };
-            let then_body = format_arm(then_arm, then_statements);
-            let else_stmts = other.map_or(&[][..], |(s, _)| s);
-            let else_body = format_arm(else_arm, else_stmts);
+                    None => {
+                        body.push_str(&format!(
+                            "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
+                            runtime::NAMESPACE
+                        ));
+                    }
+                }
+                body
+            };
+            let then_body = format_arm(then_arm);
+            let else_body = format_arm(else_arm);
             Ports::single(format!(
                 "[&]() -> ::hgraph::Port<{schema}> {{\n{INDENT}if ({tested})\n{INDENT}{{\n{then_body}{INDENT}}}\n{INDENT}else\n{INDENT}{{\n{else_body}{INDENT}}}\n}}()"
             ))
@@ -972,7 +982,9 @@ impl Emitter<'_> {
         }
         // The call: the key, then each input and each configuration as the
         // graph being written has them.
-        let key_port = self.connection(scope, key, &key.ty);
+        let key_port = self.with_bound(selection.bound.clone(), |emitter| {
+            emitter.connection(scope, key, &key.ty)
+        });
         // C++ call arguments can be evaluated in either order. If computing
         // the key runs statements, take the captured ports after those run.
         let key_arg = if selection.key_assigns {
@@ -1014,15 +1026,6 @@ impl Emitter<'_> {
             given.push(self.expression(scope, &read));
         }
         let call = format!("{name}::wire_({})", given.join(", "));
-        // CTRL-4: every output variable now has a binding, including one
-        // first assigned by all arms of this selection.
-        for output in &selection.gives {
-            if let Output::Var(var) = output
-                && !self.control.bound.contains(var)
-            {
-                self.control.bound.push(*var);
-            }
-        }
         Some(match selection.gives.as_slice() {
             [] | [Output::Value { .. }] => call,
             [Output::Returned(_)]
@@ -1226,7 +1229,7 @@ impl Emitter<'_> {
             if !branch_ref_ports.is_empty() {
                 branch_scope.demands.clone_from(demand);
             }
-            emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
+            emitter.write_steps(&mut branch_scope, &branch.body.steps, 3, &mut text);
             if let Some(schema) = output {
                 emitter.with_statement_prelude(
                     &mut branch_scope,

@@ -410,73 +410,29 @@
   statement 0
     steps
       return: list<i64> = alias unwritten(UNSIZED_COMPOSED_LIST @0:127..153) @0:127..153
---- m graph `choose` @0:302..308 line 9
+--- m graph `choose` @0:300..306 line 9
   statement 0
     steps
-      return: i64 = alias hir [0] @0:353..377
-          [0] value:
-            Expr {
-              kind: If {
-                condition: Expr {
-                  kind: Local(2),
-                  ty: Scalar(Bool),
-                  at: @0:356..360,
-                  category: Value,
-                  widened: false,
-                },
-                then: Expr {
-                  kind: Block {
-                    statements: [],
-                    value: Some(
-                      Expr {
-                        kind: Local(0),
-                        ty: Scalar(I64),
-                        at: @0:363..364,
-                        category: Connection,
-                        widened: false,
-                      },
-                    ),
-                  },
-                  ty: Scalar(I64),
-                  at: @0:361..366,
-                  category: Connection,
-                  widened: false,
-                },
-                otherwise: Some(
-                  Expr {
-                    kind: Block {
-                      statements: [],
-                      value: Some(
-                        Expr {
-                          kind: Local(1),
-                          ty: Scalar(I64),
-                          at: @0:374..375,
-                          category: Connection,
-                          widened: false,
-                        },
-                      ),
-                    },
-                    ty: Scalar(I64),
-                    at: @0:372..377,
-                    category: Connection,
-                    widened: false,
-                  },
-                ),
-                inference: None,
-              },
-              ty: Scalar(I64),
-              at: @0:353..377,
-              category: Connection,
-              widened: false,
-            }
---- m graph `copy` @0:381..385 line 10
+      %0: i64 = choice if [0] binds [] @0:351..375
+          [0] on:
+            Expr { kind: Local(2), ty: Scalar(Bool), at: @0:354..358, category: Value, widened: false }
+        arm true gives x#0
+          steps
+        arm false gives y#1
+          steps
+      return: i64 = alias %0 @0:351..375
+--- m graph `copy` @0:379..383 line 10
   statement 0
     steps
-      return: i64 = alias x#0 @0:404..405
---- m graph `wrapped` @0:409..416 line 11
+      return: i64 = alias x#0 @0:402..403
+--- m graph `wrapped` @0:407..414 line 11
   statement 0
     steps
-      return: i64 = call m.copy [0] (p0@0 hir [1]) sequenced @0:435..464
+      %0: i64 = block gives a#1 @0:438..461
+        steps
+          a#1 = alias x#0 declares Let @0:448..449
+        steps
+      return: i64 = call m.copy [0] (p0@0 %0) sequenced @0:433..462
           [0] callee:
             Function {
               module: 1,
@@ -488,36 +444,4 @@
               contextual: [],
               test_candidates: None,
               options: None,
-            }
-          [1] value:
-            Expr {
-              kind: Block {
-                statements: [
-                  Declare {
-                    local: 1,
-                    value: Some(
-                      Expr {
-                        kind: Local(0),
-                        ty: Scalar(I64),
-                        at: @0:454..455,
-                        category: Connection,
-                        widened: false,
-                      },
-                    ),
-                  },
-                ],
-                value: Some(
-                  Expr {
-                    kind: Local(1),
-                    ty: Scalar(I64),
-                    at: @0:460..461,
-                    category: Connection,
-                    widened: false,
-                  },
-                ),
-              },
-              ty: Scalar(I64),
-              at: @0:440..463,
-              category: Connection,
-              widened: false,
             }

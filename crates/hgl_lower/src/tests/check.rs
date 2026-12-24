@@ -6,9 +6,10 @@ use hgl_analyser::hir::{Body, ExprKind, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
+use crate::choice::Choice;
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{self, Output, Site, Step};
-use crate::statement::{Evaluate, Statement};
+use crate::statement::{Evaluate, Ordinary, Statement};
 use crate::wire::{self, Operand, Run, Temp, Wired, readers::Readers};
 
 use super::{body, program, returned, signature};
@@ -16,7 +17,6 @@ use super::{body, program, returned, signature};
 const SOURCE: &str = r#"module m
 fn echo(x: i64) -> i64 => x
 fn nested(a: i64, flag: bool) -> i64 => echo(if flag { a } else { a })
-fn ordinary(const flag: bool) -> i64 => echo(if flag { 1 } else { 2 })
 "#;
 const MAPPING: &str = include_str!("fixtures/mapping/m.hgl");
 const COMPREHENSION: &str = include_str!("fixtures/comprehension/m.hgl");
@@ -58,6 +58,8 @@ fn site<'a>(
         program,
         instances,
         locals: &body.locals,
+        statements: &body.statements,
+        hoisted: &[],
         bound,
         is_connection,
         readers,
@@ -348,10 +350,9 @@ fn a_typed_tree_step_after_a_lowered_one_fails() {
     );
 }
 
-/// #1657: a statement left whole is one that holds statements over
-/// ordinary values; any other fails.
+/// #1657: a statement of a graph is lowered; none is left whole.
 #[test]
-fn a_whole_typed_tree_statement_of_another_form_fails() {
+fn a_whole_typed_tree_statement_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
     let body = body(&program, "m", "nested");
     let statement = body.statements[0].clone();
@@ -368,7 +369,12 @@ fn a_whole_typed_tree_statement_of_another_form_fails() {
 fn a_whole_statement_out_of_its_place_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
     let body = body(&program, "m", "nested");
-    let evaluate = |statement: Stmt| Step::Evaluate(Evaluate { statement });
+    let evaluate = |statement: Stmt| {
+        Step::Evaluate(Evaluate {
+            statement,
+            inside: Vec::new(),
+        })
+    };
     // A graph's `return` wires its value.
     assert_eq!(
         statement_broken(body, vec![evaluate(body.statements[0].clone())]),
@@ -400,56 +406,180 @@ fn statement_broken(body: &Body, steps: Vec<Step>) -> Vec<(String, usize, Rule)>
         inputs: 0,
     };
     let at = returned(body).at;
-    broken(check::statement(&Statement { at, steps }, scope))
+    let statement = Statement {
+        at,
+        steps,
+        ends: false,
+    };
+    broken(check::statement(&statement, scope))
 }
 
-/// #1657, CTRL-1, CTRL-10: a typed-tree operand is only an ordinary
-/// `if` or a block with statements.
+/// The first statement of graph `name`, a choice or a block.
+fn first(program: &Program, name: &str) -> (Statement, Scope) {
+    at(program, name, |site, body| {
+        let (statement, rest) = body.statements.split_first().expect("a statement");
+        let scope = Scope {
+            locals: body.locals.len(),
+            inputs: 0,
+        };
+        let lowered = crate::statement::lower(site, statement, rest, false);
+        assert_eq!(check::statement(&lowered, scope), Ok(()));
+        (lowered, scope)
+    })
+}
+
+fn choice(steps: &mut [Step]) -> &mut Choice {
+    let [Step::Choice(choice), ..] = steps else {
+        panic!("a choice first")
+    };
+    choice
+}
+
+const CHOICES: &str = r#"module m
+fn seen(x: i64) {}
+fn echo(x: i64) -> i64 => x
+fn given(a: i64, const n: i64) -> i64 => echo(if n > 0 { a } else { n })
+fn tested(a: i64, const n: i64) {
+    if n > 0 { seen(a) } else { seen(a + 1) }
+}
+fn cases(a: i64, const n: i64) {
+    switch n {
+        case 1: seen(a)
+        default: seen(a + 1)
+    }
+}
+fn within(a: i64, const n: i64) {
+    let k = (if n > 0 { seen(a)
+        n } else { 0 }) + (if n > 1 { seen(a)
+        n } else { 0 })
+}
+fn blocked(a: i64) {
+    { seen(a)
+      seen(a + 1) }
+}
+"#;
+
+/// CTRL-1, CTRL-13: each arm gives a connection exactly where its choice
+/// does, in a statement of its own.
 #[test]
-fn a_typed_tree_operand_of_another_form_fails() {
+fn an_arm_that_gives_other_than_its_choice_fails() {
+    let program = program(&[("m.hgl", CHOICES)]);
+    let (run, scope) = lowered(&program, "given");
+    assert_eq!(check::run(&run, scope), Ok(()));
+    // The first arm names a local, so nothing it gives is left untaken.
+    let mut none = run.clone();
+    choice(&mut none.steps).arms[0].gives = None;
+    assert_eq!(run_broken(&none, scope), [located("run", 0, Rule::Gives)]);
+    let mut empty = run.clone();
+    choice(&mut empty.steps).arms[0].body.clear();
+    assert_eq!(run_broken(&empty, scope), [located("run", 0, Rule::Gives)]);
+    // The other wires a constant, which its arm then does not take.
+    let mut untaken = run;
+    choice(&mut untaken.steps).arms[1].gives = Some(Operand::Local { local: 0 });
+    assert_eq!(
+        run_broken(&untaken, scope),
+        [located("run/step 0/arm 1/0/statement", 0, Rule::Unread(0))]
+    );
+}
+
+/// CTRL-10: a block gives a connection where its step does.
+#[test]
+fn a_block_that_gives_other_than_its_step_fails() {
+    let program = program(&[("m.hgl", CHOICES)]);
+    let (mut statement, scope) = first(&program, "blocked");
+    let [Step::Block(block)] = statement.steps.as_mut_slice() else {
+        panic!("a block")
+    };
+    block.from = Some(Operand::Local { local: 0 });
+    assert_eq!(
+        broken(check::statement(&statement, scope)),
+        [located("statement", 0, Rule::Gives)]
+    );
+}
+
+/// CTRL-1, CTRL-6: an `if` has an arm for true and then one for false; a
+/// `switch` has its labels, and then what any other value takes.
+#[test]
+fn an_arm_for_a_key_its_form_has_not_fails() {
+    let program = program(&[("m.hgl", CHOICES)]);
+    for name in ["tested", "cases"] {
+        let (mut statement, scope) = first(&program, name);
+        choice(&mut statement.steps).arms.reverse();
+        let rules: Vec<_> = broken(check::statement(&statement, scope))
+            .into_iter()
+            .map(|found| found.2)
+            .collect();
+        let expected = if name == "tested" {
+            vec![Rule::ArmKey; 2]
+        } else {
+            vec![Rule::ArmKey]
+        };
+        assert_eq!(rules, expected, "{name}");
+    }
+}
+
+/// CTRL-5: nothing follows a statement that holds what follows it.
+#[test]
+fn a_statement_after_the_one_that_ends_its_run_fails() {
+    let program = program(&[("m.hgl", CHOICES)]);
+    let (mut statement, scope) = first(&program, "blocked");
+    let [Step::Block(block)] = statement.steps.as_mut_slice() else {
+        panic!("a block")
+    };
+    block.body[0].ends = true;
+    assert_eq!(
+        broken(check::statement(&statement, scope)),
+        [located("statement/step 0/body", 1, Rule::Ended)]
+    );
+}
+
+/// EXPR-2: what wires inside value code is named by where it is, each
+/// once, and value code holds no other connection.
+#[test]
+fn value_code_that_wires_outside_its_places_fails() {
+    let program = program(&[("m.hgl", CHOICES)]);
+    let (statement, scope) = first(&program, "within");
+    let evaluated = |change: &dyn Fn(&mut Evaluate)| {
+        let mut statement = statement.clone();
+        let [Step::Evaluate(evaluate)] = statement.steps.as_mut_slice() else {
+            panic!("value code")
+        };
+        assert_eq!(evaluate.inside.len(), 2);
+        change(evaluate);
+        broken(check::statement(&statement, scope))
+    };
+    assert_eq!(
+        evaluated(&|evaluate| {
+            evaluate.inside.pop();
+        }),
+        [located("statement", 0, Rule::Evaluated)]
+    );
+    assert_eq!(
+        evaluated(&|evaluate| {
+            let again = evaluate.inside[0].clone();
+            evaluate.inside.push(again);
+        }),
+        [located("statement", 0, Rule::SharedInside)]
+    );
+}
+
+/// FN-3: an ordinary operand holds no connection.
+#[test]
+fn an_ordinary_operand_that_holds_a_connection_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
     let (mut run, scope) = lowered(&program, "nested");
-    let value = returned(body(&program, "m", "nested")).clone();
-    *input(&mut run) = Ok(Operand::Hir {
-        value: Box::new(value),
+    *input(&mut run) = Ok(Operand::Value {
+        value: Box::new(Ordinary {
+            value: returned(body(&program, "m", "nested")).clone(),
+            inside: Vec::new(),
+        }),
     });
     assert_eq!(
         run_broken(&run, scope),
         [
-            located("run", 1, Rule::HirOperand),
+            located("run", 1, Rule::Evaluated),
             located("run", 0, Rule::Unread(0)),
         ]
-    );
-}
-
-/// #1657, FN-3: the walk is left an ordinary `if` only where it gives a
-/// connection; one that gives an ordinary value is a constant's.
-#[test]
-fn a_typed_tree_operand_giving_an_ordinary_value_fails() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    let ordinary = argument(body(&program, "m", "ordinary")).clone();
-    assert!(matches!(ordinary.kind, ExprKind::If { .. }));
-    assert_eq!(ordinary.category, ValueCategory::Value);
-    let (mut run, scope) = lowered(&program, "nested");
-    *input(&mut run) = Ok(Operand::Hir {
-        value: Box::new(ordinary.clone()),
-    });
-    assert_eq!(
-        run_broken(&run, scope),
-        [
-            located("run", 1, Rule::HirOperand),
-            located("run", 0, Rule::Unread(0)),
-        ]
-    );
-    // The same `if`, giving a connection, is the walk's.
-    let mut connection = ordinary;
-    connection.category = ValueCategory::Connection;
-    *input(&mut run) = Ok(Operand::Hir {
-        value: Box::new(connection),
-    });
-    assert_eq!(
-        run_broken(&run, scope),
-        [located("run", 0, Rule::Unread(0))]
     );
 }
 

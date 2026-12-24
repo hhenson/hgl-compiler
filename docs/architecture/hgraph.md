@@ -244,7 +244,6 @@ nothing, so a family implements only its own:
 | `untraced(emitter, ty)` | For the `T` of a trace of `ty`, before `payload`, through `Emitter::trace_payload_type` | `true` where a trace of `ty` is not written yet, which is reported: a trace is of `ty`'s C++ type, whose library delta may not be the form's (a dictionary of atomic structs, #1429) |
 | `evaluation(emitter, ty, handlers)` | For the `eval` of each node with a result of `ty`, through `Emitter::evaluation` | The body of `eval` around its handlers' C++, where the result's form holds what the evaluation publishes and publishes it once it ends (END-5): a window's, which takes one value a cycle (TYPE-11) |
 | `cell(emitter, scope, ty, value)` | For each cell of a trace written out of `ty` (TST-5), through `trace_cell` | The C++ of the cell, an element of `hglrt::testing::Dense<T>` or `Timed<T>`: a T, or for a T whose delta is no T a `Cell<T>` |
-| `statements(emitter, scope, statements, depth, text)` | For every run of statements written, a body's, a branch's, a loop's, from the top of `statements::statements` | `true` once it has written the run whole, each statement with what follows it, the statements not its own through `Emitter::statement`; `false` for a run not its own |
 | `statement(emitter, scope, statement, depth, text)` | For every statement written, of value code too, from the top of `statements::statement_text` | `true` once it has written the statement into `text`, `depth` levels in; `false` for one not its own |
 | `expression(emitter, scope, value)` | For every expression written, of value code too, from the top of `expressions::expression` | The C++ of `value`, or `None` for one not its own |
 
@@ -252,11 +251,15 @@ Graph connections go through `hgl_lower::wire`. A composed comprehension
 is an `Each` step (EXPR-17). Its source belongs to the enclosing run.
 Its pass has its own temporaries, and `Entry::from` names the connection
 collected on each pass. `Entry::gives` names the list in the enclosing
-run. Only a choice over an ordinary condition and a block with statements
-remain in `Operand::Hir` for the graph walk.
+run. A choice over an ordinary condition is a `Choice` step, composed
+where its one reader is and held under no name. A `Block` step that gives
+a connection is refused.
 
-The `control` family walks a graph's runs. It asks
-`hgl_lower::statement::lower` once for each statement and prints the steps.
+`control` prints a graph's statements. `Emitter::graph_body` asks
+`hgl_lower::statement::lower` once for each statement of a graph's body, a
+selection's child or a loop's pass. The arms of a choice and the statements
+of a block come lowered. Value code goes through `Emitter::ordinary`, and
+an `if` or a block in it that wires is found in its `inside`.
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,
@@ -271,21 +274,17 @@ wherever it is.
 
 `forms::FAMILIES` lists the families, and each lookup asks them in that
 order and takes the first that answers: the spine's are, in order,
-`scalars`, `tests`, `sources`, `nodes`, `graphs` and `endpoints`, after
-`control`, which writes each run of a graph's statements, so that a
-branch selected at runtime sees what follows it, and the construct
-lanes' ahead of them: `nullables`, `structs`, `keyed`, `lists`. A lane
+`scalars`, `tests`, `sources`, `nodes`, `graphs` and `endpoints`, and
+the construct lanes' ahead of them: `nullables`, `structs`, `keyed`, `lists`. A lane
 puts its own ahead of them, since `endpoints` answers for any read of an
 input, `graphs` reports any connection in a value's place, and the
 value code's writer, after all of them, writes or reports the rest: the
 lanes' are, in order, `windows`, `references`, `apps`, `scheduling`,
-`activity` (an input's activity, an enum's temporal form), `lifting`
-(lifted calls, `capture`, `error` and `result`, a `?` in a `when`) and
-`control` (`if`, `switch` and `for` over connections in a graph).
+`activity` (an input's activity, an enum's temporal form) and `lifting`
+(lifted calls, `capture`, `error` and `result`, a `?` in a `when`).
 
 **The hooks** in the value code's writer are one line each:
-`statements::statements` asks `Emitter::form_statements` before it
-writes a run a statement at a time; `statements::statement_text` asks `Emitter::form_statement` before its
+`statements::statement_text` asks `Emitter::form_statement` before its
 own `match`, inside `statement`, which writes what a statement needs
 before it (`Scope::before`) first; and `expressions::expression` asks
 `Emitter::form_expression` before its own (after the read of a compound

@@ -26,6 +26,7 @@ impl Emitter<'_> {
             over,
             names,
             pass,
+            bound,
             ..
         } = each;
         self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
@@ -34,21 +35,39 @@ impl Emitter<'_> {
                 Over::Children { .. } => unreachable!("a comprehension supplies a temp"),
                 Over::Range { lower, upper } => {
                     let name = scope.local(names[0]);
-                    emitter.range_header(scope, &lower, &upper, &name)
+                    let inside = [lower.inside, upper.inside].concat();
+                    emitter.with_inside(&inside, |emitter| {
+                        emitter.range_header(scope, &lower.value, &upper.value, &name)
+                    })
                 }
                 Over::Values(sequence) => {
-                    let Some(header) =
-                        emitter.collection_header(scope, &names, &sequence, at, &indent)
-                    else {
+                    let Some(header) = emitter.with_inside(&sequence.inside, |emitter| {
+                        emitter.collection_header(scope, &names, &sequence.value, at, &indent)
+                    }) else {
                         return;
                     };
                     header
+                }
+                // CTRL-12: a condition binds no name, and its body is no pass
+                // composed for a position.
+                Over::While(condition) => {
+                    let Some(header) = emitter.with_inside(&condition.inside, |emitter| {
+                        emitter.while_header(scope, &condition.value, at)
+                    }) else {
+                        return;
+                    };
+                    text.push_str(&format!("{indent}{header}\n{indent}{{\n"));
+                    emitter.with_bound(bound, |emitter| {
+                        emitter.write_steps(scope, &pass, depth + 1, text);
+                    });
+                    text.push_str(&format!("{indent}}}\n"));
+                    return;
                 }
                 Over::Positions { list, count } => {
                     emitter.position_passes(
                         scope,
                         (names[0], &list, count),
-                        &pass,
+                        (&pass, &bound),
                         at,
                         depth,
                         text,
@@ -57,8 +76,8 @@ impl Emitter<'_> {
                 }
             };
             text.push_str(&format!("{indent}{header}\n"));
-            emitter.with_unrolled_bindings(&names, |emitter| {
-                emitter.write_steps(scope, pass, depth + 1, text);
+            emitter.with_unrolled_bindings(&bound, &names, |emitter| {
+                emitter.write_steps(scope, &pass, depth + 1, text);
             });
             text.push_str(&format!("{indent}}}\n"));
         });
@@ -72,7 +91,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         (item, sequence, size): (usize, &Expr, u64),
-        pass: &[Step],
+        (pass, bound): (&[Step], &[usize]),
         at: Location,
         depth: usize,
         text: &mut String,
@@ -117,8 +136,8 @@ impl Emitter<'_> {
             text.push_str(&format!(
                 "{indent}{{\n{indent}{INDENT}[[maybe_unused]] const ::hgraph::Port<{schema}> {name} = {port};\n"
             ));
-            self.with_unrolled_bindings(&[item], |emitter| {
-                emitter.write_steps(scope, pass.iter().cloned(), depth + 1, text);
+            self.with_unrolled_bindings(bound, &[item], |emitter| {
+                emitter.write_steps(scope, pass, depth + 1, text);
             });
             text.push_str(&format!("{indent}}}\n"));
         }

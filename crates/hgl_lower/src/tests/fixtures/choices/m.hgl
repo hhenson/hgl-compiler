@@ -1,0 +1,49 @@
+module m
+
+fn seen(x: f64) {}
+
+# CTRL-1, CTRL-11: an arm shares the graph's locals.
+fn chained(p: f64, q: f64, const a: bool, const b: bool) {
+    if a { seen(p) } else if b { seen(q) }
+}
+
+# CTRL-6, UNIT-12: `y` outlives the case that binds it.
+fn cases(p: f64, const n: i64) {
+    switch n {
+        case 1:
+            let y = p
+            seen(y)
+        default: return
+    }
+    seen(y)
+}
+
+# CTRL-12.
+fn looped(p: f64, const a: bool) {
+    var more = a
+    while more {
+        more = false
+        seen(p)
+    }
+}
+
+# EXPR-2: value code with statements that wire.
+fn valued(p: f64, const a: bool, const n: i64) {
+    let k = if a {
+        seen(p)
+        n
+    } else { 0 }
+}
+
+# CTRL-13, FN-3.
+fn given(p: f64, const a: bool) -> f64 => if a {
+    let q = p
+    q
+} else { 0.0 }
+fn silent(p: f64, const a: bool) -> f64? => if a { p }
+
+# CTRL-5: the continuation is in both arms.
+fn continued(const a: bool, inner: bool, p: f64, q: f64) -> f64 {
+    if a { if inner { return p } }
+    return q
+}

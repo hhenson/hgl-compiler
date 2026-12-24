@@ -41,7 +41,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 10] = [
+const FIXTURES: [(&str, &str, &str); 11] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -87,6 +87,11 @@ const FIXTURES: [(&str, &str, &str); 10] = [
         "service_calls/m.hgl",
         include_str!("fixtures/service_calls/m.hgl"),
         "service_calls",
+    ),
+    (
+        "choices/m.hgl",
+        include_str!("fixtures/choices/m.hgl"),
+        "choices",
     ),
 ];
 
@@ -191,6 +196,8 @@ fn places(
             program,
             instances: &lowered.instances,
             locals: &body.locals,
+            statements: &body.statements,
+            hoisted: &[],
             bound: &bound,
             is_connection: &is_connection,
             readers: &lowered.readers,

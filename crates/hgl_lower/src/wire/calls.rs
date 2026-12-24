@@ -229,9 +229,7 @@ impl Builder<'_, '_> {
                 }
                 Ok(of)
             } else if parameter.constant {
-                Ok(Operand::Value {
-                    value: Box::new(value.clone()),
-                })
+                Ok(self.ordinary(value))
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
@@ -304,9 +302,7 @@ impl Builder<'_, '_> {
                 // SVC-3a: a `request` given as a function has its options
                 // with it.
                 order.include(timeout);
-                Ok(Operand::Value {
-                    value: Box::new(timeout.clone()),
-                })
+                Ok(self.ordinary(timeout))
             } else {
                 self.omitted(expr.at, callee, declared, parameter, &mut order)
             };
