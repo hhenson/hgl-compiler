@@ -162,6 +162,7 @@ TEST_CASE("a child said to hold a channel's call before its graph says how it re
                           set->channels.try_emplace("test::wire",
                                                     services::detail::ChannelSite{typeid(i64), nullptr, nullptr});
                           const auto child = replayed(wiring, Dense<i64>{1});
+                          services::detail::composed_later({"test::wire"});
                           services::holding(wiring, child, {"test::wire"});
                       }),
                       doctest::Contains("before its graph says how it receives"));

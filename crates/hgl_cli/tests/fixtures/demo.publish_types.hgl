@@ -296,3 +296,4 @@ test a_tuple_that_changes_its_source {
         [_, ["1 2 ticked 1 2", "1 2 ticked 1 2"], ["3 2 ticked 3 -", "3 2 ticked 3 -"],
          ["9 unset ticked 9 -", "9 unset ticked 9 -"]]
 }
+# eval-run: compiler, 12 tests: The C++ schema and the reference or owned copy of each type an emitted `publish` takes, and the silent keys of the copy (SVC-50, SVC-53, SET-1, #2012)

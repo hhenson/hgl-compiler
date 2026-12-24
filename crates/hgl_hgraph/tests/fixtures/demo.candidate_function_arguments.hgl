@@ -225,3 +225,4 @@ fn temporal_sum(a: i64, b: i64) -> i64 {
 # FN-17: the only candidate reads the anonymous function as value code.
 # expect-error(function-kind, "call.role")
 fn an_anonymous_value_function_cannot_compose(items: list<i64>) -> i64 => fold2(fn(a, b) => temporal_sum(a, b), items)
+# eval-run: compiler, 17 tests: baseline 2026-12-06

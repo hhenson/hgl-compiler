@@ -2081,6 +2081,7 @@ hgraph: partial
 - The runtime library drops the offers of a native adaptor.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - What an HGL adaptor assigns to such an instance makes no arrival.
+- An instance whose one call an ordinary value leaves out of a child drops them too.
 
 ## CSVC-40
 
@@ -2156,8 +2157,8 @@ hgraph: done
 
 hgraph: partial
 
-- `not_null` of a scalar `T?` passes on each value.
-- Left: a `Quote?` (#1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
+- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
 
 ## FILT-6
 

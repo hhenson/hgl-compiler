@@ -79,14 +79,17 @@ pub(super) struct RunServices {
 
 /// The names of the instances whose clients, or whose channel calls, stand
 /// in one temporal child (SVC-13, SVC-40), each as C++ that gives a string.
-/// Empty for a child with none.
+/// Empty for a child with none. One of several calls of a channel is named
+/// with its place among them (SVC-13 item 2).
 #[derive(Default)]
-pub(super) struct Holds(Vec<String>);
+pub(super) struct Holds {
+    names: Vec<String>,
+}
 
 impl Holds {
     /// True where the child holds a client.
     pub(super) fn any(&self) -> bool {
-        !self.0.is_empty()
+        !self.names.is_empty()
     }
 
     /// `port`, the child's result, once its node is named.
@@ -115,7 +118,17 @@ impl Holds {
     }
 
     fn list(&self) -> String {
-        self.0.join(", ")
+        self.names.join(", ")
+    }
+
+    /// What the composer of a child built while the run is under way is
+    /// given after the child: what it may hold, as nothing says before
+    /// which an ordinary value in it chooses (CTRL-15).
+    pub(super) fn later(&self) -> String {
+        match self.any() {
+            true => format!(", {{{}}}", self.list()),
+            false => String::new(),
+        }
     }
 }
 
@@ -339,14 +352,18 @@ impl<'a> Emitter<'a> {
             .map(|number| self.service_name(number))
             .collect();
         // SVC-40: an adaptor's graph is given the name of what it calls.
-        for (call, name) in sites.channels.iter().zip(&self.called) {
+        for (place, (call, name)) in sites.channels.iter().zip(&self.called).enumerate() {
             let within = std::iter::successors(call.child, |&child| sites.children[child].parent);
-            if within.into_iter().any(made) {
-                names.push(name.clone());
+            if !within.into_iter().any(made) {
+                continue;
+            }
+            match super::channels::site(sites, place) {
+                Some(site) => names.push(format!("{{{name}, {site}}}")),
+                None => names.push(name.clone()),
             }
         }
         self.piece.services |= !names.is_empty();
-        Holds(names)
+        Holds { names }
     }
 
     /// Writes with `write` what composes `sites`.

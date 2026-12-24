@@ -21,3 +21,4 @@ test stubbed {
     bind echo
     assert eval listened() == [_, 7]
 }
+# eval-run: compiler, 1 test: Lowering's plan of a run's services: a channel that a native adaptor or an HGL stub serves (SVC-3, SVC-11, SVC-13, #1997)

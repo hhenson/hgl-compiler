@@ -21,3 +21,4 @@ inject run_config{length: 3s}
 # EXPR-2: the argument and the default may each fail, so each is held
 # first, in that order. RUN-3: `eval` is a simulation.
 eval counted(upto: 6 // divisor)
+# eval-run: compiler, 0 tests: Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)

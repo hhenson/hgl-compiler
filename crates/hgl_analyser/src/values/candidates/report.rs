@@ -18,7 +18,7 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> (Selection<'a>, usize) {
-        if self.results.reports.is_none() {
+        if self.results.reports().is_none() {
             return (
                 self.admit_candidates(operator, candidates, given, wanted, options),
                 0,
@@ -108,7 +108,7 @@ impl<'a> Typer<'a> {
         choices: &[Chosen],
         excluded: usize,
     ) {
-        let Some(reports) = self.results.reports else {
+        let Some(reports) = self.results.reports() else {
             return;
         };
         let requested = wanted

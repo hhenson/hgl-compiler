@@ -698,12 +698,18 @@ template <class Schema, class C>
 struct GiveBeside {
     static constexpr auto name = "hgl.channel.give";
 
-    static void start(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::NodeView node) {
-        channel.value().channel->sends_beside(services::detail::Wake{node});
+    using Site = hgraph::Scalar<"site", services::detail::Shared<services::detail::Chosen>>;
+
+    static void start(hgraph::Scalar<"channel", Handle<C>> channel, Site site, hgraph::NodeView node) {
+        if (site.value().book->call) {
+            channel.value().channel->sends_beside(services::detail::Wake{node});
+        }
     }
     static void eval(hgraph::In<"value", Schema, hgraph::InputValidity::Unchecked> value,
-                     hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
-        Give<Schema, C>::send(*channel.value().channel, value, now);
+                     hgraph::Scalar<"channel", Handle<C>> channel, Site site, hgraph::DateTime now) {
+        if (site.value().book->call) {
+            Give<Schema, C>::send(*channel.value().channel, value, now);
+        }
     }
 };
 
@@ -783,11 +789,14 @@ void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P>&
 }
 
 /// Wires what the call of `channel` in a child sends, beside that child.
-/// Gives the node, which the caller ranks after the child.
+/// Gives the node, which the caller ranks after the child. It sends where `site`
+/// is the call.
 template <class Schema, class C>
-const hgraph::WiringInstance* give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value,
-                                          C& channel) {
-    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}).peered_node();
+const hgraph::WiringInstance*
+give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, C& channel,
+            services::detail::Shared<services::detail::Chosen> site = services::detail::the_one_site()) {
+    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}, site)
+        .peered_node();
 }
 
 /// Wires the status of `instance`, on the run's root graph: every instance has

@@ -697,7 +697,7 @@ impl<'a> Typer<'a> {
                 if function && (passes_on(generics, &own) || reflects(generics, &own)) {
                     let before = self.results.diagnostics.len();
                     self.check_stated_requirements(at, callee, (generics, &[]), &condition);
-                    self.results.diagnostics.truncate(before);
+                    self.results.drop_diagnostics(before);
                 }
             }
             return true;
@@ -969,7 +969,7 @@ impl<'a> Typer<'a> {
             return ordinary;
         };
         let original = reports[0].clone();
-        self.results.diagnostics.truncate(before);
+        self.results.drop_diagnostics(before);
         let mark = self.mark();
         let stated = self.prove_stated_types(callee, arguments, &trials);
         if stated && self.results.diagnostics.len() == before {
@@ -3978,7 +3978,7 @@ pub(super) fn instances_hold(
                                 |ty| placed(substitute_within(ty, &map), &declared),
                             );
                             let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();
-                            typer.results.diagnostics.truncate(mark);
+                            typer.results.drop_diagnostics(mark);
                             let fails = !reports.is_empty();
                             rejected(&mut typer, reports);
                             if fails {

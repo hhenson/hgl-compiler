@@ -354,7 +354,7 @@ impl<'a> Typer<'a> {
             public,
             &map,
             &own_generics,
-            (said && self.results.reports.is_some()).then_some(&mut origins),
+            (said && self.results.reports().is_some()).then_some(&mut origins),
         );
         let keeps_call_arguments = public
             .parameters
@@ -976,7 +976,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-8: a directly supplied result takes precedence over the
         // success type a membership alone would identify (FN-17).
-        let destination = self.results.reports.and_then(|_| {
+        let destination = self.results.reports().and_then(|_| {
             origins.written(
                 public,
                 &explicit,

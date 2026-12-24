@@ -1,6 +1,7 @@
 //! Build-time commands for core conformance, release verification and packaging.
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Output};
 
@@ -10,6 +11,7 @@ mod analyser_layers;
 mod core_gate;
 mod file_length;
 mod launch;
+mod list_checks;
 mod release;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -53,6 +55,25 @@ enum Mode {
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
+    },
+    /// Run every check of a hand-kept count or list (#2694).
+    CheckLists {
+        /// Only the checks of the lists that follow the spec pins.
+        #[arg(long, conflicts_with = "no_pins")]
+        pins: bool,
+        /// Not the checks of the lists that follow the spec pins.
+        #[arg(long)]
+        no_pins: bool,
+        /// Without either: the pins' checks run where `spec/` differs from
+        /// where the change left this.
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// Run the test programs built into this directory, without Cargo.
+        #[arg(long, conflicts_with = "cargo_options")]
+        programs: Option<PathBuf>,
+        /// Further options of `cargo test`, after `--`.
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
     },
     /// Verify every Rust file under `crates/` stays within its line limit: one for
     /// source files, one for files under a `tests` directory.
@@ -143,6 +164,24 @@ fn run(mode: Mode) -> Result<bool> {
             write_list,
         } => {
             return core_gate::check(&hgl, &core, write_list);
+        }
+        Mode::CheckLists {
+            pins,
+            no_pins,
+            base,
+            programs,
+            cargo_options,
+        } => {
+            let selection = match (pins, no_pins) {
+                (true, _) => list_checks::Selection::Pins,
+                (_, true) => list_checks::Selection::Static,
+                _ => list_checks::Selection::Auto,
+            };
+            let source = match programs {
+                Some(directory) => list_checks::Source::Built(directory),
+                None => list_checks::Source::Cargo(cargo_options),
+            };
+            return list_checks::check(selection, &base, &source);
         }
         Mode::CheckFileLength {
             root,

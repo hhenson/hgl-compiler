@@ -115,3 +115,4 @@ fn tags(x: atomic<Tagged>) -> i64 {
 test a_part_of_an_atomic_struct {
     assert eval tags(x: [Tagged(tags: ["a": 1, "c": 2])]) == [3]
 }
+# eval-run: compiler, 12 tests: Hgraph one-endpoint form of an atomic list, set or dictionary, and parts read of its held copy (SVC-16, #2000)

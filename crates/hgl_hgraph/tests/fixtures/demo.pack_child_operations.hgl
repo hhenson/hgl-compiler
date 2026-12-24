@@ -53,3 +53,4 @@ test packed_timestamp_keeps_the_selected_child_time {
         delta<Quote>(ask: 8),
     ]) == [null, t + 1us, t + 1us]
 }
+# eval-run: compiler, 2 tests: baseline 2026-12-06

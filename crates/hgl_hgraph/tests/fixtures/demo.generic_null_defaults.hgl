@@ -85,3 +85,4 @@ test generic_nullable_default_keeps_its_element_context {
 test generic_field_literal_default_keeps_its_applied_context {
     assert format("{}", FieldLiteralDefault<list<f64>>().value) == "[1.0]"
 }
+# eval-run: compiler, 9 tests: baseline 2026-12-06

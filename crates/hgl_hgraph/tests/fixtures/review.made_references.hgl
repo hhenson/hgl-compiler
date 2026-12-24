@@ -195,3 +195,4 @@ test a_moved_part_is_read {
 test a_nested_part_is_read {
     assert eval read_nested([1, _, _], [_, Nest(pair: Pair(left: 1, right: 2), extra: 3), _], [_, _, 8]) == [_, _, 8]
 }
+# eval-run: compiler, 23 tests: Hgraph `hglrt::designated` references to connections made of separate ones, at node, map, switch and capture REF inputs and followers of a `ref` result #2618

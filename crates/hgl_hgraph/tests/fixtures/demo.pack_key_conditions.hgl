@@ -108,3 +108,4 @@ test omitted_defaults_choose_their_pack_arm {
     assert named_quote(discount: true) == 11
     assert caller(23) == 31
 }
+# eval-run: compiler, 7 tests: baseline 2026-12-06

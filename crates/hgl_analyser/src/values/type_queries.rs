@@ -255,7 +255,7 @@ fn query_type_with_bindings_inner(
             } else if declaration_pass
                 && !signature.generics.is_empty()
                 && !type_has_deferred_query(&ty)
-                && (!found.selecting.borrow().is_empty() || typer.results.nested_query_selects)
+                && (!found.selecting.borrow().is_empty() || typer.results.nested_query_selects())
             {
                 QueryType::InstanceDependent(typer.query_bindings(query))
             } else if has_unknown || type_has_deferred_query(&ty) {
@@ -1526,7 +1526,7 @@ impl<'a> Typer<'a> {
                 .any(|report| report.severity == Severity::Error);
             // The outer descriptor can contain this query as a nominal argument.
             // Retain its need for selection without adding its calls to runtime HIR.
-            let selects = provisional_result || typer.results.nested_query_selects;
+            let selects = provisional_result || typer.results.nested_query_selects();
             typer
                 .results
                 .set_nested_query_selects(enclosing_selection || (querying && selects));

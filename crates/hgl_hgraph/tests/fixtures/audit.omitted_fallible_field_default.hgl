@@ -36,3 +36,4 @@ test selected_arm_raises {
     assert raises("enum.no_member") { eval bad_enum(open: [false, true], n: [1]) }
     assert raises("key.unstable") { eval bad_set(open: [false, true], n: [1]) }
 }
+# eval-run: compiler, 2 tests: Selection-time omitted fallible struct field defaults #2125

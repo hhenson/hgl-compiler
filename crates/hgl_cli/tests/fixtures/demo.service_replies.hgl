@@ -142,3 +142,4 @@ test removed {
     bind slow{after: 2us}
     assert eval guarded(open: [true, _, _, false, _, _, true], value: [4]) == [_, _, _, "-", _, _, _, _, _, _, "8"]
 }
+# eval-run: compiler, 9 tests: Replies, time-outs and responses that wait of an emitted `request` (SVC-7, SVC-8, #1999)

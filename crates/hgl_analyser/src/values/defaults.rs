@@ -500,7 +500,7 @@ pub(super) fn check_default_names(
         }
         let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
         typer.modes.lexical_default_dependencies = true;
-        typer.results.default_name_visits = Some(Vec::new());
+        typer.results.audit_default_names();
         let mark = typer.mark();
         let before = typer.results.diagnostics.len();
         typer.expression_use(default, expected);
@@ -534,7 +534,7 @@ pub(super) fn check_default_names(
                 _ => false,
             })
         {
-            if let Some(visits) = &typer.results.default_name_visits {
+            if let Some(visits) = typer.results.default_name_visits() {
                 for key in &visits[visited..] {
                     pending.retain(|other| other != key);
                 }

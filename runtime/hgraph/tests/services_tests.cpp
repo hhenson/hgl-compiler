@@ -122,6 +122,8 @@ struct Inward {
 // ---- The children ----------------------------------------------------------------
 
 constexpr std::string_view doubled = "test::doubled";
+constexpr std::string_view recent = "test::recent";
+constexpr std::string_view scaled = "test::scaled";
 duration timeout = 1000us;
 
 /// A call of `doubled`, whose responses are written.
@@ -168,7 +170,8 @@ hgraph::WiringPortRef switched(Wiring& wiring, const Port<TS<i64>>& on, const Po
         branch.key = hgraph::Value{i64{1}};
         branch.boundary = hgraph::boundary_of<Child>();
         branch.compose = services::deferred_composer(
-            [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); });
+            [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); },
+            {doubled, recent, scaled});
         branch.checkpoint_signature = "test.services.child";
         branches.push_back(std::move(branch));
     } else {
@@ -529,7 +532,6 @@ TEST_CASE("a run that ends with a request outstanding gives it no response (CRUN
 
 // ---- A `subscribe` -------------------------------------------------------------------
 
-constexpr std::string_view scaled = "test::scaled";
 
 /// Writes what `keys` changes by.
 struct ReadChange {
@@ -749,7 +751,6 @@ TEST_CASE("a child with no result holds a client, and one in a child names the o
 
 // ---- Streams that cross into a child ------------------------------------------------
 
-constexpr std::string_view recent = "test::recent";
 using Window = hgraph::TSW<i64, 3, 1>;
 
 struct Windowed {
@@ -903,6 +904,57 @@ TEST_CASE("a client in a child follows the output an adaptor designates (SVC-4, 
     CHECK(run({1}) == Ran{{"0: read 1", "2: read 20", "3: read 30", "5: read 40"}, 6});
     // The pass that the change comes in ends before the client is reached.
     CHECK(run({1, _, 9}) == Ran{{"0: read 1", "3: read 30", "5: read 40"}, 6});
+}
+
+// ---- A child that an ordinary value leaves a client out of -----------------------------
+
+/// `if near { a() } else { b() }`, of two feeds: one is composed.
+template <bool near>
+struct OneFeed {
+    static Port<TS<i64>> compose(Wiring& wiring, Port<TS<i64>>) {
+        return services::feed<TS<i64>>(wiring, near ? "test::a" : "test::b");
+    }
+};
+
+TEST_CASE("a child is ranked by the clients it composes, not by one left out (CTRL-15, SVC-39, #2729)") {
+    // The adaptor of `test::b` reads what the child gives: a cycle, where the
+    // child holds a client of it.
+    const auto run = [](const auto& child, bool deferred) {
+        using Child = std::remove_cvref_t<decltype(child)>;
+        return ran([=](Wiring& wiring) {
+            services::open_feed<TS<i64>>("test::a");
+            services::open_feed<TS<i64>>("test::b");
+            services::serve_feed(wiring, "test::a", replayed(wiring, Dense<i64>{1, 2}));
+            const auto on = replayed(wiring, Dense<i64>{1});
+            std::vector<hgraph::SwitchBranchGraph> branches;
+            if (deferred) {
+                hgraph::SwitchBranchGraph branch;
+                branch.key = hgraph::Value{i64{1}};
+                branch.boundary = hgraph::boundary_of<Child>();
+                branch.compose = services::deferred_composer(
+                    [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); },
+                    {"test::a", "test::b"});
+                branch.checkpoint_signature = "test.services.one_feed";
+                branches.push_back(std::move(branch));
+            } else {
+                branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
+            }
+            branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Idle>(wiring)});
+            const std::array<hgraph::WiringPortRef, 1> inputs{on.erased()};
+            const Port<TS<i64>> child{
+                wiring, hgraph::compiled::switch_(wiring, on.erased(), inputs, std::move(branches))};
+            const auto given = services::holding(wiring, child, {"test::a", "test::b"});
+            services::serve_feed(wiring, "test::b", given);
+            hgraph::wire<Read>(wiring, services::feed<TS<i64>>(wiring, "test::b"));
+            services::close(wiring, "test::a");
+            services::close(wiring, "test::b");
+        });
+    };
+    CHECK(run(OneFeed<true>{}, false) == Ran{{"0: read 1", "1: read 2"}, 2});
+    CHECK_THROWS_WITH(run(OneFeed<false>{}, false), doctest::Contains("cycle"));
+    // Which one a child composed later has is not known before: it is ranked by
+    // both.
+    CHECK_THROWS_WITH(run(OneFeed<true>{}, true), doctest::Contains("cycle"));
 }
 
 // ---- Composing ------------------------------------------------------------------------

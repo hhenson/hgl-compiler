@@ -233,3 +233,4 @@ test passive_checks_wait_for_the_alarm {
         eval checked_alarm(passive: [1, null, _, _])
     }
 }
+# eval-run: compiler, 15 tests: Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308

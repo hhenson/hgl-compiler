@@ -109,3 +109,4 @@ fn active_window(action: i64) -> bool => on_window_wake(owned_window(action))
 test only_a_real_withdrawal_notifies_an_active_subscriber {
     assert eval active_window(action: [-2, -1, 1, -1, -1, 2]) == [false, _, true, false, _, true]
 }
+# eval-run: compiler, 5 tests: baseline 2026-12-06

@@ -83,3 +83,4 @@ test format_selects_the_payload_conversion {
     assert format("{}", present) == "payload"
     assert format("{}", absent) == "null"
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

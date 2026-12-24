@@ -23,3 +23,4 @@ test generic_sources {
     assert eval win(first: Quote(bid: 1.0, ask: 2.0), second: Quote(bid: 2.0, ask: 3.0)) == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 3.0)]
     assert eval mix(whole: 1, change: 2) == [1, 2]
 }
+# eval-run: compiler, 1 test: TIME-7 a generic source yields as its instance's types say, #1944

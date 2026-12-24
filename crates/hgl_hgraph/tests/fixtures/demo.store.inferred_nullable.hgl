@@ -13,3 +13,4 @@ test an_unwritten_store_read_rejects {
     }
     assert eval inferred_read(value: [7]) == [false]
 }
+# eval-run: compiler, 1 test: baseline 2026-12-06

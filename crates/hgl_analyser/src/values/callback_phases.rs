@@ -53,7 +53,7 @@ impl Typer<'_> {
                         .filter(|r| r.severity != Severity::Error)
                         .cloned()
                         .collect();
-                    self.results.diagnostics.truncate(before);
+                    self.results.drop_diagnostics(before);
                     for report in kept {
                         self.results.diagnostics.emit(report);
                     }
@@ -108,7 +108,7 @@ impl Typer<'_> {
                     (super::allowance(count) as usize, count.max(1) as usize)
                 });
                 let Some(rest) = left.checked_sub(*cost) else {
-                    self.results.diagnostics.truncate(before);
+                    self.results.drop_diagnostics(before);
                     self.construct = scopes.location(scope);
                     self.rereads = 0;
                     self.may_reread();
@@ -139,7 +139,7 @@ impl Typer<'_> {
                 .filter(|(report, keep)| *keep || report.severity != Severity::Error)
                 .map(|(report, _)| report.clone())
                 .collect();
-            self.results.diagnostics.truncate(before);
+            self.results.drop_diagnostics(before);
             for report in retained {
                 self.results.diagnostics.emit(report);
             }
@@ -273,7 +273,7 @@ impl Typer<'_> {
         let mut trial = Typer::read(env, &selecting, &mut reports);
         trial.selection.callback_captures = captures;
         if independent {
-            trial.results.selected_pack_branches = self.results.selected_pack_branches;
+            trial.results.share_pack_branches(&self.results);
         }
         let (body, _) = trial.graph();
         let sources = trial.sources;
