@@ -2706,7 +2706,7 @@ impl<'a> Typer<'a> {
             index,
             slot,
             traced,
-            written: written_type.is_some(),
+            pack_typed: written_type.is_some(),
             placeless,
         };
         let mut argument =
@@ -2942,7 +2942,7 @@ impl<'a> Typer<'a> {
             index,
             ref slot,
             traced,
-            written,
+            pack_typed,
             placeless,
         } = *place;
         let (places, takes) = (placing.places, placing.takes);
@@ -2985,7 +2985,7 @@ impl<'a> Typer<'a> {
                 given(value)
             }
             Some(value) => given(self.fit_prepared_argument(value, slot, traced, takes)),
-            None if traced && !written && slot.type_pack.is_some() => {
+            None if traced && !pack_typed && slot.type_pack.is_some() => {
                 self.infer_trace_pack_argument(index, node, slot)
             }
             None if mentions(places.patterns[index], &placing.learned.reopened) => {
@@ -3801,7 +3801,7 @@ struct ArgumentPlace<'r> {
     /// True for a trace's place (TST-5).
     traced: bool,
     /// True when a type pack gives the argument its type.
-    written: bool,
+    pack_typed: bool,
     /// True when nothing is expected of the argument.
     placeless: bool,
 }
