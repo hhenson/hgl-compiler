@@ -764,8 +764,9 @@ test a_repeated_designation_stays_silent {
         == [(true, true), _, (false, true)]
 }
 
-# TIME-3, TIME-9: a switch to a list with nothing valid gives its reader nothing
-# to sample, so it adds no evaluation.
+# TIME-3, END-4: a switch from a valid list to one with nothing valid is a loss.
+# It wakes the reader once, with no tick, and a handler that requires the list
+# does not run for it.
 fn count_wakes(q: list<i64, 2>) -> i64 {
     state n: i64 = 0
     when {
@@ -791,11 +792,11 @@ fn invalid_two(go: bool, a: list<i64, 2>, b: list<i64, 2>, other: i64) -> i64 =>
 test a_switch_to_nothing_valid_does_not_wake {
     assert eval invalid_one([false, true], [[8, 9], _], [_, _]) == [1, _]
 }
-test a_switch_to_nothing_valid_does_not_wake_beside_another_input {
-    assert eval invalid_two([false, true], [[8, 9], _], [_, _], [1, _]) == [1, _]
+test a_switch_to_nothing_valid_is_a_loss_beside_another_input {
+    assert eval invalid_two([false, true], [[8, 9], _], [_, _], [1, _]) == [1, 2]
 }
 test a_switch_to_nothing_valid_then_valid_wakes {
-    assert eval invalid_two([false, true, _], [[8, 9], _, _], [_, _, delta<list<i64, 2>>(updated: {0: 5})], [1, _, _]) == [1, _, 2]
+    assert eval invalid_two([false, true, _], [[8, 9], _, _], [_, _, delta<list<i64, 2>>(updated: {0: 5})], [1, _, _]) == [1, 2, 3]
 }
 
 # TIME-3, TIME-10, END-10: hgraph would schedule a reader at start for an active
