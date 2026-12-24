@@ -58,6 +58,7 @@ use super::Emitter;
 use super::endpoints::{declared_child, optional_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
+use super::keyed::id;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
@@ -193,6 +194,9 @@ fn bundle_field(
             ))
         }
         Type::Named { .. } if enumeration(program, ty) => cpp_type(program, ty),
+        // CSVC-6, CSVC-23: the id of a client or of a request is a scalar of
+        // the library's (service_ids.h), so a request's key is a tuple of two.
+        Type::Named { .. } if id(program, ty) => cpp_type(program, ty),
         // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
         Type::Error | Type::Result { .. } => cpp_type(program, ty),

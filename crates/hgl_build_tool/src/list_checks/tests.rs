@@ -59,8 +59,6 @@ fn a_layer_table_that_rose_above_the_bases_is_refused() {
     std::fs::create_dir_all(table.parent().unwrap()).unwrap();
     std::fs::write(&table, "[counts]\nlargest = 2\n").unwrap();
     let holds = |base| layers_hold(root.path(), base).unwrap();
-    assert!(holds(Some("[counts]\nlargest = 2\n")));
-    assert!(!holds(Some("[counts]\nlargest = 1\n")));
-    // Nothing to compare with is not a pass.
-    assert!(!holds(None));
+    assert!(holds("[counts]\nlargest = 2\n"));
+    assert!(!holds("[counts]\nlargest = 1\n"));
 }

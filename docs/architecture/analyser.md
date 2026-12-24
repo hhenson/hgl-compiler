@@ -885,7 +885,7 @@ It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
 state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
-`arguments`, `inference`, `operators`, `candidates`, `requirements`,
+`arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
 `fit`, `results`, `evals`, `node`, `endpoints`, `children`,
 `capabilities` and `sizes`.
@@ -1301,7 +1301,7 @@ operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
 (`Selecting`, kept beside `Program` in `program_tables` and filled in
-`values::candidates`, which `Program::make_instance` reads for the target);
+`values::selected_calls`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`

@@ -40,7 +40,31 @@ fn checked(
             .iter()
             .map(|&name| (name, "a whole read needs `all_valid` (TIME-1)")),
     );
-    verify(suite, &discovered, &execution, &expected, unrejected).unwrap()
+    verified(suite, &discovered, &execution, &expected, unrejected)
+}
+
+/// The directory that the runner is given of `suite`, in the pinned core.
+fn directory(suite: &Suite) -> PathBuf {
+    suite_directory(Path::new("spec/hgl_core"), suite)
+}
+
+/// What [`verify`] finds in runs of `suite` in the pinned core.
+fn verified(
+    suite: &Suite,
+    discovered: &Run,
+    result: &Run,
+    expected: &Gaps<'_>,
+    failing: &BTreeSet<&str>,
+) -> Vec<String> {
+    verify(
+        suite,
+        &directory(suite),
+        discovered,
+        result,
+        expected,
+        failing,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -170,14 +194,13 @@ fn a_suite_that_did_not_list_cases_is_rejected() {
         stdout: "no case was run\n".into(),
     };
     assert!(
-        !verify(
+        !verified(
             RUNTIME,
             &stopped,
             &stopped,
             &BTreeMap::new(),
             &BTreeSet::new()
         )
-        .unwrap()
         .is_empty()
     );
 }
@@ -239,22 +262,14 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
         stdout: format!("{rows}{reason}{counts}"),
     };
     let expected = BTreeMap::from([("conformance.runtime::pending", "an eval")]);
-    assert!(
-        verify(RUNTIME, &inventory, &result, &expected, &BTreeSet::new())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(verified(RUNTIME, &inventory, &result, &expected, &BTreeSet::new()).is_empty());
     assert_eq!(gaps_of(&result).unwrap(), expected);
 
     let other = Run {
         status: 2,
         stdout: result.stdout.replace("hgraph target", "other target"),
     };
-    assert!(
-        !verify(RUNTIME, &inventory, &other, &expected, &BTreeSet::new())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!verified(RUNTIME, &inventory, &other, &expected, &BTreeSet::new()).is_empty());
     assert!(gaps_of(&other).unwrap().is_empty());
 }
 
@@ -280,12 +295,88 @@ fn writes_only_hgraph_gaps_and_preserves_the_failing_tables() -> Result<()> {
 fn a_rejection_key_keeps_the_nested_path_under_its_own_root() {
     let nested = "spec/hgl_core/tests/conformance/language/rejected/programs/bell.hgl:5 fn cold";
     assert_eq!(
-        rejection_key(REJECTED, nested).as_deref(),
+        rejection_key(REJECTED, &directory(REJECTED), nested).as_deref(),
         Some("conformance.language.rejected::programs/bell.hgl::cold"),
     );
-    assert_eq!(rejection_key(RUNTIME, nested), None);
+    assert_eq!(rejection_key(RUNTIME, &directory(RUNTIME), nested), None);
     let other = "spec/hgl_core/tests/conformance/language/rejected_more/bell.hgl:5 fn cold";
-    assert_eq!(rejection_key(REJECTED, other), None);
+    assert_eq!(rejection_key(REJECTED, &directory(REJECTED), other), None);
+    // A directory of the suite may be named as one above it is (#1515).
+    for inner in ["tests", "tests/conformance/language/rejected"] {
+        let named = format!("{}/{inner}/bell.hgl:5 fn cold", REJECTED.root);
+        let name = format!("spec/hgl_core/tests/{named}");
+        assert_eq!(
+            rejection_key(REJECTED, &directory(REJECTED), &name),
+            Some(format!(
+                "conformance.language.rejected::{inner}/bell.hgl::cold"
+            )),
+        );
+        // And so may one above the checkout.
+        let core = Path::new("/work/tests/core");
+        assert_eq!(
+            rejection_key(
+                REJECTED,
+                &suite_directory(core, REJECTED),
+                &format!("/work/tests/core/tests/{named}")
+            ),
+            Some(format!(
+                "conformance.language.rejected::{inner}/bell.hgl::cold"
+            )),
+        );
+    }
+}
+
+/// TST-14 (#1514): a real-time case that lost its integration marker is
+/// listed and passes in the normal run, with every count right.
+#[test]
+fn a_realtime_case_in_the_normal_run_is_named() {
+    let none = BTreeSet::new();
+    let problems = |module: &str| {
+        let ran = format!("{PASSING}passed   executable  {module}::host_clock\n");
+        let inventory = Run {
+            status: 2,
+            stdout: ran.replace("passed  ", "not run "),
+        };
+        let result = Run {
+            status: 0,
+            stdout: format!(
+                "{ran}rejection cases: 0 passed, 0 failed\n\
+                 executable cases: 2 passed, 0 failed, 0 not run\n"
+            ),
+        };
+        verified(RUNTIME, &inventory, &result, &BTreeMap::new(), &none)
+    };
+    assert_eq!(
+        problems("conformance.runtime.realtime"),
+        [
+            "a real-time case is in the normal run, without its integration marker: executable \
+             conformance.runtime.realtime::host_clock"
+        ]
+    );
+    assert!(problems("conformance.runtime.other").is_empty());
+
+    // A rejection case of the tier is known by its file.
+    let rejection = "spec/hgl_core/tests/conformance/runtime/realtime/host_clock.hgl:4 fn ticking";
+    let inventory = Run {
+        status: 2,
+        stdout: format!("passed   rejection   {rejection}\n{DISCOVERY}"),
+    };
+    let result = Run {
+        status: 0,
+        stdout: format!(
+            "passed   rejection   {rejection}\n{PASSING}{}\
+             rejection cases: 1 passed, 0 failed\n\
+             executable cases: 2 passed, 0 failed, 0 not run\n",
+            PENDING.replace("not run ", "passed  "),
+        ),
+    };
+    assert_eq!(
+        verified(RUNTIME, &inventory, &result, &BTreeMap::new(), &none),
+        [format!(
+            "a real-time case is in the normal run, without its integration marker: \
+             rejection {rejection}"
+        )]
+    );
 }
 
 #[test]
@@ -298,29 +389,20 @@ fn a_rejection_only_root_lists_no_executable_case() {
     let inventory = run(rows.clone());
     let result = run(format!("{rows}{counts}"));
     let none = BTreeSet::new();
-    assert!(
-        verify(REJECTED, &inventory, &result, &BTreeMap::new(), &none)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(verified(REJECTED, &inventory, &result, &BTreeMap::new(), &none).is_empty());
     // The same output from a root that must list executable cases.
-    assert!(
-        !verify(RUNTIME, &inventory, &result, &BTreeMap::new(), &none)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!verified(RUNTIME, &inventory, &result, &BTreeMap::new(), &none).is_empty());
     // Zero counts written in the long form do not match an empty selection.
     let long =
         "rejection cases: 1 passed, 0 failed\nexecutable cases: 0 passed, 0 failed, 0 not run\n";
     assert!(
-        !verify(
+        !verified(
             REJECTED,
             &inventory,
             &run(format!("{rows}{long}")),
             &BTreeMap::new(),
             &none
         )
-        .unwrap()
         .is_empty()
     );
     // A rejected root that lists no rejection case.
@@ -329,14 +411,13 @@ fn a_rejection_only_root_lists_no_executable_case() {
         "rejection cases: 0 passed, 0 failed\nexecutable cases: 1 passed, 0 failed, 0 not run\n";
     let passing = run(format!("{PASSING}{counts}"));
     assert!(
-        !verify(
+        !verified(
             REJECTED,
             &Run { status: 2, ..only },
             &passing,
             &BTreeMap::new(),
             &none
         )
-        .unwrap()
         .is_empty()
     );
 }
@@ -369,21 +450,21 @@ fn a_listed_difference_fails_by_its_trace_alone() -> Result<()> {
             row(status)
         ),
     };
-    let problems = |run: &Run| verify(RUNTIME, &inventory, run, &gaps, &failing);
+    let problems = |run: &Run| verified(RUNTIME, &inventory, run, &gaps, &failing);
 
     let trace = "    x.hgl:3:4: the traces differ at 2us from the start: the eval has 7, and the trace written out has nothing\n";
     assert_eq!(
-        problems(&result("FAILED  ", trace, "0 passed, 1 failed"))?,
+        problems(&result("FAILED  ", trace, "0 passed, 1 failed")),
         Vec::<String>::new()
     );
     // Another failure, and a case that passes and is to leave the list.
     let raised = "    x.hgl:3:4: the node failed\n";
     assert_eq!(
-        problems(&result("FAILED  ", raised, "0 passed, 1 failed"))?,
+        problems(&result("FAILED  ", raised, "0 passed, 1 failed")),
         ["listed difference is now FAILED: conformance.runtime::other"]
     );
     assert_eq!(
-        problems(&result("passed  ", "", "1 passed, 0 failed"))?,
+        problems(&result("passed  ", "", "1 passed, 0 failed")),
         ["listed difference is now passed: conformance.runtime::other"]
     );
     Ok(())
