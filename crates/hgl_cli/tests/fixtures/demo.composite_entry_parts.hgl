@@ -112,6 +112,24 @@ fn name_count(names: set<str>) -> i64 { when { var n = 0
 fn counted(step: i64) -> i64 => name_count(keys(cleared(step)))
 test an_empty_value_given_whole { assert eval counted(step: [1, 0, 2]) == [1, 0, 1] }
 
+# Nor does one inside a literal.
+struct Rows {
+    n: i64
+    rows: list<rolling_window<i64, 3, 1>>
+}
+fn opened(step: i64) -> dict<str, dict<str, rolling_window<i64, 3, 1>>> { when { return ["a": {:}] } }
+fn noted(step: i64) -> tuple<i64, list<rolling_window<i64, 3, 1>>> { when { return (step, []) } }
+fn made(step: i64) -> dict<str, Rows> { when { return ["a": Rows(n: step, rows: [])] } }
+fn opened_size(book: dict<str, dict<str, rolling_window<i64, 3, 1>>>) -> str { when { return format("{} {}", valid(book["a"]), book) } }
+fn noted_size(pair: tuple<i64, list<rolling_window<i64, 3, 1>>>) -> str { when all_valid(pair) { return format("{} {}", pair[0], pair[1]) } }
+fn made_size(book: dict<str, Rows>) -> str { when all_valid(book["a"]) { return format("{} {}", book["a"].n, book["a"].rows) } }
+fn an_opened(step: i64) -> str => opened_size(opened(step))
+fn a_noted(step: i64) -> str => noted_size(noted(step))
+fn a_made(step: i64) -> str => made_size(made(step))
+test an_empty_dictionary_in_a_literal { assert eval an_opened(step: [1]) == ["true {\"a\": {:}}"] }
+test an_empty_list_in_a_tuple { assert eval a_noted(step: [1, 2]) == ["1 []", "2 []"] }
+test an_empty_list_in_a_constructor { assert eval a_made(step: [1, 2]) == ["1 []", "2 []"] }
+
 # ---- Structs and lists inside one another -------------------------------------------
 
 struct Order {
@@ -274,4 +292,4 @@ test a_mapped_struct {
         [["a": Quote(bid: 1, size: 2), "b": Quote(bid: 2, size: 3)], ["a": Quote(bid: 5, size: 6)]]
 }
 
-# eval-run: compiler, 25 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708
+# eval-run: compiler, 28 tests: Hgraph keyed writes of a struct or a list entry with a window, a nullable, an atomic or another collection inside the entry, nested, mapped and selected #2708

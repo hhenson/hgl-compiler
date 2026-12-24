@@ -13,6 +13,10 @@ struct Held {
 struct Outer {
     inner: Held
 }
+struct Rows {
+    n: i64
+    rows: list<rolling_window<i64, 3, 1>>
+}
 ";
 
 /// The refusal of a whole `ty` written at `place` of a program.
@@ -38,7 +42,7 @@ fn a_window_given_whole_inside_any_form_is_refused() {
         "dict<str, list<rolling_window<i64, 3, 1>>>",
         "dict<str, dict<str, Outer>>",
     ] {
-        for (give, place) in [("return b", "11:12"), ("out = b", "11:11")] {
+        for (give, place) in [("return b", "15:12"), ("out = b", "15:11")] {
             let inject = if give.starts_with("out") {
                 "inject out"
             } else {
@@ -52,7 +56,7 @@ fn a_window_given_whole_inside_any_form_is_refused() {
             let program = format!(
                 "{HELD}fn on(b: {ty}) -> {ty} {{\n{inject}\n    when {guard} {{\n    {give}\n}} }}\n"
             );
-            let place = place.replace("11:", "12:");
+            let place = place.replace("15:", "16:");
             assert_eq!(
                 emit(&[("m.hgl", &program)]).reported,
                 [refused(&place, ty)],
@@ -63,34 +67,49 @@ fn a_window_given_whole_inside_any_form_is_refused() {
 }
 
 /// The other places that publish a value: a part of `out`, a branch of an
-/// `if`, a dictionary written with an entry read whole, a `yield`, and an
-/// instance of a generic node.
+/// `if`, a dictionary, a struct, a tuple or a comprehension written with a
+/// part read whole, a `yield`, and an instance of a generic node.
 #[test]
 fn each_place_that_publishes_refuses_it() {
     for (code, place, ty) in [
         (
             "fn on(b: Held) -> Outer {\ninject out\nwhen all_valid(b) {\nout.inner = b\n} }",
-            "12:13",
+            "16:13",
             "Held",
         ),
         (
             "fn on(b: dict<str, Held>, c: bool) -> dict<str, Held> { when {\nreturn if c { b } else { {:} }\n} }",
-            "10:8",
+            "14:8",
             "dict<str, Held>",
         ),
         (
             "fn on(b: dict<str, Held>) -> dict<str, Held> { when all_valid(b[\"a\"]) {\nreturn [\"a\": b[\"a\"]]\n} }",
-            "10:8",
+            "14:8",
             "dict<str, Held>",
         ),
         (
             "fn on(const b: list<Held>) -> Held { for x in b {\nyield 1us: x\n} }",
-            "10:12",
+            "14:12",
             "Held",
         ),
         (
+            "fn on(b: Rows) -> Rows { when all_valid(b) {\nreturn Rows(n: 1, rows: b.rows)\n} }",
+            "14:8",
+            "Rows",
+        ),
+        (
+            "fn on(b: Rows) -> tuple<i64, list<rolling_window<i64, 3, 1>>> { when all_valid(b) {\nreturn (1, b.rows)\n} }",
+            "14:8",
+            "tuple<i64, list<rolling_window<i64, 3, 1>>>",
+        ),
+        (
+            "fn on(b: dict<str, Rows>) -> list<Rows> { when {\nreturn [for k, r in b: r]\n} }",
+            "14:8",
+            "list<Rows>",
+        ),
+        (
             "fn same<T>(a: T) -> T { when {\nreturn a\n} }\nfn on(b: dict<str, Held>) -> dict<str, Held> => same(b)",
-            "10:8",
+            "14:8",
             "dict<str, Held>",
         ),
     ] {
@@ -104,7 +123,8 @@ fn each_place_that_publishes_refuses_it() {
 }
 
 /// What stays written: the change of a value that holds a window, an empty
-/// value, which holds none, an arrival, and a value with no window.
+/// value, which holds none, alone or inside a literal, an arrival, and a
+/// value with no window.
 #[test]
 fn a_change_an_empty_value_and_an_arrival_are_written() {
     for code in [
@@ -113,6 +133,11 @@ fn a_change_an_empty_value_and_an_arrival_are_written() {
         "fn on(x: i64) -> tuple<i64, rolling_window<i64, 3, 1>> { when { return (x, x) } }",
         "fn on(x: i64) -> dict<str, Held> { when { return {:} } }",
         "fn on(x: i64) -> list<rolling_window<i64, 3, 1>> { when { return [] } }",
+        "fn opened(x: i64) -> dict<str, dict<str, rolling_window<i64, 3, 1>>> { when { return [\"a\": {:}] } }",
+        "fn noted(x: i64) -> tuple<i64, list<rolling_window<i64, 3, 1>>> { when { return (x, []) } }",
+        "fn made(x: i64) -> dict<str, Rows> { when { return [\"a\": Rows(n: x, rows: [])] } }",
+        "fn chosen(x: i64) -> dict<str, dict<str, rolling_window<i64, 3, 1>>> { when { return [\"a\": if x > 0 { {:} } else { {:} }] } }",
+        "fn each(x: i64) -> list<list<rolling_window<i64, 3, 1>>> { when { return [for n in [1, 2]: []] } }",
         "fn on(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }",
         "fn on(b: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(b) { return b } }",
     ] {
