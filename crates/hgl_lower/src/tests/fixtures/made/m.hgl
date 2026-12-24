@@ -26,3 +26,9 @@ fn added(source: list<f64, 2>, by: f64) -> list<f64, 2> {
     next[1] += by
     return next
 }
+
+# TYPE-7, EXPR-33: forms that are lifted calls.
+enum Side { buy, sell }
+fn side(n: i64) -> Side => Side(n)
+fn members(bid: i64, const seven: i64) -> set<i64> => {bid, seven, 7}
+fn named(name: str, bid: f64?) -> dict<str, f64?> => [name: bid]

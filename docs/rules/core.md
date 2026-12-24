@@ -1607,11 +1607,11 @@ hgraph: planned
 
 ## COLL-7
 
-analyser: planned
+analyser: done
 
 - Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
 
-hgraph: planned
+hgraph: done
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
 

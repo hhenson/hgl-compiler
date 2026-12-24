@@ -374,6 +374,7 @@ if(BUILD_TESTING)
         tests/list_endpoints_tests.cpp
         tests/list_positions_tests.cpp
         tests/list_replay_tests.cpp
+        tests/made_tests.cpp
         tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp

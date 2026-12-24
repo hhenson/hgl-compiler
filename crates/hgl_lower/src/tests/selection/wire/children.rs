@@ -466,3 +466,32 @@ fn an_element_of_a_fixed_list_is_a_place() {
             if matches!(**by, Selector::At { save_parent: true, .. })
     )));
 }
+
+/// TYPE-7, EXPR-33, FN-11: an enum's constructor, a set with a connection and
+/// a dictionary with a connected key are each a lifted call of its parts. A
+/// value known when the graph is built configures the node, and a literal is
+/// written in it. A pair is two parts, and a nullable one falls back to null.
+#[test]
+fn a_form_of_a_connection_is_a_lifted_call_of_its_parts() {
+    let program = program(&[("m.hgl", MADE)]);
+    let admits = |name: &str| {
+        let run = steps(&program, name);
+        let [
+            Step::Wire(Wire {
+                what: Wired::Lifted { lifted },
+                ..
+            }),
+        ] = run.as_slice()
+        else {
+            panic!("{name} is one lifted call: {run:#?}")
+        };
+        lifted
+            .admits
+            .iter()
+            .map(|part| part.as_ref().map(|part| part.fallback.is_some()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(admits("side"), [Some(false)]);
+    assert_eq!(admits("members"), [Some(false), None]);
+    assert_eq!(admits("named"), [Some(false), Some(true)]);
+}

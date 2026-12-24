@@ -313,11 +313,16 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
                 ..
-            } => self.sequence(node, expected, fit),
+            } => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.sequence(node, expected, fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
                 ..
             } if !node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
                 let (kind, ty) = self.sequence(node, context, fit);
@@ -330,9 +335,13 @@ impl<'a> Typer<'a> {
                     }
                     other => other,
                 };
-                (kind, ty)
+                self.written_identity(node, expected, (kind, ty), reported)
             }
-            _ if node.view().keyed() => self.keyed_literal(node, not_null(expected), fit),
+            _ if node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.keyed_literal(node, not_null(expected), fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Iterate {
                 collect: CollectionMode::List,
                 ..
@@ -1215,6 +1224,18 @@ impl<'a> Typer<'a> {
             }
         }
         self.take_back(mark, false);
+        // EXPR-9: a key or a value that is a connection of `signal` rejects
+        // where no other type is expected of it, as an entry of brackets does.
+        let misplaced = expected.is_some_and(|expected| !open(expected));
+        if !misplaced && known.iter().flatten().any(is_signal) {
+            let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
+            let parts: Vec<Expr> = parts
+                .iter()
+                .map(|part| self.expression(part, Some(&Type::Unknown)))
+                .collect();
+            self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let [key, value] = std::array::from_fn(|side| {
             sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
         });
@@ -1899,7 +1920,7 @@ impl SourceUse {
     }
 
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
-    fn entries(&self) -> Vec<Self> {
+    pub(super) fn entries(&self) -> Vec<Self> {
         self.view().entries().map(Written::retain).collect()
     }
     /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps

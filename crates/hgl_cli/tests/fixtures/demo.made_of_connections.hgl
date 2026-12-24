@@ -1,0 +1,328 @@
+module demo.made_of_connections
+# eval-run: compiler, 36 tests: a struct, a tuple, a list, a set and a dictionary written with connections, on the hgraph runtime
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
+const fn quote_of(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+
+# TYPE-5: "Each field is the connection it was given, in the same cycle".
+fn fair(bid: f64, ask: f64) -> f64 => mid_of(Quote(bid: bid, ask: ask))
+fn keyed_fair(bid: f64, ask: f64) -> f64 => mid_of({ask: ask, bid: bid})
+fn wired(bid: f64, ask: f64) -> f64 => Quote(bid: bid, ask: ask).bid
+fn lifted(bid: f64, ask: f64) -> f64 => quote_of(bid, ask).bid
+fn whole(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+
+test fields_in_written_order {
+    assert eval fair(bid: [99.0], ask: [101.0]) == [100.0]
+    assert eval keyed_fair(bid: [99.0], ask: [101.0]) == [100.0]
+}
+test a_field_waits_for_no_other {
+    assert eval wired(bid: [99.0, _, 98.0], ask: [_, 101.0]) == [99.0, _, 98.0]
+}
+test a_lifted_constructor_waits_for_both {
+    assert eval lifted(bid: [99.0, _, 98.0], ask: [_, 101.0]) == [_, 99.0, 98.0]
+}
+test a_struct_ticks_as_its_fields {
+    assert eval whole(bid: [99.0, _, 98.0], ask: [101.0, 102.0]) ==
+        [Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0), delta<Quote>(bid: 98.0)]
+}
+
+# TIME-9: valid where a field is, all valid where each is.
+fn part_fixed(bid: f64) -> Quote => Quote(bid: bid, ask: 101.0)
+fn is_valid(quote: Quote, tick: i64) -> bool {
+    when valid(tick) && modified(tick) { return valid(quote) }
+}
+fn is_all_valid(quote: Quote, tick: i64) -> bool {
+    when valid(tick) && modified(tick) { return all_valid(quote) }
+}
+fn part_valid(bid: f64, tick: i64) -> bool => is_valid(part_fixed(bid), tick)
+fn part_all_valid(bid: f64, tick: i64) -> bool => is_all_valid(part_fixed(bid), tick)
+
+test a_constant_field_is_valid_from_the_start {
+    assert eval part_valid(bid: [_, 99.0], tick: [1, 2]) == [true, true]
+    assert eval part_all_valid(bid: [_, 99.0], tick: [1, 2]) == [false, true]
+}
+
+# UNIT-8, TYPE-15: a field left out, and a `null` written.
+struct NotedQuote {
+    bid: f64
+    note: str?
+}
+fn unnoted(bid: f64) -> NotedQuote => NotedQuote(bid: bid)
+fn noted_null(bid: f64) -> NotedQuote => NotedQuote(bid: bid, note: null)
+fn note_valid(quote: NotedQuote, tick: i64) -> bool {
+    when valid(tick) && modified(tick) { return valid(quote.note) }
+}
+fn unnoted_all(quote: NotedQuote, tick: i64) -> bool {
+    when valid(tick) && modified(tick) { return all_valid(quote) }
+}
+fn unnoted_note(bid: f64, tick: i64) -> bool => note_valid(unnoted(bid), tick)
+fn null_note(bid: f64, tick: i64) -> bool => note_valid(noted_null(bid), tick)
+fn all_unnoted(bid: f64, tick: i64) -> bool => unnoted_all(unnoted(bid), tick)
+const fn note_is_null(quote: NotedQuote) -> bool => quote.note == null
+fn unnoted_read(bid: f64) -> bool => note_is_null(unnoted(bid))
+
+test an_optional_field_left_out_is_never_valid {
+    assert eval unnoted_note(bid: [_, 1.0], tick: [1, 2]) == [false, false]
+    assert eval all_unnoted(bid: [_, 1.0], tick: [1, 2]) == [false, true]
+    assert eval unnoted_read(bid: [1.0]) == [true]
+}
+test a_null_written_is_a_constant {
+    assert eval null_note(bid: [_, 1.0], tick: [1, 2]) == [true, true]
+}
+
+# A default ticks when the graph starts, and `data` a cycle later (#1225).
+struct Output {
+    stream: i64
+    data: str = ""
+    last: bool = false
+}
+fn read(output: Output) -> str {
+    when modified(output) && all_valid(output) {
+        return output.data + (if output.last { "|" } else { "" })
+    }
+}
+fn send(stream: i64, data: str) -> str => read(Output(stream: stream, data: data, last: true))
+fn send_nothing(stream: i64) -> str => read(Output(stream: stream, last: true))
+
+test defaults_are_constants {
+    assert eval send(stream: [1], data: [_, "a"]) == [_, "a|"]
+    assert eval send_nothing(stream: [1]) == ["|"]
+}
+
+struct Nest {
+    quote: Quote
+    size: i64
+}
+struct Box<T> { value: T }
+fn nested(bid: f64, size: i64) -> Nest => Nest(quote: Quote(bid: bid, ask: 2.0), size: size)
+fn nested_bid(bid: f64, size: i64) -> f64 => nested(bid, size).quote.bid
+fn boxed(bid: f64) -> f64 => Box(value: bid).value
+
+test nested_and_generic_structs {
+    assert eval nested(bid: [1.0], size: [3]) == [Nest(quote: Quote(bid: 1.0, ask: 2.0), size: 3)]
+    assert eval nested_bid(bid: [1.0, 2.0], size: [3]) == [1.0, 2.0]
+    assert eval boxed(bid: [1.0]) == [1.0]
+}
+
+# EXPR-8: a tuple, by the rule of a struct.
+struct Held { pair: tuple<f64, i64> }
+fn second(bid: f64, ask: f64) -> f64 => (bid, ask)[1]
+fn pair_of(bid: f64, ask: f64) -> tuple<f64, f64> => (bid, ask)
+fn constant_entry(bid: f64) -> tuple<f64, i64> => (bid, 1)
+fn one_entry(bid: f64) -> tuple<f64> => (bid,)
+fn in_field(bid: f64) -> Held => Held(pair: (bid, 1))
+fn in_entry(bid: f64, ask: f64) -> tuple<Quote, i64> => (Quote(bid: bid, ask: ask), 3)
+fn in_list(bid: f64, ask: f64) -> f64 => [(bid, ask), (ask, bid)][1][0]
+
+test a_tuples_positions {
+    assert eval second(bid: [99.0, _], ask: [_, 101.0]) == [_, 101.0]
+    assert eval pair_of(bid: [99.0], ask: [101.0]) == [(99.0, 101.0)]
+    assert eval constant_entry(bid: [99.0]) == [(99.0, 1)]
+    assert eval one_entry(bid: [99.0]) == [(99.0,)]
+}
+test a_tuple_inside_and_around {
+    assert eval in_field(bid: [99.0]) == [Held(pair: (99.0, 1))]
+    assert eval in_entry(bid: [1.0], ask: [2.0]) == [(Quote(bid: 1.0, ask: 2.0), 3)]
+    assert eval in_list(bid: [1.0], ask: [2.0]) == [2.0]
+}
+
+# ERR-15: the form the part's type takes of a connection.
+struct Counted { count: i64? }
+struct Outcome { outcome: result<i64, error>? }
+fn checked(n: i64) -> result<i64, error> {
+    when modified(n) {
+        if n < 0 { return err(error(message: "no")) }
+        return ok(n)
+    }
+}
+fn first_change(pair: tuple<f64?, f64>) -> f64? {
+    when modified(pair[0]) { return delta_value(pair[0]) }
+}
+fn optional_first(bid: f64, ask: f64) -> f64? {
+    let pair: tuple<f64?, f64> = (bid, ask)
+    return first_change(pair)
+}
+const fn has_failed(held: Outcome) -> bool {
+    let outcome = held.outcome
+    if outcome == null { return false }
+    return is_err(outcome)
+}
+const fn is_absent(counted: Counted) -> bool => counted.count == null
+fn failed(n: i64) -> bool => has_failed(Outcome(outcome: checked(n)))
+fn absent(n: i64) -> bool => is_absent(Counted(count: checked(n)))
+fn optional_entries(bid: f64) -> dict<str, f64?> => ["bid": bid]
+
+test a_value_for_an_optional_part {
+    assert eval optional_first(bid: [1.0, _, 3.0], ask: [2.0]) == [1.0, _, 3.0]
+    assert eval optional_entries(bid: [1.0]) == [["bid": 1.0]]
+}
+test a_result_for_an_optional_part {
+    assert eval failed(n: [1, -1, 2]) == [false, true, false]
+    assert eval absent(n: [1, -1, 2]) == [false, true, false]
+}
+
+# EXPR-9, EXPR-17, TYPE-10: a list with no size in its type.
+fn positive(x: f64) -> f64 {
+    inject out
+    when modified(x) {
+        if x < 0.0 { invalidate(out) } else { return x }
+    }
+}
+fn grown(a: f64, b: f64) -> list<f64> => [a, positive(b)]
+fn list_state(xs: list<f64>, tick: i64) -> tuple<bool, bool> {
+    when valid(tick) && modified(tick) { return (valid(xs), all_valid(xs)) }
+}
+fn grown_state(a: f64, b: f64, tick: i64) -> tuple<bool, bool> => list_state(grown(a, b), tick)
+fn shifted(const xs: list<i64>, offset: i64) -> list<i64> => [for x in xs: x + offset]
+fn chosen(flag: bool, a: f64, b: f64) -> list<f64> => [if flag { a } else { b }, a]
+fn lists_of(xs: list<i64>, n: i64) -> list<list<i64>> => [xs, [n, n]]
+fn quotes_of(bid: f64, ask: f64) -> list<Quote> => [whole(bid, ask), Quote(bid: ask, ask: bid)]
+
+test a_growing_list {
+    assert eval grown(a: [99.0], b: [101.0]) == [[99.0, 101.0]]
+}
+test a_growing_list_waits_for_an_element {
+    assert eval grown_state(a: [_, 1.0], b: [_, _], tick: [1, 2]) == [(false, false), (true, false)]
+}
+test an_elements_loss {
+    assert eval grown_state(a: [1.0, _, _], b: [_, 2.0, -1.0], tick: [1, 2, 3]) ==
+        [(true, false), (true, true), (true, false)]
+}
+test a_loop_counted_when_built {
+    assert eval shifted(xs: [10, 20], offset: [1, _, 2]) == [[11, 21], _, [12, 22]]
+}
+test a_loop_with_no_element {
+    assert eval shifted(xs: [], offset: [1]) == [[]]
+}
+test an_element_that_changes_its_source {
+    assert eval chosen(flag: [true, false, _], a: [1.0], b: [5.0, _, 6.0]) ==
+        [[1.0, 1.0], delta<list<f64>>(updated: {0: 5.0}), delta<list<f64>>(updated: {0: 6.0})]
+}
+test lists_and_structs_in_a_growing_list {
+    assert eval lists_of(xs: [[1], _], n: [2, 3]) == [
+        [[1], [2, 2]],
+        delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {0: 3, 1: 3})}),
+    ]
+    assert eval quotes_of(bid: [1.0], ask: [2.0]) ==
+        [[Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 1.0)]]
+}
+
+# EXPR-9: a dictionary whose keys are ordinary values.
+const fn feed_name() -> str => "bid"
+const fn twice(x: f64) -> f64 => x * 2.0
+fn keyed(bid: f64, ask: f64) -> dict<str, f64> => ["bid": positive(bid), "ask": ask]
+fn asked(bid: f64, ask: f64) -> f64 => keyed(bid, ask)["ask"]
+fn keys_of(bid: f64, ask: f64) -> set<str> => keys(keyed(bid, ask))
+fn fed(bid: f64) -> dict<str, f64> => [feed_name(): bid]
+fn half(bid: f64) -> dict<str, f64> => ["bid": bid, "ask": 2.0]
+fn last(const key: str, bid: f64, ask: f64) -> dict<str, f64> => [key: bid, "a": ask]
+fn doubled(bid: f64, ask: f64) -> dict<str, f64> => map(twice, keyed(bid, ask))
+fn dict_state(book: dict<str, f64>, tick: i64) -> tuple<bool, bool> {
+    when valid(tick) && modified(tick) { return (valid(book), valid(book["bid"])) }
+}
+fn state_of(bid: f64, ask: f64, tick: i64) -> tuple<bool, bool> => dict_state(keyed(bid, ask), tick)
+fn books_of(book: dict<str, i64>) -> dict<str, dict<str, i64>> => ["book": book]
+fn sets_of(names: set<i64>) -> dict<str, set<i64>> => ["names": names]
+fn quote_ask(bid: f64, ask: f64) -> f64 => {"q": whole(bid, ask)}["q"].ask
+
+test an_entry_is_its_connection {
+    assert eval asked(bid: [1.0], ask: [_, 2.0]) == [_, 2.0]
+    assert eval keyed(bid: [1.0], ask: [2.0]) == [["bid": 1.0, "ask": 2.0]]
+}
+test each_key_is_present_from_the_start {
+    assert eval keys_of(bid: [_, 1.0], ask: [_, _]) == [["bid", "ask"], _]
+}
+test keys_evaluated_when_built {
+    assert eval fed(bid: [1.0, 2.0]) == [["bid": 1.0], ["bid": 2.0]]
+    assert eval half(bid: [1.0]) == [["bid": 1.0, "ask": 2.0]]
+}
+test two_keys_of_one_value_hold_the_last {
+    assert eval last(key: "a", bid: [1.0], ask: [2.0]) == [["a": 2.0]]
+    assert eval last(key: "b", bid: [1.0], ask: [2.0]) == [["b": 1.0, "a": 2.0]]
+}
+test an_entrys_loss {
+    assert eval state_of(bid: [_, 1.0, -1.0], ask: [], tick: [1, 2, 3]) ==
+        [(false, false), (true, true), (false, false)]
+}
+test a_map_over_the_entries {
+    assert eval doubled(bid: [1.0, 2.0], ask: [_, 3.0]) == [["bid": 2.0], ["bid": 4.0, "ask": 6.0]]
+}
+test collections_in_a_dictionary {
+    assert eval books_of(book: [["a": 1], ["b": 2]]) == [["book": ["a": 1]], ["book": ["b": 2]]]
+    assert eval sets_of(names: [[1], [2]]) == [["names": [1]], ["names": [2]]]
+    assert eval quote_ask(bid: [1.0], ask: [_, 2.0]) == [_, 2.0]
+}
+
+# EXPR-15, GEN-21e: an element of a fixed list is a place (#1577).
+struct Ladder { levels: list<f64, 2> }
+fn replaced(source: list<f64, 2>, by: f64, const at: i64) -> list<f64, 2> {
+    var next = source
+    next[at] = by
+    return next
+}
+fn added(source: list<f64, 2>, by: f64) -> list<f64, 2> {
+    var next = source
+    next[1] += by
+    return next
+}
+fn in_ladder(ladder: Ladder, by: f64) -> f64 {
+    var next = ladder
+    next.levels[1] = by
+    return next.levels[1] + next.levels[0]
+}
+
+test an_element_is_replaced {
+    assert eval replaced(source: [[1.0, 2.0], [3.0, 4.0]], by: [10.0], at: 1) == [[1.0, 10.0], delta<list<f64, 2>>(updated: {0: 3.0})]
+    assert eval replaced(source: [[1.0, 2.0]], by: [10.0], at: -2) == [[10.0, 2.0]]
+}
+test an_element_is_added_to {
+    assert eval added(source: [[1.0, 2.0]], by: [10.0]) == [[1.0, 12.0]]
+}
+test an_element_of_a_field {
+    assert eval in_ladder(ladder: [Ladder(levels: [1.0, 2.0])], by: [10.0]) == [11.0]
+}
+test an_index_outside_the_list {
+    assert raises("value.index_out_of_range") { eval replaced(source: [[1.0, 2.0]], by: [1.0], at: 2) }
+}
+
+# TYPE-7: an enum's constructor over a connection is lifted.
+enum Side { buy, sell }
+fn side_of(n: i64) -> Side => Side(n)
+fn side_named(name: str) -> Side => Side(name)
+
+test an_enum_by_number_and_by_name {
+    assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
+    assert eval side_named(name: ["sell", "buy"]) == [Side.sell, Side.buy]
+}
+test no_such_member {
+    assert raises("enum.no_member") { eval side_of(n: [0, 1, 2]) }
+}
+
+# EXPR-33: a set, and a dictionary with a key that is a connection, lifted.
+fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
+fn bracketed(bid: i64, ask: i64) -> set<i64> => [bid, ask]
+fn with_seven(bid: i64) -> set<i64> => {bid, 7}
+fn named(name: str, bid: f64) -> dict<str, f64> => [name: bid]
+fn mixed(name: str, bid: f64, ask: f64) -> dict<str, f64> => ["bid": bid, name: ask]
+fn maybe(name: str, bid: f64?) -> dict<str, f64?> => [name: bid]
+fn quoted_bid(key: str, quote: Quote) -> f64 => {key: quote}["a"].bid
+
+test a_set_of_connections {
+    assert eval members(bid: [1, _, 2], ask: [_, 1]) == [_, [1], [1, 2]]
+    assert eval members(bid: [1, 2, 3], ask: [2, 1, _]) == [[1, 2], _, [1, 3]]
+    assert eval bracketed(bid: [1], ask: [2]) == [[1, 2]]
+    assert eval with_seven(bid: [1, 7]) == [[1, 7], [7]]
+}
+test a_dictionary_with_a_connected_key {
+    assert eval named(name: ["a", _, "b"], bid: [1.0, 2.0, _]) == [["a": 1.0], ["a": 2.0], ["b": 2.0]]
+    assert eval mixed(name: ["a", _, "bid"], bid: [1.0, _, _], ask: [_, 2.0, _]) ==
+        [_, ["bid": 1.0, "a": 2.0], ["bid": 2.0]]
+}
+test a_pair_waits_as_its_key_and_its_value_would {
+    assert eval maybe(name: ["a", _], bid: [_, 2.0]) == [["a": null], ["a": 2.0]]
+    assert eval quoted_bid(key: ["a"], quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, 1.0]
+}
