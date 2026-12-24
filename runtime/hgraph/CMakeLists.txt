@@ -350,6 +350,10 @@ if(BUILD_TESTING)
         tests/main.cpp
         tests/any_tests.cpp
         tests/application_tests.cpp
+        tests/arrivals_merge_dicts_tests.cpp
+        tests/arrivals_merge_lists_tests.cpp
+        tests/arrivals_merge_nested_tests.cpp
+        tests/arrivals_merge_tests.cpp
         tests/arrivals_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
@@ -394,6 +398,7 @@ if(BUILD_TESTING)
     # runs it alone, and `ctest -LE integration` leaves it out.
     add_executable(hglrt_integration_tests
         tests/main.cpp
+        tests/connector_dict_run_tests.cpp
         tests/connector_run_tests.cpp
         tests/services_integration_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)
