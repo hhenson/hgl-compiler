@@ -8,6 +8,8 @@ use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Predicate, Term};
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
@@ -179,7 +181,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         pattern: &Type,
         (generics, found): (&[GenericParameter], &mut Vec<Option<Argument>>),
-        pending: &std::collections::HashSet<Location>,
+        pending: &HashSet<Location>,
         widenable_by_later: &[bool],
     ) -> bool {
         let Some(opened) = without_partial_packs(pattern, generics, found, pending) else {
@@ -1552,7 +1554,7 @@ impl<'a> Typer<'a> {
         &mut self,
         places: &Places,
         assigned: &[Assigned],
-        late: &std::collections::HashSet<Location>,
+        late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) {
         let generics = places.generics;
@@ -1683,50 +1685,156 @@ impl<'a> Typer<'a> {
         mut found: Vec<Option<Argument>>,
         takes: Takes,
     ) -> Inferred {
-        let Places {
-            slots,
-            patterns,
-            generics,
-            settled,
-            aside,
-            values: _,
-            written_pack,
-            result_fallback,
-            defaults,
-            callable,
-            defer_endpoint_child,
-        } = places;
-        let read_input = |typer: &mut Self, node: &SourceUse, expected: &Type| {
-            if *defer_endpoint_child && matches!(expected, Type::Endpoint(_)) {
-                typer.read_endpoint_given(node, true)
-            } else {
-                typer.read_source(node, Some(expected))
-            }
-        };
         // The parameters being resolved. A place's type that still
         // names one once what was found is in place is not known.
-        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        if let Some((parameter, types)) = written_pack {
-            found[*parameter] = Some(Argument::Type(Type::Tuple(types.to_vec())));
+        let own: Vec<Location> = places.generics.iter().map(|generic| generic.at).collect();
+        if let Some((parameter, types)) = places.written_pack {
+            found[parameter] = Some(Argument::Type(Type::Tuple(types.to_vec())));
         }
+        let mut given = self.assign_given((name, list), places, &found, takes);
+        let mut learned = Learned::new(found);
+        for step in 0..given.order.len() {
+            self.read_first(places, &mut given, &mut learned, step, takes);
+        }
+        // GEN-2b, item 4: a tuple whose type is not whole decides no pack.
+        reopen(
+            (places.generics, &places.patterns),
+            &learned.evidence,
+            &learned.by_argument,
+            (&learned.late, &learned.pending),
+            &mut learned.found,
+        );
+        self.signal_fields(std::mem::take(&mut learned.signal_fields));
+        self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
+        self.read_late_callbacks(places, &mut given, &mut learned.found);
+        self.infer_from_result(name, places, &mut learned.found);
+        let defaults = self.settle_defaults(places, &own, &mut learned.found);
+        // A resolved callback determines its reflected types before
+        // another place can use a keyed member of those types (GEN-17).
+        // Its part check waits for the shared packs (OPS-2).
+        let before_packs = self.results.diagnostics.len();
+        let mut packs = self.read_callback_packs(
+            (name, list),
+            places,
+            &mut given,
+            &mut learned.found,
+            &defaults.defaulted,
+        );
+        for (pack, bound_reported) in
+            self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
+        {
+            let pack = self.hold_call_pack(
+                (name, list),
+                places,
+                &given,
+                &learned.pending,
+                (pack, bound_reported),
+            );
+            packs
+                .bound
+                .retain(|other| other.parameter != pack.parameter);
+            packs.bound.push(pack);
+        }
+        // The callbacks whose part check waits for the arguments to take
+        // their places, below. Where the pack declared for a callback did
+        // not match its arguments (FN-8), the call reports that alone.
+        let mut unchecked = Vec::new();
+        let waiting = std::mem::take(&mut packs.deferred_parts);
+        let deferred_parts: Vec<(usize, Expr)> = if given.rejected_dependent {
+            unchecked = waiting;
+            Vec::new()
+        } else {
+            waiting
+                .into_iter()
+                .filter_map(|position| Some((position, given.values[position].clone()?)))
+                .collect()
+        };
+        // Where the call's sources disagree, that is the report (ERR-9).
+        let open_packs = if self.results.diagnostics.len() == before_packs {
+            self.settle_open_packs(name, places, &given, &mut learned, &mut packs, takes)
+        } else {
+            Vec::new()
+        };
+        let mut placed = self.place_arguments(
+            places,
+            &mut given,
+            &learned,
+            (&packs.bound, open_packs),
+            &own,
+            takes,
+        );
+        unchecked.extend(self.check_deferred_parts(
+            (deferred_parts, &packs.owned_faults),
+            before_packs,
+            (&given.assigned, places.slots, &places.patterns),
+            places.generics,
+        ));
+        if self.modes.defer_parts() {
+            // FN-17, CTRL-12: this reading, kept while part checks wait,
+            // keeps no callback its packs rejected, so that a kept
+            // lambda's replay does not check it, while another reading,
+            // as a field loop's for another field, keeps its own
+            // ([`Typer::check_selected_callback`], #1786).
+            for position in unchecked {
+                let value = &mut placed.arguments[position].value;
+                if matches!(value.kind, hir::ExprKind::StaticCallable(_)) {
+                    value.kind = hir::ExprKind::Unread;
+                }
+            }
+        }
+        let unknown = given
+            .assigned
+            .iter()
+            .zip(&placed.arguments)
+            .any(|(assigned, argument)| self.leaves_type_unknown(places, assigned, argument));
+        // GEN-2, GEN-17: move the accepted prefixes out of the complete
+        // bindings. The caller fills in the remaining types from values.
+        let value_prefixes = packs
+            .bound
+            .extract_if(.., |pack| packs.from_values.contains(&pack.parameter))
+            .collect();
+        // GEN-2, GEN-17: without values the first accepted callback
+        // supplies the forwarded pack in declaration order.
+        packs.bound.dedup_by_key(|pack| pack.parameter);
+        Inferred {
+            arguments: placed.arguments,
+            checked: placed.checked,
+            found: learned.found,
+            unknown,
+            defaulted: defaults.defaulted,
+            defaultable: defaults.defaultable,
+            fallback: defaults.fallback,
+            contextual: placed.contextual,
+            reopened: learned.reopened,
+            missing_pack_context: placed.missing_pack_context,
+            value_prefixes,
+            type_packs: packs.bound,
+            rejected_dependent: given.rejected_dependent,
+        }
+    }
 
-        let dependent = callable.and_then(|(module, _, signature)| {
+    /// Ties each argument to its place, and says in what order they are
+    /// read (GEN-12). `found` is what is known before any is read.
+    fn assign_given<'s>(
+        &mut self,
+        (name, list): (&TokenSite, &SourceUse),
+        places: &Places<'s>,
+        found: &[Option<Argument>],
+        takes: Takes,
+    ) -> GivenArguments<'s> {
+        let dependent = places.callable.and_then(|(module, _, signature)| {
             pack_and_callback(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
-        let (mut assigned, computed) =
-            self.assign_dependent(name, list, slots, takes, aside, dependent);
+        let (assigned, computed) =
+            self.assign_dependent(name, list, places.slots, takes, places.aside, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
-        let mut rejected_dependent =
-            dependent.is_some() && self.results.diagnostics.len() != assigning;
-        let mut values: Vec<Option<Expr>> = assigned
+        let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;
+        let values: Vec<Option<Expr>> = assigned
             .iter()
             .map(|argument| argument.forwarded.as_ref().map(|(_, value)| value.clone()))
             .collect();
-        // True for a value kept from its first reading that is not
-        // then fitted to its place.
-        let mut unfitted: Vec<bool> = vec![false; assigned.len()];
         // The values that say what a parameter is are read first, out
         // of the order written. A block among the arguments may assign
         // what another reads (CTRL-10), so with one such a reading is
@@ -1736,381 +1844,440 @@ impl<'a> Typer<'a> {
             .iter()
             .position(|argument| has_ordered_block(&argument.value))
             .unwrap_or(assigned.len());
-        // A callback written before any such block has its final capture
-        // scope already, even when a later argument must be replayed.
-        let ordered = first_block != assigned.len();
         // GEN-12: a call's parameters say what a generic is "in declared
         // parameter order". So do a struct's fields (GEN-2e), which may
         // be written in any order (TYPE-5).
         let order = declared_order(&assigned);
-        // The generic parameters an argument decided: what the call
-        // writes, or its place expects, is not widened (GEN-2).
-        let mut by_argument = vec![false; generics.len()];
-        // Written value arguments and static function templates are
-        // checked during the source pass. Preserve the precedence of
-        // argument inference over the result payload fallback, too.
-        let mut source_contexts: Vec<_> = generics
-            .iter()
-            .zip(&found)
-            .filter_map(|(generic, value)| match (&generic.kind, value) {
-                (GenericKind::Value(ty), Some(_)) => Some(ty),
-                _ => None,
-            })
-            .chain(
-                patterns
-                    .iter()
-                    .copied()
-                    .filter(|ty| matches!(ty, Type::Function(_))),
-            )
-            .chain(result_fallback.iter().map(|(result, _)| *result))
-            .collect();
-        if takes == Takes::Fields {
-            // Constructor replay completes type arguments and fits
-            // typed fields. Context-only fields and dependent generic
-            // defaults still need their original source reading.
-            source_contexts.extend(assigned.iter().filter_map(|field| {
-                let slot = field.slot?;
-                field_needs_argument_place(&field.value).then_some(patterns[slot])
-            }));
-            source_contexts.extend(generics.iter().zip(defaults).filter_map(
-                |(generic, default)| match (&generic.kind, default) {
-                    (GenericKind::Value(ty), Some(_)) => Some(ty),
-                    _ => None,
-                },
-            ));
+        GivenArguments {
+            source_contexts: source_contexts(places, &assigned, found, takes),
+            unfitted: vec![false; assigned.len()],
+            dependent_pack: dependent.map(|(pack, _)| pack),
+            assigned,
+            computed,
+            rejected_dependent,
+            values,
+            first_block,
+            order,
         }
-        let mut late = std::collections::HashSet::new();
-        // GEN-1c: the parameters a field can still widen in the instance.
-        let mut reopened = Vec::new();
-        // GEN-2b, GEN-7: packs a graph value that has yet to settle can
-        // still decide. One left open by settled inputs alone stays open.
-        let mut pending = std::collections::HashSet::new();
-        let mut tuple_evidence = Vec::new();
-        // The parameter each tuple equation came from, in `tuple_evidence`'s order.
-        let mut tuple_slots: Vec<usize> = Vec::new();
-        // TYPE-5: the connections of `signal` that would decide a
-        // field's type parameter, reported once inference is done.
-        let mut signal_fields: Vec<(Location, &str)> = Vec::new();
-        for (step, &position) in order.iter().enumerate() {
-            let Assigned {
-                slot, value: node, ..
-            } = &assigned[position];
-            let Some(index) = *slot else {
-                continue;
-            };
-            if slots[index].type_pack.is_some() {
-                continue;
-            }
-            let pattern = patterns[index];
-            let unfound: Vec<Location> = generics
-                .iter()
-                .zip(&found)
-                .filter(|(_, found)| found.is_none())
-                .map(|(generic, _)| generic.at)
-                .collect();
-            if let Type::Function(_) = pattern {
-                let places = (*generics, &mut found);
-                if self.callback_decides_packs(node, pattern, places, &pending, &by_argument) {
-                    continue;
-                }
-                if !mentions(pattern, &unfound) {
-                    continue;
-                }
-                match self.callback_order(
-                    node,
-                    pattern,
-                    (generics, &found),
-                    (&order[step + 1..], &assigned, patterns),
-                ) {
-                    CallbackOrder::Defer => continue,
-                    CallbackOrder::Shared { index, input }
-                        if position <= first_block
-                            && let Some((hint, callback)) = self.shared_callback_input(
-                                node, pattern, generics, &found, index, &input,
-                            ) =>
-                    {
-                        found[index] = Some(hint);
-                        values[position] = Some(callback);
-                        continue;
-                    }
-                    _ => {}
-                }
-                if let Some(value) = self.infer_function_argument(
-                    node,
-                    pattern,
-                    generics,
-                    &mut found,
-                    position <= first_block,
-                    &by_argument,
-                ) {
-                    values[position] = Some(value);
-                }
-                continue;
-            }
-            // GEN-2: "One later argument changes what an earlier
-            // argument decided: an abstract struct that the type
-            // decided inherits from widens the parameter to that
-            // struct". So a parameter written with `T`, a `T?` or an
-            // `atomic<T>` is read here though an earlier argument has
-            // said what `T` is, where that is a struct. GEN-1c: and so is
-            // a struct's field written `T`.
-            let widenable = widenable(pattern, generics, takes, &by_argument, &found);
-            // TYPE-5: field names cannot decide a generic schema. A later
-            // argument may supply it; an earlier inferred struct is already
-            // the literal's expected type and cannot be widened by labels.
-            let keyed = node.ungrouped();
-            let waits_for_schema = keyed.view().keyed()
-                && (widenable.is_some()
-                    || keyed
-                        .view()
-                        .entries()
-                        .filter_map(|entry| entry.operand(crate::body::terms::Operand::Key))
-                        .any(|key| {
-                            key.retain().field_name().is_some()
-                                && self
-                                    .env
-                                    .program
-                                    .contextual_type_reports_of(key.owner, key.used)
-                                    .is_some()
-                        }));
-            // GEN-2: a tuple that left a type of its pack open is not the
-            // last word on it, and a later tuple that settles it is read.
-            let open_packs: Vec<Location> = generics
-                .iter()
-                .zip(&found)
-                .filter(|(generic, found)| {
-                    matches!(generic.kind, GenericKind::Pack { .. }) && open_pack(found)
-                })
-                .map(|(generic, _)| generic.at)
-                .collect();
-            if takes_its_type(node)
-                || waits_for_schema
-                || !(mentions(pattern, &unfound)
-                    || mentions(pattern, &open_packs)
-                    || widenable.is_some())
-            {
-                continue;
-            }
-            // What the argument's type says: a parameter not yet found,
-            // or a wider one for a parameter an argument decided.
-            let listed = slots[index].listed;
-            let mut learn = |this: &Self, value: &Expr, found: &mut Vec<Option<Argument>>| {
-                let unsettled = this.modes.graph()
-                    && this.modes.hook().is_none()
-                    && !whole(&value.ty)
-                    && this.category(value) == ValueCategory::Unsettled;
-                let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
-                let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
-                let field_pattern = this.payload_pattern(takes == Takes::Fields, value, pattern);
-                let pattern = field_pattern.as_ref().unwrap_or(pattern);
-                let actual =
-                    this.inference_input(pattern, &actual, generics, found, *result_fallback);
-                if has_tuple_equation(pattern, generics) {
-                    tuple_evidence.push((pattern.clone(), actual.clone()));
-                    tuple_slots.push(index);
-                }
-                if let Some(generic) = widenable {
-                    let at = generics[generic].at;
-                    let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
-                    let replayed = takes == Takes::Fields && unsettled && !fixed;
-                    if let Some((_, actual)) = widening_input(pattern, actual, generics)
-                        && this.widen_or_reopen(&mut found[generic], actual, replayed)
-                    {
-                        reopened.push(at);
-                    }
-                    return;
-                }
-                // TYPE-5, TYPE-12: a connection of `signal` given to a
-                // field of `T` or `T?` that it would decide would make
-                // the field a `signal`, which no field is. The parameter
-                // is then not known, and no other field is judged
-                // against it (ERR-9).
-                if takes == Takes::Fields
-                    && signal_decides(
-                        (pattern, value, slots[index].name),
-                        generics,
-                        found,
-                        &mut by_argument,
-                        &mut signal_fields,
-                    )
-                {
-                    return;
-                }
-                pending.extend(this.pending_packs((node, value), pattern, generics));
-                let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-                infer(pattern, actual, generics, found);
-                for (index, was) in before.into_iter().enumerate() {
-                    if was {
-                        continue;
-                    }
-                    let generic = &generics[index];
-                    if late.contains(&generic.at)
-                        && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
-                        && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))
-                    {
-                        // GEN-2 and GEN-12: the earlier unresolved
-                        // input gets the first opportunity to bind
-                        // this parameter, in declared order.
-                        found[index] = None;
-                    }
-                    if unsettled
-                        && found[index].is_none()
-                        && may_supply(node, pattern, generics, generic)
-                    {
-                        late.insert(generic.at);
-                    }
-                    by_argument[index] |= found[index].is_some();
-                }
-            };
-            // A forwarded entry is already typed in the enclosing
-            // instance. Its type informs inference like any other input.
-            if let Some(value) = &values[position] {
-                learn(self, value, &mut found);
-                continue;
-            }
-            // Nothing is expected of the value while its place is not
-            // known, but that the place is an endpoint: the argument of
-            // `valid<T>(input: endpoint<T>)` is an endpoint of whatever
-            // the input holds, and says what `T` is (TIME-9).
-            // In an eval the place is a trace (TST-5): a sequence there
-            // is one written out, and its cells say what it is of.
-            let unknown = Type::Unknown;
-            let trace = Type::Trace {
-                cell: Box::new(Type::Unknown),
-                style: None,
-            };
-            // TST-5: a trace's cells take the declared shape of their
-            // place even while a generic parameter in it is unknown: a
-            // dictionary written as pairs is no list of abbreviated
-            // tuples where its place is a `dict<K, V>`, and its entries
-            // then say what the parameter is (#838).
-            let declared;
-            let read_as = match pattern {
-                Type::Endpoint(_) => pattern,
-                Type::Trace { cell, .. }
-                    if matches!(**cell, Type::Dict { .. }) && mentions(cell, &unfound) =>
-                {
-                    let unknown_argument = Argument::Type(Type::Unknown);
-                    let map: Vec<(Location, &Argument)> = generics
-                        .iter()
-                        .zip(&found)
-                        .map(|(generic, argument)| {
-                            (generic.at, argument.as_ref().unwrap_or(&unknown_argument))
-                        })
-                        .collect();
-                    declared = Type::Trace {
-                        cell: Box::new(substitute_within(cell, &map)),
-                        style: None,
-                    };
-                    &declared
-                }
-                Type::Trace { .. } => &trace,
-                _ => &unknown,
-            };
-            // TST-16: what a trace is where a `const fn` is given it
-            // says what the parameter is, as any value's type does.
-            let as_given = |value: hir::Expr| {
-                if listed { publications(value) } else { value }
-            };
-            if ordered
-                || widenable.is_some_and(|at| read_only_to_widen(pattern, generics, &found[at]))
-            {
-                if self.may_reread() {
-                    let mark = self.mark();
-                    let value = as_given(read_input(self, node, read_as));
-                    learn(self, &value, &mut found);
-                    self.take_back(mark, false);
-                }
-                continue;
-            }
-            let reported = self.results.diagnostics.len();
-            let mark = (takes == Takes::Fields && widenable.is_some()).then(|| self.mark());
-            let value = as_given(read_input(self, node, read_as));
-            learn(self, &value, &mut found);
-            if let Some(mark) = mark
-                && self.reads_field_again(&value, widenable, &found, reported)
-            {
-                self.take_back(mark, false);
-                continue;
-            }
-            // A value with no whole type while nothing is known of its
-            // place, `[1, "x"]`, has not been judged. Neither has one
-            // that is read as the type of its place, a sequence or a
-            // tuple written out: its entries and a list's size are the
-            // place's to say (EXPR-5, EXPR-9, TYPE-10), so `[1, 2]` is
-            // a `list<i64>` here and a `list<i64, 2>` where one is
-            // expected. Each is read again below as the place's type,
-            // once the parameters are found. One that reported
-            // something is read once.
-            let by_place = typed_by_place(node);
-            let again = (by_place || !whole(&value.ty))
-                && !(*defer_endpoint_child && matches!(read_as, Type::Endpoint(_)))
-                && self.results.diagnostics.len() == reported
-                && self.may_reread();
-            if !again {
-                values[position] = Some(value);
-                // Kept as it was read, with no place: it is not held to
-                // the place's type, which that reading did not know.
-                unfitted[position] = by_place;
-            }
+    }
+
+    /// Reads the argument at `step` of the order in which they are read
+    /// first, where its place names a parameter not yet found or one it
+    /// can widen, and learns from it what that is (GEN-2, GEN-12).
+    fn read_first<'s>(
+        &mut self,
+        places: &Places<'s>,
+        given: &mut GivenArguments<'s>,
+        learned: &mut Learned<'s>,
+        step: usize,
+        takes: Takes,
+    ) {
+        let generics = places.generics;
+        let position = given.order[step];
+        let Assigned {
+            slot, value: node, ..
+        } = &given.assigned[position];
+        let Some(index) = *slot else {
+            return;
+        };
+        if places.slots[index].type_pack.is_some() {
+            return;
         }
-        // GEN-2b, item 4: a tuple whose type is not whole decides no pack.
-        reopen(
-            (generics, patterns),
-            &tuple_evidence,
-            &by_argument,
-            (&late, &pending),
-            &mut found,
+        let pattern = places.patterns[index];
+        let unfound = unfound(generics, &learned.found);
+        if let Type::Function(_) = pattern {
+            if let Some(value) =
+                self.read_first_callback(places, given, learned, step, (node, pattern, &unfound))
+            {
+                given.values[position] = Some(value);
+            }
+            return;
+        }
+        // GEN-2: "One later argument changes what an earlier
+        // argument decided: an abstract struct that the type
+        // decided inherits from widens the parameter to that
+        // struct". So a parameter written with `T`, a `T?` or an
+        // `atomic<T>` is read here though an earlier argument has
+        // said what `T` is, where that is a struct. GEN-1c: and so is
+        // a struct's field written `T`.
+        let widenable = widenable(
+            pattern,
+            generics,
+            takes,
+            &learned.by_argument,
+            &learned.found,
         );
-        self.signal_fields(signal_fields);
-        self.infer_written_values(places, &assigned, &late, &mut found);
-        // FN-17: a later ordinary argument can supply a callback's
-        // input types. Once they are known the callback can supply its
-        // remaining types before the call takes any defaults (GEN-2).
-        for position in order {
-            let entry = &assigned[position];
+        // GEN-2: a tuple that left a type of its pack open is not the
+        // last word on it, and a later tuple that settles it is read.
+        let open_packs: Vec<Location> = generics
+            .iter()
+            .zip(&learned.found)
+            .filter(|(generic, found)| {
+                matches!(generic.kind, GenericKind::Pack { .. }) && open_pack(found)
+            })
+            .map(|(generic, _)| generic.at)
+            .collect();
+        if takes_its_type(node)
+            || self.waits_for_schema(node, widenable)
+            || !(mentions(pattern, &unfound)
+                || mentions(pattern, &open_packs)
+                || widenable.is_some())
+        {
+            return;
+        }
+        let reading = FirstReading {
+            index,
+            node,
+            pattern,
+            widenable,
+        };
+        if let Some((value, unfitted)) = self.read_without_place(
+            places,
+            given,
+            learned,
+            &reading,
+            (position, &unfound),
+            takes,
+        ) {
+            given.values[position] = Some(value);
+            given.unfitted[position] = unfitted;
+        }
+    }
+
+    /// The first reading of a callback: what its template already says of
+    /// the packs, what an input it shares with a later argument says, or
+    /// what the function given does (FN-17). Gives the callback, where that
+    /// reading is kept.
+    fn read_first_callback(
+        &mut self,
+        places: &Places,
+        given: &GivenArguments,
+        learned: &mut Learned,
+        step: usize,
+        (node, pattern, unfound): (&SourceUse, &Type, &[Location]),
+    ) -> Option<Expr> {
+        let generics = places.generics;
+        let position = given.order[step];
+        let known = (generics, &mut learned.found);
+        if self.callback_decides_packs(node, pattern, known, &learned.pending, &learned.by_argument)
+        {
+            return None;
+        }
+        if !mentions(pattern, unfound) {
+            return None;
+        }
+        // A callback written before any ordered block has its final capture
+        // scope already, even when a later argument must be replayed.
+        let scoped = position <= given.first_block;
+        match self.callback_order(
+            node,
+            pattern,
+            (generics, &learned.found),
+            (&given.order[step + 1..], &given.assigned, &places.patterns),
+        ) {
+            CallbackOrder::Defer => return None,
+            CallbackOrder::Shared { index, input }
+                if scoped
+                    && let Some((hint, callback)) = self.shared_callback_input(
+                        node,
+                        pattern,
+                        generics,
+                        &learned.found,
+                        index,
+                        &input,
+                    ) =>
+            {
+                learned.found[index] = Some(hint);
+                return Some(callback);
+            }
+            _ => {}
+        }
+        self.infer_function_argument(
+            node,
+            pattern,
+            generics,
+            &mut learned.found,
+            scoped,
+            &learned.by_argument,
+        )
+    }
+
+    /// TYPE-5: field names cannot decide a generic schema. A later
+    /// argument may supply it; an earlier inferred struct is already
+    /// the literal's expected type and cannot be widened by labels.
+    fn waits_for_schema(&self, node: &SourceUse, widenable: Option<usize>) -> bool {
+        let keyed = node.ungrouped();
+        keyed.view().keyed()
+            && (widenable.is_some()
+                || keyed
+                    .view()
+                    .entries()
+                    .filter_map(|entry| entry.operand(crate::body::terms::Operand::Key))
+                    .any(|key| {
+                        key.retain().field_name().is_some()
+                            && self
+                                .env
+                                .program
+                                .contextual_type_reports_of(key.owner, key.used)
+                                .is_some()
+                    }))
+    }
+
+    /// Reads an argument whose place is not known yet, and learns from
+    /// its type. Gives the value where that reading is kept, and whether
+    /// it is then not fitted to its place.
+    fn read_without_place<'s>(
+        &mut self,
+        places: &Places<'s>,
+        given: &GivenArguments<'s>,
+        learned: &mut Learned<'s>,
+        reading: &FirstReading,
+        (position, unfound): (usize, &[Location]),
+        takes: Takes,
+    ) -> Option<(Expr, bool)> {
+        let FirstReading {
+            index,
+            node,
+            pattern,
+            widenable,
+        } = *reading;
+        let contexts = &given.source_contexts;
+        // A forwarded entry is already typed in the enclosing
+        // instance. Its type informs inference like any other input.
+        if let Some(value) = &given.values[position] {
+            self.learn_from(places, contexts, reading, value, learned, takes);
+            return None;
+        }
+        let read_as = first_place(pattern, unfound, places.generics, &learned.found);
+        // TST-16: what a trace is where a `const fn` is given it
+        // says what the parameter is, as any value's type does.
+        let as_given = |value: hir::Expr| {
+            if places.slots[index].listed {
+                publications(value)
+            } else {
+                value
+            }
+        };
+        // With an ordered block among the arguments, every one is read
+        // where it is written (CTRL-10).
+        let ordered = given.first_block != given.assigned.len();
+        if ordered
+            || widenable
+                .is_some_and(|at| read_only_to_widen(pattern, places.generics, &learned.found[at]))
+        {
+            if self.may_reread() {
+                let mark = self.mark();
+                let value = as_given(self.read_at_place(places, node, &read_as));
+                self.learn_from(places, contexts, reading, &value, learned, takes);
+                self.take_back(mark, false);
+            }
+            return None;
+        }
+        let reported = self.results.diagnostics.len();
+        let mark = (takes == Takes::Fields && widenable.is_some()).then(|| self.mark());
+        let value = as_given(self.read_at_place(places, node, &read_as));
+        self.learn_from(places, contexts, reading, &value, learned, takes);
+        if let Some(mark) = mark
+            && self.reads_field_again(&value, widenable, &learned.found, reported)
+        {
+            self.take_back(mark, false);
+            return None;
+        }
+        // A value with no whole type while nothing is known of its
+        // place, `[1, "x"]`, has not been judged. Neither has one
+        // that is read as the type of its place, a sequence or a
+        // tuple written out: its entries and a list's size are the
+        // place's to say (EXPR-5, EXPR-9, TYPE-10), so `[1, 2]` is
+        // a `list<i64>` here and a `list<i64, 2>` where one is
+        // expected. Each is read again below as the place's type,
+        // once the parameters are found. One that reported
+        // something is read once.
+        let by_place = typed_by_place(node);
+        let again = (by_place || !whole(&value.ty))
+            && !(places.defer_endpoint_child && matches!(*read_as, Type::Endpoint(_)))
+            && self.results.diagnostics.len() == reported
+            && self.may_reread();
+        // Kept as it was read, with no place: it is not held to
+        // the place's type, which that reading did not know.
+        (!again).then_some((value, by_place))
+    }
+
+    /// Reads `node` where `expected` is. An activity query's projected
+    /// pack child is checked in its instance (TIME-9).
+    fn read_at_place(&mut self, places: &Places, node: &SourceUse, expected: &Type) -> Expr {
+        if places.defer_endpoint_child && matches!(expected, Type::Endpoint(_)) {
+            self.read_endpoint_given(node, true)
+        } else {
+            self.read_source(node, Some(expected))
+        }
+    }
+
+    /// What the argument's type says: a parameter not yet found,
+    /// or a wider one for a parameter an argument decided.
+    fn learn_from<'s>(
+        &self,
+        places: &Places<'s>,
+        source_contexts: &[&Type],
+        reading: &FirstReading,
+        value: &Expr,
+        learned: &mut Learned<'s>,
+        takes: Takes,
+    ) {
+        let generics = places.generics;
+        let FirstReading {
+            index,
+            node,
+            pattern,
+            widenable,
+        } = *reading;
+        let slot = &places.slots[index];
+        let unsettled = self.modes.graph()
+            && self.modes.hook().is_none()
+            && !whole(&value.ty)
+            && self.category(value) == ValueCategory::Unsettled;
+        let actual = counted(
+            pattern,
+            value,
+            self.inferred_from(slot.listed, value, takes),
+        );
+        let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
+        let field_pattern = self.payload_pattern(takes == Takes::Fields, value, pattern);
+        let pattern = field_pattern.as_ref().unwrap_or(pattern);
+        let actual = self.inference_input(
+            pattern,
+            &actual,
+            generics,
+            &learned.found,
+            places.result_fallback,
+        );
+        if has_tuple_equation(pattern, generics) {
+            learned.evidence.push((pattern.clone(), actual.clone()));
+            learned.evidence_slots.push(index);
+        }
+        if let Some(generic) = widenable {
+            let at = generics[generic].at;
+            let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
+            let replayed = takes == Takes::Fields && unsettled && !fixed;
+            if let Some((_, actual)) = widening_input(pattern, actual, generics)
+                && self.widen_or_reopen(&mut learned.found[generic], actual, replayed)
+            {
+                learned.reopened.push(at);
+            }
+            return;
+        }
+        // TYPE-5, TYPE-12: a connection of `signal` given to a
+        // field of `T` or `T?` that it would decide would make
+        // the field a `signal`, which no field is. The parameter
+        // is then not known, and no other field is judged
+        // against it (ERR-9).
+        if takes == Takes::Fields
+            && signal_decides(
+                (pattern, value, slot.name),
+                generics,
+                &mut learned.found,
+                &mut learned.by_argument,
+                &mut learned.signal_fields,
+            )
+        {
+            return;
+        }
+        learned
+            .pending
+            .extend(self.pending_packs((node, value), pattern, generics));
+        let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
+        infer(pattern, actual, generics, &mut learned.found);
+        for (index, was) in before.into_iter().enumerate() {
+            if was {
+                continue;
+            }
+            let generic = &generics[index];
+            if learned.late.contains(&generic.at)
+                && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
+                && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))
+            {
+                // GEN-2 and GEN-12: the earlier unresolved
+                // input gets the first opportunity to bind
+                // this parameter, in declared order.
+                learned.found[index] = None;
+            }
+            if unsettled
+                && learned.found[index].is_none()
+                && may_supply(node, pattern, generics, generic)
+            {
+                learned.late.insert(generic.at);
+            }
+            learned.by_argument[index] |= learned.found[index].is_some();
+        }
+    }
+
+    /// FN-17: a later ordinary argument can supply a callback's
+    /// input types. Once they are known the callback can supply its
+    /// remaining types before the call takes any defaults (GEN-2).
+    fn read_late_callbacks(
+        &mut self,
+        places: &Places,
+        given: &mut GivenArguments,
+        found: &mut [Option<Argument>],
+    ) {
+        let generics = places.generics;
+        for &position in &given.order {
+            let entry = &given.assigned[position];
             let Some(index) = entry.slot else {
                 continue;
             };
-            let pattern = patterns[index];
+            let pattern = places.patterns[index];
             if entry.forwarded.is_none()
-                && values[position].is_none()
+                && given.values[position].is_none()
                 && matches!(pattern, Type::Function(template) if template.named_pack.is_none())
                 && generics
                     .iter()
-                    .zip(&found)
+                    .zip(&*found)
                     .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
                 && self.may_reread()
                 && let Some(value) = self.infer_function_argument(
                     &entry.value,
                     pattern,
                     generics,
-                    &mut found,
-                    position <= first_block,
+                    found,
+                    position <= given.first_block,
                     &[],
                 )
             {
-                values[position] = Some(value);
+                given.values[position] = Some(value);
             }
         }
-        // A nullable place supplies no final bare success type (GEN-2).
-        // The probe of a value given to a ref result still reports the
-        // endpoint mismatch when the value has no fault of its own.
-        if let Some((result, place)) = result_fallback
+    }
+
+    /// A nullable place supplies no final bare success type (GEN-2).
+    /// The probe of a value given to a ref result still reports the
+    /// endpoint mismatch when the value has no fault of its own.
+    fn infer_from_result(&self, name: &TokenSite, places: &Places, found: &mut [Option<Argument>]) {
+        if let Some((result, place)) = places.result_fallback
             && (!matches!(place, Type::Nullable(_))
                 || self.modes.designating() == Some(Location::new(self.env.file, name.span)))
         {
             infer(
                 result,
                 not_null(Some(place)).unwrap_or(place),
-                generics,
-                &mut found,
+                places.generics,
+                found,
             );
         }
-        // GEN-8: "A generic value parameter the call does not give takes
-        // its default, when it has one", last of all (GEN-8d): the call,
-        // its place and its arguments have not said what it is, and it is
-        // its default before any argument is held to its place.
+    }
+
+    /// GEN-8: "A generic value parameter the call does not give takes
+    /// its default, when it has one", last of all (GEN-8d): the call,
+    /// its place and its arguments have not said what it is, and it is
+    /// its default before any argument is held to its place.
+    fn settle_defaults(
+        &self,
+        places: &Places,
+        own: &[Location],
+        found: &mut [Option<Argument>],
+    ) -> SettledDefaults {
+        let Places {
+            generics, defaults, ..
+        } = places;
         let mut defaulted = Vec::new();
         let mut defaultable = Vec::new();
         for (index, default) in defaults.iter().enumerate() {
@@ -2119,7 +2286,7 @@ impl<'a> Typer<'a> {
             {
                 defaultable.push(index);
                 if let Some(argument) =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, &found)
+                    defaulted_argument(self.env.program, default.clone(), index, own, found)
                 {
                     found[index] = Some(argument);
                     defaulted.push(index);
@@ -2133,66 +2300,84 @@ impl<'a> Typer<'a> {
         let mut fallback: Vec<bool> = (0..generics.len())
             .map(|index| defaultable.contains(&index))
             .collect();
-        if let Some((module, declaration, _)) = callable {
+        if let Some((module, declaration, _)) = places.callable {
             for _ in 0..=generics.len() {
                 let before = (found.to_vec(), fallback.to_vec());
                 self.generic_value_equalities(
-                    &self.env.program.modules[*module].declarations[*declaration],
+                    &self.env.program.modules[module].declarations[declaration],
                     generics,
-                    &mut found,
+                    found,
                     &mut fallback,
                 );
                 for &index in &defaultable {
                     if fallback[index]
                         && let Some(default) = &defaults[index]
-                        && let Some(argument) = defaulted_argument(
-                            self.env.program,
-                            default.clone(),
-                            index,
-                            &own,
-                            &found,
-                        )
+                        && let Some(argument) =
+                            defaulted_argument(self.env.program, default.clone(), index, own, found)
                     {
                         found[index] = Some(argument);
                         fallback[index] = true;
                     }
                 }
-                if found == before.0 && fallback == before.1 {
+                if *found == before.0 && fallback == before.1 {
                     break;
                 }
             }
         }
-        // A resolved callback determines its reflected types before
-        // another place can use a keyed member of those types (GEN-17).
-        // Its part check waits for the shared packs (OPS-2).
-        let before_packs = self.results.diagnostics.len();
-        let mut deferred_parts = Vec::new();
-        let mut owned_faults = Vec::new();
-        let mut type_packs = callable.map_or_else(Vec::new, |callable| {
+        SettledDefaults {
+            defaulted,
+            defaultable,
+            fallback,
+        }
+    }
+
+    /// Reads the callbacks whose parameters are a pack of the callable's,
+    /// and takes from each function given what its type says (GEN-17).
+    fn read_callback_packs(
+        &mut self,
+        (name, list): (&TokenSite, &SourceUse),
+        places: &Places,
+        given: &mut GivenArguments,
+        found: &mut [Option<Argument>],
+        defaulted: &[usize],
+    ) -> CallPacks {
+        let generics = places.generics;
+        let mut packs = CallPacks::default();
+        if let Some(callable) = places.callable {
             let unresolved = Argument::Type(Type::Unknown);
-            let map: Vec<_> = generics
-                .iter()
-                .zip(&found)
-                .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unresolved)))
-                .collect();
-            let (packs, rejected, deferred) = self.read_dependent_call(
+            let map = known_arguments(generics, found, &unresolved);
+            let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
-                (callable, dependent.map(|(pack, _)| pack)),
-                (slots, &map, &defaulted),
-                (&mut assigned, &mut values),
+                (callable, given.dependent_pack),
+                (places.slots, &map, defaulted),
+                (&mut given.assigned, &mut given.values),
             );
-            rejected_dependent |= rejected;
-            (deferred_parts, owned_faults) = deferred;
-            packs
-        });
-        for (entry, value) in assigned.iter().zip(&values) {
+            given.rejected_dependent |= rejected;
+            packs.bound = bound;
+            (packs.deferred_parts, packs.owned_faults) = deferred;
+        }
+        for (entry, value) in given.assigned.iter().zip(&given.values) {
             if let (Some(index), Some(value)) = (entry.slot, value)
                 && matches!(value.kind, hir::ExprKind::StaticCallable(_))
             {
-                infer(patterns[index], &value.ty, generics, &mut found);
+                infer(places.patterns[index], &value.ty, generics, found);
             }
         }
+        packs
+    }
+
+    /// The packs the call's tuples capture and its callbacks reflect, each
+    /// settled between its sources (GEN-2, GEN-17), with whether its bounds
+    /// were reported. `packs` keeps those that values are still to supply.
+    fn settle_call_packs(
+        &mut self,
+        list: &SourceUse,
+        places: &Places,
+        given: &GivenArguments,
+        learned: &mut Learned,
+        packs: &mut CallPacks,
+    ) -> Vec<(hir::TypePackArgument, bool)> {
+        let generics = places.generics;
         // GEN-3: later tuple evidence can determine a partition that an
         // earlier argument could not yet split. Reuse settled input types;
         // do not reread literals or change GEN-2 argument precedence.
@@ -2202,18 +2387,23 @@ impl<'a> Typer<'a> {
             .iter()
             .filter_map(|generic| {
                 (matches!(generic.kind, GenericKind::Pack { .. })
-                    && late.contains(&generic.at)
-                    && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at])))
+                    && learned.late.contains(&generic.at)
+                    && !given
+                        .source_contexts
+                        .iter()
+                        .any(|ty| mentions(ty, &[generic.at])))
                 .then_some(generic.at)
             })
             .collect();
-        let tuple_inputs = tuple_evidence
+        let tuple_inputs = learned
+            .evidence
             .iter()
             .filter(|(pattern, _)| !mentions(pattern, &deferred))
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
-        settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        let captures = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
+        let captures =
+            tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);
         let captures_width: Vec<(Location, usize)> = captures
             .iter()
             .filter(|pack| pack.forwarded_from.is_none())
@@ -2221,20 +2411,22 @@ impl<'a> Typer<'a> {
             .collect();
         let shared = SharedPack {
             generics,
-            patterns,
-            tuples: tuple_slots
+            patterns: &places.patterns,
+            tuples: learned
+                .evidence_slots
                 .iter()
-                .zip(&tuple_evidence)
+                .zip(&learned.evidence)
                 .map(|(slot, (pattern, actual))| (*slot, pattern, actual))
                 .collect(),
-            assigned: &assigned,
-            values: &values,
-            reflections: &type_packs,
+            assigned: &given.assigned,
+            values: &given.values,
+            reflections: &packs.bound,
             widths: captures_width,
         };
         // GEN-17: a pack no tuple captures is bound by the first function
         // argument that reflects it, and the others are held to it.
-        let mut uncaptured: Vec<usize> = type_packs
+        let mut uncaptured: Vec<usize> = packs
+            .bound
             .iter()
             .filter(|pack| pack.reflected.is_some())
             .map(|pack| pack.parameter)
@@ -2246,517 +2438,599 @@ impl<'a> Typer<'a> {
             .into_iter()
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
-        let mut from_values = Vec::new();
         let mut open = Vec::new();
         for &parameter in &uncaptured {
-            match self.settle_reflections(list, &shared, parameter, slots, computed) {
+            match self.settle_reflections(list, &shared, parameter, places.slots, given.computed) {
                 Reflections::Bound(pack, held) => shared_packs.push((pack, held)),
                 Reflections::Open(prefixes) => {
                     open.extend(prefixes);
-                    if slots.iter().any(|slot| slot.type_pack == Some(parameter)) {
-                        from_values.push(parameter);
+                    if places
+                        .slots
+                        .iter()
+                        .any(|slot| slot.type_pack == Some(parameter))
+                    {
+                        packs.from_values.push(parameter);
                     }
                 }
             }
         }
         drop(shared);
         // GEN-17: only accepted prefixes can give the values a place.
-        type_packs.retain(|pack| !uncaptured.contains(&pack.parameter));
-        type_packs.extend(open);
-        for (mut pack, bound_reported) in shared_packs {
-            // GEN-2, GEN-17 and GEN-10: the first source of the pack in
-            // declared order binds it whole, and the others are held to it.
-            // GEN-2b, GEN-10: the width of a tuple that is not whole stands
-            // until the instance settles what decides the pack.
-            let provisional =
-                pending.contains(&generics[pack.parameter].at) && !pack.types.iter().all(whole);
-            if !bound_reported && !provisional {
-                self.check_tuple_pack(
-                    Location::new(self.env.file, name.span),
-                    &generics[pack.parameter],
-                    &pack,
-                );
-            }
-            if !provisional && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
-            {
-                // A pack that holds the caller's holds as many as that one
-                // may (GEN-29a, GEN-32); another, as many as it captured.
-                let forwarded = pack.forwarded_from.is_some().then(|| {
-                    tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
-                });
-                for (slot, input) in slots.iter().enumerate() {
-                    if input.type_pack == Some(pack.parameter) {
-                        // FN-8, GEN-10: the count is held where the call
-                        // closes, or at the first argument in excess.
-                        let given: Vec<Location> = assigned
-                            .iter()
-                            .filter(|entry| entry.slot == Some(slot))
-                            .map(|entry| entry.value.at())
-                            .collect();
-                        let length = match forwarded {
-                            Some(caller) => {
-                                if !computed {
-                                    self.check_written_out_count(
-                                        list,
-                                        &generics[pack.parameter].name,
-                                        caller,
-                                        &given,
-                                    );
-                                }
-                                caller.1.filter(|most| *most == caller.0)
-                            }
-                            None => {
-                                let length = pack.types.len() as u64;
-                                self.check_value_pack_count(
-                                    list,
-                                    &generics[pack.parameter].name,
-                                    (length, Some(length)),
-                                    &given,
-                                    computed,
-                                );
-                                Some(length)
-                            }
-                        };
-                        // GEN-32 (proposed), condition 3: a named pack of
-                        // the declaration gives the types the expansion
-                        // decided their keys, whether it is matched
-                        // before the expansion or after it.
-                        // A pack a function argument reflects keeps the names
-                        // that function gave it (GEN-2, GEN-17).
-                        if input.pack == Some(Pack::Named)
-                            && pack.reflected.is_none()
-                            && Some(given.len() as u64) == length
-                        {
-                            pack.keys = assigned
-                                .iter()
-                                .filter(|entry| entry.slot == Some(slot))
-                                .enumerate()
-                                .map(|(position, entry)| {
-                                    entry
-                                        .name_text()
-                                        .map_or(hir::PackKey::Position(position), |name| {
-                                            hir::PackKey::Name(name.to_string())
-                                        })
-                                })
-                                .collect();
+        packs
+            .bound
+            .retain(|pack| !uncaptured.contains(&pack.parameter));
+        packs.bound.extend(open);
+        shared_packs
+    }
+
+    /// GEN-2, GEN-17 and GEN-10: the first source of the pack in
+    /// declared order binds it whole, and the others are held to it: its
+    /// bounds, unless they were reported (`bound_reported`), and the count
+    /// of the values given to it.
+    fn hold_call_pack(
+        &mut self,
+        (name, list): (&TokenSite, &SourceUse),
+        places: &Places,
+        given: &GivenArguments,
+        pending: &HashSet<Location>,
+        (mut pack, bound_reported): (hir::TypePackArgument, bool),
+    ) -> hir::TypePackArgument {
+        let generic = &places.generics[pack.parameter];
+        // GEN-2b, GEN-10: the width of a tuple that is not whole stands
+        // until the instance settles what decides the pack.
+        let provisional = pending.contains(&generic.at) && !pack.types.iter().all(whole);
+        if !bound_reported && !provisional {
+            self.check_tuple_pack(Location::new(self.env.file, name.span), generic, &pack);
+        }
+        if provisional
+            || places
+                .written_pack
+                .is_some_and(|(parameter, _)| parameter == pack.parameter)
+        {
+            return pack;
+        }
+        // A pack that holds the caller's holds as many as that one
+        // may (GEN-29a, GEN-32); another, as many as it captured.
+        let forwarded = pack
+            .forwarded_from
+            .is_some()
+            .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        for (slot, input) in places.slots.iter().enumerate() {
+            if input.type_pack == Some(pack.parameter) {
+                let entries = || {
+                    given
+                        .assigned
+                        .iter()
+                        .filter(move |entry| entry.slot == Some(slot))
+                };
+                // FN-8, GEN-10: the count is held where the call
+                // closes, or at the first argument in excess.
+                let sites: Vec<Location> = entries().map(|entry| entry.value.at()).collect();
+                let length = match forwarded {
+                    Some(caller) => {
+                        if !given.computed {
+                            self.check_written_out_count(list, &generic.name, caller, &sites);
                         }
+                        caller.1.filter(|most| *most == caller.0)
                     }
+                    None => {
+                        let length = pack.types.len() as u64;
+                        self.check_value_pack_count(
+                            list,
+                            &generic.name,
+                            (length, Some(length)),
+                            &sites,
+                            given.computed,
+                        );
+                        Some(length)
+                    }
+                };
+                // GEN-32 (proposed), condition 3: a named pack of
+                // the declaration gives the types the expansion
+                // decided their keys, whether it is matched
+                // before the expansion or after it.
+                // A pack a function argument reflects keeps the names
+                // that function gave it (GEN-2, GEN-17).
+                if input.pack == Some(Pack::Named)
+                    && pack.reflected.is_none()
+                    && Some(sites.len() as u64) == length
+                {
+                    pack.keys = entries()
+                        .enumerate()
+                        .map(|(position, entry)| {
+                            entry
+                                .name_text()
+                                .map_or(hir::PackKey::Position(position), |name| {
+                                    hir::PackKey::Name(name.to_string())
+                                })
+                        })
+                        .collect();
                 }
             }
-            type_packs.retain(|other| other.parameter != pack.parameter);
-            type_packs.push(pack);
         }
-        // The callbacks whose part check waits for the arguments to take
-        // their places, below. Where the pack declared for a callback did
-        // not match its arguments (FN-8), the call reports that alone.
-        let mut unchecked = Vec::new();
-        let deferred_parts: Vec<(usize, Expr)> = if rejected_dependent {
-            unchecked = deferred_parts;
-            Vec::new()
-        } else {
-            deferred_parts
-                .into_iter()
-                .filter_map(|position| Some((position, values[position].clone()?)))
-                .collect()
+        pack
+    }
+
+    /// GEN-2b: settles the packs whose tuples leave part of them open, as
+    /// far as the call can. Gives those still open.
+    fn settle_open_packs(
+        &mut self,
+        name: &TokenSite,
+        places: &Places,
+        given: &GivenArguments,
+        learned: &mut Learned,
+        packs: &mut CallPacks,
+        takes: Takes,
+    ) -> Vec<Location> {
+        let partial = PartialGiven {
+            at: Location::new(self.env.file, name.span),
+            generics: places.generics,
+            slots: places.slots,
+            patterns: &places.patterns,
+            assigned: &given.assigned,
+            values: &given.values,
+            named: places.written_pack.map(|(parameter, _)| parameter),
+            takes,
+            evidence: &learned.evidence,
+            evidence_slots: &learned.evidence_slots,
+            found: &learned.found,
         };
-        // Where the call's sources disagree, that is the report (ERR-9).
-        let (open_packs, undecided) = if self.results.diagnostics.len() == before_packs {
-            let given = PartialGiven {
-                at: Location::new(self.env.file, name.span),
-                generics,
-                slots,
-                patterns,
-                assigned: &assigned,
-                values: &values,
-                named: written_pack.map(|(parameter, _)| parameter),
-                takes,
-                evidence: &tuple_evidence,
-                evidence_slots: &tuple_slots,
-                found: &found,
-            };
-            self.settle_partial_packs(&given, &mut type_packs, &mut late, &mut pending)
-        } else {
-            Default::default()
-        };
+        let (open_packs, undecided) = self.settle_partial_packs(
+            &partial,
+            &mut packs.bound,
+            &mut learned.late,
+            &mut learned.pending,
+        );
         for index in undecided {
-            found[index] = None;
+            learned.found[index] = None;
         }
-        let pack_types = PackTypes::new(generics, &type_packs);
-        // Each argument now takes its place with the resolved parameters.
+        open_packs
+    }
+
+    /// Each argument now takes its place with the resolved parameters.
+    fn place_arguments(
+        &mut self,
+        places: &Places,
+        given: &mut GivenArguments,
+        learned: &Learned,
+        (type_packs, open_packs): (&[hir::TypePackArgument], Vec<Location>),
+        own: &[Location],
+        takes: Takes,
+    ) -> PlacedArguments {
+        let generics = places.generics;
         let unresolved = Argument::Type(Type::Unknown);
-        let map: Vec<_> = generics
-            .iter()
-            .zip(&found)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unresolved)))
-            .collect();
-        // The parameters nothing resolved.
-        let unfound: Vec<Location> = generics
-            .iter()
-            .zip(&found)
-            .filter(|(_, found)| found.is_none())
-            .map(|(generic, _)| generic.at)
-            .collect();
+        let placing = Placing {
+            places,
+            assigned: &given.assigned,
+            learned,
+            own,
+            type_packs,
+            pack_types: PackTypes::new(generics, type_packs),
+            map: known_arguments(generics, &learned.found, &unresolved),
+            unfound: unfound(generics, &learned.found),
+            open_packs,
+            generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
+            takes,
+        };
+        let mut placed = PlacedArguments {
+            arguments: Vec::with_capacity(given.assigned.len()),
+            checked: places
+                .callable
+                .map_or_else(Default::default, |(module, declaration, _)| {
+                    super::arguments::CheckedArguments::new(self.env.program, module, declaration)
+                }),
+            contextual: Vec::new(),
+            missing_pack_context: Vec::new(),
+        };
+        for (position, assigned) in given.assigned.iter().enumerate() {
+            placed.checked.push(Some(&assigned.value));
+            let value = given.values[position].take();
+            let argument = match (assigned.slot, value) {
+                (Some(index), value) => {
+                    let read = (value, given.unfitted[position]);
+                    self.place_argument(&placing, (position, index), read, &mut placed)
+                }
+                (None, Some(value)) => hir::Argument {
+                    parameter: None,
+                    pack: None,
+                    value,
+                },
+                (None, None) => self.argument(None, &assigned.value, None, takes),
+            };
+            placed.arguments.push(argument);
+        }
+        placed
+    }
+
+    /// The argument at `position`, in its place `index`: `value`, where a
+    /// reading of it was kept, or what it is read as there.
+    fn place_argument(
+        &mut self,
+        placing: &Placing,
+        (position, index): (usize, usize),
+        (value, unfitted): (Option<Expr>, bool),
+        placed: &mut PlacedArguments,
+    ) -> hir::Argument {
+        let places = placing.places;
+        let Assigned {
+            pack,
+            value: node,
+            forwarded,
+            ..
+        } = &placing.assigned[position];
+        let pattern = places.patterns[index];
+        let traced = matches!(pattern, Type::Trace { .. });
+        let reflected_trace = matches!(pattern, Type::Trace { cell, .. }
+            if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
+        let written_type = self.written_pack_type(placing, position, index);
+        let ty = self.placed_type(
+            placing,
+            (position, pattern),
+            (written_type.as_ref(), places.slots[index].type_pack),
+            reflected_trace,
+        );
+        let slot = Slot {
+            ty,
+            ..places.slots[index]
+        };
+        let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);
+        // A place whose type names a parameter nothing resolved
+        // is not known, and where the call is settled it never
+        // will be. Its argument is then read as one of which
+        // nothing is expected, so that what it leaves unresolved
+        // itself is reported: the `repeat(1)` of
+        // `same(repeat(1), repeat(2))`. `null` and `.member`
+        // have no reading of their own. An unwritten type pack
+        // learns each argument's type separately (GEN-8). A
+        // captured or reflected eval input stays a trace while
+        // its cells' type is settled (TST-5).
+        let unfound_type = match slot.type_pack {
+            Some(_) => written_type.is_none(),
+            None => {
+                mentions(pattern, &placing.unfound)
+                    || traced && mentions(pattern, &placing.open_packs)
+            }
+        };
+        let placeless = places.settled
+            && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
+            && !(reflected_trace || traced && pack.is_some())
+            && !takes_its_type(node)
+            && !depends_on_instance
+            && unfound_type;
+        let reported = self.results.diagnostics.len();
+        let facts = (depends_on_instance
+            || self.depends_on_pack(placing, position, pattern, traced))
+        .then(|| self.argument_facts());
+        let place = ArgumentPlace {
+            position,
+            index,
+            slot,
+            traced,
+            pack_typed: written_type.is_some(),
+            placeless,
+        };
+        let mut argument =
+            self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
+        let slot = &place.slot;
+        if places.settled && forwarded.is_none() {
+            let decided = (
+                &placing.pack_types,
+                placing.map.as_slice(),
+                placing.unfound.as_slice(),
+            );
+            let open = (places.generics, placing.open_packs.as_slice());
+            let from = (reported, placeless);
+            self.report_open_argument(node, (pattern, slot), decided, open, from);
+        }
+        argument.pack = pack.as_ref().map(|(_, key)| key.clone());
+        if let Some(parameter) = slot.type_pack
+            && !whole(&argument.value.ty)
+            && takes_its_type(node)
+        {
+            placed.missing_pack_context.push(parameter);
+        }
+        if self.results.diagnostics.len() == reported {
+            let read = (position, &argument.value);
+            placed.contextual.extend(self.keep_contextual(
+                node,
+                (pattern, places.generics),
+                read,
+                facts,
+            ));
+        }
+        argument
+    }
+
+    /// The type that a type pack, written by the call or settled, gives the
+    /// argument at `position`, whose place is `index`. `None` where the
+    /// place is no such pack's or nothing gives it one.
+    fn written_pack_type(&self, placing: &Placing, position: usize, index: usize) -> Option<Type> {
+        let places = placing.places;
+        let generic = places.slots[index].type_pack?;
+        let pack = &placing.assigned[position].pack;
+        // GEN-29a (proposed), condition 2, and GEN-32: where the
+        // types expand a pack of the caller's, the argument has the
+        // type at its place among them: `Us[1]` for the second
+        // under `...Us{2}`. One whose place a pack of unknown
+        // length may move is not known; the count is held at the
+        // call (`pack.cardinality`).
+        let enclosing = &self.env.signature.generics;
+        let program = self.env.program;
+        let at_place = |types: &[Type]| {
+            let position = pack.as_ref()?.0;
+            if forwards_caller_pack(types, enclosing) {
+                Some(
+                    i64::try_from(position)
+                        .ok()
+                        .and_then(|position| {
+                            crate::pack_types::tuple_element(program, types, position)
+                        })
+                        .unwrap_or(Type::Unknown),
+                )
+            } else {
+                types.get(position).cloned()
+            }
+        };
+        // GEN-2, GEN-17: the first callback to fix an input
+        // supplies its type. A later one may fix more inputs.
+        places
+            .written_pack
+            .filter(|(written, _)| *written == generic)
+            .and_then(|(_, types)| at_place(types))
+            .or_else(|| {
+                placing
+                    .type_packs
+                    .iter()
+                    .filter(|bound| bound.parameter == generic)
+                    .find_map(|bound| at_place(&bound.types))
+            })
+    }
+
+    /// The type of the place written `pattern` that the argument at
+    /// `position` takes: what was found put in, and the type its pack gives
+    /// it, `written`, where it has one.
+    fn placed_type(
+        &mut self,
+        placing: &Placing,
+        (position, pattern): (usize, &Type),
+        (written, type_pack): (Option<&Type>, Option<usize>),
+        reflected_trace: bool,
+    ) -> Type {
+        let Assigned {
+            pack, value: node, ..
+        } = &placing.assigned[position];
+        let mut resolved_type = |ty| {
+            let ty = placing
+                .pack_types
+                .project(ty, &placing.map)
+                .unwrap_or_else(|missing| {
+                    self.pack_member_fault(node.at(), &missing);
+                    Type::Unknown
+                });
+            placed(self.env.program.resolve_instance_type(ty), placing.own)
+        };
+        let ty = match (written, pattern) {
+            (Some(ty), Type::Endpoint(_)) => Type::Endpoint(Box::new(ty.clone())),
+            (None, Type::Endpoint(_)) if type_pack.is_some() => {
+                Type::Endpoint(Box::new(Type::Unknown))
+            }
+            (Some(ty), Type::Trace { .. }) => trace_input_type(ty.clone()),
+            (Some(ty), _) => ty.clone(),
+            // TST-5 and GEN-17: form the publication type after a
+            // pack input or a reflected member type is substituted.
+            (None, Type::Trace { cell, .. })
+                if reflected_trace || pack.is_some() && names_parameter(cell) =>
+            {
+                trace_input_type(resolved_type(cell))
+            }
+            (None, _) => resolved_type(pattern),
+        };
+        // ERR-2, GEN-10: retain the selected payload even if a
+        // missing pack prevents projecting the complete result.
+        if placing.generic_body
+            && matches!(ty, Type::Unknown)
+            && let Type::Result { value, error } = pattern
+            && has_tuple_equation(pattern, placing.places.generics)
+        {
+            Type::Result {
+                value: Box::new(resolved_type(value)),
+                error: Box::new(resolved_type(error)),
+            }
+        } else {
+            ty
+        }
+    }
+
+    /// EXPR-9, ERR-2 and FN-17: a contextual expression or
+    /// anonymous callback may need the slot another argument
+    /// can settle in the graph instance (GEN-2).
+    fn depends_on_instance(
+        &self,
+        placing: &Placing,
+        position: usize,
+        pattern: &Type,
+        slot: &Slot,
+    ) -> bool {
+        let assigned = &placing.assigned[position];
+        let node = &assigned.value;
+        if assigned.forwarded.is_some() || matches!(pattern, Type::Trace { .. }) || whole(&slot.ty)
+        {
+            return false;
+        }
+        let program = self.env.program;
         // FN-8, GEN-10: a tuple can be pending as a whole or have
         // unfinished members. Values are collected after this pass.
         // They can supply a pack to a sibling parameter, but cannot
         // give another entry in the same value pack its type (GEN-8).
-        let generic_body = self.modes.graph() && !self.env.signature.generics.is_empty();
-        let program = self.env.program;
-        let pack_supplies_context = |pattern: &Type, value_pack: Option<usize>| {
-            let Some((module, declaration, _)) = *callable else {
-                return false;
-            };
-            let mut evidence = Vec::new();
-            for (index, generic) in generics.iter().enumerate() {
-                if !matches!(generic.kind, GenericKind::Pack { .. }) {
-                    continue;
-                }
-                let from_tuple = late.contains(&generic.at)
-                    || !open_packs.contains(&generic.at)
-                        && type_packs
-                            .iter()
-                            .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
-                let from_values =
-                    value_pack != Some(index) && supplies_pack(slots, &assigned, index);
-                if from_tuple || from_values {
-                    evidence.push(generic.at);
-                }
+        let in_packs = placing.generic_body
+            && placing
+                .places
+                .generics
+                .iter()
+                .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+        let late = &placing.learned.late;
+        !late.is_empty()
+            && {
+                let mut missing = placing
+                    .unfound
+                    .iter()
+                    .filter(|at| mentions(pattern, &[**at]))
+                    .peekable();
+                let needs_place = in_packs && contains_contextual_leaf(program, node)
+                    || match placing.takes {
+                        Takes::Parameters => {
+                            needs_argument_place(node)
+                                || matches!(slot.ty, Type::Function(_))
+                                    && node.ungrouped().lambda()
+                        }
+                        Takes::Fields => field_needs_argument_place(node),
+                    };
+                needs_place && missing.peek().is_some() && missing.all(|at| late.contains(at))
             }
-            mentions(
-                pattern,
-                &pack_bindings(
-                    program,
-                    &program.modules[module].declarations[declaration],
-                    &unfound,
-                    &evidence,
-                ),
-            )
-        };
-        let mut contextual = Vec::new();
-        let mut missing_pack_context = Vec::new();
-        let mut checked = callable.map_or_else(Default::default, |(module, declaration, _)| {
-            super::arguments::CheckedArguments::new(self.env.program, module, declaration)
-        });
-        let mut arguments: Vec<hir::Argument> = assigned
-            .iter()
-            .enumerate()
-            .map(|(position, assigned)| {
-                let Assigned {
-                    slot,
-                    pack,
-                    value: node,
-                    ..
-                } = assigned;
-                checked.push(Some(node));
-                let Some(index) = *slot else {
-                    return match values[position].take() {
-                        Some(value) => hir::Argument {
-                            parameter: None,
-                            pack: None,
-                            value,
-                        },
-                        None => self.argument(None, node, None, takes),
-                    };
-                };
-                let pattern = patterns[index];
-                let traced = matches!(pattern, Type::Trace { .. });
-                let reflected_trace = matches!(pattern, Type::Trace { cell, .. }
-                    if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
-                let written_types = written_pack
-                    .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
-                    .map(|(_, types)| types);
-                // GEN-29a (proposed), condition 2, and GEN-32: where the
-                // types expand a pack of the caller's, the argument has the
-                // type at its place among them: `Us[1]` for the second
-                // under `...Us{2}`. One whose place a pack of unknown
-                // length may move is not known; the count is held at the
-                // call (`pack.cardinality`).
-                let enclosing = &self.env.signature.generics;
-                let program = self.env.program;
-                let at_place = |types: &[Type]| {
-                    let position = pack.as_ref()?.0;
-                    if forwards_caller_pack(types, enclosing) {
-                        Some(
-                            i64::try_from(position)
-                                .ok()
-                                .and_then(|position| {
-                                    crate::pack_types::tuple_element(program, types, position)
-                                })
-                                .unwrap_or(Type::Unknown),
-                        )
-                    } else {
-                        types.get(position).cloned()
-                    }
-                };
-                // GEN-2, GEN-17: the first callback to fix an input
-                // supplies its type. A later one may fix more inputs.
-                let written_type = written_types.and_then(at_place).or_else(|| {
-                    let generic = slots[index].type_pack?;
-                    type_packs
-                        .iter()
-                        .filter(|bound| bound.parameter == generic)
-                        .find_map(|bound| at_place(&bound.types))
-                });
-                let written_type = written_type.as_ref();
-                let mut resolved_type = |ty| {
-                    let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
-                        self.pack_member_fault(node.at(), &missing);
-                        Type::Unknown
-                    });
-                    placed(self.env.program.resolve_instance_type(ty), &own)
-                };
-                let ty = match (written_type, pattern) {
-                    (Some(ty), Type::Endpoint(_)) => Type::Endpoint(Box::new(ty.clone())),
-                    (None, Type::Endpoint(_)) if slots[index].type_pack.is_some() => {
-                        Type::Endpoint(Box::new(Type::Unknown))
-                    }
-                    (Some(ty), Type::Trace { .. }) => trace_input_type(ty.clone()),
-                    (Some(ty), _) => ty.clone(),
-                    // TST-5 and GEN-17: form the publication type after a
-                    // pack input or a reflected member type is substituted.
-                    (None, Type::Trace { cell, .. })
-                        if reflected_trace || pack.is_some() && names_parameter(cell) =>
-                    {
-                        trace_input_type(resolved_type(cell))
-                    }
-                    (None, _) => resolved_type(pattern),
-                };
-                // ERR-2, GEN-10: retain the selected payload even if a
-                // missing pack prevents projecting the complete result.
-                let ty = if generic_body
-                    && matches!(ty, Type::Unknown)
-                    && let Type::Result { value, error } = pattern
-                    && has_tuple_equation(pattern, generics)
-                {
-                    Type::Result {
-                        value: Box::new(resolved_type(value)),
-                        error: Box::new(resolved_type(error)),
-                    }
-                } else {
-                    ty
-                };
-                let slot = Slot { ty, ..slots[index] };
-                // EXPR-9, ERR-2 and FN-17: a contextual expression or
-                // anonymous callback may need the slot another argument
-                // can settle in the graph instance (GEN-2).
-                let depends_on_instance = assigned.forwarded.is_none()
-                    && !late.is_empty()
-                    && !traced
-                    && !whole(&slot.ty)
-                    && {
-                        let mut missing = unfound
-                            .iter()
-                            .filter(|at| mentions(pattern, &[**at]))
-                            .peekable();
-                        let needs_place = generic_body
-                            && generics
-                                .iter()
-                                .any(|g| matches!(g.kind, GenericKind::Pack { .. }))
-                            && contains_contextual_leaf(program, node)
-                            || match takes {
-                                Takes::Parameters => {
-                                    needs_argument_place(node)
-                                        || matches!(slot.ty, Type::Function(_))
-                                            && node.ungrouped().lambda()
-                                }
-                                Takes::Fields => field_needs_argument_place(node),
-                            };
-                        needs_place
-                            && missing.peek().is_some()
-                            && missing.all(|at| late.contains(at))
-                    };
-                // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
-                // from a pack or a witness in it. An empty collection
-                // still needs its EXPR-9 report if no input can help.
-                // Only a generic graph has an instance to replay it (GEN-7).
-                let depends_on_instance = depends_on_instance
-                    || generic_body
-                        && assigned.forwarded.is_none()
-                        && !traced
-                        && !whole(&slot.ty)
-                        && generics
-                            .iter()
-                            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                        && {
-                            let leaf = node.ungrouped();
-                            takes_its_type(&leaf)
-                                || (contains_contextual_leaf(program, &leaf)
-                                    || matches!(slot.ty, Type::Function(_)) && leaf.lambda())
-                                    && pack_supplies_context(pattern, slot.type_pack)
-                        };
-                // A place whose type names a parameter nothing resolved
-                // is not known, and where the call is settled it never
-                // will be. Its argument is then read as one of which
-                // nothing is expected, so that what it leaves unresolved
-                // itself is reported: the `repeat(1)` of
-                // `same(repeat(1), repeat(2))`. `null` and `.member`
-                // have no reading of their own. An unwritten type pack
-                // learns each argument's type separately (GEN-8). A
-                // captured or reflected eval input stays a trace while
-                // its cells' type is settled (TST-5).
-                let unfound_type = match slot.type_pack {
-                    Some(_) => written_type.is_none(),
-                    None => mentions(pattern, &unfound) || traced && mentions(pattern, &open_packs),
-                };
-                let placeless = *settled
-                    && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
-                    && !(reflected_trace || traced && pack.is_some())
-                    && !takes_its_type(node)
-                    && !depends_on_instance
-                    && unfound_type;
-                let reported = self.results.diagnostics.len();
-                // GEN-2b, item 4: a field of a pack still to settle is read
-                // again with it, or reports what it lacks where nothing
-                // decides the pack.
-                let depends_on_pack = depends_on_instance
-                    || takes == Takes::Fields
-                        && generic_body
-                        && pending.iter().any(|at| mentions(pattern, &[*at]))
-                        && contains_contextual_leaf(program, node);
+            // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
+            // from a pack or a witness in it. An empty collection
+            // still needs its EXPR-9 report if no input can help.
+            // Only a generic graph has an instance to replay it (GEN-7).
+            || in_packs && {
+                let leaf = node.ungrouped();
+                takes_its_type(&leaf)
+                    || (contains_contextual_leaf(program, &leaf)
+                        || matches!(slot.ty, Type::Function(_)) && leaf.lambda())
+                        && placing.supplies_context(program, pattern, slot.type_pack)
+            }
+    }
+
+    /// Whether the argument at `position` waits for a pack that the call
+    /// leaves pending, in a generic graph.
+    fn depends_on_pack(
+        &self,
+        placing: &Placing,
+        position: usize,
+        pattern: &Type,
+        traced: bool,
+    ) -> bool {
+        let assigned = &placing.assigned[position];
+        placing.generic_body
+            && placing
+                .learned
+                .pending
+                .iter()
+                .any(|at| mentions(pattern, &[*at]))
+            // GEN-2b, item 4: a field of a pack still to settle is read
+            // again with it, or reports what it lacks where nothing
+            // decides the pack.
+            && (placing.takes == Takes::Fields
+                && contains_contextual_leaf(self.env.program, &assigned.value)
                 // EXPR-5, EXPR-9: so is any argument of such a pack that has no
                 // whole type yet, whose place left its parts unjudged.
-                let depends_on_pack = depends_on_pack
-                    || generic_body
-                        && assigned.forwarded.is_none()
-                        && !traced
-                        && !matches!(pattern, Type::Function(_))
-                        && pending.iter().any(|at| mentions(pattern, &[*at]));
-                let facts = depends_on_pack.then(|| self.argument_facts());
-                let given = |value| hir::Argument {
-                    parameter: Some(index),
-                    pack: None,
-                    value,
-                };
-                let mut argument = match values[position].take() {
-                    Some(value) if assigned.forwarded.is_some() => {
-                        given(self.fit_argument(value, &slot, traced, takes))
-                    }
-                    None if *defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
-                        let value = read_input(self, node, &slot.ty);
-                        given(self.fit_argument(value, &slot, traced, takes))
-                    }
-                    None if placeless => {
-                        let value = self.read_source(node, None);
-                        // TST-16: a const function takes the publications
-                        // of a trace even when the slot supplies no type.
-                        given(if slot.listed {
-                            publications(value)
-                        } else {
-                            value
-                        })
-                    }
-                    Some(value)
-                        if unfitted[position]
-                            || matches!(slot.ty, Type::Function(_))
-                                && matches!(
-                                    value.kind,
-                                    hir::ExprKind::StaticCallable(_) | hir::ExprKind::Unread
-                                ) =>
-                    {
-                        given(value)
-                    }
-                    Some(value) => given(self.fit_prepared_argument(value, &slot, traced, takes)),
-                    None if traced && written_type.is_none() && slot.type_pack.is_some() => {
-                        self.infer_trace_pack_argument(index, node, &slot)
-                    }
-                    None if mentions(pattern, &reopened) => {
-                        self.reopened_field((position, index), node, &slot, &mut contextual)
-                    }
-                    None => self.argument(Some(index), node, Some((&slot, traced)), takes),
-                };
-                if *settled && assigned.forwarded.is_none() {
-                    let decided = (&pack_types, map.as_slice(), unfound.as_slice());
-                    let open = (*generics, open_packs.as_slice());
-                    let from = (reported, placeless);
-                    self.report_open_argument(node, (pattern, &slot), decided, open, from);
-                }
-                argument.pack = pack.as_ref().map(|(_, key)| key.clone());
-                if let Some(parameter) = slot.type_pack
-                    && !whole(&argument.value.ty)
-                    && takes_its_type(node)
-                {
-                    missing_pack_context.push(parameter);
-                }
-                if self.results.diagnostics.len() == reported {
-                    let read = (position, &argument.value);
-                    contextual.extend(self.keep_contextual(node, (pattern, generics), read, facts));
-                }
-                argument
-            })
-            .collect();
-        unchecked.extend(self.check_deferred_parts(
-            (deferred_parts, &owned_faults),
-            before_packs,
-            (&assigned, slots, patterns),
-            generics,
-        ));
-        if self.modes.defer_parts() {
-            // FN-17, CTRL-12: this reading, kept while part checks wait,
-            // keeps no callback its packs rejected, so that a kept
-            // lambda's replay does not check it, while another reading,
-            // as a field loop's for another field, keeps its own
-            // ([`Typer::check_selected_callback`], #1786).
-            for position in unchecked {
-                let value = &mut arguments[position].value;
-                if matches!(value.kind, hir::ExprKind::StaticCallable(_)) {
-                    value.kind = hir::ExprKind::Unread;
-                }
+                || assigned.forwarded.is_none()
+                    && !traced
+                    && !matches!(pattern, Type::Function(_)))
+    }
+
+    /// Reads an argument in `place`, or fits the reading of it that was
+    /// kept, `value`, to it. An `unfitted` one stays as it was read.
+    fn read_in_place(
+        &mut self,
+        placing: &Placing,
+        place: &ArgumentPlace,
+        (value, unfitted): (Option<Expr>, bool),
+        contextual: &mut Vec<hir::ContextualArgument>,
+    ) -> hir::Argument {
+        let ArgumentPlace {
+            position,
+            index,
+            ref slot,
+            traced,
+            pack_typed,
+            placeless,
+        } = *place;
+        let (places, takes) = (placing.places, placing.takes);
+        let Assigned {
+            value: node,
+            forwarded,
+            ..
+        } = &placing.assigned[position];
+        let given = |value| hir::Argument {
+            parameter: Some(index),
+            pack: None,
+            value,
+        };
+        match value {
+            Some(value) if forwarded.is_some() => {
+                given(self.fit_argument(value, slot, traced, takes))
             }
-        }
-        let unknown = assigned.iter().zip(&arguments).any(|(assigned, argument)| {
-            if whole(&argument.value.ty) || takes_its_type(&assigned.value) {
-                return false;
+            None if places.defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
+                let value = self.read_at_place(places, node, &slot.ty);
+                given(self.fit_argument(value, slot, traced, takes))
             }
-            if argument.pack.is_some()
-                && assigned
-                    .slot
-                    .is_some_and(|index| slots[index].type_pack.is_some())
+            None if placeless => {
+                let value = self.read_source(node, None);
+                // TST-16: a const function takes the publications
+                // of a trace even when the slot supplies no type.
+                given(if slot.listed {
+                    publications(value)
+                } else {
+                    value
+                })
+            }
+            Some(value)
+                if unfitted
+                    || matches!(slot.ty, Type::Function(_))
+                        && matches!(
+                            value.kind,
+                            hir::ExprKind::StaticCallable(_) | hir::ExprKind::Unread
+                        ) =>
             {
-                // GEN-8: each captured argument must resolve its own
-                // type. Report an unresolved pack unless an earlier
-                // error in the argument already explains it (ERR-9).
-                let span = assigned.value.span();
-                return self.results.diagnostics.as_slice().iter().any(|report| {
-                    report.severity == Severity::Error
-                        && report.primary.file == self.env.file
-                        && report.primary.span.start >= span.start
-                        && report.primary.span.end <= span.end
-                });
+                given(value)
             }
-            // Gaps in a homogeneous packed trace give no evidence for
-            // inference. GEN-8 reports an unresolved generic at the call.
-            let empty_trace = argument.pack.is_some()
-                && assigned
-                    .slot
-                    .is_some_and(|index| matches!(patterns[index], Type::Trace { .. }))
-                && matches!(&argument.value.kind, hir::ExprKind::Trace(cells)
-                    if cells.iter().all(|cell| cell.value.is_none()));
-            !empty_trace
-        });
-        // GEN-2, GEN-17: move the accepted prefixes out of the complete
-        // bindings. The caller fills in the remaining types from values.
-        let value_prefixes = type_packs
-            .extract_if(.., |pack| from_values.contains(&pack.parameter))
-            .collect();
-        // GEN-2, GEN-17: without values the first accepted callback
-        // supplies the forwarded pack in declaration order.
-        type_packs.dedup_by_key(|pack| pack.parameter);
-        Inferred {
-            arguments,
-            checked,
-            found,
-            unknown,
-            defaulted,
-            defaultable,
-            fallback,
-            contextual,
-            reopened,
-            missing_pack_context,
-            value_prefixes,
-            type_packs,
-            rejected_dependent,
+            Some(value) => given(self.fit_prepared_argument(value, slot, traced, takes)),
+            None if traced && !pack_typed && slot.type_pack.is_some() => {
+                self.infer_trace_pack_argument(index, node, slot)
+            }
+            None if mentions(places.patterns[index], &placing.learned.reopened) => {
+                self.reopened_field((position, index), node, slot, contextual)
+            }
+            None => self.argument(Some(index), node, Some((slot, traced)), takes),
         }
+    }
+
+    /// True where `argument` has no whole type and is neither `null` nor
+    /// `.member`, which have none of their own.
+    fn leaves_type_unknown(
+        &self,
+        places: &Places,
+        assigned: &Assigned,
+        argument: &hir::Argument,
+    ) -> bool {
+        if whole(&argument.value.ty) || takes_its_type(&assigned.value) {
+            return false;
+        }
+        if argument.pack.is_some()
+            && assigned
+                .slot
+                .is_some_and(|index| places.slots[index].type_pack.is_some())
+        {
+            // GEN-8: each captured argument must resolve its own
+            // type. Report an unresolved pack unless an earlier
+            // error in the argument already explains it (ERR-9).
+            let span = assigned.value.span();
+            return self.results.diagnostics.as_slice().iter().any(|report| {
+                report.severity == Severity::Error
+                    && report.primary.file == self.env.file
+                    && report.primary.span.start >= span.start
+                    && report.primary.span.end <= span.end
+            });
+        }
+        // Gaps in a homogeneous packed trace give no evidence for
+        // inference. GEN-8 reports an unresolved generic at the call.
+        let empty_trace = argument.pack.is_some()
+            && assigned
+                .slot
+                .is_some_and(|index| matches!(places.patterns[index], Type::Trace { .. }))
+            && matches!(&argument.value.kind, hir::ExprKind::Trace(cells)
+                if cells.iter().all(|cell| cell.value.is_none()));
+        !empty_trace
     }
 
     /// GEN-1c: widens the struct `found` holds where a later argument of type
@@ -3352,6 +3626,302 @@ pub(super) struct Inferred {
     /// at the call (FN-8). Its keys are then not known, so no instance
     /// of the callee is made.
     pub(super) rejected_dependent: bool,
+}
+
+/// The arguments of one call as [`Typer::infer_arguments`] reads them.
+/// The vectors that say something of each argument are in written order.
+struct GivenArguments<'s> {
+    /// Each argument, tied to its place.
+    assigned: Vec<Assigned>,
+    /// True when a spread gives a number of arguments not known here.
+    computed: bool,
+    /// The pack declared for a callback, by its position among the
+    /// generic parameters (FN-8).
+    dependent_pack: Option<usize>,
+    /// True when that pack rejected its arguments.
+    rejected_dependent: bool,
+    /// The reading of each that is kept.
+    values: Vec<Option<Expr>>,
+    /// True for a value kept from its first reading that is not
+    /// then fitted to its place.
+    unfitted: Vec<bool>,
+    /// The first argument that holds an ordered block (CTRL-10), or how
+    /// many there are.
+    first_block: usize,
+    /// The positions in the order they are read first (GEN-12).
+    order: Vec<usize>,
+    /// The types of places that the source pass reads with what the
+    /// arguments alone say: a parameter one names is not left for later.
+    source_contexts: Vec<&'s Type>,
+}
+
+/// What the arguments read so far say of a call's generic parameters.
+struct Learned<'s> {
+    /// What is known of each generic parameter.
+    found: Vec<Option<Argument>>,
+    /// The generic parameters an argument decided: what the call
+    /// writes, or its place expects, is not widened (GEN-2).
+    by_argument: Vec<bool>,
+    /// The parameters that an unsettled argument is the first to supply,
+    /// in the instance (GEN-2, GEN-12).
+    late: HashSet<Location>,
+    /// GEN-1c: the parameters a field can still widen in the instance.
+    reopened: Vec<Location>,
+    /// GEN-2b, GEN-7: packs a graph value that has yet to settle can
+    /// still decide. One left open by settled inputs alone stays open.
+    pending: HashSet<Location>,
+    /// The tuple equations: each pattern with the type given to it.
+    evidence: Vec<(Type, Type)>,
+    /// The parameter each tuple equation came from, in `evidence`'s order.
+    evidence_slots: Vec<usize>,
+    /// TYPE-5: the connections of `signal` that would decide a
+    /// field's type parameter, reported once inference is done.
+    signal_fields: Vec<(Location, &'s str)>,
+}
+
+impl Learned<'_> {
+    /// Starts from `found`, before any argument is read.
+    fn new(found: Vec<Option<Argument>>) -> Self {
+        Learned {
+            by_argument: vec![false; found.len()],
+            found,
+            late: HashSet::new(),
+            reopened: Vec::new(),
+            pending: HashSet::new(),
+            evidence: Vec::new(),
+            evidence_slots: Vec::new(),
+            signal_fields: Vec::new(),
+        }
+    }
+}
+
+/// One argument read before its place is known.
+struct FirstReading<'r> {
+    /// Its place.
+    index: usize,
+    /// What the call writes.
+    node: &'r SourceUse,
+    /// The type its place is declared with.
+    pattern: &'r Type,
+    /// The parameter it can widen ([`widenable`]).
+    widenable: Option<usize>,
+}
+
+/// What the generic value parameters with defaults came to (GEN-8), as
+/// [`Inferred`] gives it on.
+struct SettledDefaults {
+    defaulted: Vec<usize>,
+    defaultable: Vec<usize>,
+    fallback: Vec<bool>,
+}
+
+/// The type packs of a call while its arguments are read.
+#[derive(Default)]
+struct CallPacks {
+    /// What each pack holds, as far as it is known.
+    bound: Vec<hir::TypePackArgument>,
+    /// The packs whose remaining types the values given supply.
+    from_values: Vec<usize>,
+    /// The callbacks whose part check waits, by their positions.
+    deferred_parts: Vec<usize>,
+    /// The count faults that are a callback's own, among the reports.
+    owned_faults: Vec<usize>,
+}
+
+/// What the arguments take their places with, once the parameters and the
+/// packs are resolved.
+struct Placing<'r, 's> {
+    places: &'r Places<'s>,
+    assigned: &'r [Assigned],
+    learned: &'r Learned<'s>,
+    /// The parameters being resolved.
+    own: &'r [Location],
+    type_packs: &'r [hir::TypePackArgument],
+    pack_types: PackTypes<'r>,
+    /// What each parameter that is no pack stands for.
+    map: Vec<(Location, &'r Argument)>,
+    /// The parameters nothing resolved.
+    unfound: Vec<Location>,
+    /// The packs the call leaves open (GEN-2b).
+    open_packs: Vec<Location>,
+    /// True in a generic graph, which has instances that read again (GEN-7).
+    generic_body: bool,
+    takes: Takes,
+}
+
+impl Placing<'_, '_> {
+    /// Whether a pack that a tuple or the values given supply later can
+    /// give `pattern` its type. `value_pack` is the argument's own pack.
+    fn supplies_context(
+        &self,
+        program: &Program,
+        pattern: &Type,
+        value_pack: Option<usize>,
+    ) -> bool {
+        let Some((module, declaration, _)) = self.places.callable else {
+            return false;
+        };
+        let mut evidence = Vec::new();
+        for (index, generic) in self.places.generics.iter().enumerate() {
+            if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                continue;
+            }
+            let from_tuple = self.learned.late.contains(&generic.at)
+                || !self.open_packs.contains(&generic.at)
+                    && self
+                        .type_packs
+                        .iter()
+                        .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
+            let from_values =
+                value_pack != Some(index) && supplies_pack(self.places.slots, self.assigned, index);
+            if from_tuple || from_values {
+                evidence.push(generic.at);
+            }
+        }
+        mentions(
+            pattern,
+            &pack_bindings(
+                program,
+                &program.modules[module].declarations[declaration],
+                &self.unfound,
+                &evidence,
+            ),
+        )
+    }
+}
+
+/// The place one argument takes.
+struct ArgumentPlace<'r> {
+    /// The argument, by its position in the call.
+    position: usize,
+    /// The place, among those of the call.
+    index: usize,
+    /// The place, with its resolved type.
+    slot: Slot<'r>,
+    /// True for a trace's place (TST-5).
+    traced: bool,
+    /// True when a type pack gives the argument its type.
+    pack_typed: bool,
+    /// True when nothing is expected of the argument.
+    placeless: bool,
+}
+
+/// The arguments in their places, as [`Inferred`] gives them on.
+struct PlacedArguments {
+    arguments: Vec<hir::Argument>,
+    checked: super::arguments::CheckedArguments,
+    contextual: Vec<hir::ContextualArgument>,
+    missing_pack_context: Vec<usize>,
+}
+
+/// Where each generic parameter that nothing is `found` for is declared.
+fn unfound(generics: &[GenericParameter], found: &[Option<Argument>]) -> Vec<Location> {
+    generics
+        .iter()
+        .zip(found)
+        .filter(|(_, found)| found.is_none())
+        .map(|(generic, _)| generic.at)
+        .collect()
+}
+
+/// What each generic parameter that is no pack stands for: `unresolved`
+/// for one nothing is `found` for.
+fn known_arguments<'r>(
+    generics: &[GenericParameter],
+    found: &'r [Option<Argument>],
+    unresolved: &'r Argument,
+) -> Vec<(Location, &'r Argument)> {
+    generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(unresolved)))
+        .collect()
+}
+
+/// Written value arguments and static function templates are
+/// checked during the source pass. Preserve the precedence of
+/// argument inference over the result payload fallback, too.
+fn source_contexts<'s>(
+    places: &Places<'s>,
+    assigned: &[Assigned],
+    found: &[Option<Argument>],
+    takes: Takes,
+) -> Vec<&'s Type> {
+    let (generics, patterns) = (places.generics, &places.patterns);
+    let mut contexts: Vec<_> = generics
+        .iter()
+        .zip(found)
+        .filter_map(|(generic, value)| match (&generic.kind, value) {
+            (GenericKind::Value(ty), Some(_)) => Some(ty),
+            _ => None,
+        })
+        .chain(
+            patterns
+                .iter()
+                .copied()
+                .filter(|ty| matches!(ty, Type::Function(_))),
+        )
+        .chain(places.result_fallback.iter().map(|(result, _)| *result))
+        .collect();
+    if takes == Takes::Fields {
+        // Constructor replay completes type arguments and fits
+        // typed fields. Context-only fields and dependent generic
+        // defaults still need their original source reading.
+        contexts.extend(assigned.iter().filter_map(|field| {
+            let slot = field.slot?;
+            field_needs_argument_place(&field.value).then_some(patterns[slot])
+        }));
+        contexts.extend(generics.iter().zip(&places.defaults).filter_map(
+            |(generic, default)| match (&generic.kind, default) {
+                (GenericKind::Value(ty), Some(_)) => Some(ty),
+                _ => None,
+            },
+        ));
+    }
+    contexts
+}
+
+/// What an argument is read as before its place, `pattern`, is known.
+/// Nothing is expected of the value,
+/// but that the place is an endpoint: the argument of
+/// `valid<T>(input: endpoint<T>)` is an endpoint of whatever
+/// the input holds, and says what `T` is (TIME-9).
+/// In an eval the place is a trace (TST-5): a sequence there
+/// is one written out, and its cells say what it is of.
+fn first_place<'r>(
+    pattern: &'r Type,
+    unfound: &[Location],
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Cow<'r, Type> {
+    match pattern {
+        Type::Endpoint(_) => Cow::Borrowed(pattern),
+        // TST-5: a trace's cells take the declared shape of their
+        // place even while a generic parameter in it is unknown: a
+        // dictionary written as pairs is no list of abbreviated
+        // tuples where its place is a `dict<K, V>`, and its entries
+        // then say what the parameter is (#838).
+        Type::Trace { cell, .. }
+            if matches!(**cell, Type::Dict { .. }) && mentions(cell, unfound) =>
+        {
+            let unknown = Argument::Type(Type::Unknown);
+            let map: Vec<(Location, &Argument)> = generics
+                .iter()
+                .zip(found)
+                .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unknown)))
+                .collect();
+            Cow::Owned(Type::Trace {
+                cell: Box::new(substitute_within(cell, &map)),
+                style: None,
+            })
+        }
+        Type::Trace { .. } => Cow::Owned(Type::Trace {
+            cell: Box::new(Type::Unknown),
+            style: None,
+        }),
+        _ => Cow::Owned(Type::Unknown),
+    }
 }
 
 /// The positions of a call's arguments, or of a constructor's fields, in

@@ -106,7 +106,7 @@ pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
 
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
 /// CSVC-23).
-fn id(program: &Program, ty: &Type) -> bool {
+pub(super) fn id(program: &Program, ty: &Type) -> bool {
     let Type::Named {
         module,
         declaration,

@@ -793,3 +793,34 @@ adaptor served serves wire { wire = wire.send }",
         assert!(text.contains("fn_capture_0_0_hgl"), "{adaptor}\n{text}");
     }
 }
+
+/// CSVC-6, CSVC-23, TYPE-9: an id is one endpoint and a scalar of a struct's
+/// bundle, so a struct that holds a request's key is written wherever one that
+/// holds a `str` is (#2832).
+#[test]
+fn a_struct_holds_a_requests_key() {
+    let holds = |key: &str| {
+        format!(
+            "struct Asked {{ key: {key}
+    to: i64 }}
+struct Commands {{ asked: list<Asked> }}
+struct Event {{ asked: atomic<Asked> }}
+fn listed(all: atomic<list<Asked>>) -> atomic<Commands> {{ when {{ return Commands(asked: all) }} }}
+fn event(one: atomic<Asked>) -> dict<i64, Event> {{
+    when {{ return delta<dict<i64, Event>>(updated: [1: delta<Event>(asked: one)]) }}
+}}
+fn parts(one: atomic<Asked>) -> Asked {{ when {{ return one }} }}
+fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }}
+"
+        )
+    };
+    written(&holds("str"));
+    let text = written(&holds("tuple<requestor_id, request_id>"));
+    let key = "::hglrt::tuple_value<::hglrt::requestor_id, ::hglrt::request_id>";
+    in_order(
+        &text,
+        &[&format!(
+            "::hgraph::Field<\"key\", {key}>, ::hgraph::Field<\"to\""
+        )],
+    );
+}

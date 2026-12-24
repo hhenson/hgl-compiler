@@ -171,6 +171,7 @@ mod tests {
     use super::*;
 
     use hgl_lower::reasons::{EACH, RUNS, SELECTION, WIRE};
+    use proc_macro2::{Spacing, TokenStream, TokenTree};
 
     // Check the catalogue in both directions so stale entries and
     // uncatalogued names cannot escape the tracker check.
@@ -242,23 +243,68 @@ mod tests {
         }
     }
 
+    /// Adds each `NAME` that the code of `stream` writes as `reasons::NAME`,
+    /// the arguments of macros included. A comment is no token, and a string
+    /// or a documentation comment is one literal, so neither counts.
+    fn references(stream: TokenStream, found: &mut BTreeSet<String>) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for tree in &tokens {
+            if let TokenTree::Group(group) = tree {
+                references(group.stream(), found);
+            }
+        }
+        for path in tokens.windows(4) {
+            if let [
+                TokenTree::Ident(module),
+                TokenTree::Punct(first),
+                TokenTree::Punct(second),
+                TokenTree::Ident(name),
+            ] = path
+                && module == "reasons"
+                && first.as_char() == ':'
+                && first.spacing() == Spacing::Joint
+                && second.as_char() == ':'
+            {
+                let name = name.to_string();
+                // A constant's name: `reasons::with` is a function.
+                if !name.contains(|c: char| c.is_ascii_lowercase()) {
+                    found.insert(name);
+                }
+            }
+        }
+    }
+
+    /// A reason that only a comment or a string names has no site (#1516).
+    #[test]
+    fn only_code_references_a_reason() {
+        let source = r##"
+            //! `reasons::MODULE`
+            /// Refuses with [`reasons::DOCUMENTED`].
+            fn site() {
+                // reasons::COMMENTED, /* reasons::NESTED */
+                let text = "reasons::QUOTED";
+                let raw = r#"reasons::RAW"#;
+                refuse(reasons::with(&reasons::USED, &[]));
+                refuse!(at, emit::reasons::IN_A_MACRO_2);
+            }
+        "##;
+        let mut found = BTreeSet::new();
+        references(source.parse().unwrap(), &mut found);
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            ["IN_A_MACRO_2", "USED"]
+        );
+    }
+
     fn check_sites<'a>(catalogue: &[&Reason], sources: impl IntoIterator<Item = &'a str>) {
-        let referenced: BTreeSet<_> = sources
-            .into_iter()
-            .flat_map(|source| {
-                source
-                    .match_indices("reasons::")
-                    .filter_map(|(at, prefix)| {
-                        let name = source[at + prefix.len()..]
-                            .split(|c: char| {
-                                !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_'
-                            })
-                            .next()?;
-                        (!name.is_empty()).then_some(name)
-                    })
-            })
+        let mut referenced = BTreeSet::new();
+        for source in sources {
+            references(source.parse().expect("Rust source"), &mut referenced);
+        }
+        let names: BTreeSet<_> = catalogue
+            .iter()
+            .map(|reason| reason.name.to_string())
             .collect();
-        let names: BTreeSet<_> = catalogue.iter().map(|reason| reason.name).collect();
         assert_eq!(names.len(), catalogue.len(), "duplicate refusal reason");
         assert_eq!(names, referenced);
     }

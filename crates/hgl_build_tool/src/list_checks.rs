@@ -2,7 +2,9 @@
 //! (hgl-compiler#2694).
 //!
 //! These are tests of the crates they check, and `cargo test` runs them
-//! among all the others. This runs only them, so that a change that adds a
+//! among all the others, but for those that it ignores without `nightly`:
+//! the two of Core's conformance packs in [`STATIC`], and [`PINS`]. This runs
+//! only these checks, so that a change that adds a
 //! file, a rule, a fixture or an example learns in minutes that a list did
 //! not follow it. The recipe runs it as an early step, and `tests.toml`
 //! runs it from the packed test programs, on a host with no Cargo.
@@ -246,19 +248,25 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
             return Ok(false);
         }
     }
-    // Only a run that names neither half compares with the base.
-    let merge_base = match selection {
-        Selection::Auto => checkout::merge_base(&root, base),
+    // Only a run that names neither half compares with the base. Its table is
+    // read first, since the checks take minutes, and compared last.
+    let compared = match selection {
+        Selection::Auto => match checkout::base_file(&root, base, LAYER_TABLE) {
+            Ok(compared) => Some(compared),
+            Err(reason) => {
+                eprintln!("check-lists: no check was run: {reason}");
+                return Ok(false);
+            }
+        },
         Selection::Static | Selection::Pins => None,
     };
     let groups: &[&[Check]] = match selection {
         Selection::Static => &[STATIC],
         Selection::Pins => &[PINS],
-        // Without a base to compare with, the pins' checks run.
         Selection::Auto
-            if merge_base
-                .as_deref()
-                .is_none_or(|commit| checkout::pins_differ(&root, commit)) =>
+            if compared
+                .as_ref()
+                .is_some_and(|(commit, _)| checkout::pins_differ(&root, commit)) =>
         {
             &[STATIC, PINS]
         }
@@ -278,24 +286,15 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         };
     }
     // Last, so that what rose is at the end of the output.
-    if let Selection::Auto = selection {
-        let table = merge_base.and_then(|commit| checkout::show(&root, &commit, LAYER_TABLE));
-        passed &= layers_hold(&root, table.as_deref())?;
+    if let Some((_, table)) = compared {
+        passed &= layers_hold(&root, &table)?;
     }
     Ok(passed)
 }
 
 /// Holds the analyser's layer table to the base's, `base`, as the gate's
-/// `check-analyser-layers` does. Without the base's table nothing is compared,
-/// so that fails.
-fn layers_hold(root: &Path, base: Option<&str>) -> Result<bool> {
-    let Some(base) = base else {
-        eprintln!(
-            "check-lists: the base's {LAYER_TABLE} cannot be read, so the table is not compared: \
-             fetch the base, or name it with --base"
-        );
-        return Ok(false);
-    };
+/// `check-analyser-layers` does.
+fn layers_hold(root: &Path, base: &str) -> Result<bool> {
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(base.as_bytes())?;
     analyser_layers::check(&root.join(LAYER_TABLE), file.path())
