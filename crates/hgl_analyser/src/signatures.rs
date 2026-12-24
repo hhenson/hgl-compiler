@@ -721,7 +721,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                             check(member.value, ty, &place, diagnostics);
                         }
                     }
-                } else if *predicate == Predicate::Equal {
+                } else if matches!(predicate, Predicate::Equal | Predicate::NotEqual) {
                     check(*compared, ty, &place, diagnostics);
                 }
             }

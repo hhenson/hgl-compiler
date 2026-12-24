@@ -1015,8 +1015,8 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span);
         let cycles_before = self.solver.cycles();
-        let (((mut selected, untold), function_errors), excluded) =
-            self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
+        let ((((mut selected, untold), function_errors), excluded), unjudged) = self
+            .with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
                     &candidates,
@@ -1084,6 +1084,8 @@ impl<'a> Typer<'a> {
                         (&given, &wanted),
                         (!candidates.is_empty(), &selected),
                     ));
+                } else {
+                    self.report_unjudged(unjudged, at);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }

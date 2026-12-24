@@ -153,6 +153,10 @@ impl Reader<'_> {
             // an anonymous function's parameter. Which other types
             // those may have is for the pass that knows the phase.
             Holds::Local | Holds::LambdaParameter => Position::PLAIN,
+            // GEN-10d, condition 5: one type is written on each side of a
+            // relation, as a member of its set and as an argument of an
+            // operator requirement, and a type pack is no type.
+            Holds::Relation | Holds::Set | Holds::PredicateCall => Position::OPERAND,
             _ => Position::OPEN,
         }
     }
@@ -351,7 +355,7 @@ impl Reader<'_> {
     /// condition applies the strip once T is resolved.
     fn strip_null(&mut self, used: Use) -> Type {
         let in_requires = self.body().parents.root(used.term) == Some(Slot::Requires);
-        let inner = self.inner(used, Position::OPEN);
+        let inner = self.inner(used, Position::OPERAND);
         if !in_requires {
             if let Some(name) = walk::tokens(self.body(), used).next() {
                 self.diagnostics.emit(error(

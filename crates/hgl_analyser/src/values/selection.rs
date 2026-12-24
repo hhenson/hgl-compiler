@@ -203,16 +203,15 @@ impl<'a, P> Selector<'a, P> {
 }
 
 /// Rank admitted readings by payload count, exactness and specificity,
-/// and tell whether a pending candidate could change the selection
+/// and give the pending candidates that could change the selection
 /// (ERR-15, GEN-5, GEN-7, GEN-12).
 pub(super) fn rank<C>(
     known: Vec<(Vec<usize>, C)>,
     possible: Vec<(usize, C)>,
-    mut untold: bool,
     generic_operand: bool,
     exact: impl Fn(&C, &C) -> Specific,
     structurally_outranks: impl Fn(&C, &C) -> bool,
-) -> (Vec<C>, bool) {
+) -> (Vec<C>, Vec<C>) {
     // ERR-15: rank only candidates taking the fewest result payloads.
     let fewest = known.iter().map(|(reads, _)| reads.len()).min();
     let mut selected = known
@@ -233,13 +232,18 @@ pub(super) fn rank<C>(
         Specific::Same => structurally_outranks(left, right),
         Specific::Less | Specific::Neither => generic_operand && structurally_outranks(left, right),
     };
-    untold |= possible.iter().any(|(reads, unknown)| {
-        fewest.is_none_or(|fewest| {
-            *reads < fewest
-                || *reads == fewest && !selected.iter().any(|admitted| settles(admitted, unknown))
+    let pending = possible
+        .into_iter()
+        .filter(|(reads, unknown)| {
+            fewest.is_none_or(|fewest| {
+                *reads < fewest
+                    || *reads == fewest
+                        && !selected.iter().any(|admitted| settles(admitted, unknown))
+            })
         })
-    });
-    (selected, untold)
+        .map(|(_, unknown)| unknown)
+        .collect();
+    (selected, pending)
 }
 
 /// How specific one type of a candidate's signature is beside another's
@@ -803,32 +807,30 @@ mod tests {
             std::cmp::Ordering::Less => Specific::Less,
             std::cmp::Ordering::Equal => Specific::Same,
         };
-        let (selected, untold) = rank(
+        let (selected, pending) = rank(
             vec![(vec![0], 3), (vec![], 1), (vec![], 2)],
             vec![(1, 4)],
-            false,
             false,
             exact,
             |left, right| left < right,
         );
         assert_eq!(selected, [2]);
-        assert!(!untold);
+        assert!(pending.is_empty());
     }
 
     // GEN-7 keeps a structural match in a generic body when exactness depends on the instance.
     #[test]
     fn pending_admission_can_change_the_selected_candidate() {
         for generic_operand in [false, true] {
-            let (selected, untold) = rank(
+            let (selected, pending) = rank(
                 vec![(vec![], 1)],
                 vec![(0, 2)],
-                false,
                 generic_operand,
                 |_, _| Specific::Neither,
                 |left, right| left < right,
             );
             assert_eq!(selected, [1]);
-            assert_eq!(untold, !generic_operand);
+            assert_eq!(pending.is_empty(), generic_operand);
         }
     }
 

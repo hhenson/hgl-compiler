@@ -5642,6 +5642,119 @@ fn recovered_conjunction_can_reject_a_call() {
     );
 }
 
+/// GEN-10a, GEN-17: `types` and `arg_keys` view one type pack, and any
+/// other operand rejects where it is written, called or not.
+#[test]
+fn a_pack_view_rejects_an_operand_that_is_no_pack() {
+    let mismatch = "type/type.mismatch";
+    for condition in [
+        "each X in types(T) { X == i64 }",
+        "any X in types(T) { X == i64 }",
+        "each X in arg_keys(T) { T[X] == i64 }",
+        "each X in types() { X == i64 }",
+        "each X in types(items) { X == i64 }",
+        "each X in types(Price) { X == i64 }",
+        "each X in types(Ts, Us) { X == i64 }",
+    ] {
+        for declaration in [
+            "const fn f<T, ...Ts, ...Us>(value: T, items: ...Ts, others: ...{Us}) -> i64",
+            "operator f<T, ...Ts, ...Us>(value: T, items: ...Ts, others: ...{Us}) -> i64",
+        ] {
+            let body = if declaration.starts_with("const") {
+                " => 1"
+            } else {
+                ""
+            };
+            let source =
+                format!("struct Price {{ bid: f64 }}\n{declaration} requires {condition}{body}\n");
+            let checked = module(&source);
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, [mismatch], "{source}\n{}", checked.report);
+        }
+    }
+    for condition in [
+        "each X in types(Ts) { X == i64 }",
+        "each X in arg_keys(Us) { Us[X] == i64 }",
+        // EXPR-1: parentheses around the name change nothing.
+        "each X in types((Ts)) { X == i64 }",
+        "each X in arg_keys((Us)) { Us[X] == i64 }",
+    ] {
+        let checked = module(&format!(
+            "const fn f<...Ts, ...Us>(items: ...Ts, others: ...{{Us}}) -> i64 requires {condition} => 1\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
+    }
+}
+
+/// GEN-10d, condition 5: a type pack is no type, so its bare name is not
+/// an operand of a relation, a member of a set or a requirement's argument.
+#[test]
+fn a_bare_pack_in_a_condition_is_no_type() {
+    for condition in [
+        "Ts == i64",
+        "i64 != Ts",
+        "Ts in {i64}",
+        "A in {Ts}",
+        "leaf(Ts) -> str",
+        "A == strip_null(Ts)",
+    ] {
+        for declaration in [
+            "const fn f<A, ...Ts>(value: A, items: ...Ts) -> i64",
+            "operator f<A, ...Ts>(value: A, items: ...Ts) -> i64\nimpl const fn f<A, ...Ts>(value: A, items: ...Ts) -> i64",
+        ] {
+            let source =
+                format!("operator leaf<T>(v: T) -> str\n{declaration} requires {condition} => 1\n");
+            let checked = module(&source);
+            let found: Vec<_> = checked
+                .findings
+                .iter()
+                .map(|f| (f.code.as_str(), f.primary.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [("type/type.not_a_type", "Ts")],
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+    let checked =
+        module("const fn f<...Ts>(items: ...Ts) -> i64 requires tuple<...Ts> == tuple<i64> => 1\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-13: a constant compared by `!=` is held to the type of the
+/// generic value parameter where it is written, as one compared by `==` is.
+#[test]
+fn a_constant_after_not_equal_is_of_the_parameters_type() {
+    for (condition, code) in [
+        ("mode {} .nothing", "name/member.unknown"),
+        ("mode {} 1", "type/type.mismatch"),
+        ("1 {} mode", "type/type.mismatch"),
+        ("n {} \"a\"", "type/type.mismatch"),
+        ("!(n {} \"a\")", "type/type.mismatch"),
+        ("n {} 1 && mode {} .slow", ""),
+    ] {
+        for declaration in [
+            "const fn f<const mode: Mode, const n: i64>() -> i64 requires {} => 1",
+            "struct S<const mode: Mode, const n: i64> requires {} { v: i64 }",
+            "operator f<const mode: Mode, const n: i64>(v: i64) -> i64 requires {}",
+            "operator f<const mode: Mode, const n: i64>(v: i64) -> i64\n\
+             impl const fn f<const mode: Mode, const n: i64>(v: i64) -> i64 requires {} => 1",
+        ] {
+            let [equal, unequal] = ["==", "!="].map(|relation| {
+                let condition = condition.replace("{}", relation);
+                let declaration = declaration.replace("{}", &condition);
+                module(&format!("enum Mode {{ slow, fast }}\n{declaration}\n"))
+            });
+            assert_eq!(unequal.summary(), equal.summary(), "{}", unequal.report);
+            let codes: Vec<_> = unequal.findings.iter().map(|f| f.code.as_str()).collect();
+            let expected: Vec<_> = [code].into_iter().filter(|code| !code.is_empty()).collect();
+            assert_eq!(codes, expected, "{condition}\n{}", unequal.report);
+        }
+    }
+}
+
 /// GEN-10: only recovery inside the argument list changes view arity.
 #[test]
 fn pack_view_requires_one_written_entry() {
@@ -5716,4 +5829,518 @@ fn a_size_the_requires_does_not_equate_is_no_other_size() {
             checked.report
         );
     }
+}
+
+/// GEN-3, GEN-15: an equality or a membership of a computed or grouped
+/// operand is worked out with the call's values. Each row is a condition,
+/// the generic parameters, and arguments that do not and do fit.
+#[test]
+fn a_requires_of_computed_operands_is_judged_at_the_call() {
+    let rows = [
+        ("const n: i64", "n + 1 == 3", "5", "2"),
+        ("const n: i64", "3 == n + 1", "5", "2"),
+        ("const n: i64", "-n == 3", "5", "-3"),
+        ("const n: i64", "n + 1 in {3}", "5", "2"),
+        ("const n: i64", "n + 1 != 3", "2", "5"),
+        ("const n: i64", "!(n + 1 == 3)", "2", "5"),
+        ("const n: i64, const m: i64", "n == m + 1", "5, 5", "6, 5"),
+        ("const n: i64, const m: i64", "n in {m + 1}", "5, 5", "6, 5"),
+        ("const n: i64", "(n) == 3", "5", "3"),
+        ("T", "(T) == i64", "str", "i64"),
+        ("T", "((T)) in {i64}", "str", "i64"),
+        ("const n: i64", "(n > 2) == true", "1", "3"),
+        ("const n: i64", "(n > 2) in {true}", "1", "3"),
+        ("const n: i64", "(n > 2 && n < 5) != false", "7", "4"),
+        (
+            "const n: i64, const k: bool",
+            "k == (n > 2)",
+            "1, true",
+            "3, true",
+        ),
+        ("const n: i64", "n + 1 == 4 || n == 7", "1", "3"),
+        ("const s: str", "s + \"a\" == \"ba\"", "\"c\"", "\"b\""),
+        ("const x: f64", "x * 2 == 3", "1.0", "1.5"),
+    ];
+    let mut text = String::new();
+    let mut unmet = Vec::new();
+    for (index, (generics, condition, unfit, fit)) in rows.into_iter().enumerate() {
+        text += &format!(
+            "const fn f{index}<{generics}>() -> i64 requires {condition} => 1\n\
+             struct S{index}<{generics}> requires {condition} {{ v: i64 }}\n\
+             const fn fit{index}() -> i64 => f{index}<{fit}>() + S{index}<{fit}>(v: 1).v\n"
+        );
+        for call in [
+            format!("f{index}<{unfit}>()"),
+            format!("S{index}<{unfit}>(v: 1).v"),
+        ] {
+            // `module` writes the module's line above the text.
+            let line = text.lines().count() + 2;
+            let before = format!("const fn unfit{line}() -> i64 => ");
+            text += &format!("{before}{call}\n");
+            unmet.push(format!(
+                "m.hgl:{line}:{} constraint/requires.unmet GEN-3",
+                before.len() + 1
+            ));
+        }
+    }
+    let checked = module(&text);
+    assert_eq!(checked.summary(), unmet, "{}", checked.report);
+    assert!(
+        (checked.findings.iter()).all(|finding| finding.message.contains("does not hold")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3: a condition of constants alone is judged, and one this compiler
+/// cannot work out is not taken to hold, though every argument is known.
+#[test]
+fn a_requires_that_is_not_told_for_known_arguments_is_refused() {
+    let checked = module(concat!(
+        "const A: i64 = 1\n",
+        "const F: str = format(\"{}\", 1)\n",
+        "const fn constant<T>(x: T) -> i64 requires A == 2 => 1\n",
+        "const fn computed<const s: str>() -> i64 requires s == F => 1\n",
+        "const fn a() -> i64 => constant(1)\n",
+        "const fn b() -> i64 => computed<\"1\">()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:24 constraint/requires.unmet GEN-3",
+            "m.hgl:7:24 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.findings[0].message.contains("does not hold"));
+    assert!(checked.findings[1].message.contains("not known to hold"));
+}
+
+/// GEN-3, GEN-10: the types of a struct's pack are not given to the check
+/// of its `requires` (#2101), so an application that keeps it is not
+/// refused as one this compiler cannot judge, written or in an instance.
+#[test]
+fn a_structs_requires_over_its_pack_is_not_refused_as_unjudged() {
+    let checked = module(concat!(
+        "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
+        "const fn read(value: Tagged<i64>) -> i64 => value.value\n",
+        "const fn zero<T>() -> Tagged<T> => {value: 0}\n",
+        "const fn made() -> i64 => read(zero<i64>())\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-18: a call with no type pack that a graph instance completes
+/// is judged with the laws of the function it gives. A law the function has
+/// not, or the body does not state, is not met.
+#[test]
+fn a_law_is_judged_where_a_graph_instance_completes_the_call() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n",
+        "impl const fn plus(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn minus(a: i64, b: i64) -> i64 => a - b\n",
+        "const fn keep<U>(value: U, f: const fn(i64, i64) -> i64) -> U requires associative(f) => value\n",
+        "fn known<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, plus)\n",
+        "    return kept\n",
+        "}\n",
+        "fn stated<T>(const input: T, f: const fn(i64, i64) -> i64) -> i64 requires associative(f) {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, f)\n",
+        "    return kept\n",
+        "}\n",
+        "fn lacks<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, minus)\n",
+        "    return kept\n",
+        "}\n",
+        "fn unstated<T>(const input: T, f: const fn(i64, i64) -> i64) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, f)\n",
+        "    return kept\n",
+        "}\n",
+        "fn holds() -> i64 => known(3) + stated(3, plus)\n",
+        "fn fails() -> i64 => lacks(3) + unstated(3, plus)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:30:22 constraint/requires.unmet GEN-3",
+            "m.hgl:30:33 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-13b: `type(N)` is the type the parameter is declared with,
+/// or else that of the value it is given, a list, a tuple or a module's
+/// constant too, by `==`, `!=` and `in`, for a function, a struct and a
+/// candidate. An empty list alone has no type, so nothing of it is known.
+#[test]
+fn a_requires_reads_the_type_of_a_list_or_a_tuple() {
+    let checked = module(concat!(
+        "const XS: list<i64> = [1, 2]\n",
+        "const fn whole<N>() -> bool requires type(N) == list<i64> => true\n",
+        "const fn other<N>() -> bool requires type(N) != i64 => true\n",
+        "const fn among<N>() -> bool requires type(N) in {list<i64>, tuple<i64, str>} => true\n",
+        "const fn typed<const N: list<i64>>() -> bool requires type(N) == list<i64> => true\n",
+        "struct W<N> requires type(N) == list<i64> { v: i64 }\n",
+        "operator pick(v: i64) -> i64\n",
+        "impl const fn pick<const m: list<i64>>(v: i64) -> i64 requires type(m) == list<i64> => 1\n",
+        "const fn a() -> bool => whole<[1, 2]>() && whole<XS>() && typed<[]>()\n",
+        "const fn b() -> bool => other<[1, 2]>() && other<(1, \"a\")>()\n",
+        "const fn c() -> bool => among<[1]>() && among<(1, \"a\")>()\n",
+        "const fn d(w: W<[1]>) -> i64 => pick(1, m: [1]) + pick(1, m: [])\n",
+        // Line 14: none of these holds.
+        "const fn e() -> bool => whole<[\"a\"]>()\n",
+        "const fn f() -> bool => other<3>()\n",
+        "const fn g() -> bool => among<[1.5]>()\n",
+        "const fn h(w: W<[\"a\"]>) -> i64 => 1\n",
+        "const fn i() -> bool => other<[]>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:25 constraint/requires.unmet GEN-3",
+            "m.hgl:15:25 constraint/requires.unmet GEN-3",
+            "m.hgl:16:25 constraint/requires.unmet GEN-3",
+            "m.hgl:17:15 constraint/requires.unmet GEN-3",
+            "m.hgl:18:25 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9: a `requires` that names an operator with a rejected candidate is
+/// not reported again where a function, a struct or a candidate has it.
+#[test]
+fn a_requires_of_a_rejected_candidate_is_reported_once() {
+    let checked = module(concat!(
+        "operator broken<T>(value: T) -> i64\n",
+        "impl const fn broken<...Ts>(a: ...Ts, b: ...Ts) -> i64 => 1\n",
+        "const fn needs<T>(v: T) -> i64 requires broken(T) -> i64 => 1\n",
+        "struct S<T> requires broken(T) -> i64 { v: T }\n",
+        "operator via<T>(v: T) -> i64\n",
+        "impl const fn via<T>(v: T) -> i64 requires broken(T) -> i64 => 1\n",
+        "const fn called(s: S<i64>) -> i64 => needs(1) + via(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:39 type/pack.duplicate FN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-17, TYPE-18: a struct applied to a member or an expansion
+/// of a pack, or to the `type(...)` of a value of the declaration's own
+/// parameter, is told where those are given, not where it is written.
+#[test]
+fn a_requires_of_an_argument_not_yet_given_is_not_refused() {
+    let checked = module(concat!(
+        "struct Only<T> requires T == i64 || T == tuple<i64, i64> { v: T }\n",
+        "const KEY: str = \"item\"\n",
+        "const fn subject(item: i64) -> i64 => item\n",
+        "const fn relay<...Ps>(f: const fn(...{Ps}) -> i64, held: Only<Ps[KEY]>?) -> i64 => 1\n",
+        "const fn spread<...Ts>(held: Only<tuple<...Ts>>?, rest: ...Ts) -> i64 => 1\n",
+        "const fn uses() -> i64 => relay(subject, null) + spread(null, 1, 2)\n",
+        "const INTEGER: Type = type(1)\n",
+        "struct Tagged<const K: Type> requires K == INTEGER { id: i64? }\n",
+        "const fn rows<T>() -> list<T> => []\n",
+        "struct Outer<T> { item: T?\n nested: Tagged<type(rows<T>()[0])>? }\n",
+        "test made { let held = Outer<i64>() }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-5 (A6), GEN-6: a candidate's computed condition, its
+/// operator's, and the check of a candidate's declared types against it.
+#[test]
+fn a_computed_requires_of_a_candidate_or_its_operator_is_judged() {
+    let checked = module(concat!(
+        "operator only<const n: i64>(v: list<i64, n>) -> i64\n",
+        "impl const fn only<const n: i64>(v: list<i64, n>) -> i64 requires n * 2 == 6 => 1\n",
+        "operator even<const n: i64>(v: list<i64, n>) -> i64 requires n % 2 == 0\n",
+        "impl const fn even<const n: i64>(v: list<i64, n>) -> i64 => 1\n",
+        "const fn a(v: list<i64, 3>) -> i64 => only(v)\n",
+        "const fn b(v: list<i64, 4>) -> i64 => only(v)\n",
+        "const fn c(v: list<i64, 4>) -> i64 => even(v)\n",
+        "const fn d(v: list<i64, 3>) -> i64 => even(v)\n",
+        "operator pair<const n: i64>(v: list<i64, n>) -> i64 requires n + 1 == 3\n",
+        "impl const fn pair(v: list<i64, 3>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:39 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:39 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:15 operator/impl.requires GEN-6",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, TYPE-18: a type is a value, so a generic value parameter of
+/// `Type` is compared with a type written out or with a type parameter.
+#[test]
+fn a_type_value_is_compared_with_a_type() {
+    for (condition, met, unmet) in [
+        ("K == i64", "1", "\"s\""),
+        ("i64 == K", "1", "\"s\""),
+        ("K != i64", "\"s\"", "1"),
+        ("!(K == i64)", "\"s\"", "1"),
+        ("K in {i64, f64}", "1.0", "\"s\""),
+        ("K == list<i64>", "[1]", "[\"s\"]"),
+        ("K == INTEGER", "1", "\"s\""),
+        ("T == K", "1", "\"s\""),
+        ("K == T", "1", "\"s\""),
+        ("T in {K, str}", "1", "1.0"),
+        ("type(N) == K", "1", "\"s\""),
+    ] {
+        let checked = module(&format!(
+            "const INTEGER: Type = type(1)\n\
+             const fn f<const K: Type, T, const N: i64>() -> i64 requires {condition} => 1\n\
+             operator op<const K: Type, T, const N: i64>(x: T) -> i64\n\
+             impl const fn op<const K: Type, T, const N: i64>(x: T) -> i64 requires {condition} => 1\n\
+             const fn a() -> i64 => f<type({met}), i64, 1>() + op{{K: type({met}), N: 1}}(1)\n\
+             const fn b() -> i64 => f<type({unmet}), i64, 1>()\n\
+             const fn c() -> i64 => op{{K: type({unmet}), N: 1}}(1)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:7:24 constraint/requires.unmet GEN-3",
+                "m.hgl:8:24 operator/operator.no_candidate GEN-5",
+            ],
+            "{condition}\n{}",
+            checked.report
+        );
+        assert!(!checked.report.contains("not known to hold"), "{condition}");
+    }
+}
+
+/// GEN-3, GEN-10, GEN-17: a pack's key is tested for membership of a set.
+#[test]
+fn a_pack_key_in_a_set_of_constants_is_judged() {
+    let checked = module(concat!(
+        "const fn keyed<...Ps>(args: ...{Ps}) -> i64\n",
+        "    requires each arg in arg_keys(Ps) { arg in {\"a\", \"b\"} } => 1\n",
+        "operator sel<...Ps>(args: ...{Ps}) -> i64\n",
+        "impl const fn sel<...Ps>(args: ...{Ps}) -> i64\n",
+        "    requires each arg in arg_keys(Ps) { arg in {\"a\", \"b\"} } => 1\n",
+        "const fn a() -> i64 => keyed(a: 1, b: 2) + sel(a: 1)\n",
+        "const fn b() -> i64 => keyed(c: 1)\n",
+        "const fn c() -> i64 => sel(c: 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:24 constraint/requires.unmet GEN-3",
+            "m.hgl:9:24 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7c: `calls` in a generic body, each with whether the body makes the
+/// callee's `requires` hold. A refusal is one `requires.unmet`.
+fn assert_body_calls(cases: &[(String, bool)]) {
+    for (text, accepted) in cases {
+        let checked = module(text);
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        if *accepted {
+            assert!(codes.is_empty(), "{text}\n{}", checked.report);
+        } else {
+            assert_eq!(codes, ["constraint/requires.unmet"], "{text}");
+        }
+    }
+}
+
+/// GEN-3, GEN-7c: a member that is the caller's own type parameter is not
+/// told, and leaves the others to settle the set, in either order.
+#[test]
+fn a_set_membership_holds_by_a_member_after_an_unknown_one() {
+    let call = |condition: &str| {
+        format!(
+            "const fn inner<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n\
+             const fn outer<U>(x: U) -> i64 => inner(1, x)\n"
+        )
+    };
+    assert_body_calls(&[
+        (call("A in {B, i64}"), true),
+        (call("A in {i64, B}"), true),
+        (call("A == B || A == i64"), true),
+        (call("A in {f64, B}"), false),
+        (call("A in {B, f64}"), false),
+        (call("!(A in {B, f64})"), false),
+        (
+            "const fn inner<const A: i64, const B: i64>() -> i64 requires A in {B, 1} => 1\n\
+             const fn outer<const U: i64>() -> i64 => inner<1, U>()\n"
+                .to_string(),
+            true,
+        ),
+    ]);
+}
+
+/// GEN-3, GEN-17: a key a quantifier binds is a constant, and its
+/// membership in a set of constants is judged as its equalities are.
+#[test]
+fn a_pack_keys_membership_is_judged() {
+    let named = |condition: &str, call: &str| {
+        format!(
+            "const fn keyed<...Ps>(args: ...{{Ps}}) -> i64 requires {condition} => 1\n\
+             const fn caller() -> i64 => keyed({call})\n"
+        )
+    };
+    let either = r#"each arg in arg_keys(Ps) { arg in {"a", "b"} }"#;
+    let positional = |call: &str| {
+        format!(
+            "const fn keyed<...Ps>(args: ...Ps) -> i64 \
+             requires each k in arg_keys(Ps) {{ k in {{0, 1}} }} => 1\n\
+             const fn caller() -> i64 => keyed({call})\n"
+        )
+    };
+    for (text, accepted) in [
+        (named(either, "a: 1, b: 2"), true),
+        (named(either, "c: 1"), false),
+        (
+            named(r#"any arg in arg_keys(Ps) { arg in {"a"} }"#, "a: 1, b: 2"),
+            true,
+        ),
+        (
+            named(r#"any arg in arg_keys(Ps) { arg in {"c"} }"#, "a: 1, b: 2"),
+            false,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { !(arg in {"c"}) }"#,
+                "a: 1, b: 2",
+            ),
+            true,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { !(arg in {"b"}) }"#,
+                "a: 1, b: 2",
+            ),
+            false,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { arg in {"a", "b"} && Ps[arg] in {i64} }"#,
+                "a: 1",
+            ),
+            true,
+        ),
+        (positional("1, 2"), true),
+        (positional("1, 2, 3"), false),
+    ] {
+        let checked = module(&text);
+        assert_eq!(
+            checked.findings.is_empty(),
+            accepted,
+            "{text}\n{}",
+            checked.report
+        );
+        assert!(
+            accepted || checked.report.contains("does not hold for this call"),
+            "{text}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10, GEN-17: an operator's candidate whose keys are outside the set
+/// is not admitted.
+#[test]
+fn a_candidate_is_refused_by_a_pack_keys_membership() {
+    let call = |key: &str| {
+        module(&format!(
+            "operator sel<...Ps>(args: ...{{Ps}}) -> i64\n\
+             impl const fn sel<...Ps>(args: ...{{Ps}}) -> i64 \
+             requires each arg in arg_keys(Ps) {{ arg in {{\"a\", \"b\"}} }} => 1\n\
+             const fn caller() -> i64 => sel({key}: 1)\n"
+        ))
+    };
+    assert_eq!(call("a").summary(), NONE);
+    let refused = call("c");
+    let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        refused.report
+    );
+}
+
+/// GEN-7c: a type of the caller's is one type with itself, whatever it is,
+/// and is not known to be another, or to differ from it.
+#[test]
+fn a_callers_type_equals_itself() {
+    let pair = |condition: &str, caller: &str| {
+        format!("const fn inner<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n{caller}\n")
+    };
+    let one = "const fn outer<U>(x: U, y: U) -> i64 => inner(x, y)";
+    assert_body_calls(&[
+        (pair("A == B", one), true),
+        (pair("A in {i64, B}", one), true),
+        (pair("A != B", one), false),
+        (pair("!(A == B)", one), false),
+        (
+            pair(
+                "A == B",
+                "const fn outer<U, V>(x: U, y: V) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            pair(
+                "A != B",
+                "const fn outer<U, V>(x: U, y: V) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            pair(
+                "A == B",
+                "const fn outer<U>(x: list<U>, y: U) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            "struct Box<T> { v: T }\n\
+             const fn inner<T, U>(x: T, y: U) -> i64 requires T == Box<U> => 1\n\
+             const fn outer<U>(b: Box<U>, u: U) -> i64 => inner(b, u)\n"
+                .to_string(),
+            true,
+        ),
+        // Beside a condition a membership has to settle.
+        (
+            "const fn inner<A, B, C>(a: A, b: B, c: C) -> i64 \
+             requires A == B && C in {i64, f64} => 1\n\
+             const fn outer<U, V>(x: U, y: U, z: V) -> i64 \
+             requires V in {i64, f64} => inner(x, y, z)\n"
+                .to_string(),
+            true,
+        ),
+        // The callee's parameters are the caller's where it calls itself.
+        (
+            "const fn f<A, B>(a: A, b: B) -> i64 requires A == B => f(a, a)\n".to_string(),
+            true,
+        ),
+        (
+            "const fn f<A, B, C>(a: A, b: B, c: C) -> i64 requires A == B => f(a, c, b)\n"
+                .to_string(),
+            false,
+        ),
+    ]);
 }
