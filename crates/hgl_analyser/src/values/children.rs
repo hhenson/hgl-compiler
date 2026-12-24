@@ -471,7 +471,7 @@ impl Typer<'_> {
     /// (EXPR-7). `None` where it is known only when the program runs:
     /// one that reads a local, a parameter, a `const` parameter among
     /// them, or a call.
-    fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
+    pub(super) fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
         // The value the index comes to, read as every constant is
         // (`crate::constant`), as a value of the key's type.
         let key = match of {

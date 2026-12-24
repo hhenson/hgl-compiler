@@ -4,6 +4,7 @@
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::read_state::Step;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
@@ -113,6 +114,10 @@ impl<'a> Typer<'a> {
                     .collect(),
                 entry: &|read| self.packed_input(read),
                 constants: &self.delta_constants,
+                position: &|of, index| match self.step(of, index) {
+                    Some(Step::Position(position)) => Some(position),
+                    _ => None,
+                },
             };
             for report in invalidated::writes_after_invalidate(node, &statements) {
                 self.results.diagnostics.emit(report);

@@ -132,6 +132,8 @@ pub(crate) use graph_instance::GraphDestinations;
 mod held;
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
+// How many positions a node's lists have since then (TYPE-16e).
+mod list_extent;
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).

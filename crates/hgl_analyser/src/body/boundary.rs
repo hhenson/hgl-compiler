@@ -131,6 +131,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/control.rs",
     // Slice 5 (#1441), C4: hooks and time.
     "values/invalidated.rs",
+    "values/list_extent.rs",
     "values/node.rs",
     "values/capabilities.rs",
     "values/endpoints.rs",
@@ -312,6 +313,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/control.rs", 0),
     // Slice 5 (#1441), C4: hooks and time.
     ("values/invalidated.rs", 0),
+    ("values/list_extent.rs", 0),
     ("values/node.rs", 0),
     ("values/capabilities.rs", 0),
     ("values/endpoints.rs", 1),

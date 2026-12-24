@@ -195,6 +195,7 @@ results_writers = 1
 "values/constants" = 8
 "values/places" = 8
 "values/invalidated" = 8
+"values/list_extent" = 8
 "values/references" = 8
 "values/slots" = 8
 "values/unification" = 8

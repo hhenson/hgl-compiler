@@ -290,6 +290,109 @@ fn a_list_delta_is_read_with_the_size_an_earlier_write_leaves() {
     ));
 }
 
+/// TIME-7, TYPE-16e: the size each list has is its own, and what the writes
+/// before it leave it with.
+#[test]
+fn each_list_has_the_size_the_writes_of_its_own_place_leave() {
+    let pair =
+        |before: &str, value: &str| after("x: i64", "tuple<list<i64>, list<i64>>", before, value);
+    let first = "out = (delta<list<i64>>(size_modified: 2), null)";
+    assert!(pair(first, "(null, delta<list<i64>>())"));
+    assert!(!pair(first, "(delta<list<i64>>(), null)"));
+    // An input passed on to a place, by a literal and by a constant
+    // (EXPR-7), is left to the run, and to that place alone.
+    for index in ["1", "2 - 1"] {
+        let input = |value: &str| {
+            after(
+                "xs: list<i64>",
+                "tuple<list<i64>, list<i64>>",
+                &format!("out[{index}] = xs"),
+                value,
+            )
+        };
+        assert!(input("(delta<list<i64>>(), null)"), "{index}");
+        assert!(!input("(null, delta<list<i64>>())"), "{index}");
+    }
+
+    // A size that is known shrinks to one that is.
+    let list = |before: &str, value: &str| after("x: i64", "list<i64>", before, value);
+    let two = "out = delta<list<i64>>(size_modified: 2)";
+    assert!(list(two, "delta<list<i64>>(size_modified: -2)"));
+    assert!(list(two, "delta<list<i64>>(size_modified: -3)"));
+    assert!(!list(two, "delta<list<i64>>(size_modified: -1)"));
+    assert!(list(
+        &format!("{two}\nout = delta<list<i64>>(size_modified: -1)"),
+        "delta<list<i64>>(size_modified: -1)"
+    ));
+    assert!(!list(
+        "out = delta<list<i64>>(size_modified: x)",
+        "delta<list<i64>>(size_modified: -2)"
+    ));
+
+    // A position that a list drops comes back empty.
+    let nested = |before: &str, value: &str| after("x: i64", "list<list<i64>>", before, value);
+    let sized = "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])";
+    let empty = |at: &str| format!("delta<list<list<i64>>>(updated: [{at}: delta<list<i64>>()])");
+    assert!(nested(&format!("out = {sized}"), &empty("1")));
+    assert!(!nested(&format!("out = {sized}"), &empty("0")));
+    assert!(!nested(&format!("out = {sized}"), &empty("x")));
+    let dropped = "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2), \
+                   1: delta<list<i64>>(size_modified: 2)])\n\
+                   out = delta<list<list<i64>>>(size_modified: -1)";
+    assert!(nested(dropped, &empty("1")));
+    assert!(!nested(dropped, &empty("0")));
+}
+
+/// TIME-7: a pass of a loop finds the lists as the passes before it left
+/// them, and one that no pass moves is as it was before the loop.
+#[test]
+fn a_loop_reads_a_list_as_an_earlier_pass_leaves_it() {
+    let body = |body: &str| {
+        in_handler(
+            "step: i64",
+            "list<i64>",
+            &format!("invalidate(out)\n{body}"),
+        )
+    };
+    let empty = "out = delta<list<i64>>()";
+    let two = "out = delta<list<i64>>(size_modified: 2)";
+    // Two positions with no value, in each pass that reaches the empty one.
+    assert_eq!(
+        body(&format!(
+            "for i in 0..<step {{\nif i > 0 {{\n{empty}\n}}\n{two}\n}}"
+        )),
+        [0; 0]
+    );
+    assert_eq!(
+        body(&format!(
+            "var i = 0\nwhile i < step {{\nif i > 0 {{\n{empty}\n}}\n{two}\ni += 1\n}}"
+        )),
+        [0; 0]
+    );
+    // The loop may leave them to what follows it, or not have run.
+    assert_eq!(
+        body(&format!("for i in 0..<step {{\n{two}\n}}\n{empty}")),
+        [0; 0]
+    );
+    // One that grows with each pass has no size the program shows.
+    assert_eq!(
+        body(&format!(
+            "for i in 0..<step {{\nout = delta<list<i64>>(size_modified: -1)\nout[i] = 1\n}}"
+        ))
+        .len(),
+        1
+    );
+    // No pass moves it before the empty one, or each clears it again.
+    assert_eq!(body(&format!("for i in 0..<step {{\n{empty}\n}}")).len(), 1);
+    assert_eq!(
+        body(&format!(
+            "for i in 0..<step {{\ninvalidate(out)\n{empty}\n{two}\n}}"
+        ))
+        .len(),
+        1
+    );
+}
+
 /// UNIT-13: a size is read as the constant it is, and null is as a size left
 /// out (TYPE-16).
 #[test]
@@ -297,12 +400,13 @@ fn a_constant_size_is_read_as_a_literal_is() {
     let node = |size: &str| {
         rejected(&format!(
             "const zero: i64 = 0\nconst two: i64 = 2\n\
+             const none: i64? = null\n\
              fn node(step: i64) -> list<i64> {{\n inject out\n when {{\n invalidate(out)\n\
              return delta<list<i64>>(size_modified: {size})\n}} }}\n"
         ))
     };
-    for size in ["zero", "(zero)", "two - 2", "null"] {
-        assert_eq!(node(size), [8], "{size}");
+    for size in ["zero", "(zero)", "two - 2", "null", "none", "(none)"] {
+        assert_eq!(node(size), [9], "{size}");
     }
     for size in ["two", "step"] {
         assert_eq!(node(size), [0; 0], "{size}");
@@ -345,6 +449,27 @@ fn an_entry_that_a_later_one_may_replace_does_not_decide() {
     assert!(list(&format!("0: {gives}, 1: {empty}")));
     assert!(list(&format!("0: {empty}, i: {gives}")));
     assert!(list(&format!("0: {gives}, i: {gives}")));
+}
+
+/// EXPR-1, UNIT-13: a key in parentheses is the constant it holds.
+#[test]
+fn a_grouped_constant_key_is_told_from_another() {
+    for (key, lines) in [
+        ("one", vec![8]),
+        ("(one)", vec![8]),
+        ("((one))", vec![8]),
+        ("(step)", vec![]),
+    ] {
+        assert_eq!(
+            rejected(&format!(
+                "const one: i64 = 1\nstruct Quote {{ bid: f64 }}\n\
+                 fn node(step: i64) -> list<Quote, 2> {{\n inject out\n when {{\n invalidate(out)\n\
+                 return delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 1.0), {key}: delta<Quote>()])\n}} }}\n"
+            )),
+            lines,
+            "{key}"
+        );
+    }
 }
 
 /// FN-19, TIME-3: an entry of a temporal pack is an input.
