@@ -207,7 +207,7 @@ impl<'a> AdmissionReading<'_, 'a> {
 
     /// What the call gives the operator's generic parameters, by a
     /// candidate of the signature `taken`.
-    fn public_arguments(
+    fn asked_arguments(
         &self,
         typer: &Typer<'a>,
         taken: &Signature,
@@ -416,7 +416,7 @@ impl<'a> ReadingTrials<'a> {
 
     /// Keeps `chosen`, which takes the results of the arguments `reads`,
     /// where no reading kept takes fewer.
-    fn keep(&mut self, admits: Admits, reads: Vec<usize>, chosen: Chosen<'a>) {
+    fn keep_reading(&mut self, admits: Admits, reads: Vec<usize>, chosen: Chosen<'a>) {
         if matches!(admits, Admits::Unknown(_)) {
             if self
                 .possible
@@ -982,7 +982,7 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let (reads, chosen) = self.chosen_reading(&reading, &tried, taken, admits);
-                trials.keep(admits, reads, chosen);
+                trials.keep_reading(admits, reads, chosen);
             }
             if let Some((fewest, possible)) = trials.possible
                 && trials
@@ -1251,7 +1251,7 @@ impl<'a> Typer<'a> {
             for parameter in &mut partly.parameters {
                 parameter.ty = placed(substitute_within(&parameter.ty, &map), &own);
             }
-            reading.public_arguments(self, &partly, &tried.given)
+            reading.asked_arguments(self, &partly, &tried.given)
         };
         let read =
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
@@ -1534,7 +1534,7 @@ impl<'a> Typer<'a> {
         let judged = self.judged_defaults(
             tried.implementation(reading),
             (&taken.generics, &taken.defaulted),
-            &|| reading.public_arguments(self, &taken.signature, &tried.given),
+            &|| reading.asked_arguments(self, &taken.signature, &tried.given),
         );
         let mut read = Vec::new();
         if judged.iter().any(defaults::JudgedDefault::in_doubt) {
