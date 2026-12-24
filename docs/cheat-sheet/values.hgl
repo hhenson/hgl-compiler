@@ -32,6 +32,18 @@ test a_struct_and_an_atomic {
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
 }
 
+struct Desk {
+    sizes: dict<str, i64>
+    open: bool
+}
+
+const fn twice(size: i64) -> i64 => size * 2
+fn doubled(desk: Desk) -> dict<str, i64> => map(twice, desk.sizes)
+
+test a_dictionary_in_a_struct {
+    assert eval doubled(desk: [Desk(sizes: ["a": 1], open: true), delta<Desk>(open: false)]) == [["a": 2], _]
+}
+
 const fn count(prices: dict<str, i64>) -> i64 {
     var number = 0
     for name, price in prices { number += 1 }

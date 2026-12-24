@@ -1,0 +1,207 @@
+module demo.keyed_fields
+
+# TYPE-9: a struct that is a connection and has a dictionary or a set as a field.
+# Each such field is a child of its own form: it ticks, is read, written and
+# invalidated alone (TIME-7, TIME-9, TYPE-16, END-4, hgl-compiler#2834).
+
+struct Named {
+    streams: dict<i64, i64>
+    failure: error
+}
+
+fn named(n: i64) -> dict<str, Named> {
+    when modified(n) { return delta<dict<str, Named>>(updated: ["a": delta<Named>(streams: delta<dict<i64, i64>>(updated: [n: n]))]) }
+}
+
+fn named_streams(n: i64) -> dict<i64, i64> => named(n)["a"].streams
+
+test a_field_of_a_dictionarys_entry {
+    assert eval named_streams(n: [1]) == [{1: 1}]
+}
+
+struct Listener {
+    streams: dict<i64, i64>
+    seen: set<i64>
+    failure: str
+}
+
+fn made(step: i64) -> Listener {
+    inject out
+    when {
+        if step == 0 { out.failure = "x" }
+        if step == 1 { out.streams = [1: 1] }
+        if step == 2 { out = delta<Listener>(streams: delta<dict<i64, i64>>(updated: [2: 2])) }
+        if step == 3 { out = delta<Listener>(streams: delta<dict<i64, i64>>(removed: [1])) }
+        if step == 4 {
+            out = delta<Listener>(seen: delta<set<i64>>(added: [7]))
+            out = delta<Listener>(seen: delta<set<i64>>(removed: [7]))
+        }
+        if step == 5 { out.streams = {:} }
+        if step == 6 { invalidate(out) }
+        if step == 7 { out.seen = {,} }
+        if step == 8 { out = Listener(streams: [5: 5], seen: [5], failure: "w") }
+        if step == 9 { out = delta<Listener>(seen: delta<set<i64>>(added: [9])) }
+    }
+}
+
+fn told(l: Listener) -> str {
+    when {
+        return format("{}{}{} {}{} {}{}", valid(l), all_valid(l), modified(l), valid(l.streams), modified(l.streams), valid(l.seen), modified(l.seen))
+    }
+}
+
+fn told_of(step: i64) -> str => told(made(step))
+fn changes(l: Listener) -> str {
+    when modified(l) {
+        let change = delta_value(l)
+        return format("{} {} {}", change.streams, change.seen, change.failure)
+    }
+}
+
+fn changes_of(step: i64) -> str => changes(made(step))
+fn entries(l: Listener) -> i64 {
+    when valid(l.streams) {
+        var sum = 0
+        for k, v in l.streams { sum += v }
+        if valid(l.streams[1]) { sum += 100 * l.streams[1] }
+        return sum
+    }
+}
+
+fn entries_of(step: i64) -> i64 => entries(made(step))
+fn moved(l: Listener) -> i64 {
+    when modified(l.streams) {
+        var n = 0
+        for k, v in delta_value(l.streams).updated { n += 10 }
+        for k in delta_value(l.streams).removed { n += 1 }
+        return n
+    }
+}
+
+fn moved_of(step: i64) -> i64 => moved(made(step))
+const fn twice(x: i64) -> i64 => x * 2
+fn mapped(step: i64) -> dict<i64, i64> => map(twice, made(step).streams)
+fn echoed(step: i64) -> Listener => made(step)
+fn sets(step: i64) -> set<i64> => made(step).seen
+
+test which_parts_tick {
+    assert eval told_of(step: [0, 1, 2, 3, 4, 5, 6, 7]) == ["truefalsetrue falsefalse falsefalse", "truefalsetrue truetrue falsefalse", "truefalsetrue truetrue falsefalse", "truefalsetrue truetrue falsefalse", "truetruetrue truefalse truetrue", "truetruetrue truetrue truefalse", _, "truefalsetrue falsefalse truetrue"]
+}
+
+test each_change {
+    assert eval changes_of(step: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) == ["null null x", "delta<dict<i64, i64>>(updated: {1: 1}) null null", "delta<dict<i64, i64>>(updated: {2: 2}) null null", "delta<dict<i64, i64>>(removed: {1,}) null null", "null delta<set<i64>>() null", "delta<dict<i64, i64>>(removed: {2,}) null null", _, "null delta<set<i64>>() null", "delta<dict<i64, i64>>(updated: {5: 5}) delta<set<i64>>(added: {5,}) w", "null delta<set<i64>>(added: {9,}) null"]
+}
+
+test a_cancelled_member_is_no_tick {
+    assert eval changes_of(step: [7, 4, 7, 5, 5]) == ["null delta<set<i64>>() null", _, _, "delta<dict<i64, i64>>() null null"]
+}
+
+struct Rows {
+    rows: dict<i64, set<i64>>
+    n: i64
+}
+
+fn rows(step: i64) -> Rows {
+    inject out
+    when {
+        if step == 0 { out = delta<Rows>(rows: delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [1])])) }
+        if step == 1 { out.rows = [1: [1]] }
+        if step == 2 { out = delta<Rows>(rows: delta<dict<i64, set<i64>>>(removed: [1])) }
+        if step == 3 {
+            out = delta<Rows>(rows: delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [2])]))
+            out = delta<Rows>(rows: delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(removed: [2])]))
+        }
+    }
+}
+
+fn ticks(l: Rows) -> i64 { when modified(l) { return 1 } }
+fn ticked(step: i64) -> i64 => ticks(rows(step))
+
+test the_same_whole_set_again {
+    assert eval ticked(step: [0, 1]) == [1, _]
+}
+
+test a_cancelled_nested_member_is_no_tick {
+    assert eval ticked(step: [0, 3]) == [1, _]
+}
+
+test entries_read_in_a_hook {
+    assert eval entries_of(step: [0, 1, 2, 3, 5]) == [_, 101, 103, 2, 0]
+}
+
+test the_fields_own_delta {
+    assert eval moved_of(step: [0, 1, 2, 3, 5]) == [_, 10, 10, 1, 1]
+}
+
+test mapped_over_a_field {
+    assert eval mapped(step: [0, 1, 2, 3, 5]) == [_, [1: 2], delta<dict<i64, i64>>(updated: [2: 4]), delta<dict<i64, i64>>(removed: [1]), {:}]
+}
+
+test a_set_field_alone {
+    assert eval sets(step: [0, 9, 7]) == [_, [9], {,}]
+}
+
+test echoed_changes {
+    assert eval echoed(step: [1, 3, 4, 8, 9]) == [delta<Listener>(streams: delta<dict<i64, i64>>(updated: [1: 1])), delta<Listener>(streams: delta<dict<i64, i64>>(removed: [1])), delta<Listener>(seen: delta<set<i64>>()), Listener(streams: [5: 5], seen: [5], failure: "w"), delta<Listener>(seen: delta<set<i64>>(added: [9]))]
+}
+
+struct Cleared {
+    rows: dict<i64, i64>
+    seen: set<i64>
+    n: i64
+}
+
+struct Windowed {
+    rows: dict<str, rolling_window<i64, 3, 1>>
+    n: i64
+}
+
+fn cleared(step: i64) -> Cleared {
+    inject out
+    when {
+        if step == 0 { out = Cleared(rows: [1: 1], seen: [1], n: 1) }
+        if step == 1 { invalidate(out) }
+        if step == 2 { out = delta<Cleared>(rows: delta<dict<i64, i64>>(updated: [2: 2]), seen: delta<set<i64>>(added: [2])) }
+    }
+}
+
+fn cleared_told(l: Cleared) -> str { when modified(l) { return format("{} {}", delta_value(l).rows, delta_value(l).seen) } }
+fn cleared_change(step: i64) -> str => cleared_told(cleared(step))
+fn rows_of(l: Cleared) -> dict<i64, i64> { when valid(l.rows) { return l.rows } }
+fn cleared_rows(step: i64) -> dict<i64, i64> => rows_of(cleared(step))
+fn windows(step: i64) -> Windowed {
+    inject out
+    when {
+        if step < 10 { out = delta<Windowed>(rows: delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": step])) }
+        if step == 10 { invalidate(out) }
+    }
+}
+
+fn total(w: Windowed) -> i64 {
+    when valid(w.rows["a"]) {
+        var t = 0
+        for x in w.rows["a"] { t += x }
+        return t
+    }
+}
+
+fn totals(step: i64) -> i64 => total(windows(step))
+fn windows_echoed(w: Windowed) -> Windowed { when { return delta_value(w) } }
+
+test an_invalidated_field_starts_again {
+    assert eval cleared_change(step: [0, 1, 2]) == ["delta<dict<i64, i64>>(updated: {1: 1}) delta<set<i64>>(added: {1,})", _, "delta<dict<i64, i64>>(updated: {2: 2}) delta<set<i64>>(added: {2,})"]
+}
+
+test an_invalidated_field_holds_only_the_new {
+    assert eval cleared_rows(step: [0, 1, 2]) == [[1: 1], _, [2: 2]]
+}
+
+test a_window_in_a_field {
+    assert eval totals(step: [1, 2, 10, 5]) == [1, 3, _, 5]
+}
+
+test a_window_entrys_arrival {
+    assert eval windows_echoed(w: [delta<Windowed>(rows: delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": 3]))]) == [delta<Windowed>(rows: delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": 3]))]
+}
+
+# eval-run: compiler, 15 tests: A set or a dictionary as a child of a struct's temporal form, its own delta, a cancelled write and an invalidation (#2834)

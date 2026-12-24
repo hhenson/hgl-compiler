@@ -32,10 +32,9 @@
 //! endpoint of the whole struct as any other is: hgraph maps the C++
 //! optional of the field to its `Optional`, a null to a published null.
 //!
-//! In a whole struct, a set of supported scalar keys and a dictionary of
-//! supported scalar keys and scalar or enum entries use hgraph's Set and
-//! Map value schemas (TYPE-9). Structural fields of these forms still
-//! require child endpoint support.
+//! A set and a dictionary field are children of the `keyed` family's own
+//! forms, `TSS` and `TSD`, and the struct's nominal bundle holds them as
+//! hgraph's Set and Map of a key and of an entry's value (TYPE-9).
 //!
 //! Not this family's, and reported: an abstract struct, a struct with no field,
 //! a struct with an unsupported generic value argument kind (such as `str`,
@@ -43,7 +42,7 @@
 //! position, a struct's tuple field with no position (#1173), a tuple as a
 //! list's or a window's element in a struct's bundle, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's, a window's or another of this family's (a set or a dictionary), a
+//! list's, a window's, a set's, a dictionary's or another of this family's, a
 //! constant connection of a structural struct or of a tuple with an empty tuple
 //! endpoint (FN-3, #1173 for empty tuples), and a read of a part of `out`.
 
@@ -58,7 +57,7 @@ use super::Emitter;
 use super::endpoints::{declared_child, optional_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
-use super::keyed::id;
+use super::keyed::{id, keyable};
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
@@ -238,16 +237,15 @@ fn bundle_field(
                 parts.join(", ")
             ))
         }
-        // TYPE-9: store membership and entries as ordinary values inside
-        // the whole payload. The structural child gate stays in part_schema.
+        // TYPE-9: a set is held as its members, and a dictionary as its
+        // entries, each as the value of its own form. A key is hgraph's value
+        // of its C++ type, as in a `TSS` or a `TSD` (`keyed`).
         Type::Set(element) => {
-            let element = bundle_key(program, element)?;
+            let element = bundle_key(program, element, depth, checked)?;
             Some(format!("::hgraph::Set<{element}>"))
         }
-        Type::Dict { key, value }
-            if matches!(**value, Type::Scalar(_)) || enumeration(program, value) =>
-        {
-            let key = bundle_key(program, key)?;
+        Type::Dict { key, value } => {
+            let key = bundle_key(program, key, depth, checked)?;
             let value = bundle_field(program, value, depth, checked)?;
             Some(format!("::hgraph::Map<{key}, {value}>"))
         }
@@ -363,13 +361,19 @@ fn generic_maximums(ty: &Type) -> bool {
     }
 }
 
-/// Native collection keys with scalar storage. TYPE-1 excludes float keys.
-fn bundle_key(program: &Program, ty: &Type) -> Option<String> {
-    match ty {
-        Type::Scalar(Scalar::Any | Scalar::F64 | Scalar::Timezone | Scalar::ZonedTime) => None,
-        Type::Scalar(_) => cpp_type(program, ty),
-        _ => None,
-    }
+/// The C++ type of a set's element or a dictionary's key in a struct's
+/// bundle: one the `keyed` family writes (TYPE-1).
+fn bundle_key(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> Option<String> {
+    keyable(program, ty, &mut |key| {
+        bundles(program, key, depth + 1, checked)
+    })
+    .then(|| cpp_type(program, ty))
+    .flatten()
 }
 
 /// True where `ty` is an enum with a member.
@@ -391,8 +395,8 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// type `ty`: hgraph's schema of it, where it is one whose value the
 /// library reads and publishes whole or part by part (structs.h): a
 /// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, a
-/// struct's, a tuple's or an atomic struct's of this family, and a list's
-/// or a window's, read and published through its own form
+/// struct's, a tuple's or an atomic struct's of this family, and a list's,
+/// a window's, a set's or a dictionary's, read and published through its own form
 /// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
 /// point, and checked against what the library takes.
 fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
@@ -402,6 +406,8 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
         ty,
         Type::Tuple(_)
             | Type::RollingWindow { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
             | Type::Named {
                 kind: NamedKind::Struct,
                 ..
