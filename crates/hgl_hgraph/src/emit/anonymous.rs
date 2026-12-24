@@ -15,10 +15,10 @@ impl Emitter<'_> {
     /// piece. Each invocation binds its lexical captures as extra
     /// ordinary parameters, without a runtime callable object. The helper
     /// is its one call's own, so a graph's is written in the one form that
-    /// call uses: where `graph` says so, the `*_refs_` form, which takes a separate
+    /// call uses. `graph` has a graph's body, which its call holds, and
+    /// whether that is the `*_refs_` form, which takes a separate
     /// designation of each parameter `graph_routes` names (FN-16, EXPR-7).
-    /// `graph` has a graph's body, which its call holds, and is `None` for a
-    /// value function.
+    /// It is `None` for a value function.
     pub(super) fn anonymous_helper(
         &mut self,
         function: &AnonymousFunction,

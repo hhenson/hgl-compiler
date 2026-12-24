@@ -22,7 +22,7 @@ const MAPPING: &str = include_str!("fixtures/mapping/m.hgl");
 const COMPREHENSION: &str = include_str!("fixtures/comprehension/m.hgl");
 
 /// Calls `then` with the site of graph `name`'s body in module `m`,
-/// where a target's walk would lower its result, and that body.
+/// where its result is lowered, and that body.
 fn at<R>(program: &Program, name: &str, then: impl FnOnce(&Site, &Body) -> R) -> R {
     let body = body(program, "m", name);
     let signature = signature(program, "m", name);

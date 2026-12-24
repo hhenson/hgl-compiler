@@ -29,8 +29,9 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 ```text
 analysed program
     |  hgl_lower::lower   (shared facts: copies, instances, categories, child graphs;
-    |                      the driver passes this target's `CALLABLE_LIMITS`)
-Lowered (the program, its instances and readers)
+    |                      the driver passes this target's `CALLABLE_LIMITS`
+    |                      and `RETURNING_PASSES`)
+Lowered (the program, its instances and readers, and each graph's body)
     |  hgl_hgraph     (takes the `Lowered`; C++ units grouped by HGL source file)
 C++ sources
     |  hgl_hgraph_driver (precompiled header, ninja, a fast linker)

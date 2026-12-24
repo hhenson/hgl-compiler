@@ -129,11 +129,14 @@ pub struct Lowered<'a> {
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
-/// lowering then names them, collects the readers each needs, and plans
-/// each eval's run and each application's run statement, and lowers each
-/// graph's body. The services of
-/// a run are planned with the instances, as each asks for the other. A
-/// run that fails admission is reported to `diagnostics` (RUN-2, SVC-11).
+/// lowering then names them, collects the readers each needs, plans each
+/// eval's run and each application's run statement, and lowers each graph's
+/// body. The services of a run are planned with the instances, as each asks
+/// for the other. A run that fails admission is reported to `diagnostics`
+/// (RUN-2, SVC-11).
+///
+/// A graph past `passes` is a refusal in [`Lowered::graphs`], and is not in
+/// `diagnostics`: the target reports it where it writes the graph.
 ///
 /// A request the limits decline (FN-17) is not in `diagnostics`: the
 /// instance is simply absent, and the target asks
