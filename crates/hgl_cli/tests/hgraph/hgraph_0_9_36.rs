@@ -661,12 +661,14 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         directories
     };
     // Builds the runtime library in a configured build directory, in
-    // `config` where the generator is multi-config.
+    // `config` where the generator is multi-config. How many jobs is the
+    // caller's to say, `CMAKE_BUILD_PARALLEL_LEVEL`: a `--parallel` with no
+    // number has Ninja start one for each processor.
     let build = |name: &str, config: Option<&str>| {
         std::process::Command::new(&cmake)
             .arg("--build")
             .arg(root.join(format!("build-{name}")))
-            .args(["--target", "hglrt", "--parallel"])
+            .args(["--target", "hglrt"])
             .args(config.iter().flat_map(|config| ["--config", config]))
             .output()
             .expect("CMake runs")
