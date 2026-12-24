@@ -2081,7 +2081,8 @@ hgraph: partial
 - The runtime library drops the offers of a native adaptor.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - What an HGL adaptor assigns to such an instance makes no arrival.
-- An instance whose one call an ordinary value leaves out of a child drops them too.
+- An instance whose call an ordinary value leaves out, of the root graph or of a child, drops them too, whatever serves it.
+- Left: each call written in a child composed while the run is under way counts as composed (#2733).
 
 ## CSVC-40
 

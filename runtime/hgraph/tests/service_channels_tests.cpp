@@ -316,10 +316,12 @@ template <class R = Integer>
 std::size_t left_of_five(const std::function<void(Wiring&)>& serves, const std::vector<Form>& forms) {
     std::shared_ptr<services::detail::ChannelBook<void, R>> book;
     CHECK(run<void, R>([&](Wiring& wiring, const auto&) { serves(wiring); },
-                       [&](Wiring&, const auto&) {
+                       [&](Wiring& wiring, const auto&) {
                            for (const Form form : forms) {
                                hglrt::channels::receives(wire, form);
                            }
+                           const auto never = replayed(wiring, Dense<i64>{0});
+                           selected<CallsWith<Form::plain, void, R>, R>(wiring, never, never);
                            book = services::detail::channel_of<void, R>(
                                       services::detail::found_channel<void, R>(wire))
                                       .book;
@@ -514,6 +516,72 @@ TEST_CASE("a child composed later may hold one site of an instance, and not two 
     CHECK(bounded<1>(true, {{wire, 1}}) == Ran{{"4: heard [1]", "5: heard [2]", "6: heard [3]"}, 6});
     CHECK_THROWS_WITH(bounded<1>(true, {{wire, 0}, {wire, 1}}),
                       doctest::Contains("which of them it composes is not known before"));
+}
+
+/// How many of 1 to 5, assigned from 0 to 4 to each of two instances, each holds
+/// after a run whose graph is what `calls` composes.
+std::array<std::size_t, 2> left_of_two(const std::function<void(Wiring&)>& calls) {
+    constexpr std::array<std::string_view, 2> names{"test::a", "test::b"};
+    std::array<std::shared_ptr<services::detail::ChannelBook<void, Integer>>, 2> books;
+    ran([&](Wiring& wiring) {
+        for (std::size_t at = 0; at < names.size(); ++at) {
+            services::open_channel<void, Integer>(wiring, names.at(at), true);
+            services::serve_channel<void, Integer>(wiring, names.at(at),
+                                                   replayed(wiring, Dense<i64>{1, 2, 3, 4, 5}));
+            books.at(at) = services::detail::channel_of<void, Integer>(
+                               services::detail::found_channel<void, Integer>(names.at(at)))
+                               .book;
+        }
+        calls(wiring);
+        for (const std::string_view name : names) {
+            services::close(wiring, name);
+        }
+    });
+    return {books[0]->held(), books[1]->held()};
+}
+
+/// A child that composes the site `place`, which is of `test::a` or of `test::b`.
+template <std::size_t place, bool of_b>
+struct SiteOfTwo {
+    static auto compose(Wiring& wiring, Port<Integer>) {
+        return channels::Call<Form::burst, Integer, void, false, false>{place}(
+            wiring, of_b ? "test::b" : "test::a", hglrt::never<Integer>(wiring));
+    }
+};
+
+TEST_CASE("an instance that no composed call uses holds nothing (CSVC-39, SVC-13, CTRL-15, #2749)") {
+    using Left = std::array<std::size_t, 2>;
+    // No child here is ever selected, so the instance that is called holds all.
+    const Dense<i64> never{0};
+    const auto of_a = [&](Wiring& wiring) {
+        holding_sites<SiteOfTwo<0, false>>(wiring, never, false, {{"test::a", 0}});
+    };
+    const auto of_b = [&](Wiring& wiring, bool later) {
+        holding_sites<SiteOfTwo<1, true>>(wiring, never, later, {{"test::b", 1}});
+    };
+    const auto sites = [] { return channels::CallSites{{"test::a", Form::burst}, {"test::b", Form::burst}}; };
+    SUBCASE("of two sites, the one left out") {
+        CHECK(left_of_two([&](Wiring& wiring) { sites(), of_a(wiring); }) == Left{5, 0});
+        CHECK(left_of_two([&](Wiring& wiring) { sites(), of_b(wiring, false); }) == Left{0, 5});
+    }
+    SUBCASE("neither of two sites, and an only site") {
+        CHECK(left_of_two([&](Wiring&) { sites(); }) == Left{0, 0});
+        CHECK(left_of_two([](Wiring&) {
+                  channels::receives("test::a", Form::plain);
+                  channels::receives("test::b", Form::conflate);
+              }) == Left{0, 0});
+    }
+    SUBCASE("one that a child composed later may hold, until another is the call") {
+        CHECK(left_of_two([&](Wiring& wiring) { sites(), of_b(wiring, true); }) == Left{0, 5});
+        CHECK(left_of_two([&](Wiring& wiring) { sites(), of_b(wiring, true), of_a(wiring); }) == Left{5, 0});
+    }
+    SUBCASE("and one instance receives as its composed site alone says (CSVC-11)") {
+        CHECK(left_of_two([&](Wiring& wiring) {
+                  const channels::CallSites both{{"test::a", Form::plain}, {"test::a", Form::conflate}};
+                  holding_sites<SiteOfTwo<0, false>>(wiring, never, true, {{"test::a", 0}});
+                  holding_sites<SiteOfTwo<1, false>>(wiring, never, false, {{"test::a", 1}});
+              }) == Left{2, 0});
+    }
 }
 
 TEST_CASE("each `max_burst` is judged, whichever site is composed (SVC-16, item 2)") {
