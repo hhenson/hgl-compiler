@@ -134,10 +134,15 @@ class Instance {
     /// CSVC-18). A failure closes the instance and is thrown again, naming it.
     void start(datetime now);
 
-    /// A cycle begins: stops the adaptor where a terminal `failed` asks for it
-    /// (CSVC-42), then fixes the arrivals the cycle may take and the setting it
+    /// A cycle begins: fixes the arrivals the cycle may take and the setting it
     /// delivers. The first delivers `not_connected` (CSVC-22).
-    void begin_cycle(datetime now);
+    void begin_cycle();
+
+    /// Stops the adaptor where a terminal `failed` asks for it (CSVC-42). It is
+    /// called once the cycle has begun for every instance of the run, so that
+    /// what the `stop` offers another joins a later cycle, and before any node
+    /// runs.
+    void stop_ended(datetime now);
 
     /// The cycle under way has ended: what is left makes the next one due,
     /// arrivals only where the call is live (CSVC-19).
@@ -586,7 +591,7 @@ class Adaptors final : private hgraph::LifecycleObserver {
     /// Every node has started. Where an adaptor fails, those started before it
     /// are stopped, and the failure is thrown again (CSVC-9, item 4).
     void start(datetime now);
-    /// A cycle begins.
+    /// A cycle begins: for every instance, before any `stop` that one asks for.
     void begin_cycle(datetime now);
     /// The cycle under way has ended.
     void end_cycle();
@@ -768,11 +773,23 @@ struct hgraph::scalar_descriptor<hglrt::channels::Handle<C>> {
 
 namespace hglrt::channels {
 
+namespace detail {
+/// Wires the `Take` of a call. It is kept where the program reads no result, as
+/// it is what makes the call live: without it nothing is sent (CSVC-19, CSVC-20).
+template <Form F, class Schema, class C>
+auto taken(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, const Handle<C>& handle) {
+    using Node = Take<F, Schema, C>;
+    const hgraph::Port<typename Node::Output> result = hgraph::wire<Node>(wiring, wake, handle);
+    services::detail::add<services::detail::Kept<typename Node::Output>>(wiring, result);
+    return result;
+}
+} // namespace detail
+
 /// Wires what the call of `channel` receives in the form F, on the graph the
 /// call stands in: `wire(x)`, `burst(wire(x))` or `conflate(wire(x))`.
 template <Form F, class Schema, class P>
 auto take(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& wake, Channel<P>& channel) {
-    return hgraph::wire<Take<F, Schema, Channel<P>>>(wiring, wake, Handle<Channel<P>>{&channel});
+    return detail::taken<F, Schema>(wiring, wake, Handle<Channel<P>>{&channel});
 }
 
 /// Wires the call of `channel`, which has no result type, on the graph it

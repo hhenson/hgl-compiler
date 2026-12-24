@@ -16,29 +16,31 @@
 //! What only evaluating an option shows is left in the plan for the
 //! target ([`Send::compared_at_start`]).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId};
 use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceState, ServedInstance,
+    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceKey, InstanceState,
+    ServedInstance,
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
-use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table};
+use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
 use crate::codes;
 
-/// A use of a generic binding: its module and its place there, and the
-/// generic arguments, as text.
-pub(super) type Use = (usize, usize, String);
+/// A use of a generic binding: its module and its place there, and its
+/// adaptor with the generic arguments. Their text is no identity: two
+/// modules may each have a struct `Tag` (SVC-3b item 2).
+pub(super) type Use = (usize, usize, InstanceKey);
 
 /// What each use of a generic binding makes of it: the `bind` with its
 /// arguments in place, or what they do not meet.
-pub(super) type Applications = BTreeMap<Use, Result<Bind, Vec<Diagnostic>>>;
+pub(super) type Applications = HashMap<Use, Result<Bind, Vec<Diagnostic>>>;
 
 /// What the admissions of a program's runs share in one round.
 pub(super) struct Shared<'a, 'r> {
@@ -47,7 +49,7 @@ pub(super) struct Shared<'a, 'r> {
     pub(super) sites: &'r BTreeMap<BodyId, Sites>,
     pub(super) applications: &'r mut Applications,
     /// Each use whose instance has been asked for.
-    pub(super) asked: &'r mut BTreeSet<Use>,
+    pub(super) asked: &'r mut HashSet<Use>,
     /// The instances to make before the next round.
     pub(super) wanted: &'r mut Vec<Applied>,
 }
@@ -620,8 +622,8 @@ impl Step<'_, '_, '_> {
             );
             return false;
         }
-        let name = program.instance_text(binding.adaptor, &generics, &[]);
-        let used = (self.run.module, binding.bind, name.clone());
+        let adaptor = key(program, binding.adaptor, (&generics, &[]));
+        let used = (self.run.module, binding.bind, adaptor);
         let applied = self
             .shared
             .applications
@@ -638,6 +640,7 @@ impl Step<'_, '_, '_> {
             // SVC-35: "a run that calls the instance under the generic
             // binding fails admission".
             Err(reports) => {
+                let name = program.instance_text(binding.adaptor, &generics, &[]);
                 for report in reports {
                     self.fail(report.with_related(
                         at,

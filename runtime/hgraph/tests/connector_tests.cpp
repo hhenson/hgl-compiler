@@ -310,6 +310,54 @@ TEST_CASE("CSVC-11, items 1 to 4: an offer in a cycle is held beside the cycle's
     }
 }
 
+TEST_CASE("CSVC-1, CSVC-11, CSVC-42: what a `stop` offers other channels as a cycle begins joins the next one") {
+    using Provider = Scripted<i64, i64>;
+    std::vector<Provider::Script> scripts(3);
+    std::vector<Channel<Provider>*> bound;
+    Adaptors adaptors;
+    datetime now{1h};
+    for (Provider::Script& script : scripts) {
+        bound.push_back(&adaptors.bind<Provider>({&script}, {.form = Form::conflate}));
+        bound.back()->live(true, now);
+    }
+    // The middle one ends itself, and its `stop` calls the one bound before it
+    // and the one after.
+    scripts[1].stop = [&](auto&) {
+        for (const std::size_t other : {0, 2}) {
+            CHECK(scripts[other].out->try_send(2));
+            scripts[other].out->set_status(channel_status::connected);
+        }
+    };
+    adaptors.start(now);
+    adaptors.begin_cycle(now);
+    adaptors.end_cycle();
+    for (const std::size_t other : {0, 2}) {
+        CHECK(scripts[other].out->try_send(1));
+    }
+    scripts[1].out->end_failed(make_error("ended"));
+
+    now += 1us;
+    adaptors.begin_cycle(now);
+    // Its `stop` has returned as the cycle that delivers its `failed` goes on.
+    CHECK(bound[1]->delivered()->status == channel_status::failed);
+    for (const std::size_t other : {0, 2}) {
+        CAPTURE(other);
+        CHECK(bound[other]->take() == 1);
+        CHECK_FALSE(bound[other]->delivered().has_value());
+    }
+    adaptors.end_cycle();
+
+    now += 1us;
+    adaptors.begin_cycle(now);
+    for (const std::size_t other : {0, 2}) {
+        CAPTURE(other);
+        CHECK(bound[other]->take() == 2);
+        REQUIRE(bound[other]->delivered().has_value());
+        CHECK(bound[other]->delivered()->status == channel_status::connected);
+    }
+    adaptors.end_cycle();
+}
+
 TEST_CASE("CSVC-3, item 3: equal arrivals are each taken") {
     Script<i64> run;
     run.started();
