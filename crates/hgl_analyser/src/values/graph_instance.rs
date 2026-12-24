@@ -9,25 +9,25 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::{LocalKind, codes, error};
 
-use super::arguments::Takes;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, duplicate_switch_label, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
-use super::forms::{index_collection, indexed_payload, iterates};
-use super::inference::type_pack;
+use super::forms::{index_collection, indexed_payload, iterates, tagged_side};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
     iteration_types, record, record_with, resolve_contextual_tail,
 };
 use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
-use super::results::{error_fields, tagged_side};
+use super::results::error_fields;
 use super::shared_packs::{
     bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
 };
+use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
+use super::unification::type_pack;
 use super::{BOOL, Selected, Tables, Typer};
 use crate::hir::{
     self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,

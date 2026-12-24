@@ -33,6 +33,7 @@
 #include <type_traits>
 #include <typeindex>
 #include <utility>
+#include <vector>
 
 namespace hglrt::channels {
 
@@ -110,6 +111,7 @@ class End {
 
     /// As `Receiving` has them.
     [[nodiscard]] virtual std::optional<result_delta> take() = 0;
+    [[nodiscard]] virtual std::vector<result_delta> take_merged() = 0;
     [[nodiscard]] virtual list<result_delta> take_burst() = 0;
 
     /// As `Channel` has it.
@@ -147,18 +149,31 @@ class Served final : public End<R, S> {
         }
         return std::nullopt;
     }
+    [[nodiscard]] std::vector<typename Base::result_delta> take_merged() override {
+        std::vector<typename Base::result_delta> all;
+        if constexpr (!std::is_void_v<R>) {
+            all = received<decltype(all)>(channel_.take_merged());
+        }
+        return all;
+    }
     [[nodiscard]] list<typename Base::result_delta> take_burst() override {
         list<typename Base::result_delta> all;
         if constexpr (!std::is_void_v<R>) {
-            // Of a `list<bool>` each is a reference to a bit, made as it is read.
-            for (auto&& taken : channel_.take_burst()) {
-                all.push_back(received_(std::move(taken)));
-            }
+            all = received<decltype(all)>(channel_.take_burst());
         }
         return all;
     }
 
   private:
+    template <class All>
+    All received(auto taken) {
+        All all;
+        // Of a `list<bool>` each is a reference to a bit, made as it is read.
+        for (auto&& change : taken) {
+            all.push_back(received_(std::move(change)));
+        }
+        return all;
+    }
     void send(const typename Base::parameter& value, datetime now) override {
         if constexpr (!std::is_void_v<S>) {
             channel_.template give<S>(value, now, sent_);

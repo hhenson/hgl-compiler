@@ -1,6 +1,6 @@
 //! The equality of each part of a value that core's structural `==`
-//! compares (OPS-2), recorded for the transpiler. Part of the typing
-//! pass ([`super`]).
+//! compares (OPS-2), recorded for the transpiler, and the same check of
+//! the calls a kept callback makes. Part of the typing pass ([`super`]).
 //!
 //! OPS-2: "Two lists, and two tuples, are equal when they are of one
 //! length and each position is equal ... A field, a position, and a
@@ -20,9 +20,12 @@
 //! depth. A type met again, as a struct that holds a list of itself, is
 //! recorded once.
 
+use crate::hir::{
+    self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
+    ValueCategory,
+};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, TypePackArgument, ValueCategory};
 use crate::program::Equality;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
@@ -881,4 +884,412 @@ fn core_candidate(
                 )
         })
         .map(|(index, _)| (core, index))
+}
+
+/// What a kept lambda's body holds that waits for a part check
+/// ([`Typer::body_callbacks`]).
+enum Kept {
+    /// A function given as a value.
+    Callback(Box<Expr>),
+    /// A direct call at `at`: only its callee, as its reading made it.
+    Call {
+        /// Where the call is written.
+        at: Location,
+        /// The function or operator candidate it selected.
+        callee: Callee,
+        /// The types of its arguments, which tell its reading from
+        /// another of the site (CTRL-12).
+        arguments: Vec<Type>,
+    },
+    /// `==` or `!=` at `at` of a nullable operand: the nullable operand
+    /// types, whose payloads are compared (OPS-2).
+    Comparison {
+        /// Where the comparison is written.
+        at: Location,
+        /// The nullable operand types, each once.
+        nullable: Vec<Type>,
+    },
+}
+
+/// True where `value` is the literal `null`: a test of presence asks no
+/// part's equality (OPS-2).
+fn is_null_value(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Literal(Value::Null))
+}
+
+/// True where `inner` lies within `outer`, as a grouped callback's name
+/// does within its parentheses.
+fn within(inner: Location, outer: Location) -> bool {
+    inner.file == outer.file
+        && outer.span.start <= inner.span.start
+        && inner.span.end <= outer.span.end
+}
+
+impl<'a> Typer<'a> {
+    /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
+    /// `generics`, whose requirements `requirements` answer: each
+    /// structural `==` that answers one has an equality for each part.
+    /// Not for a call rejected, its report left out as a repeat or not:
+    /// no part is reported beside the rejection, one its answers'
+    /// candidates reach included (GEN-3, ERR-9).
+    pub(super) fn check_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, arguments): (&[Argument], &[Type]),
+        requirements: &[hir::Answer],
+    ) {
+        if !super::requirements::rejected_reading(
+            self.env.program,
+            (callee, at),
+            (generics, &[]),
+            arguments,
+            self.results.diagnostics,
+        ) {
+            self.check_answers(requirements, at);
+        }
+    }
+
+    /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
+    /// a type pack, at `at`, with `generics` and `type_packs` settled and
+    /// its `requires` judged: its scalar requirements and those it states
+    /// of every member of a pack are answered for this check alone
+    /// ([`Typer::member_answers`]), and each structural `==` that
+    /// answers one has an equality for each part (#1779). Not for a call
+    /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
+    pub(super) fn check_pack_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
+    ) {
+        if super::requirements::rejected_reading(
+            self.env.program,
+            (callee, at),
+            (generics, type_packs),
+            arguments,
+            self.results.diagnostics,
+        ) {
+            return;
+        }
+        let answers = self.pack_answers(callee, generics, type_packs);
+        self.check_answers(&answers, at);
+    }
+
+    /// OPS-2, GEN-5, GEN-16: the part check of a callback read while it
+    /// waited: on trial ([`Typer::ranking_callback`]) and kept for the
+    /// selected candidate, or against a reflected template before the
+    /// call's shared packs settled (GEN-17). As its reading would have
+    /// made it: the structural `==` that answers a requirement of the
+    /// function the callback names, or that the operator selects, has an
+    /// equality for each part. A kept callback fits its template; its
+    /// `requires` is tested first where its reading did not test it
+    /// (`check_function_callback`).
+    pub(super) fn check_selected_callback(&mut self, value: &Expr) {
+        if self.modes.defer_parts() {
+            return;
+        }
+        let ExprKind::StaticCallable(callee) = &value.kind else {
+            return;
+        };
+        match callee.as_ref() {
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } => self.check_function_callback(
+                (*module, *declaration),
+                (generics, type_packs, requirements),
+                false,
+                value.at,
+            ),
+            Callee::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } => self.check_structural(
+                (*module, *declaration),
+                (generics, type_packs),
+                requirements,
+                value.at,
+            ),
+            // FN-17: a lambda read while its check waited, kept as it
+            // was read, has its body's callbacks checked now, each
+            // reading as a fixed receiver checks it ([`Typer::replays`]).
+            Callee::Anonymous(function) => {
+                for read in self.body_callbacks(value.at, &function.body.statements) {
+                    let before = self.results.diagnostics.len();
+                    match read {
+                        Kept::Call {
+                            at,
+                            callee,
+                            arguments,
+                        } => self.check_direct_call(at, &callee, &arguments),
+                        Kept::Comparison { at, nullable } => {
+                            // OPS-2: the payload of each nullable operand,
+                            // as the reading's pairing checks it.
+                            let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
+                            for ty in nullable {
+                                self.check_parts(&ty, site);
+                            }
+                        }
+                        Kept::Callback(callback) => {
+                            if self.replays(&callback) {
+                                self.check_selected_callback(&callback);
+                            }
+                        }
+                    }
+                    self.drop_repeated_reports(before);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// OPS-2, GEN-5, FN-17: the part check of the direct call at `at`,
+    /// of `callee`, kept in a lambda read while part checks waited, as
+    /// its reading with the checks on makes it
+    /// ([`Typer::check_pack_call_parts`], [`Typer::check_structural`]): a
+    /// function's requirements, a type pack's included, and an operator's
+    /// selected candidate, a written `==` among them, at its symbol.
+    /// Not for a call that reading rejected, by its `requires` or by its
+    /// arguments not fitting: each reading of a site, as a field loop's for
+    /// each field, is judged by what it gave the callee, as it recorded
+    /// ([`rejected_reading`], GEN-3, ERR-9, CTRL-12).
+    ///
+    /// [`rejected_reading`]: super::requirements::rejected_reading
+    fn check_direct_call(&mut self, at: Location, callee: &Callee, arguments: &[Type]) {
+        match callee {
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                defer_pack_members,
+                ..
+            } => {
+                if type_packs.is_empty() {
+                    self.check_call_parts(
+                        at,
+                        (*module, *declaration),
+                        (generics, arguments),
+                        requirements,
+                    );
+                } else if !defer_pack_members
+                    && type_packs.iter().all(|pack| !pack.infer_from_arguments)
+                {
+                    self.check_pack_call_parts(
+                        at,
+                        (*module, *declaration),
+                        (generics, type_packs),
+                        arguments,
+                    );
+                }
+            }
+            Callee::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } => {
+                // LEX-21: the operator token its reading reported at.
+                let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
+                self.check_structural(
+                    (*module, *declaration),
+                    (generics, type_packs),
+                    requirements,
+                    site,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// FN-17: whether a kept lambda's body `callback` is checked again.
+    /// A reading keeps no callback it rejected, by an error at it or by
+    /// its packs (GEN-10, GEN-17): each reading, as a field loop's for
+    /// each field, keeps its own (CTRL-12, #1786). A part already
+    /// reported at the site is not reported again
+    /// ([`Typer::check_parts`]). A `requires.unmet` is of the reading
+    /// whose callee and arguments it rejected (GEN-3), and is reported
+    /// once at a site: the callback is not checked again where its own
+    /// reading was so rejected, at its name within a grouped callback
+    /// `(same)` included (ERR-9).
+    fn replays(&self, callback: &Expr) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
+        let ExprKind::StaticCallable(callee) = &callback.kind else {
+            return false;
+        };
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = callee.as_ref()
+        else {
+            return true;
+        };
+        !reports.iter().any(|report| {
+            report.code == unmet
+                && within(report.primary, callback.at)
+                && super::requirements::rejected_instance(
+                    self.env.program,
+                    ((*module, *declaration), report.primary),
+                    (generics, type_packs),
+                    self.results.diagnostics,
+                )
+        })
+    }
+
+    /// Drops each report made since `before` that repeats one the sink
+    /// holds; a part's report is judged by its type where it is made
+    /// ([`Typer::check_parts`]).
+    fn drop_repeated_reports(&mut self, before: usize) {
+        self.results.retract_diagnostics(before, |report, earlier| {
+            !super::part_equalities::is_part_report(report) && earlier.contains(report)
+        });
+    }
+
+    /// The functions given as values in the lambda written at `lambda`
+    /// with `statements` for its body, and the direct calls and
+    /// comparisons that wait for their part checks: those its body keeps,
+    /// and those in each reading kept within it while part checks waited
+    /// ([`Typer::keep_deferred_body`]), wherever its own site went: a
+    /// direct anonymous call's body (FN-10), every typed reading of it,
+    /// as a field loop's for each field (CTRL-12), and a `type(...)`
+    /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
+    /// The readings are taken; each is checked as its reading made it
+    /// ([`Typer::check_selected_callback`]). A call or a comparison keeps
+    /// its callee or its operand types alone, not the expression with
+    /// all it holds: calls nested in calls are not kept again by each
+    /// that holds them.
+    fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Kept> {
+        let mut callbacks = Vec::new();
+        let mut collect = |expression: &Expr| match &expression.kind {
+            ExprKind::Call {
+                callee: callee @ (Callee::Function { .. } | Callee::Candidate { .. }),
+                arguments,
+                ..
+            } => callbacks.push(Kept::Call {
+                at: expression.at,
+                callee: callee.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|argument| argument.value.ty.clone())
+                    .collect(),
+            }),
+            ExprKind::Binary {
+                operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
+                left,
+                right,
+                ..
+            } if !is_null_value(left) && !is_null_value(right) => {
+                let nullable: Vec<Type> = [&left.ty, &right.ty]
+                    .into_iter()
+                    .filter(|ty| matches!(ty, Type::Nullable(_)) && whole(ty))
+                    .fold(Vec::new(), |mut found, ty| {
+                        if !found.contains(ty) {
+                            found.push(ty.clone());
+                        }
+                        found
+                    });
+                if !nullable.is_empty() {
+                    callbacks.push(Kept::Comparison {
+                        at: expression.at,
+                        nullable,
+                    });
+                }
+            }
+            ExprKind::StaticCallable(_) => {
+                callbacks.push(Kept::Callback(Box::new(expression.clone())));
+            }
+            _ => {}
+        };
+        crate::hir::walk_statements(statements, &mut collect);
+        let mut sites: Vec<Location> = Vec::new();
+        for (at, _) in &self.deferred_bodies {
+            let within = at.file == lambda.file
+                && lambda.span.start <= at.span.start
+                && at.span.end <= lambda.span.end;
+            if within && !sites.contains(at) {
+                sites.push(*at);
+            }
+        }
+        for at in sites {
+            let taken = self.deferred_bodies(at);
+            self.deferred_bodies.push((at, None));
+            for body in taken {
+                crate::hir::walk_statements(&body, &mut collect);
+            }
+        }
+        callbacks
+    }
+
+    /// OPS-2, GEN-16: the part check of the function `(module,
+    /// declaration)` given as a callback at `at`, specialized with
+    /// `generics` and `type_packs`, whose requirements `requirements`
+    /// answer. Not while it waits ([`Modes::defer_parts`]).
+    ///
+    /// GEN-3: where a structural `==` is reached and the callback's
+    /// `requires` was not `tested` where it was read, as where its
+    /// template's result was still open, it is tested first: one that
+    /// does not hold is that report, with no part reported beside it,
+    /// and so is one rejected where it was read.
+    /// GEN-10: beside a type pack, the scalar requirements and those over
+    /// the pack's members are answered for this check alone (#1779).
+    ///
+    /// [`Modes::defer_parts`]: super::Modes::defer_parts
+    pub(super) fn check_function_callback(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (generics, type_packs, requirements): (&[Argument], &[TypePackArgument], &[Answer]),
+        tested: bool,
+        at: Location,
+    ) {
+        if self.modes.defer_parts() {
+            return;
+        }
+        let packed;
+        let answers = if type_packs.is_empty() {
+            requirements
+        } else {
+            packed = self.pack_answers((module, declaration), generics, type_packs);
+            &packed
+        };
+        if !self.compares_structurally(answers) {
+            return;
+        }
+        if !tested {
+            let reported = self.results.diagnostics.len();
+            self.given_on_requires_met(at, (module, declaration), (generics, type_packs), &[]);
+            if self.results.diagnostics.len() != reported {
+                return;
+            }
+        }
+        // GEN-3: a reading whose `requires` does not hold is rejected,
+        // though its report, a repeat of one at this site, as a field
+        // loop's for another field, is left out (ERR-9): no part is
+        // reported beside it (CTRL-12, #1786).
+        if super::requirements::rejected_instance(
+            self.env.program,
+            ((module, declaration), at),
+            (generics, type_packs),
+            self.results.diagnostics,
+        ) {
+            return;
+        }
+        self.check_answers(answers, at);
+    }
 }

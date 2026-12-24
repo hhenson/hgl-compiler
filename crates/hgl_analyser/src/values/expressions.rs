@@ -5,6 +5,9 @@
 //! module that reads it.
 
 use super::modes::Modes;
+use super::read_state::{self, Expected};
+use super::readings::plain;
+use crate::program::OperatorRef;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -797,59 +800,6 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
-    /// argument needs a callable slot before it can be read.
-    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
-        let inner = node.ungrouped();
-        inner.reference() || self.function_name(&inner).is_some()
-    }
-
-    /// An operand whose place is not known, as in a call this pass does
-    /// not read or for a parameter whose type was rejected. A function
-    /// named there may be what a parameter takes (FN-17), so it is left
-    /// unread rather than reported as a value. A function reference is
-    /// left so too, and an anonymous function reports only what its body
-    /// does.
-    pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.deferred_function(node) {
-            return Expr {
-                kind: ExprKind::Unread,
-                ty: Type::Unknown,
-                at: node.at(),
-                category: ValueCategory::Unsettled,
-                widened: false,
-            };
-        }
-        self.with_position(
-            Modes::HOLDING_FUNCTION,
-            Some(node.ungrouped().at()),
-            |typer| typer.expression(node, Some(&Type::Unknown)),
-        )
-    }
-
-    /// The module and first declaration of a name that names only
-    /// functions or operators (FN-17), and so is no ordinary value.
-    pub(super) fn function_name(&self, node: &SourceUse) -> Option<(usize, usize)> {
-        if !node.is_name() || self.source_local(node).is_some() {
-            return None;
-        }
-        let (module, declarations) = self.named_declarations(node)?;
-        let first = *declarations.first()?;
-        declarations
-            .iter()
-            .all(|&declaration| {
-                matches!(
-                    self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                        // SVC-3a: a service is what a function is.
-                        | DeclarationKind::Interface(_)
-                )
-            })
-            .then_some((module, first))
-    }
-
     /// FN-17: a function or an operator named where an ordinary value
     /// is read. It is called, or given to a parameter that takes a
     /// function, and is never read, stored or returned.
@@ -1296,17 +1246,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Read a literal component with the fit of the enclosing operand.
-    pub(super) fn read_literal_part(
-        &mut self,
-        node: &SourceUse,
-        ty: &Type,
-        fit: ExpressionFit,
-    ) -> Expr {
-        self.expression_with_fit(node, Some(ty), ValueUse::Required, fit)
-            .0
-    }
-
     /// Fit a literal component after it has been read.
     pub(super) fn fit_literal_part(
         &mut self,
@@ -1360,8 +1299,8 @@ impl<'a> Typer<'a> {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
                 key_null |= branch_is_null(&key);
                 value_null |= branch_is_null(&value);
-                let key = self.read_literal_part(&key, key_type, fit);
-                let value = self.read_literal_part(&value, value_type, fit);
+                let key = self.read_source_with_fit(&key, Some(key_type), fit);
+                let value = self.read_source_with_fit(&value, Some(value_type), fit);
                 Some(if sides.is_some() {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
@@ -1449,7 +1388,7 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
-                    let element = self.read_literal_part(item, ty, fit);
+                    let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }
                 // Nothing is expected of the tuple, and so of its
@@ -1544,7 +1483,7 @@ impl<'a> Typer<'a> {
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
-                    let value = self.read_literal_part(item, element, fit);
+                    let value = self.read_source_with_fit(item, Some(element), fit);
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();
@@ -2013,5 +1952,134 @@ impl SourceUse {
                     .tokens()
                     .any(|t| t.is_less_than() && (!attached || t.span.start == self.span().end))
         })
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Reads the operator call `node`, whose result is the closed type
+    /// `result` ([`Typer::closed_result`]), or uses a reading of it kept
+    /// in the same context. A reading where nothing or `result` itself is
+    /// expected reads as one where the other is. A trial that expects
+    /// another type of it has the kept reading fitted there: that type
+    /// is no form `result` takes, so the fit reports, as the reading
+    /// would have; the trial asks only whether it reported.
+    pub(super) fn memoised_closed(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        (value_use, fit): (ValueUse, ExpressionFit),
+        result: Type,
+    ) -> Expr {
+        let at = node.site();
+        let key = Expected::Closed(result.clone(), value_use, fit);
+        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
+        let trial = self.readings.trials > 0;
+        if agreeing {
+            if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {
+                return value;
+            }
+        } else if trial
+            && let Some(place) = expected.filter(|place| plain(place))
+            && let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, false)
+        {
+            // What the reading would have reported is not applied.
+            self.readings.unapplied += 1;
+            return self.fit(value, place, "its place");
+        }
+        let context = if agreeing {
+            self.reading_context()
+        } else {
+            None
+        };
+        let reported = self.results.diagnostics.len();
+        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
+        if let Some(context) = context {
+            if value.ty == result {
+                let clean = self.results.diagnostics.len() == reported;
+                self.keep_reading(
+                    at,
+                    key,
+                    context,
+                    read_state::Read::Value(value.clone()),
+                    clean,
+                );
+            } else {
+                self.drop_reading();
+            }
+        }
+        value
+    }
+
+    /// The result of the operator call written at `node`, where its
+    /// place cannot shape it: the operator's result is a scalar type
+    /// that names none of its generic parameters, and every candidate's
+    /// is that type, so no place infers a generic parameter (GEN-2) or
+    /// tells one candidate from another (GEN-5). A comparison, `==`, and
+    /// a call of such an operator by name. `None` for any other node, and
+    /// in composition and a type's operand, which read their own forms.
+    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
+        use crate::body::{
+            Term,
+            terms::{CoreName, Head, Operand},
+        };
+        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
+            return None;
+        }
+        let program = self.env.program;
+        let operator = if let Term::Apply {
+            head: Head::Identity(CoreName::Binary(symbol)),
+            ..
+        } = node.term()
+        {
+            // `&&` and `||` short-circuit, and a null presence check is
+            // not a call (EXPR-6, ERR-12).
+            if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
+                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                    node.view()
+                        .operand(slot)
+                        .is_some_and(|operand| operand.null())
+                })
+            {
+                return None;
+            }
+            self.selection.identity(program, symbol.identity())?
+        } else {
+            let callee = node.callee()?;
+            if !callee.is_name() || node.result_tag().is_some() {
+                return None;
+            }
+            let (module, declarations) = self.named_declarations(&callee)?;
+            let [declaration] = declarations else {
+                return None;
+            };
+            if program.modules[module].declarations[*declaration].kind != DeclarationKind::Operator
+            {
+                return None;
+            }
+            OperatorRef {
+                module,
+                declaration: *declaration,
+            }
+        };
+        let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let result @ Type::Scalar(_) = public.result.as_ref()? else {
+            return None;
+        };
+        self.selection
+            .candidates(
+                program,
+                self.env.declaration,
+                operator,
+                true,
+                self.env.test_candidates,
+            )
+            .iter()
+            .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
+            .then(|| result.clone())
     }
 }

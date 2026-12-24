@@ -1,6 +1,7 @@
 //! GEN-7 and GEN-18: read the laws guaranteed of a declaration's own
 //! formal function parameters, or the metadata of a concrete callback.
 
+use super::call_terms::{CallbackLawInput, CallbackLawValue};
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::inference::mentions;
@@ -12,19 +13,6 @@ use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 use crate::values::SourceUse;
-
-/// A known static sibling of a reflected callback, by receiving declaration and slot.
-pub(super) struct CallbackLawInput {
-    receiver: (usize, usize),
-    slot: usize,
-    value: CallbackLawValue,
-}
-
-enum CallbackLawValue {
-    Static(Box<Expr>),
-    Anonymous,
-    Named(SourceUse),
-}
 
 impl CallbackLawInput {
     /// Answer a law of this receiver's static argument, if the slot matches.

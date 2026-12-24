@@ -4,6 +4,7 @@
 //! Part of the typing pass ([`super`]).
 
 use super::Written;
+use super::forms::tagged_side;
 use crate::body::{
     Term, TokenSite,
     terms::{Head, Literal, NameKey},
@@ -45,19 +46,6 @@ pub(super) fn error_fields() -> [(Type, &'static str); 2] {
         (Type::Scalar(Scalar::Str), "the message of an error"),
         (nullable(Type::Scalar(Scalar::Str)), "the code of an error"),
     ]
-}
-
-/// ERR-2: `ok` fits its value to the success type and `err` to the failure type.
-pub(super) fn tagged_side<'a>(
-    success: bool,
-    value: &'a Type,
-    failure: &'a Type,
-) -> (&'a Type, &'static str) {
-    if success {
-        (value, "the type of a success")
-    } else {
-        (failure, "the type of a failure")
-    }
 }
 
 impl<'a> Typer<'a> {
@@ -198,7 +186,7 @@ impl<'a> Typer<'a> {
         };
         let (side, what) = tagged_side(success, value, error);
         let payload = if complete {
-            let payload = self.read_literal_part(&argument.retain(), side, fit);
+            let payload = self.read_source_with_fit(&argument.retain(), Some(side), fit);
             self.fit_literal_part(payload, side, what, fit)
         } else {
             // GEN-2 and ERR-2: keep the payload in the scope that read it
@@ -231,22 +219,6 @@ impl<'a> Typer<'a> {
             value: Box::new(value),
         };
         (kind, BOOL)
-    }
-
-    /// ERR-3: report whether a tag test rejects before any implicit read.
-    pub(super) fn check_tag_test(&mut self, success: bool, ty: &Type, at: Location) -> bool {
-        let rejected = !matches!(ty, Type::Result { .. }) && whole(ty) && !open(ty);
-        if rejected {
-            let name = if success { "is_ok" } else { "is_err" };
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                at,
-                format!("`{name}` tests a `result<T, E>`, and this is `{ty}`"),
-                "ERR-3",
-            ));
-        }
-        rejected
     }
 
     /// The lexical fact a direct field projection needs on this binding.

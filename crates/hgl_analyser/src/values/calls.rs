@@ -4,7 +4,7 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use crate::body::{Site, TokenSite};
+use crate::body::TokenSite;
 use crate::values::SourceUse;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
-use super::arguments::{Slot, Takes};
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
@@ -23,7 +22,7 @@ use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
     infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
-    tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
+    widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::operands::generic_default;
@@ -34,6 +33,8 @@ use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
+use super::slots::{Slot, Takes};
+use super::unification::{tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
@@ -69,11 +70,6 @@ impl PairPhases {
             independent_value_results: HashMap::new(),
             local_reads: OnceCell::new(),
         }
-    }
-
-    /// The occurrence that started this pair probe.
-    pub(super) fn scope(&self) -> Site {
-        self.call.site()
     }
 
     /// Whether a local's declaration is in this pair root. A local is
@@ -2806,57 +2802,6 @@ impl<'a> Typer<'a> {
                 &given_types(arguments),
             );
         }
-    }
-
-    /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
-    /// `generics`, whose requirements `requirements` answer: each
-    /// structural `==` that answers one has an equality for each part.
-    /// Not for a call rejected, its report left out as a repeat or not:
-    /// no part is reported beside the rejection, one its answers'
-    /// candidates reach included (GEN-3, ERR-9).
-    pub(super) fn check_call_parts(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, arguments): (&[Argument], &[Type]),
-        requirements: &[hir::Answer],
-    ) {
-        if !super::requirements::rejected_reading(
-            self.env.program,
-            (callee, at),
-            (generics, &[]),
-            arguments,
-            self.results.diagnostics,
-        ) {
-            self.check_answers(requirements, at);
-        }
-    }
-
-    /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
-    /// a type pack, at `at`, with `generics` and `type_packs` settled and
-    /// its `requires` judged: its scalar requirements and those it states
-    /// of every member of a pack are answered for this check alone
-    /// ([`Typer::member_answers`]), and each structural `==` that
-    /// answers one has an equality for each part (#1779). Not for a call
-    /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
-    pub(super) fn check_pack_call_parts(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        arguments: &[Type],
-    ) {
-        if super::requirements::rejected_reading(
-            self.env.program,
-            (callee, at),
-            (generics, type_packs),
-            arguments,
-            self.results.diagnostics,
-        ) {
-            return;
-        }
-        let answers = self.pack_answers(callee, generics, type_packs);
-        self.check_answers(&answers, at);
     }
 
     /// EXPR-9: the expression kept for an argument that waits for its place.

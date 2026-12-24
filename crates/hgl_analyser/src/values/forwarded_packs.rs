@@ -362,7 +362,7 @@ impl<'a> Typer<'a> {
         let pack = self.pack_origin(self.source_local(&node.ungrouped())?);
         let parameter = self.parameter_pack(pack)?;
         if parameter.pack != Some(Pack::Positional)
-            || super::inference::type_pack(parameter, &self.env.signature.generics).is_some()
+            || super::unification::type_pack(parameter, &self.env.signature.generics).is_some()
         {
             return None;
         }
@@ -1352,7 +1352,7 @@ impl crate::Program {
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
                 let index = &mut counts[parameter];
-                let expected = super::inference::type_pack(declared, &signature.generics)
+                let expected = super::unification::type_pack(declared, &signature.generics)
                     .and_then(|generic| {
                         callee
                             .type_packs()

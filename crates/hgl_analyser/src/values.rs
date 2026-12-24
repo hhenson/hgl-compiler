@@ -74,6 +74,8 @@ mod attribute_reads;
 // What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8, TIME-12).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
+// What a call gives, what it wants, and by what key (GEN-5, FN-17).
+mod call_terms;
 // A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
 mod callback_phases;
 pub(crate) mod calls;
@@ -172,6 +174,8 @@ mod nullable_ties;
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
 pub(crate) mod part_equalities;
+// Which argument of a call takes which parameter or field (EXPR-2, TYPE-5).
+mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
@@ -194,6 +198,8 @@ mod requirements;
 mod selection;
 pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;
+// What a call asks of an operator before a candidate is selected (GEN-5, GEN-8).
+mod requests;
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
@@ -209,6 +215,8 @@ mod type_queries;
 pub(crate) use type_queries::{
     query_type_of, resolve_declared_type_queries, settle_served_arguments,
 };
+// A type matched against a pattern that names generic parameters (GEN-2, GEN-10).
+mod unification;
 // The state of one read and its undo: `Typer`, `Mark`, `take_back` (layer 7).
 mod typer;
 // The files under `values` name these as `super::Typer` and so on.
@@ -1023,7 +1031,7 @@ fn settled_results(
             return;
         };
         let mut found = vec![None; callee.generics.len()];
-        inference::infer(result, &call.ty, &callee.generics, &mut found);
+        unification::infer(result, &call.ty, &callee.generics, &mut found);
         if let Some(crate::Argument::Type(Type::Parameter { at, .. })) = &found[index]
             && let Some((_, ty)) = nullable.iter().find(|(generic, _)| generic == at)
         {

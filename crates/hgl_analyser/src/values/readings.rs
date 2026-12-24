@@ -77,12 +77,10 @@ use crate::body::Site;
 
 use super::Typer;
 use super::read_state::{
-    Context, Expected, ExpressionFit, Footprint, ImmediateBindings, PairPhases, Read, Reading,
-    ValueUse,
+    Context, Expected, Footprint, ImmediateBindings, PairPhases, Read, Reading,
 };
-use crate::hir::{BinaryOperator, Callee, Expr};
-use crate::program::{DeclarationKind, OperatorRef};
-use crate::types::{Detail, FunctionType, Type};
+use crate::hir::Expr;
+use crate::types::{FunctionType, Type};
 
 /// True when two lists of immediate values hold the same values: the
 /// same locals, each with the same shared `Rc` (`Rc::ptr_eq` compares
@@ -107,7 +105,7 @@ impl<'a> Typer<'a> {
     /// What the reading reads of the requirement tests below it is
     /// observed from here until [`Typer::keep_reading`] or
     /// [`Typer::drop_reading`] ends it.
-    fn reading_context(&mut self) -> Option<Context<'a>> {
+    pub(super) fn reading_context(&mut self) -> Option<Context<'a>> {
         let solver = self.solver.reading_context()?;
         self.solver.observe();
         Some(Context {
@@ -180,7 +178,7 @@ impl<'a> Typer<'a> {
 
     /// True when nothing has changed since `context` was taken, but the
     /// caches: the reading made since then is pure.
-    fn unchanged_since(&self, context: &Context<'a>) -> bool {
+    pub(super) fn unchanged_since(&self, context: &Context<'a>) -> bool {
         self.footprint() == context.footprint
             && Rc::ptr_eq(&self.env, &context.env)
             && self.modes == context.modes
@@ -203,7 +201,12 @@ impl<'a> Typer<'a> {
 
     /// The kept reading of `at` with `expected` in the reader's present
     /// context. Using an impure one is counted ([`Readings::unapplied`]).
-    fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
+    pub(super) fn reading(
+        &mut self,
+        at: Site,
+        expected: &Expected,
+        pure: bool,
+    ) -> Option<(Read, bool)> {
         let found = self.kept_reading(at, expected, pure)?;
         if let Some(reports) = self.results.reports() {
             reports.replay(&found.reports);
@@ -221,7 +224,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Ends the observation of a reading that is not kept.
-    fn drop_reading(&mut self) {
+    pub(super) fn drop_reading(&mut self) {
         self.solver.forget_observation();
     }
 
@@ -229,7 +232,7 @@ impl<'a> Typer<'a> {
     /// `clean`; it is pure where nothing has changed since `context`
     /// but the caches. One that spent the construct's allowance is not
     /// kept: it read less than a reading with allowance would.
-    fn keep_reading(
+    pub(super) fn keep_reading(
         &mut self,
         at: Site,
         expected: Expected,
@@ -261,35 +264,6 @@ impl<'a> Typer<'a> {
             clean,
             pure,
         });
-    }
-
-    /// FN-17: reads the anonymous function `node` as a value of
-    /// `template`, or reuses a pure reading of it made in the same
-    /// context. A pure reading changed nothing, so the one it stands for
-    /// may be a trial or the committed read alike.
-    pub(super) fn memoised_callback(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-    ) -> Option<(Callee, FunctionType)> {
-        let at = node.site();
-        let expected = Expected::Callback(template.clone());
-        if let Some((Read::Callback(read), _)) = self.reading(at, &expected, true) {
-            return read;
-        }
-        let Some(context) = self.reading_context() else {
-            return self.anonymous_target(node, template, false);
-        };
-        let read = self.anonymous_target(node, template, false);
-        let clean = self.results.diagnostics.len() == context.footprint.results.diagnostics;
-        // Only a pure reading of a callback is kept: its callers do not
-        // say whether they take it back.
-        if clean && self.unchanged_since(&context) {
-            self.keep_reading(at, expected, context, Read::Callback(read.clone()), clean);
-        } else {
-            self.drop_reading();
-        }
-        read
     }
 
     /// True when a pure reading of the anonymous function written at
@@ -351,136 +325,22 @@ impl<'a> Typer<'a> {
         }
         self.read_source(node, Some(ty))
     }
-
-    /// The result of the operator call written at `node`, where its
-    /// place cannot shape it: the operator's result is a scalar type
-    /// that names none of its generic parameters, and every candidate's
-    /// is that type, so no place infers a generic parameter (GEN-2) or
-    /// tells one candidate from another (GEN-5). A comparison, `==`, and
-    /// a call of such an operator by name. `None` for any other node, and
-    /// in composition and a type's operand, which read their own forms.
-    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
-        use crate::body::{
-            Term,
-            terms::{CoreName, Head, Operand},
-        };
-        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
-            return None;
-        }
-        let program = self.env.program;
-        let operator = if let Term::Apply {
-            head: Head::Identity(CoreName::Binary(symbol)),
-            ..
-        } = node.term()
-        {
-            // `&&` and `||` short-circuit, and a null presence check is
-            // not a call (EXPR-6, ERR-12).
-            if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
-                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
-                    node.view()
-                        .operand(slot)
-                        .is_some_and(|operand| operand.null())
-                })
-            {
-                return None;
-            }
-            self.selection.identity(program, symbol.identity())?
-        } else {
-            let callee = node.callee()?;
-            if !callee.is_name() || node.result_tag().is_some() {
-                return None;
-            }
-            let (module, declarations) = self.named_declarations(&callee)?;
-            let [declaration] = declarations else {
-                return None;
-            };
-            if program.modules[module].declarations[*declaration].kind != DeclarationKind::Operator
-            {
-                return None;
-            }
-            OperatorRef {
-                module,
-                declaration: *declaration,
-            }
-        };
-        let Some(Detail::Callable(public)) = program.modules[operator.module]
-            .details
-            .get(operator.declaration)
-        else {
-            return None;
-        };
-        let result @ Type::Scalar(_) = public.result.as_ref()? else {
-            return None;
-        };
-        self.selection
-            .candidates(
-                program,
-                self.env.declaration,
-                operator,
-                true,
-                self.env.test_candidates,
-            )
-            .iter()
-            .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
-            .then(|| result.clone())
-    }
-
-    /// Reads the operator call `node`, whose result is the closed type
-    /// `result` ([`Typer::closed_result`]), or uses a reading of it kept
-    /// in the same context. A reading where nothing or `result` itself is
-    /// expected reads as one where the other is. A trial that expects
-    /// another type of it has the kept reading fitted there: that type
-    /// is no form `result` takes, so the fit reports, as the reading
-    /// would have; the trial asks only whether it reported.
-    pub(super) fn memoised_closed(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        (value_use, fit): (ValueUse, ExpressionFit),
-        result: Type,
-    ) -> Expr {
-        let at = node.site();
-        let key = Expected::Closed(result.clone(), value_use, fit);
-        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
-        let trial = self.readings.trials > 0;
-        if agreeing {
-            if let Some((Read::Value(value), true)) = self.reading(at, &key, !trial) {
-                return value;
-            }
-        } else if trial
-            && let Some(place) = expected.filter(|place| plain(place))
-            && let Some((Read::Value(value), true)) = self.reading(at, &key, false)
-        {
-            // What the reading would have reported is not applied.
-            self.readings.unapplied += 1;
-            return self.fit(value, place, "its place");
-        }
-        let context = if agreeing {
-            self.reading_context()
-        } else {
-            None
-        };
-        let reported = self.results.diagnostics.len();
-        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
-        if let Some(context) = context {
-            if value.ty == result {
-                let clean = self.results.diagnostics.len() == reported;
-                self.keep_reading(at, key, context, Read::Value(value.clone()), clean);
-            } else {
-                self.drop_reading();
-            }
-        }
-        value
-    }
 }
 
 /// A place a closed result fits only where it is that type: whole, and
 /// none of the forms a value takes from its place (TYPE-9, TYPE-14,
 /// ERR-12, ERR-15).
-fn plain(place: &Type) -> bool {
+pub(super) fn plain(place: &Type) -> bool {
     super::fit::whole(place)
         && matches!(
             place,
             Type::Scalar(_) | Type::List { .. } | Type::Tuple(_) | Type::Dict { .. } | Type::Set(_)
         )
+}
+
+impl PairPhases {
+    /// The occurrence that started this pair probe.
+    pub(super) fn scope(&self) -> Site {
+        self.call.site()
+    }
 }

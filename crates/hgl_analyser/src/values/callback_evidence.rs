@@ -1,27 +1,32 @@
 //! Type evidence positive argument requirements give a bare callback (GEN-3, FN-17).
-//! Part of the analyser's typing pass for static function arguments.
+//! A function given to a call is read through here, with what the call knows
+//! of it. Part of the analyser's typing pass for static function arguments.
 
 use super::SourceUse;
+use super::call_terms::{CallbackLawInput, ResultRequirement};
+use super::fit::{matches_template, open, whole};
+use super::modes::Modes;
 use crate::body::terms::{CollectionMode, Predicate};
-use hgl_diagnostics::Location;
+use crate::hir::{Expr, ExprKind, TypePackArgument, ValueCategory};
+use crate::program::{Binding, DeclarationKind, Role};
+use crate::types::{
+    Argument, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter, Signature, Type,
+};
+use crate::{Program, ReflectedPack, codes, error};
+use hgl_diagnostics::{Category, Location};
 
 use super::Candidate;
 use super::Typer;
 use super::dependent_packs::{bind, dependent_slot, pack_exclusions, reflected_argument};
-use super::fit::{open, whole};
-use super::inference::{infer, mentions, type_pack, unsaid};
-use super::law_calls::CallbackLawInput;
+use super::inference::{mentions, unsaid};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
+use super::unification::{infer, type_pack};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
     weight,
 };
-use crate::hir::{Expr, TypePackArgument};
-use crate::program::Binding;
-use crate::types::{Argument, ConstantValue, Detail, GenericKind, GenericParameter, Type};
-use crate::{Program, ReflectedPack};
 
 /// Selection evidence only. The enclosing call still receives the original argument.
 #[derive(Default)]
@@ -392,13 +397,6 @@ pub(super) struct ReflectedResultEvidence {
     pub(super) shapes: Vec<Type>,
     /// Receiver requirements that can be checked against a candidate result (GEN-3).
     pub(super) requirements: Vec<ResultRequirement>,
-}
-
-/// The result type and known bindings of one receiving declaration.
-pub(super) struct ResultRequirement {
-    declaration: (usize, usize),
-    known: Vec<Option<Argument>>,
-    defaulted: Vec<usize>,
 }
 
 impl ResultRequirement {
@@ -962,5 +960,317 @@ impl ArgumentPatterns {
         let fitted =
             substitute_with_packs(pattern, &bindings, &|_, _, _| None, &sequence, pack_weight);
         (same_type(&fitted, actual) == Some(true)).then_some(found)
+    }
+}
+
+/// The arguments the enclosing call gives the callback's own parameters.
+#[derive(Default)]
+pub(super) struct CallbackInputs<'a> {
+    /// A dependent pack's entries in written order, including an empty pack.
+    pub(super) supplied: Option<&'a [(Option<&'a str>, &'a Expr)]>,
+    /// Parameters the enclosing declaration will give the callback (FN-8).
+    pub(super) excluded: &'a [&'a str],
+    /// Positive memberships or equalities that constrain supplied argument types.
+    pub(super) evidence: Option<&'a CallbackEvidence>,
+    /// GEN-5m: an enclosing candidate trial keeps the selected input
+    /// types before callback selection can widen them.
+    pub(super) inferred: Option<&'a std::cell::Cell<Vec<Option<Type>>>>,
+    /// Known parts of the callback result required by other static arguments.
+    pub(super) result_shapes: &'a [Type],
+    /// Other static arguments already known to the receiver (GEN-18).
+    pub(super) law_inputs: &'a [CallbackLawInput],
+}
+
+impl CallbackInputs<'_> {
+    /// The enclosing requirement or candidate fixes a bare callback result.
+    fn expected_result(&self, node: &SourceUse, template: &FunctionType) -> Option<&Type> {
+        if !node.bare_function() {
+            return None;
+        }
+        self.evidence?.expected_result(template.result.as_ref()?)
+    }
+
+    /// An enclosing callback trial can contribute several partial result shapes.
+    pub(super) fn known_result_shapes<'s>(
+        &'s self,
+        template: &'s FunctionType,
+        use_enclosing_evidence: bool,
+    ) -> impl Iterator<Item = &'s Type> {
+        self.result_shapes
+            .iter()
+            .chain(template.result.iter().filter(|ty| !open(ty) && !whole(ty)))
+            .chain(
+                self.evidence
+                    .map_or(&[][..], CallbackEvidence::result_shapes),
+            )
+            .filter(move |_| use_enclosing_evidence)
+    }
+
+    /// A known result can specialize the callback before its candidates are ranked.
+    pub(super) fn requested_result<'s>(
+        &'s self,
+        node: &SourceUse,
+        template: &'s FunctionType,
+        shapes: &[&'s Type],
+    ) -> Option<&'s Type> {
+        let result = template.result.as_ref()?;
+        self.expected_result(node, template)
+            .or_else(|| {
+                shapes
+                    .iter()
+                    .copied()
+                    .find(|ty| !whole(result) && whole(ty))
+            })
+            .or(Some(result))
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Read an argument the callee expects to be a function known at compile time.
+    pub(super) fn function_argument(&mut self, node: &SourceUse, template: &FunctionType) -> Expr {
+        self.function_argument_with_inputs(node, template, &CallbackInputs::default())
+    }
+
+    /// FN-17: an operator named at a reflected template selects by the
+    /// resolved argument types, including those in the dependent pack.
+    pub(super) fn function_argument_with_inputs(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+        inputs: &CallbackInputs<'_>,
+    ) -> Expr {
+        let at = node.at();
+        let argument = node.ungrouped();
+        let resolved = self.function_target(&argument, template, inputs);
+        let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
+            if !matches_template(template, &actual) {
+                self.template_mismatch(at, template, &actual);
+                return (ExprKind::Unread, Type::Unknown);
+            }
+            (
+                ExprKind::StaticCallable(Box::new(callee)),
+                Type::Function(Box::new(actual)),
+            )
+        });
+        Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Value,
+            widened: false,
+        }
+    }
+
+    /// FN-17: an operator call must determine its static argument's type.
+    pub(super) fn operator_function_argument(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+        inputs: &CallbackInputs<'_>,
+    ) -> Expr {
+        let reported = self.results.diagnostics.len();
+        let value = self.function_argument_with_inputs(node, template, inputs);
+        if self.results.diagnostics.len() == reported && !whole(&value.ty) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                "the call does not determine every type in this function argument".to_string(),
+                "FN-17",
+            ));
+        }
+        value
+    }
+
+    /// GEN-5: a candidate's callback `node` read under its `template`
+    /// on trial, to rank the candidates. A structural `==` it reaches is
+    /// checked part by part when the selected candidate's callback is
+    /// read, where it is reported (OPS-2): it does not drop a candidate.
+    pub(super) fn ranking_callback(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+        inputs: &CallbackInputs<'_>,
+    ) -> Expr {
+        self.with_position(Modes::DEFER_PARTS, true, |typer| {
+            typer.operator_function_argument(node, template, inputs)
+        })
+    }
+
+    /// Fixed sibling callbacks can constrain the shared result while
+    /// leaving its element types open (GEN-2, GEN-12, FN-17).
+    pub(super) fn sibling_result_shapes<'b>(
+        &self,
+        signature: &Signature,
+        result: Option<&Type>,
+        bindings: &[(Location, &Argument)],
+        siblings: impl IntoIterator<Item = (&'b Type, &'b SourceUse)>,
+    ) -> Vec<Type> {
+        let Some(result) = result else {
+            return Vec::new();
+        };
+        let known: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| {
+                bindings.iter().find_map(|(at, value)| {
+                    if *at != generic.at {
+                        return None;
+                    }
+                    match value {
+                        Argument::Type(ty) if !whole(ty) => None,
+                        Argument::Constant(value)
+                            if matches!(value.value, ConstantValue::Unknown) =>
+                        {
+                            None
+                        }
+                        value => Some((*value).clone()),
+                    }
+                })
+            })
+            .collect();
+        let mut shapes = Vec::new();
+        for (expected, node) in siblings {
+            let Type::Function(expected) = expected else {
+                continue;
+            };
+            if expected.named_pack.is_some() {
+                continue;
+            }
+            let node = node.ungrouped();
+            if !node.bare_function() || self.source_local(&node).is_some() {
+                continue;
+            }
+            let Some((module, declarations)) = self.named_declarations(&node) else {
+                continue;
+            };
+            let unit = &self.env.program.modules[module];
+            let preferred = if expected.value {
+                Role::Value
+            } else {
+                Role::Temporal
+            };
+            let kind = |index: usize| unit.declarations[index].kind;
+            let declared = declarations
+                .iter()
+                .copied()
+                .find(|&index| kind(index) == crate::program::DeclarationKind::Operator)
+                .or_else(|| {
+                    declarations
+                        .iter()
+                        .copied()
+                        .find(|&index| kind(index).role() == Some(preferred))
+                })
+                .or_else(|| {
+                    declarations
+                        .iter()
+                        .copied()
+                        .find(|&index| kind(index).role().is_some())
+                });
+            let Some(Detail::Callable(actual)) = declared.map(|index| &unit.details[index]) else {
+                continue;
+            };
+            let unknown_type = Argument::Type(Type::Unknown);
+            let unknown_value = Argument::Constant(unsaid());
+            let placeholders: Vec<_> = actual
+                .generics
+                .iter()
+                .map(|generic| {
+                    let value = if matches!(generic.kind, GenericKind::Value(_)) {
+                        &unknown_value
+                    } else {
+                        &unknown_type
+                    };
+                    (generic.at, value)
+                })
+                .collect();
+            let packs: Vec<_> = actual
+                .generics
+                .iter()
+                .filter_map(|generic| {
+                    matches!(generic.kind, GenericKind::Pack { .. }).then_some(generic.at)
+                })
+                .collect();
+            let inputs = expected
+                .ordinary_parameters()
+                .zip(
+                    actual
+                        .parameters
+                        .iter()
+                        .filter(|input| !input.configuration),
+                )
+                .map(|(expected, actual)| (expected.ty(), &actual.ty));
+            for (expected, actual) in inputs.chain(expected.result.iter().zip(&actual.result)) {
+                if mentions(actual, &packs) {
+                    continue;
+                }
+                let mut found = known.clone();
+                infer(expected, actual, &signature.generics, &mut found);
+                let map: Vec<_> = signature
+                    .generics
+                    .iter()
+                    .zip(&found)
+                    .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+                    .collect();
+                let shape = substitute_within(&substitute_within(result, &map), &placeholders);
+                if !open(&shape) && shape != *result && !shapes.contains(&shape) {
+                    shapes.push(shape);
+                }
+            }
+        }
+        shapes
+    }
+
+    /// An operand whose place is not known, as in a call this pass does
+    /// not read or for a parameter whose type was rejected. A function
+    /// named there may be what a parameter takes (FN-17), so it is left
+    /// unread rather than reported as a value. A function reference is
+    /// left so too, and an anonymous function reports only what its body
+    /// does.
+    pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
+        if self.deferred_function(node) {
+            return Expr {
+                kind: ExprKind::Unread,
+                ty: Type::Unknown,
+                at: node.at(),
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
+        self.with_position(
+            Modes::HOLDING_FUNCTION,
+            Some(node.ungrouped().at()),
+            |typer| typer.read_source(node, Some(&Type::Unknown)),
+        )
+    }
+
+    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
+    /// argument needs a callable slot before it can be read.
+    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
+        let inner = node.ungrouped();
+        inner.reference() || self.function_name(&inner).is_some()
+    }
+
+    /// The module and first declaration of a name that names only
+    /// functions or operators (FN-17), and so is no ordinary value.
+    pub(super) fn function_name(&self, node: &SourceUse) -> Option<(usize, usize)> {
+        if !node.is_name() || self.source_local(node).is_some() {
+            return None;
+        }
+        let (module, declarations) = self.named_declarations(node)?;
+        let first = *declarations.first()?;
+        declarations
+            .iter()
+            .all(|&declaration| {
+                matches!(
+                    self.env.program.modules[module].declarations[declaration].kind,
+                    DeclarationKind::Function(_)
+                        | DeclarationKind::NativeFunction(_)
+                        | DeclarationKind::Operator
+                        // SVC-3a: a service is what a function is.
+                        | DeclarationKind::Interface(_)
+                )
+            })
+            .then_some((module, first))
     }
 }

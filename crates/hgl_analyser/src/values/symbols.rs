@@ -4,6 +4,7 @@
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
 use crate::body::{
@@ -14,12 +15,11 @@ use crate::body::{
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
-use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
+use super::call_terms::Wanted;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
-use super::operators::{
-    bare_result_parameter, from_place, has_generic_configuration_default, options_of, unreadable,
-};
+use super::operators::{bare_result_parameter, has_generic_configuration_default, options_of};
+use super::requests::from_place;
 use super::{BOOL, Typer};
 use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
@@ -424,7 +424,7 @@ impl<'a> Typer<'a> {
                 (right, left)
             };
             let mut found = vec![None; candidate.generics.len()];
-            super::inference::infer(&given.ty, actual, &candidate.generics, &mut found);
+            super::unification::infer(&given.ty, actual, &candidate.generics, &mut found);
             let bindings: Vec<_> = candidate
                 .generics
                 .iter()
@@ -2091,10 +2091,4 @@ fn binary(node: &SourceUse) -> Option<BinaryOperator> {
 /// The token at which a source symbol call is diagnosed.
 pub(super) fn symbol_span(node: &SourceUse) -> Option<Span> {
     Some(symbol(node)?.1)
-}
-
-/// True where `node` is a tuple written out: a product that is no pair.
-pub(super) fn written_tuple(node: &SourceUse) -> bool {
-    let view = node.view().ungrouped();
-    view.aggregate() == Some(Aggregate::Product) && !view.pair()
 }
