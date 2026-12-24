@@ -652,7 +652,7 @@ impl<'a> Typer<'a> {
         if let Some(named) = self.local_use(root).filter(|&local| self.names_pack(local)) {
             self.retain_read(Read::Pack, node.at(), node);
             let pack = self.pack_origin(named);
-            if self.flow.bound_packs.contains_key(&pack) {
+            if self.flow.bound_packs().contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, index);
             }
             let (kind, ty) = self.pack_entry(pack, named, index);
@@ -679,7 +679,7 @@ impl<'a> Typer<'a> {
                     && self.env.inputs.pack_inputs.is_none()
                     && self.reads_children()
                     && super::children::following_projection(node).is_some()
-                    && self.flow.present.iter().any(|fact| {
+                    && self.flow.present().iter().any(|fact| {
                         matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
                             if *guarded == pack && key.as_ref() == Some(entry))
                     });
@@ -784,7 +784,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 index.at(),
                 &MemberFault::Missing {
-                    pack: self.flow.locals[named].name.clone(),
+                    pack: self.flow.locals()[named].name.clone(),
                     key,
                 },
             );
@@ -812,7 +812,7 @@ impl<'a> Typer<'a> {
             PackEntryKey::Deferred => return (ExprKind::DeferredPackRead, Type::Unknown),
             PackEntryKey::Rejected => return (ExprKind::Unread, Type::Unknown),
         };
-        let Some(BoundPack::Entries(entries)) = self.flow.bound_packs.get(&pack) else {
+        let Some(BoundPack::Entries(entries)) = self.flow.bound_packs().get(&pack) else {
             return (ExprKind::DeferredPackRead, Type::Unknown);
         };
         let local = wanted.and_then(|key| {
@@ -827,7 +827,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(
                 index.at(),
                 &MemberFault::Missing {
-                    pack: self.flow.locals[named].name.clone(),
+                    pack: self.flow.locals()[named].name.clone(),
                     key,
                 },
             );
@@ -865,7 +865,7 @@ impl<'a> Typer<'a> {
             self.env
                 .instance()
                 .iter()
-                .chain(&self.flow.bound)
+                .chain(self.flow.bound())
                 .find_map(|(declared, given)| match given {
                     Argument::Constant(given) if *declared == at => Some(given.value.clone()),
                     _ => None,
@@ -914,13 +914,13 @@ impl<'a> Typer<'a> {
     fn range_pack_key(&mut self, index: Written<'_>) -> bool {
         if !walk::references(index.body(), index.used).any(|part| {
             self.local_use(index.to(part))
-                .is_some_and(|local| self.flow.unrolled_range_bindings.contains(&local))
+                .is_some_and(|local| self.flow.unrolled_range_bindings().contains(&local))
         }) {
             return false;
         }
         let value = self.expression_use(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
-            && self.is_fixed(&value, &self.flow.unrolled_range_bindings)
+            && self.is_fixed(&value, self.flow.unrolled_range_bindings())
     }
 
     /// The entry awaits either its concrete pack or its constant key.

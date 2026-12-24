@@ -492,7 +492,7 @@ impl<'a> Typer<'a> {
     /// What a form this pass does not read assigns is not followed, so
     /// every `var` may have a value after it.
     pub(super) fn forget(&mut self) {
-        self.flow.assigned.fill(true);
+        self.flow.assign_all();
     }
 
     /// A literal, with the type its form gives it. `null` has the type
@@ -594,7 +594,7 @@ impl<'a> Typer<'a> {
                     at,
                     format!(
                         "`{}` is a pack and cannot be read as an ordinary value",
-                        self.flow.locals[local].name
+                        self.flow.locals()[local].name
                     ),
                     "FN-19",
                 ));
@@ -920,7 +920,7 @@ impl<'a> Typer<'a> {
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
-        if !self.modes.type_query() && !self.flow.assigned[local] {
+        if !self.modes.type_query() && !self.flow.assigned()[local] {
             self.results.diagnostics.emit(
                 error(
                     Category::Name,
@@ -928,17 +928,17 @@ impl<'a> Typer<'a> {
                     at,
                     format!(
                         "`{}` is read before it is given a value",
-                        self.flow.locals[local].name
+                        self.flow.locals()[local].name
                     ),
                     "EXPR-3",
                 )
-                .with_related(self.flow.locals[local].at, "declared here"),
+                .with_related(self.flow.locals()[local].at, "declared here"),
             );
             // One report for one `var`.
-            self.flow.assigned[local] = true;
+            self.flow.assign(local);
         }
-        if self.flow.bound_children.contains_key(&local)
-            && let Type::Endpoint(payload) = &self.flow.locals[local].ty
+        if self.flow.bound_children().contains_key(&local)
+            && let Type::Endpoint(payload) = &self.flow.locals()[local].ty
         {
             let value = self.child_read(
                 node.view(),
@@ -954,7 +954,7 @@ impl<'a> Typer<'a> {
             // alias names its endpoint, ERR-14 still takes the locator.
             if self.modes.naming() != Some(at)
                 && self.modes.binding_child() != Some(at)
-                && self.flow.present.contains(&Fact::Present(local))
+                && self.flow.present().contains(&Fact::Present(local))
                 && let Type::Nullable(inner) = &value.ty
             {
                 return Expr {
@@ -974,7 +974,7 @@ impl<'a> Typer<'a> {
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
             let child = self.reads_children()
-                && self.continues_chain(node.view(), &self.flow.locals[local].ty);
+                && self.continues_chain(node.view(), &self.flow.locals()[local].ty);
             if !child && self.modes.naming() != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
@@ -1000,7 +1000,7 @@ impl<'a> Typer<'a> {
         }
         // FN-16, proposed: "a read of its value rejects", of `out` of a
         // `ref` result, a part of it among them.
-        if Some(local) == self.flow.out
+        if Some(local) == self.flow.out()
             && self.env.signature.reference
             && self.reads_children()
             && self.modes.naming() != Some(at)
@@ -1012,7 +1012,7 @@ impl<'a> Typer<'a> {
         // neither reads nor writes it". Nor does a `state`'s or a
         // `cache`'s initializer, which gives it its first value on
         // every start (TIME-6), before the node has published.
-        if Some(local) == self.flow.out {
+        if Some(local) == self.flow.out() {
             if self.modes.hook() == Some(Hook::Start) {
                 self.out_lifecycle(
                     at,
@@ -1034,12 +1034,12 @@ impl<'a> Typer<'a> {
         if self.modes.hook() == Some(Hook::Start)
             && self.capability(local).is_some_and(|capability| {
                 matches!(
-                    self.flow.locals[capability].kind,
+                    self.flow.locals()[capability].kind,
                     LocalKind::Inject(injected) if injected.is_timer()
                 )
             })
         {
-            self.flow.driven = true;
+            self.flow.record_driven();
         }
         // TIME-8: "A capability is used within the node that injects it
         // and is not retained". An injected capability other than `out`,
@@ -1055,7 +1055,7 @@ impl<'a> Typer<'a> {
                     at,
                     format!(
                         "`{}` is a capability, and is not retained: this is {how}",
-                        self.flow.locals[local].name
+                        self.flow.locals()[local].name
                     ),
                     "TIME-8",
                 )
@@ -1069,9 +1069,9 @@ impl<'a> Typer<'a> {
         let ty = self.membership_type(ty.clone());
         if let Some((_, Argument::Constant(value))) = self
             .flow
-            .field_passes
+            .field_passes()
             .iter()
-            .find(|(binding, _)| *binding == self.flow.locals[local].at)
+            .find(|(binding, _)| *binding == self.flow.locals()[local].at)
             && let Some(kind) = self.env.program.constant(&value.value, &ty, at)
         {
             return Expr {
@@ -1087,7 +1087,7 @@ impl<'a> Typer<'a> {
             .inputs
             .const_inputs
             .iter()
-            .find(|(parameter, _)| *parameter == self.flow.locals[local].at)
+            .find(|(parameter, _)| *parameter == self.flow.locals()[local].at)
         {
             return Expr {
                 at,
@@ -1099,12 +1099,12 @@ impl<'a> Typer<'a> {
         // payload, which the read records (`ExprKind::Narrowed`).
         let kind = if present && !whole(&ty) && self.deferred_presence(local) {
             ExprKind::DeferredPresent(local)
-        } else if present && matches!(self.flow.locals[local].ty, Type::Nullable(_)) {
+        } else if present && matches!(self.flow.locals()[local].ty, Type::Nullable(_)) {
             ExprKind::Narrowed(local)
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out;
+        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out();
         // FN-20: a node's condition reads an input as a lifted function's
         // argument, its payload, as a hook does (FN-12, TYPE-11).
         let payload = self.modes.hook().is_some() || self.node_condition();
@@ -1131,7 +1131,7 @@ impl<'a> Typer<'a> {
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     fn deferred_presence(&self, local: LocalId) -> bool {
-        self.modes.graph() && self.flow.locals[local].category != ValueCategory::Connection
+        self.modes.graph() && self.flow.locals()[local].category != ValueCategory::Connection
     }
 
     /// The bindings the condition `condition` proves are not null: those
@@ -1145,12 +1145,12 @@ impl<'a> Typer<'a> {
         // parameter, or an iteration binding".
         let immutable = |local: LocalId| {
             matches!(
-                self.flow.locals[local].kind,
+                self.flow.locals()[local].kind,
                 LocalKind::Parameter | LocalKind::Let | LocalKind::Iteration
             )
         };
-        let payload = |local: LocalId| match &self.flow.locals[local].ty {
-            Type::Endpoint(payload) if self.flow.bound_children.contains_key(&local) => payload,
+        let payload = |local: LocalId| match &self.flow.locals()[local].ty {
+            Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
             ty => ty,
         };
         let refinable = |local: LocalId| {
@@ -1167,9 +1167,9 @@ impl<'a> Typer<'a> {
         // operand of the connective the test is the right operand of:
         // `outcome != null && is_ok(outcome)`.
         let tagged = |local: LocalId, known: &[Fact]| {
-            let binding = &self.flow.locals[local];
+            let binding = &self.flow.locals()[local];
             let present = Fact::Present(local);
-            let present = self.flow.present.contains(&present) || known.contains(&present);
+            let present = self.flow.present().contains(&present) || known.contains(&present);
             let ty = match payload(local) {
                 Type::Nullable(inner) if present => inner,
                 ty => ty,

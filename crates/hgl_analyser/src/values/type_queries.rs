@@ -1322,7 +1322,7 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if *kind == LocalKind::GenericParameter || self.flow.declared.contains_key(at) {
+            if *kind == LocalKind::GenericParameter || self.flow.declared().contains_key(at) {
                 continue;
             }
             let Some(name) = crate::body::walk::name(body, reference) else {
@@ -1379,7 +1379,7 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let declared = self.flow.declared.get(at).copied();
+                let declared = self.flow.declared().get(at).copied();
                 let read = declared.map(|id| self.flow.local_read_type(id));
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
@@ -1400,7 +1400,7 @@ impl<'a> Typer<'a> {
                 if !present && parameters.contains(at) {
                     continue;
                 }
-                if self.flow.provisional_locals.contains_key(&id) {
+                if self.flow.provisional_locals().contains_key(&id) {
                     // GEN-7 I3, TYPE-18: a provisional operator result can
                     // change in the instance. Capture what its initializer
                     // reads, and type the initializer where the query is read.

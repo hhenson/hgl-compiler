@@ -2378,7 +2378,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if let Some(local) = self.source_local(node) {
-            return matches!(self.flow.locals[local].ty, Type::Function(_));
+            return matches!(self.flow.locals()[local].ty, Type::Function(_));
         }
         self.named_declarations(node)
             .is_some_and(|(module, declarations)| {
