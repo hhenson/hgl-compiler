@@ -112,3 +112,4 @@ test a_tuple_a_dictionary_a_set_and_a_delta_are_got_back {
 test a_struct_is_got_back_where_a_graph_is_built {
     assert eval seeded(x: [1]) == [6]
 }
+# eval-run: compiler, 3 tests: baseline 2026-12-06

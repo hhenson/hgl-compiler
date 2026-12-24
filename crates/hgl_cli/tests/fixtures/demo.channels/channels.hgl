@@ -119,9 +119,9 @@ integration_test two_paths {
 }
 
 # SVC-17, SVC-33: the status and its error, tick for tick.
-channel link(send: i64)
+export channel link(send: i64)
 export native adaptor flaky serves link
-fn told(status: channel_status, failure: error) -> str {
+export fn told(status: channel_status, failure: error) -> str {
     when {
         if modified(failure) {
             let code = failure.code
@@ -362,7 +362,7 @@ integration_test an_enum {
 
 # SVC-14: a channel with no parameter. SVC-13 item 4, CSVC-39: one whose
 # call no cycle selects, and one that nothing calls.
-channel counted() -> i64
+export channel counted() -> i64
 export native adaptor counting{upto: i64} serves counted
 adaptor all serves heard { heard = shown(counted()) }
 integration_test no_parameter {
@@ -430,3 +430,4 @@ test atomic_lists {
     assert eval total([[1, 2], [3]]) == [4, 6]
     assert eval held() == [7]
 }
+# eval-run: compiler, 3 tests: Emitted calls of channels that native adaptors serve, in real time, and the one endpoint of an atomic list (SVC-12 to SVC-20, SVC-30, SVC-33, SVC-40, SVC-47, #2001)

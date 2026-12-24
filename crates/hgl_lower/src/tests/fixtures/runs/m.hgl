@@ -60,3 +60,4 @@ integration_test inherited {
     inject run_config{length: 4us}
     let own = eval{length: 2us} scaled(value: [1, 2])
 }
+# eval-run: compiler, 5 tests: Lowering's golden of the plan of each eval's run (CEVAL-1, TST-5, TST-8, RUN-6, #1950)

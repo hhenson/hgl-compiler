@@ -3,8 +3,6 @@
 //! the typing pass ([`super`]). A statement assigns one, and a call gives
 //! one to a `var` parameter (FN-15).
 
-use hgl_diagnostics::{Diagnostics, Location};
-
 use super::Typer;
 use crate::codes;
 use crate::hir::{ErrorPart, Expr, ExprKind};
@@ -112,26 +110,15 @@ impl Typer<'_> {
         if payloads.is_empty() {
             return;
         }
-        retract(self.results.diagnostics, &payloads);
-    }
-}
-
-/// Takes back each report of an unproven payload that ends where one of
-/// `payloads` does.
-fn retract(diagnostics: &mut Diagnostics, payloads: &[Location]) {
-    let mut index = diagnostics.len();
-    while index > 0 {
-        index -= 1;
-        let report = &diagnostics.as_slice()[index];
-        let along_the_place = payloads.iter().any(|payload| {
-            report.primary.file == payload.file
-                && report.primary.span.start >= payload.span.start
-                && report.primary.span.end == payload.span.end
+        // Each report of an unproven payload that ends where one of
+        // `payloads` does.
+        self.results.retract_diagnostics(0, |report, _| {
+            report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
+                && payloads.iter().any(|payload| {
+                    report.primary.file == payload.file
+                        && report.primary.span.start >= payload.span.start
+                        && report.primary.span.end == payload.span.end
+                })
         });
-        if along_the_place
-            && report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
-        {
-            diagnostics.remove(index);
-        }
     }
 }

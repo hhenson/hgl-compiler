@@ -492,3 +492,118 @@ test a_generic_channel_bound_with_its_type {
     bind mirror<str>
     assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
 }
+
+# ---- One site of two, which an ordinary value chooses (SVC-13 item 2, CTRL-15, #2729) ----
+
+adaptor two_or_one{two: bool} serves several {
+    let open = later()
+    several = if two { if open { burst{max_burst: 2}(ticks()) } } else { if open { burst{max_burst: 1}(ticks()) } }
+}
+test the_bound_of_the_first_site {
+    bind counter
+    bind two_or_one{two: true}
+    assert eval groups_of() == [_, _, _, _, [1, 2], [3]]
+}
+test the_bound_of_the_second_site {
+    bind counter
+    bind two_or_one{two: false}
+    assert eval groups_of() == [_, _, _, _, [1], [2], [3]]
+}
+# SVC-40: the child holds both sites, and composes one.
+adaptor within{two: bool} serves several {
+    let open = later()
+    several = if open { if two { burst{max_burst: 2}(ticks()) } else { burst{max_burst: 1}(ticks()) } }
+}
+test the_first_site_in_a_child {
+    bind counter
+    bind within{two: true}
+    assert eval groups_of() == [_, _, _, _, [1, 2], [3]]
+}
+test the_second_site_in_a_child {
+    bind counter
+    bind within{two: false}
+    assert eval groups_of() == [_, _, _, _, [1], [2], [3]]
+}
+# SVC-25: what the other site would send is not sent.
+adaptor sends_one{first: bool} serves heard {
+    let open = opens()
+    let number = numbers()
+    let other = tens()
+    heard = if open { if first { wire(number) } else { wire(other) } }
+}
+fn tens() -> i64 { yield 0us: 10 }
+test what_the_first_site_in_a_child_sends {
+    bind sends_one{first: true}
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 1, 3, 4]
+}
+test what_the_second_site_in_a_child_sends {
+    bind sends_one{first: false}
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 10, 10]
+}
+# SVC-17: the members are those of the call composed, read before it or after.
+adaptor follows{first: bool} serves link_state {
+    link_state = seen(sink.status)
+    if first { sink{path: "a"}(numbers()) } else { sink{path: "b"}(numbers()) }
+}
+adaptor follows_after{first: bool} serves link_state {
+    let open = opens()
+    if open { if first { sink{path: "a"}(3) } else { sink{path: "b"}(3) } }
+    link_state = seen(sink.status)
+}
+test the_status_of_the_first_site {
+    bind follows{first: true}
+    bind drains at "a"
+    bind drains at "b"
+    assert eval sees() == ["connected", "failed", "failed", "connecting", _, _, _, "connected"]
+}
+test the_status_of_the_second_site {
+    bind follows{first: false}
+    bind drains at "a"
+    bind drains at "b"
+    assert eval sees() == ["connected", "failed", "failed", "connecting", _, _, _, "connected"]
+}
+test the_status_of_a_site_in_a_child {
+    bind follows_after{first: false}
+    bind drains at "a"
+    bind drains at "b"
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}
+# SVC-13 item 2, CTRL-15: of the two children that the loop makes, one holds the
+# call.
+adaptor in_one_pass serves link_state {
+    let open = opens()
+    for calls in [true, false] { if open { if calls { sink(3) } } }
+    link_state = seen(sink.status)
+}
+test a_call_in_one_pass_of_a_loop {
+    bind in_one_pass
+    bind drains
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}
+# The same one child deeper, and in a child composed as it is selected, which the
+# division has it be (ERR-5).
+adaptor in_one_pass_within serves link_state {
+    let open = opens()
+    if open { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
+    link_state = seen(sink.status)
+}
+adaptor in_one_pass_later{by: i64} serves link_state {
+    let open = opens()
+    if open {
+        if 6 / by > 2 { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
+    }
+    link_state = seen(sink.status)
+}
+test a_call_in_one_pass_of_a_loop_in_a_child {
+    bind in_one_pass_within
+    bind drains
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}
+test a_call_in_one_pass_of_a_loop_in_a_child_composed_later {
+    bind in_one_pass_later{by: 2}
+    bind drains
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}
+# eval-run: compiler, 48 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

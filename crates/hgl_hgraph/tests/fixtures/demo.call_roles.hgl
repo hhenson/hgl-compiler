@@ -273,3 +273,4 @@ test callback_pair_in_selected_pack_arm {
     assert eval selected_price(t: [2]) == [4]
     assert eval omitted_price(t: [2]) == [22]
 }
+# eval-run: compiler, 17 tests: baseline 2026-12-06

@@ -78,3 +78,4 @@ test window_part { assert eval f_lw(v: [1, 2]) == [1, 1] }
 fn lww(rows: list<Win, 2>) -> list<i64> { when all_valid(rows[0].w) { return rows[0].w } }
 fn f_lww(v: i64) -> list<i64> => lww(mw(v))
 test window_whole { assert eval f_lww(v: [1, 2]) == [[1], [1, 2]] }
+# eval-run: compiler, 15 tests: Hgraph endpoint paths of a guarded child below a list, and where a path stops at a held value #2221

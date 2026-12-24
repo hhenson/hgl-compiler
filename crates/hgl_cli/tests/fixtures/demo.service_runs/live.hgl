@@ -7,3 +7,4 @@ inject run_config{length: 200ms}
 bind runs::desk{at: 7}
 
 run runs::topped(values: [1, 2])
+# eval-run: compiler, 0 tests: An emitted application of services in real time (SVC-11, #1999)

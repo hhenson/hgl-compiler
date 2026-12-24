@@ -273,3 +273,4 @@ test empty_windows_replayed {
         delta<dict<i64, rolling_window<i64, 3, 1>>>(removed: [1]),
     ]
 }
+# eval-run: compiler, 11 tests: Hgraph recording and store lookup of dictionary deltas with window arrivals #2034; runtime Publisher<T> replay of struct inputs with window and list fields #2041; list, fixed list and tuple window arrivals in recordings, written traces and replay, empty whole cells #2072

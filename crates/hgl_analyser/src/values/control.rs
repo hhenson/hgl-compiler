@@ -1008,7 +1008,7 @@ impl<'a> Typer<'a> {
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
-        let outer_written = self.results.resolved_written.take();
+        let outer_written = self.results.collect_written(None);
         for field in members {
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
@@ -1063,7 +1063,7 @@ impl<'a> Typer<'a> {
             self.restore_type_queries(type_queries);
             statements.push(pass_block(pass, at));
         }
-        self.results.resolved_written = outer_written;
+        self.results.collect_written(outer_written);
         pass_block(statements, at)
     }
 

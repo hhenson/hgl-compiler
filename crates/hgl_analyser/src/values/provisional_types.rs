@@ -63,11 +63,11 @@ impl Typer<'_> {
             .collect();
         let before = self.results.diagnostics.len();
         let told = self.requires_told_with_packs(callee, &masked, &[], None);
-        self.results.diagnostics.truncate(before);
+        self.results.drop_diagnostics(before);
         if matches!(told, Some((_, Some(false), _))) {
             return false;
         }
-        self.results.diagnostics.truncate(from);
+        self.results.drop_diagnostics(from);
         self.leave_result_use(source, at);
         true
     }

@@ -60,3 +60,4 @@ test scalar_symbols_still_short_circuit {
     assert eval scalar_graph() == [true]
     assert eval guarded_graph() == [true]
 }
+# eval-run: compiler, 3 tests: baseline 2026-12-06

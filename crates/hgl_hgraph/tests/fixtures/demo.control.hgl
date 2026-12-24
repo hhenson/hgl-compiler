@@ -430,3 +430,4 @@ test a_bare_return_skips_what_follows {
         assert eval guarded_rebound(skip: [true, false], input: [5, 5]) == [5, 5]
     }
 }
+# eval-run: compiler, 20 tests: baseline 2026-12-06; CTRL-5 returning argument and outputless return #1656

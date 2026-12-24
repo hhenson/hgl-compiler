@@ -677,3 +677,4 @@ fn c_fresh_read(sel: i64, raw: Pair, probe: i64) -> i64 {
     return seen.value
 }
 test direct_absent { assert eval c_fresh_read([0], [Pair(left: 7, right: 99)], [1]) == [7] }
+# eval-run: compiler, 83 tests: Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105

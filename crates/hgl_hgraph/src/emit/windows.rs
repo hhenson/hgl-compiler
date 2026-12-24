@@ -92,25 +92,30 @@ pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
 }
 
 /// True where the value `given` is whole and holds a window. A delta is a
-/// type of its own and holds none, and a whole value comes from reading an
-/// endpoint: nothing constructs a window. `[]` and `{:}` hold none either,
-/// whatever type their place gives them.
+/// type of its own and holds none, and a window's samples come only from
+/// reading an endpoint: nothing constructs a window. So what a literal, a
+/// constructor or a branch is made of answers for it: `["a": {:}]` holds
+/// none, whatever type its place gives it.
 fn gives_window(program: &Program, given: &Expr) -> bool {
+    let gives = |part: &Expr| gives_window(program, part);
     if let Some(values) = given.kind.branch_values() {
-        return values.iter().any(|value| gives_window(program, value));
+        return values.into_iter().any(gives);
     }
-    let empty = match &given.kind {
-        ExprKind::Sequence(items) => items.is_empty(),
-        ExprKind::Pairs(entries) => entries.is_empty(),
-        _ => false,
-    };
-    !empty
-        && holds_part(
+    match &given.kind {
+        ExprKind::Sequence(items) | ExprKind::Tuple(items) => items.iter().any(gives),
+        ExprKind::Pairs(entries) => entries.iter().any(|(_, value)| gives(value)),
+        // A field left out takes its default, a constant, which holds none.
+        ExprKind::Construct { arguments, .. } => {
+            arguments.iter().any(|argument| gives(&argument.value))
+        }
+        ExprKind::ListComprehension { entry, .. } => gives(entry),
+        _ => holds_part(
             program,
             &given.ty,
             &|part| matches!(part, Type::RollingWindow { .. }),
             &mut Vec::new(),
-        )
+        ),
+    }
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a

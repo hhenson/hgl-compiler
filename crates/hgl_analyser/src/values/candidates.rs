@@ -2213,7 +2213,7 @@ impl<'a> Typer<'a> {
             success,
             ..
         } = chosen;
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.replay(&callback_reports);
         }
         let operator_generics = public_generics.unwrap_or(operator_generics);
@@ -2467,7 +2467,7 @@ impl<'a> Typer<'a> {
             declaration,
             &generics,
             &[],
-            self.results.reports.map(|_| at),
+            self.results.reports().map(|_| at),
         );
         // OPS-2: core's structural `==` has an equality for each part.
         // Not while an enclosing call's candidates are ranked: the
@@ -3394,7 +3394,7 @@ impl<'a> Typer<'a> {
             // FN-17: only dependent callbacks reuse this trial's HIR.
             // Other callbacks are typed again after selection.
             if given.dependent_callback.is_some()
-                && let Some(sink) = self.results.reports
+                && let Some(sink) = self.results.reports()
             {
                 reports.extend(sink.since(mark.results.reports));
             }
@@ -4065,7 +4065,7 @@ impl<'a> Typer<'a> {
                         && earlier.primary.span.start == selecting.name.span.start
                 });
             let report = emitted
-                .map(|offset| self.results.diagnostics.remove(diagnostics_before + offset))
+                .map(|offset| self.results.take_diagnostic(diagnostics_before + offset))
                 .unwrap_or_else(|| {
                     super::requirements::cycle(self.env.program, operator, selecting.name, None)
                 });

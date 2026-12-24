@@ -240,3 +240,4 @@ test an_optional_value_clears {
     assert eval quotes(d: [{1: 7, 2: 9}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {1: -1})])
         == [{1: 7, 2: 9}, delta<dict<i64, i64?>>(removed: {1,}), delta<dict<i64, i64?>>(updated: {1: delta<i64?>()})]
 }
+# eval-run: compiler, 11 tests: Hgraph copies of a cleared map entry through windows, joins, references, switches and nested maps #2192

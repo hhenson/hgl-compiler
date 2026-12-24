@@ -101,7 +101,8 @@ pub(super) fn composer(
     let captures = captures.join(", ");
     let given = given.join(", ");
     format!(
-        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }})"
+        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }}{})",
+        holds.later()
     )
 }
 
@@ -904,7 +905,15 @@ impl Emitter<'_> {
             parameters.push(format!("[[maybe_unused]] {taken} {scalar}"));
         }
         let deeper = INDENT.repeat(2);
-        let mut wiring = format!("{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n");
+        let mut wiring = String::new();
+        if holds.any() {
+            // SVC-13: what `holding` below finds is what these children hold.
+            let library = super::services::LIBRARY;
+            wiring.push_str(&format!("{deeper}const {library}::Children children_;\n"));
+        }
+        wiring.push_str(&format!(
+            "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
+        ));
         for graph in &compiled {
             wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
         }

@@ -48,3 +48,4 @@ fn in_loop(open: bool, side: Side, value: i64, items: list<i64, 2>) -> i64 {
 test early_return_switch {
     assert eval in_loop([true, false, true], [.buy, .buy, .sell], [1, 2, 3], [[10, 20], _, _]) == [11, 2, -7]
 }
+# eval-run: compiler, 2 tests: Covering enum switch as a loop return continuation and early return #1502

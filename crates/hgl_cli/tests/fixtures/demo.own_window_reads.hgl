@@ -201,3 +201,4 @@ fn metadata_arrivals(reading: i64) -> i64 => tick_observer(metadata_writer(readi
 test metadata_follows_staged_arrivals_without_reading_the_window {
     assert eval metadata_arrivals([1, 0, 2, 0, 3]) == [11, _, 12, _, 13]
 }
+# eval-run: compiler, 6 tests: baseline 2026-12-06

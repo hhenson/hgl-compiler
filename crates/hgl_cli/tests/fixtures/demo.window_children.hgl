@@ -178,3 +178,4 @@ test branch_samples_without_window_arrivals {
     assert eval child_branch(open: [false, _, _, true, _], key: ["k"], price: [1, 2, 3, _, 4]) ==
         [_, _, _, "value.unset_read", "([2, 3, 4], 1)"]
 }
+# eval-run: compiler, 9 tests: Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325

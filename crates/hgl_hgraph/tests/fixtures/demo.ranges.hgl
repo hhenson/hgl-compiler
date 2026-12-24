@@ -158,3 +158,4 @@ test inferred_generic_extent_in_composition {
     assert eval spread_two([1], [[0, 0]]) == [[1, 2]]
     assert eval spread_k3([1]) == [[1, 2, 3]]
 }
+# eval-run: compiler, 9 tests: baseline 2026-12-06

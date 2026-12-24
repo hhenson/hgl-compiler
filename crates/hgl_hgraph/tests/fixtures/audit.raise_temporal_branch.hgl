@@ -58,3 +58,4 @@ test selected_child_owns_its_result {
     assert eval element(values: [[7]], select: [true], limit: 3) == [7]
     assert eval nested(input: [8], select: [true], inner: [true], limit: 3) == [8]
 }
+# eval-run: compiler, 2 tests: baseline 2026-12-06

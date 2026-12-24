@@ -167,3 +167,4 @@ test positive_callback_equalities {
     assert eval compound_tuple_result(v: [("ok", 7)]) == [7]
     assert eval compound_list_result(xs: [[4, 5]]) == [4]
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

@@ -178,3 +178,4 @@ test in_the_child_of_a_map {
     assert eval per_key([false, true, _, false], [true, _, false, _], [{"a": 7, "b": 9}], 1) ==
         [{"a": 8, "b": 10}, {"a": 7, "b": 9}, {"a": 7, "b": 9}, {"a": 8, "b": 10}]
 }
+# eval-run: compiler, 9 tests: Hgraph boundaries of deferred branches whose terminal forwards what an inner selection gives #2683
