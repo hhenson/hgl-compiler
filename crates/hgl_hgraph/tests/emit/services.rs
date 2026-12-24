@@ -5,6 +5,7 @@
 //! the programs do when they run is tested with `hgl_cli`.
 
 use super::{Emitted, analysed, emit_with};
+use hgl_hgraph::provider::{Committed, FORMAT, ProviderFiles, ProviderRoot};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -606,7 +607,7 @@ test t {
 
 /// What the target makes of an application that has `bind` beside [`MARKET`],
 /// whose providers are where `root` says.
-fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<String>, String) {
+fn application(bind: &str, root: ProviderRoot) -> (Vec<String>, String) {
     let live = format!(
         "application live\nuse market as market\nfn strategy() -> i64 => market::heard()\nbind market::linked\n{bind}\nrun strategy()\n"
     );
@@ -619,7 +620,11 @@ fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<Str
         &mut diagnostics,
     );
     let name = |_: hgl_diagnostics::Location| String::new();
-    let output = hgl_hgraph::transpile(&lowered, &name, root, &mut diagnostics);
+    let files = ProviderFiles {
+        root,
+        header: &|_| Committed::Format(FORMAT),
+    };
+    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
     let told = diagnostics.as_slice()[before..].iter();
     let told: Vec<String> = told.map(|one| one.message.clone()).collect();
     assert_eq!(output.applications[0].blocked.is_some(), !told.is_empty());

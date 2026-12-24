@@ -17,7 +17,9 @@
 //! R and S are the schemas of the channel's result and parameter, `void`
 //! where it has none. A provider's header declares each struct and enum
 //! again, so a value of one is made anew at the boundary, field by field and
-//! member by member: the two lambdas `serve` ends with.
+//! member by member: the two lambdas `serve` ends with. The first makes the
+//! program's `delta<R>` of what the provider offers, as it offers it, and the
+//! second the provider's S of a value sent.
 //!
 //! A call does not say what serves its instance: one body may be bound where
 //! a native adaptor does and where one of HGL does, whose side is `services`'s.
@@ -46,6 +48,9 @@ use super::types::{enum_member, enum_name};
 
 /// The library's namespace for channels.
 const LIBRARY: &str = "::hglrt::channels";
+
+/// What crosses a part that both sides have one C++ type for.
+const AS_IT_IS: &str = "::std::identity{}";
 
 /// Which way a value crosses between a provider and the program.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,21 +243,39 @@ impl Emitter<'_> {
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
         let ends = Ends::of(&signature_of(program, instance)?);
-        let types = self.channel_types(&ends, bind.at)?;
-        let mut crossings = Vec::new();
-        for (ty, way) in [(&ends.result, Way::In), (&ends.sent, Way::Out)] {
-            let crossed = match ty {
-                Some(ty) => self.crossed((module, bind.at), ty, 0, way)?,
-                None => None,
-            };
-            crossings.push(crossed.map(|made| convert(0, &made)));
+        // The queue neither joins two arrivals nor merges them for `conflate`
+        // yet (CSVC-11, CSVC-20). One that nothing calls drops its offers.
+        if let Some(ty) = ends.result.as_ref().filter(|ty| own_delta(ty))
+            && plan
+                .sends
+                .iter()
+                .any(|send| send.instance == served.instance)
+        {
+            let channel = &program.modules[instance.interface.0].declarations[instance.interface.1];
+            self.refuse(
+                bind.at,
+                reasons::with(&reasons::NATIVE_ARRIVAL, &[&channel.name, adaptor, &ty]),
+            );
+            return None;
         }
+        let types = self.channel_types(&ends, bind.at)?;
+        let place = (module, bind.at);
+        let received = match &ends.result {
+            Some(ty) => self.changed(place, ty, 0)?,
+            None => None,
+        };
+        let sent = match &ends.sent {
+            Some(ty) => self.crossed(place, ty, 0, Way::Out)?,
+            None => None,
+        };
+        let mut crossings =
+            Vec::from([received, sent].map(|made| made.map(|made| convert(0, &made))));
         while crossings.last().is_some_and(Option::is_none) {
             crossings.pop();
         }
         let crossings: String = crossings
             .into_iter()
-            .map(|made| format!(", {}", made.unwrap_or_else(|| "::std::identity{}".into())))
+            .map(|made| format!(", {}", made.unwrap_or_else(|| AS_IT_IS.into())))
             .collect();
         let name = services.name(program, served.instance);
         let path = composed.path.as_deref().unwrap_or_default();
@@ -377,17 +400,147 @@ impl Emitter<'_> {
                 let mut fields = Vec::new();
                 for member in &read.members {
                     let field = format!("{value}.{}", names::identifier(&member.name));
-                    fields.push(
-                        match self.crossed((module, at), &member.ty, depth + 1, way)? {
-                            Some(made) => format!("{}({field})", convert(depth + 1, &made)),
-                            None => field,
-                        },
-                    );
+                    let crossed = self.crossed((module, at), &member.ty, depth + 1, way)?;
+                    fields.push(applied(depth, crossed, field));
                 }
                 Some(Some(format!("{made}{{{}}}", fields.join(", "))))
             }
+            Type::Set(member) => {
+                let made = self.crossed((module, at), member, depth + 1, way)?;
+                Some(made.map(|made| {
+                    format!("{LIBRARY}::within({value}, {})", convert(depth + 1, &made))
+                }))
+            }
+            Type::Dict { key, value: held } => {
+                let key = self.crossed((module, at), key, depth + 1, way)?;
+                let held = self.crossed((module, at), held, depth + 1, way)?;
+                Some(
+                    both(depth, key, held)
+                        .map(|made| format!("{LIBRARY}::within({value}, {made})")),
+                )
+            }
+            Type::Tuple(positions) => {
+                let mut same = true;
+                let mut made = Vec::new();
+                for (position, ty) in positions.iter().enumerate() {
+                    let part = format!("::std::get<{position}>({value})");
+                    let crossed = self.crossed((module, at), ty, depth + 1, way)?;
+                    same &= crossed.is_none();
+                    made.push(applied(depth, crossed, part));
+                }
+                Some((!same).then(|| format!("::std::make_tuple({})", made.join(", "))))
+            }
             _ => Some(None),
         }
+    }
+
+    /// The program's `delta<R>` for `value_NN_`, NN being `depth`, the delta
+    /// that the provider of `module` offers of R, `ty` (TYPE-16, CSVC-20), or
+    /// `Some(None)` where both sides have one C++ type for it.
+    fn changed(
+        &mut self,
+        (module, at): (usize, Location),
+        ty: &Type,
+        depth: usize,
+    ) -> Option<Option<String>> {
+        let program = self.program;
+        let place = (module, at);
+        let value = names::temporary("value", depth);
+        // What makes each member's delta, where the members differ.
+        let members = match ty {
+            Type::Atomic(whole) => match &**whole {
+                // TYPE-16b: its delta is an optional of the whole payload.
+                Type::Nullable(payload) => self
+                    .crossed(place, payload, depth + 1, Way::In)?
+                    .map(|made| convert(depth + 1, &made)),
+                whole => return self.crossed(place, whole, depth, Way::In),
+            },
+            // The `?` marks a field that may be left out (TYPE-16).
+            Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)) => {
+                return self.changed(place, inner, depth);
+            }
+            Type::Nullable(inner) | Type::List { element: inner, .. } => self
+                .changed(place, inner, depth + 1)?
+                .map(|made| convert(depth + 1, &made)),
+            Type::Set(member) => self
+                .crossed(place, member, depth + 1, Way::In)?
+                .map(|made| convert(depth + 1, &made)),
+            Type::Dict { key, value: held } => {
+                let key = self.crossed(place, key, depth + 1, Way::In)?;
+                let held_change = self.changed(place, held, depth + 1)?;
+                both(depth, key, held_change)
+            }
+            Type::Named {
+                module: owner,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let declared = &program.modules[*owner];
+                let Detail::Struct(read) = &declared.details[*declaration] else {
+                    return None;
+                };
+                let made = self.written_type(&Type::delta(ty.clone()), at)?;
+                let mut fields = Vec::new();
+                for member in &read.members {
+                    let field = format!("{value}.{}", names::identifier(&member.name));
+                    fields.push(match self.changed(place, &member.ty, depth + 1)? {
+                        Some(made) => {
+                            format!("{LIBRARY}::within({field}, {})", convert(depth + 1, &made))
+                        }
+                        None => field,
+                    });
+                }
+                let name = names::string(&format!(
+                    "{}::{}",
+                    declared.path, declared.declarations[*declaration].name
+                ));
+                return Some(Some(format!(
+                    "({LIBRARY}::no_field_removed({value}.removed, {name}), {made}{{{}}})",
+                    fields.join(", ")
+                )));
+            }
+            other => return self.crossed(place, other, depth, Way::In),
+        };
+        let Some(members) = members else {
+            return Some(None);
+        };
+        let made = self.written_type(&Type::delta(ty.clone()), at)?;
+        Some(Some(format!(
+            "{LIBRARY}::change<{made}>({value}, {members})"
+        )))
+    }
+}
+
+/// Whether the delta of the result type `ty` is a type of its own, and no value
+/// of `ty` (TYPE-16).
+fn own_delta(ty: &Type) -> bool {
+    match ty {
+        Type::Atomic(value) => matches!(**value, Type::Nullable(_)),
+        Type::Named { kind, .. } => *kind == NamedKind::Struct,
+        Type::Scalar(_) | Type::Result { .. } => false,
+        _ => true,
+    }
+}
+
+/// What crosses the keys and the values of a dictionary, two arguments, where
+/// either differs. `depth` is the dictionary's.
+fn both(depth: usize, key: Option<String>, held: Option<String>) -> Option<String> {
+    if key.is_none() && held.is_none() {
+        return None;
+    }
+    let part = |made: Option<String>| match made {
+        Some(made) => convert(depth + 1, &made),
+        None => AS_IT_IS.to_string(),
+    };
+    Some(format!("{}, {}", part(key), part(held)))
+}
+
+/// `part`, of `value_NN_`, NN being `depth`, as the other side has it.
+fn applied(depth: usize, made: Option<String>, part: String) -> String {
+    match made {
+        Some(made) => format!("{}({part})", convert(depth + 1, &made)),
+        None => part,
     }
 }
 

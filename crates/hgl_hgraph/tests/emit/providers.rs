@@ -6,7 +6,9 @@
 //! texts is a new `provider::FORMAT`, never an edit of the test alone.
 
 use hgl_diagnostics::Diagnostics;
-use hgl_hgraph::provider::{FORMAT, Provider, marked, no_provider, providers};
+use hgl_hgraph::provider::{
+    Committed, FORMAT, Provider, ProviderFiles, marked, no_provider, providers,
+};
 
 use super::analysed;
 
@@ -26,6 +28,14 @@ fn provided(files: &[(&str, &str)]) -> (Vec<Provider>, Vec<String>) {
         })
         .collect();
     (found, reported)
+}
+
+/// Providers kept in `/lib`, each header as the latest format has it.
+fn kept() -> ProviderFiles<'static> {
+    ProviderFiles {
+        root: &|_| Ok("/lib".to_string()),
+        header: &|_| Committed::Format(FORMAT),
+    }
 }
 
 /// NATIVE-7: each type in scope, as a parameter and as a result, alone, as
@@ -80,7 +90,7 @@ namespace hgl_native::demo_hgl::kinds_hgl::n_
 }
 "
     );
-    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
+    assert_eq!(marked(provider.text.as_bytes()), Some(1));
     assert_eq!(
         provider.stub,
         "\
@@ -282,7 +292,7 @@ struct file_reader_hgl
 }
 "
     );
-    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
+    assert_eq!(marked(provider.text.as_bytes()), Some(1));
     let functions: Vec<_> = provider
         .functions
         .iter()
@@ -424,6 +434,249 @@ struct Order_hgl
     assert_eq!(provider.text, wanted.concat());
 }
 
+/// SVC-30 item 5, TYPE-16, CSVC-20: the shape of comment 160046 on #2483. A
+/// channel that is sent a struct of collections and gives one, whose delta the
+/// header declares in it, is of format 2.
+#[test]
+fn a_header_declares_a_structs_delta() {
+    let (found, reported) = provided(&[(
+        "socket.hgl",
+        "module std.socket\n\
+         struct Event {\n    id: i64\n    removed: bool? = null\n}\n\
+         struct Command { id: i64 }\n\
+         struct Input {\n    commands: list<Command>\n    streams: dict<i64, bytes>\n}\n\
+         struct Output {\n    events: atomic<list<Event>>\n    streams: dict<i64, bytes>\n    \
+         last: Event\n}\n\
+         channel socket(send: atomic<Input>) -> Output\n\
+         native adaptor client serves socket\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    assert_eq!(
+        provider.text,
+        "\
+// Written by hgl prepare, format 2: the provider of module std.socket for hgraph. Do not edit.
+#pragma once
+
+#include <hglrt/collections.h>
+#include <hglrt/connector.h>
+#include <hglrt/values.h>
+#include <hgraph/types/primitive_types.h>
+#include <memory>
+#include <optional>
+
+namespace hgl_native::std_hgl::socket_hgl::n_
+{
+struct Event_hgl
+{
+    ::hgraph::Int id_hgl;
+    ::std::optional<::hgraph::Bool> removed_hgl;
+
+    struct delta
+    {
+        ::std::optional<::hgraph::Int> id_hgl{};
+        ::std::optional<::hglrt::nullable_delta<::hgraph::Bool>> removed_hgl{};
+        ::hglrt::set<::hgraph::Str> removed{};
+    };
+};
+
+struct Output_hgl
+{
+    ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl> events_hgl;
+    ::hglrt::dict<::hgraph::Int, ::hgraph::Bytes> streams_hgl;
+    ::hgl_native::std_hgl::socket_hgl::n_::Event_hgl last_hgl;
+
+    struct delta
+    {
+        ::std::optional<::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl>> events_hgl{};
+        ::std::optional<::hglrt::dict_delta<::hgraph::Int, ::hgraph::Bytes>> streams_hgl{};
+        ::std::optional<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl::delta> last_hgl{};
+        ::hglrt::set<::hgraph::Str> removed{};
+    };
+};
+
+struct Command_hgl
+{
+    ::hgraph::Int id_hgl;
+};
+
+struct Input_hgl
+{
+    ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Command_hgl> commands_hgl;
+    ::hglrt::dict<::hgraph::Int, ::hgraph::Bytes> streams_hgl;
+};
+
+struct client_hgl
+{
+    struct options
+    {
+    };
+    using connector = ::hglrt::connector<::hgl_native::std_hgl::socket_hgl::n_::Output_hgl::delta>;
+
+    /// The one function the author defines.
+    static ::std::unique_ptr<client_hgl> make(const options& given, connector& out);
+
+    virtual ~client_hgl() = default;
+    virtual void start() = 0;
+    virtual void stop() = 0;
+    virtual void on_input(const ::hgl_native::std_hgl::socket_hgl::n_::Input_hgl& value) = 0;
+};
+}
+"
+    );
+    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
+}
+
+/// The table of section 1 of the same comment: `delta<R>` for each form of R.
+/// The delta of a member is written wherever the library would take another.
+#[test]
+fn a_connector_takes_the_delta_of_each_result() {
+    let own = "::hgl_native::m_hgl::n_";
+    for (result, wanted) in [
+        ("i64?", "nullable_delta<::hgraph::Int>".to_string()),
+        ("Side?", format!("nullable_delta<{own}::Side_hgl>")),
+        ("atomic<str?>", "nullable_delta<::hgraph::Str>".into()),
+        ("atomic<Row?>", format!("nullable_delta<{own}::Row_hgl>")),
+        (
+            "Row?",
+            format!("nullable_delta<{own}::Row_hgl, {own}::Row_hgl::delta>"),
+        ),
+        (
+            "atomic<list<i64>?>",
+            "nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list<::hgraph::Int>>".into(),
+        ),
+        ("set<Side>", format!("set_delta<{own}::Side_hgl>")),
+        (
+            "dict<str, i64>",
+            "dict_delta<::hgraph::Str, ::hgraph::Int>".into(),
+        ),
+        (
+            "dict<i64, Row>",
+            format!("dict_delta<::hgraph::Int, {own}::Row_hgl, {own}::Row_hgl::delta>"),
+        ),
+        (
+            "dict<i64, atomic<Row>>",
+            format!("dict_delta<::hgraph::Int, {own}::Row_hgl>"),
+        ),
+        (
+            "dict<i64, atomic<set<str>>>",
+            "dict_delta<::hgraph::Int, ::hglrt::set<::hgraph::Str>, ::hglrt::set<::hgraph::Str>>"
+                .into(),
+        ),
+        (
+            "dict<i64, i64?>",
+            "dict_delta<::hgraph::Int, ::std::optional<::hgraph::Int>, \
+             ::hglrt::nullable_delta<::hgraph::Int>>"
+                .into(),
+        ),
+        (
+            "dict<i64, result<list<i64>, error>>",
+            "dict_delta<::hgraph::Int, ::hglrt::result<::hglrt::list<::hgraph::Int>>>".into(),
+        ),
+        (
+            "list<i64>",
+            "list_delta<::hglrt::list<::hgraph::Int>>".into(),
+        ),
+        (
+            "list<Row, 2>",
+            format!("list_delta<::std::array<{own}::Row_hgl, 2>, {own}::Row_hgl::delta>"),
+        ),
+        (
+            "list<set<str>>",
+            "list_delta<::hglrt::list<::hglrt::set<::hgraph::Str>>, \
+             ::hglrt::set_delta<::hgraph::Str>>"
+                .into(),
+        ),
+        ("Row", format!("{own}::Row_hgl::delta")),
+    ] {
+        let wanted = if result == "Row" {
+            wanted
+        } else {
+            format!("::hglrt::{wanted}")
+        };
+        let source = format!(
+            "module m\nenum Side {{ buy, sell }}\nstruct Row {{ side: Side }}\n\
+             channel wire() -> {result}\nnative adaptor socket serves wire\n"
+        );
+        let (found, reported) = provided(&[("m.hgl", &source)]);
+        assert_eq!(reported, [""; 0], "{result}");
+        let text = &found[0].text;
+        let connector = format!("    using connector = ::hglrt::connector<{wanted}>;\n");
+        assert!(text.contains(&connector), "{result}: {connector}{text}");
+        assert!(text.contains("#include <hglrt/collections.h>\n"), "{text}");
+        assert_eq!(marked(text.as_bytes()), Some(2), "{result}");
+        // An atomic is published whole, and needs no delta of its struct.
+        let delta = text.contains("    struct delta\n");
+        assert_eq!(delta, wanted.contains("::delta"), "{result}: {text}");
+    }
+}
+
+/// A parameter is given whole, at any depth, each `atomic` as its value.
+#[test]
+fn a_parameter_holds_types_at_any_depth() {
+    let own = "::hgl_native::m_hgl::n_";
+    for (sent, wanted) in [
+        (
+            "tuple<i64, Row?>",
+            format!("::std::tuple<::hgraph::Int, ::std::optional<{own}::Row_hgl>>"),
+        ),
+        (
+            "dict<Side, atomic<list<Row, 2>>>",
+            format!("::hglrt::dict<{own}::Side_hgl, ::std::array<{own}::Row_hgl, 2>>"),
+        ),
+        (
+            "list<set<date>>",
+            "::hglrt::list<::hglrt::set<::hgraph::Date>>".to_string(),
+        ),
+        (
+            "atomic<result<Row, error>?>",
+            format!("::std::optional<::hglrt::result<{own}::Row_hgl>>"),
+        ),
+    ] {
+        let source = format!(
+            "module m\nenum Side {{ buy, sell }}\nstruct Inner {{ side: Side }}\n\
+             struct Row {{ inner: Inner }}\n\
+             channel wire(send: {sent})\nnative adaptor socket serves wire\n"
+        );
+        let (found, reported) = provided(&[("m.hgl", &source)]);
+        assert_eq!(reported, [""; 0], "{sent}");
+        let text = &found[0].text;
+        let entry = format!("    virtual void on_input(const {wanted}& value) = 0;\n");
+        assert!(text.contains(&entry), "{sent}: {entry}{text}");
+        assert_eq!(marked(text.as_bytes()), Some(2), "{sent}");
+    }
+}
+
+/// A module's struct is declared once, with its delta where one adaptor offers
+/// it, though another is only given it whole. Without that one the header is
+/// of format 1.
+#[test]
+fn a_struct_is_declared_once_for_two_adaptors() {
+    let text = |result: &str| {
+        let source = format!(
+            "module m\nstruct Row {{ size: i64 }}\n\
+             channel first(send: Row)\nchannel second() -> {result}\n\
+             native adaptor one serves first\nnative adaptor two serves second\n"
+        );
+        let (found, reported) = provided(&[("m.hgl", &source)]);
+        assert_eq!(reported, [""; 0]);
+        assert_eq!(found[0].text.matches("struct Row_hgl\n").count(), 1);
+        found[0].text.clone()
+    };
+    let changed = text("dict<i64, Row>");
+    assert!(changed.contains(
+        "struct Row_hgl\n{\n    ::hgraph::Int size_hgl;\n\n    struct delta\n    {\n        \
+         ::std::optional<::hgraph::Int> size_hgl{};\n        \
+         ::hglrt::set<::hgraph::Str> removed{};\n    };\n};\n"
+    ));
+    let whole = text("atomic<Row>");
+    assert_eq!(marked(whole.as_bytes()), Some(1));
+    assert!(whole.contains("struct Row_hgl\n{\n    ::hgraph::Int size_hgl;\n};\n"));
+    assert!(!whole.contains("collections.h"), "{whole}");
+}
+
 /// An adaptor outside the slice is reported by name, with the type that
 /// keeps it out, and nothing of it is written, its types and headers among
 /// it. An implementation part adds nothing (SVC-30 item 4).
@@ -436,18 +689,22 @@ fn an_adaptor_not_written_yet_is_reported_and_left_out() {
              enum Mode { on, off }\n\
              struct Pair<T> { a: T }\n\
              abstract struct Shape { mode: Mode }\n\
-             struct Round : Shape { size: i64 }\n\
-             struct Book {\n    mode: Mode\n    sizes: dict<str, i64>\n}\n\
+             struct Zoned {\n    mode: Mode\n    zone: timezone\n}\n\
+             struct Holds { all: list<Zoned> }\n\
+             struct Chain { next: Chain? }\n\
+             struct Placed { at: tuple<i64, i64> }\n\
+             struct Point { x: i64 }\n\
              channel a(send: Pair<i64>)\n\
              channel b(send: atomic<Shape>)\n\
-             channel c(send: Book)\n\
-             channel d() -> str?\n\
-             channel e() -> list<i64>\n\
-             channel f() -> Round\n\
+             channel c(send: Holds)\n\
+             channel d(send: atomic<Chain>)\n\
+             channel e() -> tuple<i64, str>\n\
+             channel f() -> Placed\n\
              channel g<T>() -> T\n\
-             channel h() -> atomic<str?>\n\
+             channel h(send: dict<Point, i64>)\n\
              channel i(send: timezone)\n\
-             channel j(send: Round)\n\
+             channel j(send: Mode)\n\
+             channel k() -> dict<i64, tuple<i64, i64>>\n\
              native adaptor on_a serves a\n\
              native adaptor on_b serves b\n\
              native adaptor on_c serves c\n\
@@ -458,6 +715,7 @@ fn an_adaptor_not_written_yet_is_reported_and_left_out() {
              native adaptor on_h serves h\n\
              native adaptor on_i serves i\n\
              native adaptor on_j{mode: Mode} serves j\n\
+             native adaptor on_k serves k\n\
              native adaptor good serves g<i64>\n",
         ),
         (
@@ -474,17 +732,18 @@ fn an_adaptor_not_written_yet_is_reported_and_left_out() {
         [
             "`on_a` (a value of `Pair<i64>`, which is generic) yet",
             "`on_b` (a value of `Shape`, which is abstract) yet",
-            "`on_c` (a value of `Book`, whose `sizes` is `dict<str, i64>`) yet",
-            "`on_d` (a value of `str?`) yet",
-            "`on_e` (a value of `list<i64>`) yet",
-            "`on_f` (a value of `Round`) yet",
+            "`on_c` (a value of `Zoned`, whose `zone` is `timezone`) yet",
+            "`on_d` (a value of `Chain`, which holds itself) yet",
+            "`on_e` (the delta of `tuple<i64, str>`) yet",
+            "`on_f` (the delta of `Placed`, whose `at` is `tuple<i64, i64>`) yet",
             "`on_g` (generic) yet",
-            "`on_h` (a value of `str?`) yet",
+            "`on_h` (a value of `dict<Point, i64>`, whose key is `Point`) yet",
             "`on_i` (a value of `timezone`) yet",
             "`on_j` (a value of `Mode`) yet",
+            "`on_k` (the delta of `tuple<i64, i64>`) yet",
         ]
     );
-    assert!(reported[0].starts_with("wire.hgl:20:16 "), "{reported:?}");
+    assert!(reported[0].starts_with("wire.hgl:24:16 "), "{reported:?}");
     let [provider] = found.as_slice() else {
         panic!("one module has a provider: {found:?}");
     };
@@ -492,6 +751,8 @@ fn an_adaptor_not_written_yet_is_reported_and_left_out() {
         panic!("one adaptor is written: {provider:?}");
     };
     assert_eq!(function.declared.len(), 1);
+    // What is left out makes no header one of a later format.
+    assert_eq!(marked(provider.text.as_bytes()), Some(1));
     let start = "\
 #include <hglrt/connector.h>
 #include <hgraph/types/primitive_types.h>
@@ -502,6 +763,125 @@ namespace hgl_native::wire_hgl::n_
 struct good_hgl
 ";
     assert!(provider.text.contains(start), "{}", provider.text);
+}
+
+/// NATIVE-7: a committed header of format 1 is held to that format, and an
+/// adaptor it leaves out is reported where a run binds it. So is one of a
+/// module that format 1 has no header for, where there is none.
+#[test]
+fn a_header_of_format_1_leaves_a_later_adaptor_out() {
+    let mixed = "module demo.wire\n\
+         native const fn one() -> i64\n\
+         channel wire() -> dict<i64, str>\n\
+         native adaptor socket serves wire\n\
+         export feed heard() -> i64\n\
+         adaptor still serves heard { heard = 1 }\n\
+         integration_test binds {\n    bind socket\n    bind still\n    \
+         let seen = run{length: 1ms} listened()\n}\n\
+         fn listened() -> i64 => heard()\n";
+    let alone = mixed.replace("native const fn one() -> i64\n", "");
+    let run = |source: &str, committed: Committed| {
+        let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let files = ProviderFiles {
+            root: &|_| Ok("/lib".to_string()),
+            header: &|path| {
+                assert_eq!(path, "/lib/demo/wire.hpp");
+                committed
+            },
+        };
+        let name = |_| "m.hgl".to_string();
+        let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
+        let formats: Vec<_> = output
+            .providers
+            .iter()
+            .map(|native| marked(native.provider.text.as_bytes()).unwrap())
+            .collect();
+        let said: Vec<_> = diagnostics
+            .as_slice()
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect();
+        (formats, said.join("\n"))
+    };
+    let left_out = |why: &str| {
+        format!(
+            "the hgraph target does not write a provider of the native adaptor `socket` ({why}) yet"
+        )
+    };
+    let written_again =
+        left_out("its header has format 1, which leaves it out: `hgl prepare` writes it again");
+    assert_eq!(
+        run(mixed, Committed::Format(1)),
+        (vec![1], written_again.clone())
+    );
+    assert_eq!(run(&alone, Committed::Format(1)), (vec![], written_again));
+    assert_eq!(
+        run(&alone, Committed::Missing),
+        (
+            vec![],
+            left_out("it has no header: `hgl prepare` writes one")
+        )
+    );
+    // Each of the rest is held to all the module declares.
+    for (source, committed) in [
+        (mixed, Committed::Missing),
+        (mixed, Committed::Other),
+        (mixed, Committed::Format(2)),
+        (mixed, Committed::Format(3)),
+        (&alone, Committed::Other),
+    ] {
+        assert_eq!(run(source, committed), (vec![2], String::new()));
+    }
+}
+
+/// CSVC-11, CSVC-20: until the queue joins such arrivals, a run that calls a
+/// channel whose result has a delta of its own is reported (#2483). What the
+/// instance offers is converted all the same, where nothing calls it.
+#[test]
+fn a_call_that_receives_deltas_is_reported() {
+    let source = |body: &str| {
+        format!(
+            "module demo.wire\n\
+             channel wire() -> dict<i64, str>\n\
+             native adaptor socket serves wire\n\
+             export feed heard() -> str\n\
+             adaptor ear serves heard {{ {body} }}\n\
+             integration_test binds {{\n    bind ear\n    bind socket\n    \
+             let seen = run{{length: 1ms}} listened()\n}}\n\
+             fn listened() -> str => heard()\n"
+        )
+    };
+    let run = |body: &str| {
+        let (_, program, mut diagnostics) = analysed(&[("m.hgl", &source(body))]);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let name = |_| "m.hgl".to_string();
+        hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
+        let said: Vec<_> = diagnostics
+            .as_slice()
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect();
+        said.join("\n")
+    };
+    assert_eq!(run("heard = \"a\""), "");
+    assert_eq!(
+        run("heard = wire()[1]"),
+        "the hgraph target does not write a call of the channel `wire`, which the native adaptor \
+         `socket` serves with a result of `dict<i64, str>`, whose delta is a type of its own yet"
+    );
 }
 
 /// NATIVE-7, SVC-30: the check of a provider asks its object for an adaptor's
@@ -523,8 +903,7 @@ fn a_build_asks_for_an_adaptors_make() {
         &mut diagnostics,
     );
     let name = |_| "m.hgl".to_string();
-    let root = |_| Ok("/lib".to_string());
-    let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+    let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
     assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
     let [native] = output.providers.as_slice() else {
         panic!("one module has a provider: {:?}", output.providers);
@@ -611,8 +990,11 @@ fn a_call_is_of_the_providers_function() {
         &mut diagnostics,
     );
     let name = |_| "m.hgl".to_string();
-    let root = |_| Ok("/lib/native/hgraph".to_string());
-    let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+    let files = ProviderFiles {
+        root: &|_| Ok("/lib/native/hgraph".to_string()),
+        ..kept()
+    };
+    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
     assert_eq!(diagnostics.as_slice().len(), before, "{diagnostics:?}");
 
     let [native] = output.providers.as_slice() else {
@@ -682,7 +1064,11 @@ fn a_call_with_no_provider_says_why() {
             }
         };
         let name = |_| "m.hgl".to_string();
-        let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+        let files = ProviderFiles {
+            root: &root,
+            ..kept()
+        };
+        let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
         assert!(
             diagnostics
                 .as_slice()

@@ -20,9 +20,11 @@
 #pragma once
 
 #include <hglrt/channels.h>
+#include <hglrt/collections.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <functional>
@@ -72,20 +74,84 @@ template <class V, class F>
 [[nodiscard]] auto within(const list<V>& value, F convert)
     -> list<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> {
     list<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> all;
+    all.reserve(value.size());
     for (const auto& element : value) {
         all.push_back(convert(element));
     }
     return all;
 }
+template <class V, std::size_t N, class F>
+[[nodiscard]] auto within(const std::array<V, N>& value, F convert)
+    -> std::array<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>, N> {
+    // Made in place, as an element need have no default.
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return std::array<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>, N>{convert(value[I])...};
+    }(std::make_index_sequence<N>{});
+}
+template <class K, class F>
+[[nodiscard]] auto within(const set<K>& value, F convert)
+    -> set<std::remove_cvref_t<std::invoke_result_t<F&, const K&>>> {
+    set<std::remove_cvref_t<std::invoke_result_t<F&, const K&>>> all;
+    all.reserve(value.size());
+    for (const K& member : value) {
+        all.insert(convert(member));
+    }
+    return all;
+}
+/// A dictionary's: `convert_key` for its keys, `convert` for its values.
+template <class K, class V, class G, class F>
+[[nodiscard]] auto within(const dict<K, V>& value, G convert_key, F convert)
+    -> dict<std::remove_cvref_t<std::invoke_result_t<G&, const K&>>,
+            std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> {
+    dict<std::remove_cvref_t<std::invoke_result_t<G&, const K&>>, std::remove_cvref_t<std::invoke_result_t<F&, const V&>>>
+        all;
+    all.reserve(value.size());
+    for (const auto& [key, held] : value) {
+        all.emplace(convert_key(key), convert(held));
+    }
+    return all;
+}
+
+/// The delta To, of the program's own types, of what a provider offers of its
+/// header's (TYPE-16): `convert` makes the delta of each member, and
+/// `convert_key` each key.
+template <class To, class K, class G>
+[[nodiscard]] To change(const set_delta<K>& offered, G convert_key) {
+    return To{.added = within(offered.added, convert_key), .removed = within(offered.removed, convert_key)};
+}
+template <class To, class K, class V, class D, class G, class F>
+[[nodiscard]] To change(const dict_delta<K, V, D>& offered, G convert_key, F convert) {
+    return To{.updated = within(offered.updated, convert_key, convert),
+              .removed = within(offered.removed, convert_key)};
+}
+template <class To, class L, class D, class F>
+[[nodiscard]] To change(const list_delta<L, D>& offered, F convert) {
+    To made{.removed = offered.removed, .size_modified = offered.size_modified};
+    for (const auto& [position, delta] : offered.updated) {
+        made.updated.emplace_hint(made.updated.end(), position, convert(delta));
+    }
+    return made;
+}
+template <class To, class T, class D, class F>
+[[nodiscard]] To change(const nullable_delta<T, D>& offered, F convert) {
+    return offered.value.has_value() ? To(convert(*offered.value)) : To(std::nullopt);
+}
+
+/// Refuses an offer that says a field of the struct `name` lost its value:
+/// `removed` are the names of those that did. The program's delta of a struct
+/// cannot say so yet (TYPE-16i, #2024).
+void no_field_removed(const set<str>& removed, std::string_view name);
 
 namespace detail {
 template <class Schema>
 struct carried {
     using type = schema_value_t<Schema>;
+    using delta = typename endpoint_read<Schema>::delta_type;
 };
 template <>
 struct carried<void> {
     using type = Absent;
+    using delta = Absent;
 };
 } // namespace detail
 
@@ -94,8 +160,8 @@ struct carried<void> {
 template <class R, class S>
 class End {
   public:
-    /// `delta<R>`, which is a value of R (hgl-compiler#2483).
-    using result_delta = typename detail::carried<R>::type;
+    /// `delta<R>`.
+    using result_delta = typename detail::carried<R>::delta;
     using parameter = typename detail::carried<S>::type;
 
     explicit End(Instance& instance) : instance_(instance) {}
@@ -128,34 +194,31 @@ class End {
 namespace detail {
 
 /// The end of a channel that the provider P serves. `Received` makes the
-/// result's delta of what P offers, and `Sent` what P is given of a value sent:
-/// a provider's header declares structs and enums of its own.
+/// result's delta of what P offers, as it offers it, and `Sent` what P is given
+/// of a value sent: a provider's header declares structs and enums of its own.
 template <class P, class R, class S, class Received, class Sent>
 class Served final : public End<R, S> {
     using Base = End<R, S>;
-    using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>>;
 
   public:
-    Served(Serving& channel, Received received, Sent sent)
-        : Base(channel), channel_(channel), received_(std::move(received)), sent_(std::move(sent)) {}
+    using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>,
+                            std::conditional_t<std::is_void_v<R>, void, typename Base::result_delta>, Received>;
+
+    Served(Serving& channel, Sent sent) : Base(channel), channel_(channel), sent_(std::move(sent)) {}
 
     [[nodiscard]] std::optional<typename Base::result_delta> take() override {
-        if constexpr (!std::is_void_v<R>) {
-            if (auto taken = channel_.take(); taken.has_value()) {
-                return received_(std::move(*taken));
-            }
+        if constexpr (std::is_void_v<R>) {
+            return std::nullopt;
+        } else {
+            return channel_.take();
         }
-        return std::nullopt;
     }
     [[nodiscard]] list<typename Base::result_delta> take_burst() override {
-        list<typename Base::result_delta> all;
-        if constexpr (!std::is_void_v<R>) {
-            // Of a `list<bool>` each is a reference to a bit, made as it is read.
-            for (auto&& taken : channel_.take_burst()) {
-                all.push_back(received_(std::move(taken)));
-            }
+        if constexpr (std::is_void_v<R>) {
+            return {};
+        } else {
+            return channel_.take_burst();
         }
-        return all;
     }
 
   private:
@@ -166,7 +229,6 @@ class Served final : public End<R, S> {
     }
 
     Serving& channel_;
-    Received received_;
     Sent sent_;
 };
 
@@ -204,11 +266,12 @@ template <class P, class R, class S, class Received = std::identity, class Sent 
 Opened serve(hgraph::Wiring& wiring, Adaptors& adaptors, std::string_view name, typename P::options options,
              Settings settings, Received received = {}, Sent sent = {}) {
     using End = channels::End<R, S>;
+    using Served = detail::Served<P, R, S, Received, Sent>;
+    using Serving = typename Served::Serving;
     settings.form = Form::uncalled;
-    auto& channel = adaptors.bind<P, std::conditional_t<std::is_void_v<S>, void, typename End::parameter>>(
-        std::move(options), std::move(settings));
-    auto end = std::make_shared<detail::Served<P, R, S, Received, Sent>>(channel, std::move(received),
-                                                                         std::move(sent));
+    Serving& channel = adaptors.bind<P, typename Serving::parameter, typename Serving::result_delta>(
+        std::move(options), std::move(settings), std::move(received));
+    auto end = std::make_shared<Served>(channel, std::move(sent));
     detail::opened(name, typeid(End), static_cast<End*>(end.get()), channel);
     adaptors.keep(std::move(end));
     const auto wake = adaptors.wake(wiring, channel);

@@ -2,13 +2,16 @@
 // alone: offers, settings, sends and resets between the marks of scripted
 // cycles, with no graph, no clock and no sleep. The rows are those of core's
 // services contract ("The bound and the forms", "A status", "The end of a
-// run") whose result type's delta is its value. connector_run_tests.cpp has
-// the nodes, in a run.
+// run") whose result type's delta is its value, and what crosses between a
+// provider's types and the program's (channel_calls.h). connector_run_tests.cpp
+// has the nodes, in a run.
+#include <hglrt/channel_calls.h>
 #include <hglrt/channels.h>
 #include <hglrt/hglrt.h>
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <latch>
@@ -731,6 +734,142 @@ TEST_CASE("CSVC-33: a struct or a tuple is given where a part of it ticks") {
     CHECK(unchanged<Schema>::by(empty, empty));
     CHECK_FALSE(unchanged<Schema>::by(empty, Pair{{}, {"b"}}));
     CHECK_FALSE(unchanged<Schema>::by(Pair{{1}, {"a"}}, Pair{{1}, {"a"}}));
+}
+
+TEST_CASE("CSVC-33: a dictionary is given where its keys change or a value of it ticks") {
+    using hglrt::dict;
+    using hglrt::channels::detail::unchanged;
+    using Scalars = hgraph::TSD<i64, hgraph::TS<str>>;
+    CHECK(unchanged<Scalars>::by(dict<i64, str>{}, dict<i64, str>{}));
+    CHECK_FALSE(unchanged<Scalars>::by(dict<i64, str>{{1, "a"}}, dict<i64, str>{}));
+    CHECK_FALSE(unchanged<Scalars>::by(dict<i64, str>{{1, "a"}}, dict<i64, str>{{1, "a"}}));
+    using Sets = hgraph::TSD<i64, hgraph::TSS<str>>;
+    const dict<i64, set<str>> held{{1, {"a"}}, {2, {}}};
+    CHECK(unchanged<Sets>::by(held, held));
+    CHECK_FALSE(unchanged<Sets>::by(held, dict<i64, set<str>>{{1, {"a"}}, {3, {}}}));
+    CHECK_FALSE(unchanged<Sets>::by(held, dict<i64, set<str>>{{1, {"b"}}, {2, {}}}));
+}
+
+TEST_CASE("CSVC-33: the last value sent is kept only where the next may be no tick") {
+    Script<str, str> scalar;
+    scalar.started();
+    scalar.cycle([&] { scalar.send("a piece"); });
+    scalar.cycle([&] { scalar.send("a piece"); });
+    CHECK(scalar.script.given.size() == 2);
+    CHECK_FALSE(scalar.channel->keeps_last());
+    Script<str, set<str>> members;
+    members.started();
+    members.cycle([&] { members.channel->give<hgraph::TSS<str>>(set<str>{"a"}, members.now); });
+    CHECK(members.channel->keeps_last());
+
+    using hglrt::channels::detail::always_ticks;
+    using Lists = hgraph::TSL<hgraph::TS<i64>, hgraph::unbounded_tsl_size>;
+    CHECK(always_ticks<hgraph::TS<list<i64>>>::value);
+    CHECK_FALSE(always_ticks<Lists>::value);
+    CHECK_FALSE(always_ticks<hgraph::TSD<i64, hgraph::TS<str>>>::value);
+    CHECK_FALSE(always_ticks<hgraph::UnNamedTSB<hgraph::Field<"_0", Lists>>>::value);
+    CHECK(always_ticks<
+          hgraph::UnNamedTSB<hgraph::Field<"_0", Lists>, hgraph::Field<"_1", hgraph::TS<i64>>>>::value);
+}
+
+// ---- What crosses at the provider ---------------------------------------------------
+
+namespace {
+
+/// An enum and a struct as a provider's header declares them, and as the
+/// program has them (NATIVE-7).
+enum class TheirSide { buy, sell };
+enum class OurSide { sell = 2, buy = 4 };
+struct TheirRow {
+    TheirSide side;
+    list<i64> sizes;
+
+    struct delta {
+        std::optional<TheirSide> side{};
+        std::optional<hglrt::list_delta<list<i64>>> sizes{};
+        set<str> removed{};
+    };
+};
+struct OurRowDelta {
+    std::optional<OurSide> side;
+    std::optional<hglrt::list_delta<list<i64>>> sizes;
+
+    friend bool operator==(const OurRowDelta&, const OurRowDelta&) = default;
+};
+/// What stands for the program's struct, whose values these tests have none of.
+struct OurRow {};
+
+const auto side = [](const TheirSide& value) {
+    return hglrt::channels::member<TheirSide, OurSide>(
+        value, {{TheirSide::buy, OurSide::buy}, {TheirSide::sell, OurSide::sell}});
+};
+/// As the compiler writes it for a struct.
+const auto row = [](const TheirRow::delta& value) {
+    return (hglrt::channels::no_field_removed(value.removed, "m::Row"),
+            OurRowDelta{hglrt::channels::within(value.side, side), value.sizes});
+};
+
+using TheirRows = hglrt::dict_delta<TheirSide, TheirRow, TheirRow::delta>;
+using OurRows = hglrt::dict_delta<OurSide, OurRow, OurRowDelta>;
+const auto rows = [](const TheirRows& value) { return hglrt::channels::change<OurRows>(value, side, row); };
+
+} // namespace
+
+TEST_CASE("NATIVE-7: a whole collection crosses, its keys and its members") {
+    using hglrt::dict;
+    using hglrt::channels::within;
+    CHECK(within(set<TheirSide>{TheirSide::sell}, side) == set<OurSide>{OurSide::sell});
+    CHECK(within(dict<TheirSide, i64>{{TheirSide::buy, 3}}, side, std::identity{}) ==
+          dict<OurSide, i64>{{OurSide::buy, 3}});
+    CHECK(within(dict<i64, TheirSide>{{3, TheirSide::buy}}, std::identity{}, side) ==
+          dict<i64, OurSide>{{3, OurSide::buy}});
+    CHECK(within(std::array{TheirSide::buy, TheirSide::sell}, side) == std::array{OurSide::buy, OurSide::sell});
+}
+
+TEST_CASE("TYPE-16, CSVC-20: each delta of a provider's types crosses as the program's") {
+    using hglrt::list_delta;
+    using hglrt::nullable_delta;
+    using hglrt::set_delta;
+    using hglrt::channels::change;
+    CHECK(change<set_delta<OurSide>>(set_delta<TheirSide>{{TheirSide::buy}, {TheirSide::sell}}, side) ==
+          set_delta<OurSide>{{OurSide::buy}, {OurSide::sell}});
+    CHECK(change<list_delta<list<OurSide>>>(
+              list_delta<list<TheirSide>>{{{0, TheirSide::buy}, {4, TheirSide::sell}}, {2}, -3}, side) ==
+          list_delta<list<OurSide>>{{{0, OurSide::buy}, {4, OurSide::sell}}, {2}, -3});
+    using Side = nullable_delta<OurSide>;
+    CHECK(change<Side>(nullable_delta<TheirSide>{TheirSide::sell}, side) == Side{OurSide::sell});
+    CHECK(change<Side>(nullable_delta<TheirSide>{}, side) == Side{});
+    const list_delta<list<i64>> sizes{{{1, 7}}, {}, {}};
+    CHECK(rows({{{TheirSide::buy, {.sizes = sizes}}}, {TheirSide::sell}}) ==
+          OurRows{{{OurSide::buy, {{}, sizes}}}, {OurSide::sell}});
+}
+
+TEST_CASE("CSVC-9, CSVC-20: an offer is the program's delta before it is queued, and may be refused there") {
+    using Provider = Scripted<TheirRows, i64>;
+    Provider::Script script;
+    Adaptors adaptors;
+    auto& channel = adaptors.bind<Provider, i64, OurRows>({&script}, {.max_pending = 1}, rows);
+    channel.wakes([] {});
+    channel.live(true, datetime{1h});
+    script.start = [&](auto& out) {
+        CHECK_THROWS_WITH_AS(
+            (void)out.try_send({{{TheirSide::buy, {.removed = {"sizes", "side"}}}}, {}}),
+            "hglrt: an offer that removes the field `side` of m::Row, which is not written yet "
+            "(hgl-compiler#2024)",
+            std::invalid_argument);
+        CHECK_THROWS_AS(out.try_send({{{static_cast<TheirSide>(9), {}}}, {}}), std::exception);
+        // Neither took the one place there is.
+        CHECK(out.try_send({{}, {TheirSide::sell}}));
+        CHECK_FALSE(out.try_send({{}, {TheirSide::buy}}));
+        out.set_status(channel_status::connected);
+    };
+    adaptors.start(datetime{1h});
+    adaptors.begin_cycle(datetime{1h});
+    CHECK(channel.take() == OurRows{{}, {OurSide::sell}});
+    adaptors.end_cycle();
+    adaptors.begin_cycle(datetime{2h});
+    CHECK(channel.delivered()->status == channel_status::connected);
+    adaptors.end_cycle();
 }
 
 // ---- The life of an adaptor --------------------------------------------------------
