@@ -10,10 +10,10 @@ use crate::body::{Term, TokenSite, Use, terms::Head};
 use hgl_diagnostics::Location;
 
 use super::Typer;
-use super::arguments::{Slot, Takes};
 use super::fit::whole;
 use super::lifting::ImmediateValues;
 use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
+use super::slots::{Slot, Takes};
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,

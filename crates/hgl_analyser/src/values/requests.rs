@@ -1,0 +1,1026 @@
+//! What a call asks of an operator before a candidate is selected: its public
+//! generic arguments and its reflected keys (GEN-5, GEN-8, FN-17).
+
+use super::call_terms::Place;
+use super::candidates::{Given, Key, bound};
+use super::dependent_packs::{
+    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
+    specialize_named_pack,
+};
+use super::fit::{fitted_input_pattern, negated, open, placed, whole};
+use super::inference::{
+    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
+    widening_input,
+};
+use super::operands::generic_default;
+use super::reports::ResultOrigins;
+use super::requirements::result_sets;
+use super::slots::Takes;
+use super::unification::{bare_parameter, infer, type_pack};
+use super::{SourceUse, Typer};
+use crate::body::TokenSite;
+use crate::declared::{agree, substitute_with_packs, substitute_within};
+use crate::hir::{Expr, ExprKind};
+use crate::program::OperatorRef;
+use crate::program_tables::ReflectedCall;
+use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Signature, Type};
+use crate::{codes, error, hir};
+use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
+
+/// What a call of an operator requests of its candidates: see
+/// [`Typer::output_requested`].
+pub(super) struct Requested {
+    /// The operator's result with what is known of its generic
+    /// parameters in place, when the call says something of it.
+    pub(super) place: Option<Type>,
+    /// The types the operator's own requirement admits for its result.
+    pub(super) among: Option<Vec<Type>>,
+    /// GEN-8: source slots for the optional selection report.
+    pub(super) origins: ResultOrigins,
+    /// Complete public inference, used by reflected pack constraints.
+    pub(super) generics: Vec<Argument>,
+    /// Arguments for inherited configuration defaults: an argument-derived
+    /// type stays open until the candidate fits its source expression.
+    pub(super) call_generics: Vec<Argument>,
+    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17).
+    pub(super) type_packs: Vec<hir::TypePackArgument>,
+    /// Failure to specialize or fit a default the call takes (GEN-8, GEN-13).
+    pub(super) unfit: Option<Unfit>,
+}
+
+impl Requested {
+    fn rejected(unfit: Unfit) -> Self {
+        Self {
+            place: None,
+            among: None,
+            origins: ResultOrigins::default(),
+            generics: Vec::new(),
+            call_generics: Vec::new(),
+            type_packs: Vec::new(),
+            unfit: Some(unfit),
+        }
+    }
+}
+
+/// A generic value default the operator call cannot take.
+pub(super) enum Unfit {
+    /// GEN-8: an argument referenced by the default has no binding.
+    Unresolved { generic: usize },
+    /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
+    Fails { generic: usize, text: String },
+    /// GEN-13: the default does not fit the parameter's concrete type.
+    Mismatch {
+        generic: usize,
+        described: String,
+        resolved: Box<Type>,
+    },
+}
+
+impl Unfit {
+    /// Report the failed default at the operator call.
+    pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
+        match self {
+            Self::Unresolved { generic } => {
+                let parameter = &public.generics[*generic].name;
+                error(
+                    Category::Type,
+                    codes::GENERIC_UNRESOLVED,
+                    at,
+                    format!(
+                        "this call leaves `{parameter}` unresolved: its default needs an unresolved generic argument"
+                    ),
+                    "GEN-8",
+                )
+            }
+            Self::Fails { generic, text } => {
+                failing_default(&public.generics[*generic].name, text, at)
+            }
+            Self::Mismatch {
+                generic,
+                described,
+                resolved,
+            } => {
+                let parameter = &public.generics[*generic].name;
+                error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    format!(
+                        "this leaves `{parameter}` to its default, {described}, and `{parameter}` is `{resolved}` here"
+                    ),
+                    "GEN-13",
+                )
+            }
+        }
+    }
+}
+
+/// How the output request uses the inferred public bindings.
+pub(super) enum OutputInputs {
+    Inferred,
+    Value(Vec<Option<Argument>>),
+    DeclarationWitness,
+}
+
+/// The result projection and keyed packs from one public reflection pass.
+pub(super) struct ReflectedOperatorCall {
+    pub(super) projected: Option<Type>,
+    pub(super) packs: Vec<hir::TypePackArgument>,
+}
+
+/// An operator's `result` with the arguments of `map` in place, and each
+/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
+fn with_written_packs(
+    result: &Type,
+    map: &[(Location, &Argument)],
+    packs: &[(Location, Vec<Type>)],
+) -> Type {
+    if packs.is_empty() {
+        return substitute_within(result, map);
+    }
+    let weight = packs
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::declared::weight)
+        .fold(1, usize::saturating_add);
+    substitute_with_packs(
+        result,
+        map,
+        &|_, _, _| None,
+        &|at| {
+            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
+            Some(types.clone())
+        },
+        weight,
+    )
+}
+
+/// The type packs that `requested` gives, each with its types. A pack the
+/// call writes, or its place gives, is held as a tuple of them (GEN-8b).
+fn written_packs(
+    generics: &[GenericParameter],
+    requested: &[Option<Argument>],
+) -> Vec<(Location, Vec<Type>)> {
+    generics
+        .iter()
+        .zip(requested)
+        .filter_map(|(generic, requested)| match requested {
+            Some(Argument::Type(Type::Tuple(types)))
+                if matches!(generic.kind, GenericKind::Pack { .. }) =>
+            {
+                Some((generic.at, types.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the place a call stands in says of the operator's generic
+/// parameters (GEN-2). The candidate can resolve a result parameter
+/// from its own inputs where the place leaves its type open.
+pub(super) fn from_place(
+    public: &Signature,
+    expected: Option<&Type>,
+    found: &mut [Option<Argument>],
+) {
+    if let (Some(result), Some(expected)) = (&public.result, expected)
+        && !open(expected)
+    {
+        let _ = infer_from_place(result, expected, false, &public.generics, found);
+    }
+}
+
+pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<Option<&'a Type>> {
+    let mut inputs = vec![None; public.parameters.len()];
+    for argument in given {
+        if let Some(index) = argument.key.public_parameter(public) {
+            inputs[index] = Some(argument.ty());
+        }
+    }
+    inputs
+}
+
+/// GEN-8: the same destination can occur directly or as a fallible
+/// success in an output membership requirement.
+pub(super) fn output_parameter(public: &Signature, ty: &Type) -> Option<usize> {
+    let result = match ty {
+        Type::Result { value, error } if **error == Type::Error => value.as_ref(),
+        other => other,
+    };
+    bare_parameter(result, &public.generics)
+}
+
+/// A literal's preliminary type is not a requested output (GEN-5).
+/// Parentheses leave no HIR node; a minus retains its literal operand.
+fn literal_input(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Literal(_)) || negated(value).is_some_and(literal_input)
+}
+
+impl<'a> Typer<'a> {
+    /// GEN-2 and GEN-12: the operator's inputs resolve its generics in
+    /// declaration order, whether for the requested output or to complete
+    /// an FN-17 function template before binding static arguments.
+    pub(super) fn infer_operator_inputs(
+        &self,
+        public: &Signature,
+        found: &mut [Option<Argument>],
+        supplied: &[Option<&Type>],
+    ) {
+        // The generic parameters an argument decided: what the call
+        // writes, or its place expects, is not widened (GEN-2).
+        let mut by_argument = vec![false; public.generics.len()];
+        for (parameter, actual) in public.parameters.iter().zip(supplied) {
+            let Some(actual) = *actual else {
+                continue;
+            };
+            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
+                && by_argument[generic]
+                && let Some(Argument::Type(decided)) = &found[generic]
+                && self.widens(decided, actual)
+            {
+                found[generic] = Some(Argument::Type(actual.clone()));
+                continue;
+            }
+            let before: Vec<bool> = found.iter().map(Option::is_some).collect();
+            infer(&parameter.ty, actual, &public.generics, found);
+            for (generic, was) in before.into_iter().enumerate() {
+                by_argument[generic] |= !was && found[generic].is_some();
+            }
+        }
+    }
+
+    pub(super) fn request_output(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        mut found: Vec<Option<Argument>>,
+        supplied: &[Option<&Type>],
+        said: bool,
+        inputs: OutputInputs,
+    ) -> Requested {
+        let program = self.env.program;
+        // GEN-5, GEN-6, GEN-8: a generic value default is a request for
+        // that value, not for every input-derived type. Public checks below
+        // still use every argument. Written types and the expected place
+        // constrain a value call's result independently of input spelling.
+        let value_call = matches!(inputs, OutputInputs::Value(_));
+        let witness = matches!(inputs, OutputInputs::DeclarationWitness);
+        let requested_types = match inputs {
+            OutputInputs::Value(types) => types,
+            _ => found.clone(),
+        };
+        self.infer_operator_inputs(public, &mut found, supplied);
+        let operator_declaration =
+            &program.modules[operator.module].declarations[operator.declaration];
+
+        // True when the call says something of the output itself: it
+        // writes generic arguments, or one of the operator's takes its
+        // default.
+        let mut asked = said;
+        // The operator's generic value parameters that take their
+        // defaults, each with the default.
+        let own_generics: Vec<Location> =
+            public.generics.iter().map(|generic| generic.at).collect();
+        let mut defaulted: Vec<(usize, super::SourceUse)> = Vec::new();
+        for (index, generic) in public.generics.iter().enumerate() {
+            if found[index].is_none()
+                && let Some(default) = generic_default(program, operator_declaration, generic)
+            {
+                if let Some(constant) = self.default_constant(operator_declaration, generic) {
+                    // GEN-2d: the output requested is of its value.
+                    if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
+                        && default_fails(&constant, &own_generics, &found)
+                    {
+                        return Requested::rejected(Unfit::Fails {
+                            generic: index,
+                            text: constant.text,
+                        });
+                    }
+                    let Some(argument) =
+                        defaulted_argument(program, constant, index, &own_generics, &found)
+                    else {
+                        return Requested::rejected(Unfit::Unresolved { generic: index });
+                    };
+                    found[index] = Some(argument);
+                }
+                asked = true;
+                defaulted.push((index, default));
+            }
+        }
+
+        // A generic nothing has said anything of is left open: a type
+        // as one not known, and a value as a constant not evaluated,
+        // which agrees with any. So a `list<list<f64, cols>, rows>` with
+        // `rows` 3 and `cols` not said is still asked to have three
+        // rows.
+        let explicit: Vec<Argument> = found
+            .into_iter()
+            .zip(&public.generics)
+            .map(|(found, generic)| {
+                found.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
+        let map: Vec<(Location, &Argument)> = public
+            .generics
+            .iter()
+            .zip(&explicit)
+            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        // GEN-13: a default the call takes is of its parameter's type
+        // as the call resolves it. One that is not of the type as it is
+        // declared is reported where it is declared, and is none of the
+        // call's.
+        for (index, default) in defaulted {
+            let GenericKind::Value(declared) = &public.generics[index].kind else {
+                continue;
+            };
+            let resolved = placed(substitute_within(declared, &map), &own_generics);
+            if let Some(Err(described)) = self.unfit_default(&default, &resolved, declared) {
+                return Requested::rejected(Unfit::Mismatch {
+                    generic: index,
+                    described,
+                    resolved: Box::new(resolved),
+                });
+            }
+        }
+        // The output requested, as far as it is known: a `list<T, 3>`
+        // with `T` not yet said is a list of three of anything.
+        let written_packs = written_packs(&public.generics, &requested_types);
+        let output_arguments: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&explicit)
+            .zip(requested_types)
+            .map(|((generic, inferred), requested)| match generic.kind {
+                GenericKind::Plain | GenericKind::Type if value_call => {
+                    requested.unwrap_or(Argument::Type(Type::Unknown))
+                }
+                _ => inferred.clone(),
+            })
+            .collect();
+        let output_map: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&output_arguments)
+            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        let place: Option<Type> = asked
+            .then(|| {
+                public
+                    .result
+                    .as_ref()
+                    .map(|result| {
+                        let result = with_written_packs(result, &output_map, &written_packs);
+                        placed(result, &own_generics)
+                    })
+                    .filter(|requested| !matches!(requested, Type::Unknown))
+            })
+            .flatten();
+        // GEN-4: an operator "owns ... generic relationships, and
+        // requirements". Where its requirement says what its result may
+        // be, a candidate's result is one of those.
+        let mut origins = ResultOrigins::default();
+        let among = self.result_intersection(
+            operator,
+            public,
+            &map,
+            &own_generics,
+            (said && self.results.reports().is_some()).then_some(&mut origins),
+        );
+        let keeps_call_arguments = public
+            .parameters
+            .iter()
+            .any(|parameter| parameter.configuration)
+            || reflects(&program.modules[operator.module], public);
+        Requested {
+            place,
+            among,
+            origins,
+            generics: if witness || keeps_call_arguments {
+                explicit
+            } else {
+                Vec::new()
+            },
+            call_generics: if keeps_call_arguments {
+                output_arguments
+            } else {
+                Vec::new()
+            },
+            type_packs: Vec::new(),
+            unfit: None,
+        }
+    }
+
+    /// The output a call of `operator` requests of its candidates
+    /// (GEN-5), from what is known of the operator's generic parameters
+    /// so far, `found`, and the type given to each of its parameters,
+    /// `supplied`. `said` is true when the call writes generic
+    /// arguments, which is a request in itself.
+    ///
+    /// GEN-8: "An operator's takes part in the output requested, in
+    /// GEN-2's order: what the call writes, then what its place
+    /// expects, then its arguments, and the default where none of them
+    /// says." GEN-12: the arguments in the order the operator declares
+    /// its parameters. GEN-2: "an abstract struct that the type decided
+    /// inherits from widens the parameter to that struct". GEN-4: the
+    /// operator's own requirement of its result.
+    ///
+    /// Named operator requirements (GEN-16) retain complete inference
+    /// here. Value calls use `argument_output_requested`.
+    pub(super) fn output_requested(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        found: Vec<Option<Argument>>,
+        supplied: &[Option<&Type>],
+        said: bool,
+    ) -> Requested {
+        self.request_output(
+            operator,
+            public,
+            found,
+            supplied,
+            said,
+            OutputInputs::Inferred,
+        )
+    }
+
+    /// GEN-5, GEN-6, GEN-8: literal-aware calls keep generic value options
+    /// without turning a literal's preliminary type into a result request.
+    /// GEN-7 extends this to generic-dependent literals and instance rereads.
+    /// Every candidate still checks every input.
+    pub(super) fn argument_output_requested(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        found: Vec<Option<Argument>>,
+        given: &[Given],
+        said: bool,
+    ) -> Requested {
+        let supplied = public_inputs(public, given);
+        // GEN-2: a typed argument still decides its generic. Only literal,
+        // contextual and callback readings wait for the candidate; an
+        // unrelated literal flag cannot erase another argument's type.
+        // GEN-7: a generic-dependent literal is fitted by each instance's
+        // candidate. Its preliminary type cannot request that result. The
+        // instance reread uses the same rule as the written-out call.
+        let own: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        let instance_literal = given.iter().any(|argument| literal_input(&argument.value))
+            && given.iter().any(|argument| mentions(argument.ty(), &own));
+        let requested = (own.is_empty() || !self.env.instance().is_empty() || instance_literal)
+            .then(|| {
+                let mut requested = found.clone();
+                let mut fixed = supplied.clone();
+                for argument in given {
+                    if argument.explicit.is_none()
+                        && (argument.by_place
+                            || argument.by_function
+                            || literal_input(&argument.value))
+                        && let Some(index) = argument.key.public_parameter(public)
+                    {
+                        fixed[index] = None;
+                    }
+                }
+                self.infer_operator_inputs(public, &mut requested, &fixed);
+                requested
+            });
+        let inputs = requested.map_or(OutputInputs::Inferred, OutputInputs::Value);
+        let mut request = self.request_output(operator, public, found, &supplied, said, inputs);
+        if !own.is_empty() {
+            // UNIT-8: retain generic configuration-default metadata. GEN-7
+            // changes the requested result here, not those defaults.
+            request.call_generics = request.generics.clone();
+        }
+        request
+    }
+
+    /// GEN-4: keep the original members so a selection report can
+    /// distinguish an output parameter from a coincidentally equal input.
+    pub(super) fn result_memberships(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+    ) -> Option<Vec<SourceUse>> {
+        let Some(Type::Parameter { at, .. }) = &public.result else {
+            return None;
+        };
+        let module = &self.env.program.modules[operator.module];
+        let declaration = &module.declarations[operator.declaration];
+        let condition = declaration.written_condition(self.env.program)?;
+        let mut sets = Vec::new();
+        result_sets(self.env.program, &condition, *at, &mut sets);
+        Some(sets)
+    }
+
+    pub(super) fn reflected_operator_call(
+        &mut self,
+        (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
+        (name, list): (&TokenSite, &SourceUse),
+        operator_generics: &[Argument],
+        given: &mut [Given],
+    ) -> Result<ReflectedOperatorCall, Vec<usize>> {
+        let program = self.env.program;
+        let unit = &program.modules[operator.module];
+        // GEN-6: candidate-only options do not supply a public slot.
+        // The candidate still receives them when the call is selected.
+        let public_entries = given
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| match &argument.key {
+                Key::Configuration(_) | Key::Brace(_) => {
+                    argument.key.public_parameter(public).is_some()
+                }
+                Key::Generic(_) => argument.key.generic_parameter(public).is_some(),
+                _ => true,
+            });
+        let Some(placements) = bound(
+            public,
+            public,
+            public_entries.clone().map(|(_, argument)| argument),
+            dependent,
+        ) else {
+            return Err(Vec::new());
+        };
+        let mut slots = vec![None; given.len()];
+        let mut places = vec![None; given.len()];
+        for ((index, _), place) in public_entries.zip(placements) {
+            slots[index] = place.parameter();
+            places[index] = Some(place);
+        }
+        let reflected = operator_packs(
+            program,
+            (operator.module, public),
+            operator_generics,
+            given,
+            &slots,
+        );
+        let mut resolved = match reflected {
+            Ok(resolved) => resolved,
+            Err(fault) => {
+                self.operator_pack_fault((name, list), given, &fault);
+                return Err(self.fitting_callbacks(
+                    (operator.module, public),
+                    operator_generics,
+                    given,
+                    (slots, &places, fault.callback),
+                ));
+            }
+        };
+        for (index, pack) in resolved.callbacks {
+            specialize_named_pack(&mut given[index].value, Some(pack));
+        }
+        if !self.read_forwarded_functions(
+            (operator.module, public),
+            given,
+            &slots,
+            &mut resolved.packs,
+        ) {
+            return Err(Vec::new());
+        }
+        // GEN-2, GEN-17: the callbacks that reflect one pack are held to
+        // one another and to the tuples and values the call gives it.
+        // A callback that forwards its own pack fixes a prefix and bounds
+        // the width. The public signature states that they share it:
+        // a call whose callbacks or values disagree has no candidate, even
+        // where a candidate takes its own types.
+        let mut found: Vec<_> = operator_generics.iter().cloned().map(Some).collect();
+        let mut requested = None;
+        for index in 0..public.generics.len() {
+            if resolved.packs.iter().any(|pack| pack.parameter == index) {
+                super::shared_packs::reflected_tuple_input(
+                    public,
+                    given,
+                    &slots,
+                    &resolved.packs,
+                    index,
+                    &mut found,
+                    |input, pattern| {
+                        if !input.by_place {
+                            return false;
+                        }
+                        // EXPR-5, GEN-5: try the whole tuple with all the
+                        // requested packs, before input inference changes
+                        // any sibling binding in `found`.
+                        let (map, packs) = requested.get_or_insert_with(|| {
+                            let map: Vec<_> = public
+                                .generics
+                                .iter()
+                                .zip(operator_generics)
+                                .filter(|(generic, _)| {
+                                    !matches!(generic.kind, GenericKind::Pack { .. })
+                                })
+                                .map(|(generic, argument)| (generic.at, argument))
+                                .collect();
+                            let (_, packs) = self.public_packs(public, operator_generics.to_vec());
+                            (map, packs)
+                        });
+                        PackTypes::new(&public.generics, packs)
+                            .project(pattern, map)
+                            .is_ok_and(|place| self.fits_argument_place(input, &place, true))
+                    },
+                );
+            }
+        }
+        let mut held = super::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        held.retain(|capture| {
+            resolved
+                .packs
+                .iter()
+                .any(|pack| pack.parameter == capture.parameter)
+        });
+        for (slot, parameter) in public.parameters.iter().enumerate() {
+            let Some(generic) = type_pack(parameter, &public.generics) else {
+                continue;
+            };
+            let entries: Vec<_> = given
+                .iter()
+                .zip(&slots)
+                .filter(|(_, placed)| **placed == Some(slot))
+                .enumerate()
+                .map(|(position, (argument, _))| {
+                    let key = argument
+                        .key
+                        .name()
+                        .map_or(crate::hir::PackKey::Position(position), |name| {
+                            crate::hir::PackKey::Name(name.to_string())
+                        });
+                    // GEN-3, GEN-4, EXPR-5: supply the leading places
+                    // before deciding if the public pack is known.
+                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
+                        .map(|ty| self.without_empty_splices_in(ty))
+                        .unwrap_or_else(|| argument.ty().clone());
+                    (key, ty)
+                })
+                .collect();
+            if entries.iter().all(|(_, ty)| whole(ty))
+                && !held.iter().any(|pack| pack.parameter == generic)
+            {
+                held.push(crate::hir::TypePackArgument::keyed(generic, entries));
+            }
+        }
+        if let Err(conflict) = self.hold_reflected_packs(
+            public,
+            given,
+            &slots,
+            (resolved.packs.clone(), resolved.reflectors.clone()),
+            &mut held,
+            None,
+        ) {
+            if let super::shared_packs::PackConflict::Tuple(at, message) = conflict {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    message,
+                    "GEN-17",
+                ));
+                return Err(Vec::new());
+            }
+            let wanted = super::call_terms::Wanted {
+                said: None,
+                place: None,
+                among: None,
+                explicit_result: false,
+                callback: None,
+            };
+            let report = self.no_one_candidate(
+                (name.text.as_ref(), Location::new(self.env.file, name.span)),
+                public,
+                (given, &wanted),
+                (true, &[]),
+            );
+            self.results.diagnostics.emit(report);
+            return Err(Vec::new());
+        }
+        held.sort_by_key(|pack| pack.parameter);
+        resolved.packs = held;
+        let at = Location::new(self.env.file, name.span);
+        let packs = PackTypes::new(&public.generics, &resolved.packs);
+        // GEN-10: an `any` on the operator declaration binds an
+        // unresolved generic from the reflected packs, as one on a
+        // candidate does: the first pack entry for which its equality
+        // (or one of its membership's alternatives) can hold. The
+        // binding is this call's, so the declaration's `requires` and
+        // its result are read with it in place.
+        let declaration = &unit.declarations[operator.declaration];
+        let mut found: Vec<Option<Argument>> = operator_generics
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(Type::Unknown) => None,
+                // An unsaid value argument (GEN-2) is nothing either:
+                // a positive equality may still bind it.
+                Argument::Constant(constant)
+                    if constant.text == "_" && matches!(constant.value, ConstantValue::Unknown) =>
+                {
+                    None
+                }
+                argument => Some(argument.clone()),
+            })
+            .collect();
+        super::quantifiers::bind(
+            self.env.program,
+            declaration,
+            &public.generics,
+            &resolved.packs,
+            &mut found,
+        );
+        // A result the binding has completed is the output the call
+        // requests: `keyed(scaled, prices, two)` in an unannotated
+        // `let` is a `dict<str, f64>`, K being `str` (GEN-10).
+        let newly_bound: Vec<Location> = found
+            .iter()
+            .zip(operator_generics)
+            .zip(&public.generics)
+            .filter_map(|((bound, given), generic)| {
+                (bound.is_some()
+                    && (matches!(given, Argument::Type(Type::Unknown))
+                        || matches!(
+                            given,
+                            Argument::Constant(constant)
+                                if constant.text == "_"
+                                    && matches!(constant.value, ConstantValue::Unknown)
+                        )))
+                .then_some(generic.at)
+            })
+            .collect();
+        let generics: Vec<Argument> = found
+            .into_iter()
+            .zip(&public.generics)
+            .map(|(argument, generic)| {
+                argument.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(&generics)
+            .collect();
+        if let Some(missing) =
+            packs.written_member_fault(self.env.program, unit, operator.declaration, &map)
+        {
+            self.pack_member_fault(at, &missing);
+            return Err(Vec::new());
+        }
+        let before = self.results.diagnostics.len();
+        self.pack_requires_met(
+            at,
+            (operator.module, operator.declaration),
+            &generics,
+            &resolved.packs,
+        );
+        if self.results.diagnostics.len() != before {
+            return Err(Vec::new());
+        }
+        if let Some(result) = &public.result
+            && (result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                || (!newly_bound.is_empty() && mentions(result, &newly_bound)))
+        {
+            match packs.project(result, &map) {
+                Ok(ty) if whole(&ty) => {
+                    return Ok(ReflectedOperatorCall {
+                        projected: Some(ty),
+                        packs: resolved.packs,
+                    });
+                }
+                Ok(_) => {}
+                Err(missing) => {
+                    self.pack_member_fault(at, &missing);
+                    return Err(Vec::new());
+                }
+            }
+        }
+        Ok(ReflectedOperatorCall {
+            projected: None,
+            packs: resolved.packs,
+        })
+    }
+
+    /// Read the public request and reflected keys using this trial's callback.
+    pub(super) fn trial_reflected_call(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        call: &ReflectedCall,
+        given: &mut [Given],
+    ) -> Result<Requested, ()> {
+        let mut request =
+            self.argument_output_requested(operator, public, call.found.clone(), given, call.said);
+        if let Some(unfit) = request.unfit.take() {
+            self.results
+                .diagnostics
+                .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span)));
+            return Err(());
+        }
+        let unit = &self.env.program.modules[operator.module];
+        if !reflects(unit, public) {
+            return Ok(request);
+        }
+        let dependent = dependent_slot(unit, public);
+        let reflected = self
+            .reflected_operator_call(
+                (operator, public, dependent),
+                (&call.name, &call.list),
+                &request.generics,
+                given,
+            )
+            .map_err(drop)?;
+        if let Some(projected) = reflected.projected {
+            request.place = Some(projected);
+        }
+        request.type_packs = reflected.packs;
+        Ok(request)
+    }
+
+    /// OPS-2, GEN-10, GEN-17: the positions of the callbacks whose own
+    /// reflected packs hold where the callback at `faulted` rejects the
+    /// call. Each callback's pack is reflected alone ([`operator_packs`]),
+    /// so the call is read again without each rejected callback until the
+    /// rest hold; those are specialized to their packs for their part
+    /// check. A pack so bound is shared with each input whose type names
+    /// it: where such an input is not of the type the pack makes it, the
+    /// callback that bound the pack is rejected too.
+    fn fitting_callbacks(
+        &mut self,
+        operator: (usize, &Signature),
+        generics: &[Argument],
+        given: &mut [Given],
+        (slots, places, faulted): (Vec<Option<usize>>, &[Option<Place>], usize),
+    ) -> Vec<usize> {
+        let (_, public) = operator;
+        let mut slots = slots;
+        let mut rejected = vec![faulted];
+        slots[faulted] = None;
+        let resolved = loop {
+            match operator_packs(self.env.program, operator, generics, given, &slots) {
+                Ok(resolved) => break resolved,
+                Err(fault) => {
+                    slots[fault.callback] = None;
+                    rejected.push(fault.callback);
+                }
+            }
+        };
+        for (index, pack) in resolved.callbacks {
+            specialize_named_pack(&mut given[index].value, Some(pack));
+        }
+        let packs = PackTypes::new(&public.generics, &resolved.packs);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        // The packs an input fails once the bound packs are in place: each
+        // a parameter type names where the input does not fit it; the
+        // pack that has no member a written `Ps[key]` names (GEN-17b);
+        // and a value pack whose entries are not of its types or not as
+        // many, none included (FN-8, GEN-10).
+        let mut failed: Vec<Location> = Vec::new();
+        // The packs no remaining callback bound, as one a rejected callback
+        // reflects: what their members are is not known here.
+        let discarded: Vec<Location> = public
+            .generics
+            .iter()
+            .enumerate()
+            .filter(|(index, generic)| {
+                matches!(generic.kind, GenericKind::Pack { .. })
+                    && !resolved.packs.iter().any(|pack| pack.parameter == *index)
+            })
+            .map(|(_, generic)| generic.at)
+            .collect();
+        for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
+            let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
+                continue;
+            };
+            if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
+                continue;
+            }
+            if let (Some(Place::Pack(_, position)), Some(generic)) =
+                (place, type_pack(parameter, &public.generics))
+            {
+                let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
+                else {
+                    continue;
+                };
+                let fits = pack
+                    .types
+                    .get(*position)
+                    .is_some_and(|ty| !whole(ty) || self.input_fits(argument, ty, &parameter.name));
+                if !fits {
+                    failed.push(public.generics[generic].at);
+                }
+                continue;
+            }
+            // Each member a pack has not fails that pack; the members
+            // known are still fitted, the missing ones left unknown.
+            let (ty, faults) = packs.project_known(&parameter.ty, &map, &discarded);
+            let mut missing = 0;
+            for fault in &faults {
+                let generic = match fault {
+                    MemberFault::Missing { pack, .. } => {
+                        public.generics.iter().find(|generic| generic.name == *pack)
+                    }
+                    MemberFault::KeyKind { .. } => None,
+                };
+                match generic {
+                    Some(generic) => {
+                        failed.push(generic.at);
+                        missing += 1;
+                    }
+                    None => failed.extend(named_packs(&parameter.ty)),
+                }
+            }
+            // A position left unknown, by a missing member or a discarded
+            // pack, takes anything: the known ones are still fitted.
+            let known = missing == faults.len() && !open(&ty);
+            if known && !self.input_fits(argument, &ty, &parameter.name) {
+                failed.extend(named_packs(&parameter.ty));
+            }
+        }
+        for (slot, parameter) in public.parameters.iter().enumerate() {
+            let Some(generic) = type_pack(parameter, &public.generics) else {
+                continue;
+            };
+            let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic) else {
+                continue;
+            };
+            let count = places
+                .iter()
+                .filter(|place| matches!(place, Some(Place::Pack(at, _)) if *at == slot))
+                .count();
+            if pack.types.len() != count {
+                failed.push(public.generics[generic].at);
+            }
+        }
+        (0..given.len())
+            .filter(|&index| {
+                let Some(slot) = slots[index].filter(|_| !rejected.contains(&index)) else {
+                    return false;
+                };
+                let Type::Function(template) = &public.parameters[slot].ty else {
+                    return true;
+                };
+                template
+                    .named_pack
+                    .as_ref()
+                    .is_none_or(|reflects| !failed.contains(&reflects.at))
+            })
+            .collect()
+    }
+
+    /// True when `argument` fits the parameter type `ty` as selection
+    /// fits it: in context, so that the `1` of a tuple literal is an
+    /// `f64` where one is expected (EXPR-5). The trial's reading and its
+    /// reports are taken back. One that cannot be read again is taken to
+    /// fit.
+    fn input_fits(&mut self, argument: &Given, ty: &Type, name: &str) -> bool {
+        if open(ty) || (whole(argument.ty()) && agree(ty, argument.ty())) {
+            return true;
+        }
+        if argument.retried && !self.may_reread() {
+            return true;
+        }
+        let mark = self.mark();
+        let value = if argument.retried {
+            self.read_source_with_fit(
+                argument.source(),
+                Some(ty),
+                super::expressions::ExpressionFit::InputPattern,
+            )
+        } else {
+            argument.value.clone()
+        };
+        if !self.lifted_window(ty, true, &value, Takes::Parameters)
+            && !self.lifted_atomic(ty, true, &value, Takes::Parameters)
+        {
+            let ty = fitted_input_pattern(&value, ty).unwrap_or_else(|| ty.clone());
+            self.fit_input(value, &ty, &format!("the parameter `{name}`"));
+        }
+        let fits = !self.results.diagnostics.as_slice()[mark.results.diagnostics..]
+            .iter()
+            .any(|diagnostic| {
+                diagnostic.severity == Severity::Error
+                    && diagnostic.code.as_str() != codes::READING_LIMIT
+            });
+        self.take_back(mark, false);
+        fits
+    }
+}

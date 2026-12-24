@@ -1,0 +1,837 @@
+// The arrivals of a channel that a native adaptor serves, as deltas (core's
+// CSVC-2, CSVC-3, CSVC-11, CSVC-20): what waits for the plain call and for
+// `burst`, `Arrivals`, and for `conflate`, `Conflated`. The connector
+// (channels.h) holds one of each and calls them with its lock held: here are no
+// lock, no bound and no thread.
+//
+// Each takes D, the delta that is offered, and `Schema`, the form of the
+// result type whose delta D is, or void where D is its value. D alone does not
+// say what its parts are: that of an `atomic<Quote>` is a `Quote`, and a
+// `delta<set<str>>` is its own delta.
+//
+// Two ways of making one arrival of several offers, which share nothing:
+//
+//   - `Collapsing`: a delta joins the last arrival where the two name no part in
+//     common (CSVC-20, item 5). One delta always says what the two say.
+//   - `Merging`: under `conflate` every delta merges into the one pending
+//     (CSVC-11). One delta does not always say it: a key that is removed and
+//     then set again with fewer fields has lost some, and no value is held here
+//     to name them. Two do, whose net change is the arrival (END-5): `before`,
+//     what was removed, and `after`, what is set. `publish_net` publishes them
+//     in one evaluation. What is held grows with the parts that the offers name, and
+//     not with the offers.
+//
+// A list that shrinks by a count, `size_modified: -1`, is the exception: where
+// the size that the result will have is not known, what such an offer drops is not
+// either. It starts a step of its own, as does a delta that no list can take,
+// so that the run fails on it as it would alone (TYPE-16f).
+#pragma once
+
+#include <hglrt/collections.h>
+#include <hglrt/endpoints.h>
+#include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/nullables.h>
+#include <hglrt/structs.h>
+#include <hglrt/values.h>
+
+#include <hgraph/types/generated.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <source_location>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace hglrt::channels {
+
+namespace detail {
+
+/// `delta<R>` of the form `Schema` of R.
+template <class Schema>
+using change_of = typename endpoint_read<Schema>::delta_type;
+
+/// The `I`-th part of a struct's or a tuple's delta, an optional.
+template <std::size_t I, class D>
+auto& part_of(D& change) {
+    if constexpr (hglrt::detail::is_tuple<std::remove_const_t<D>>::value) {
+        return std::get<I>(change);
+    } else {
+        return change.*std::get<I>(hglrt::detail::members_of<std::remove_const_t<D>>);
+    }
+}
+
+// ---- Collapsing (CSVC-20, item 5) --------------------------------------------
+
+/// Whether a delta of the form `Schema` ever joins another, and where it does
+/// `conflict`, whether `later` names a part that `earlier` names, and `join`,
+/// which makes `earlier` name what both name. Only the parts of the result type's
+/// own are compared, and nothing within one.
+template <class Schema>
+struct Collapsing {
+    static constexpr bool ever = false;
+};
+
+/// Whether `any` holds an element of `keys`.
+template <class Any, class Keys>
+bool holds_one(const Any& any, const Keys& keys) {
+    return std::ranges::any_of(keys, [&](const auto& key) { return any.contains(key); });
+}
+
+template <class K>
+struct Collapsing<hgraph::TSS<K>> {
+    static constexpr bool ever = true;
+    using D = change_of<hgraph::TSS<K>>;
+
+    static bool conflict(const D& earlier, const D& later) {
+        return holds_one(earlier.added, later.added) || holds_one(earlier.added, later.removed) ||
+               holds_one(earlier.removed, later.added) || holds_one(earlier.removed, later.removed);
+    }
+    static void join(D& earlier, D&& later) {
+        earlier.added.merge(std::move(later.added));
+        earlier.removed.merge(std::move(later.removed));
+    }
+};
+
+template <class K, class V>
+struct Collapsing<hgraph::TSD<K, V>> {
+    static constexpr bool ever = true;
+    using D = change_of<hgraph::TSD<K, V>>;
+
+    static bool conflict(const D& earlier, const D& later) {
+        const auto named = [&](const auto& key) {
+            return earlier.updated.contains(key) || earlier.removed.contains(key);
+        };
+        return std::ranges::any_of(later.updated, [&](const auto& entry) { return named(entry.first); }) ||
+               std::ranges::any_of(later.removed, named);
+    }
+    static void join(D& earlier, D&& later) {
+        earlier.updated.merge(std::move(later.updated));
+        earlier.removed.merge(std::move(later.removed));
+    }
+};
+
+/// A `size_modified` names every position.
+template <class C, auto N>
+struct Collapsing<hgraph::TSL<C, N>> {
+    static constexpr bool ever = true;
+    using D = change_of<hgraph::TSL<C, N>>;
+
+    static bool conflict(const D& earlier, const D& later) {
+        if (earlier.size_modified.has_value() || later.size_modified.has_value()) {
+            return names_one(earlier) && names_one(later);
+        }
+        const auto named = [&](i64 position) {
+            return earlier.updated.contains(position) || earlier.removed.contains(position);
+        };
+        return std::ranges::any_of(later.updated, [&](const auto& entry) { return named(entry.first); }) ||
+               std::ranges::any_of(later.removed, named);
+    }
+    static void join(D& earlier, D&& later) {
+        earlier.updated.merge(std::move(later.updated));
+        earlier.removed.merge(std::move(later.removed));
+        if (later.size_modified.has_value()) {
+            earlier.size_modified = later.size_modified;
+        }
+    }
+
+  private:
+    static bool names_one(const D& change) {
+        return change.size_modified.has_value() || !change.updated.empty() || !change.removed.empty();
+    }
+};
+
+/// A struct's, and no tuple's. A struct's delta names no field that it removes
+/// until #2024.
+template <class S>
+    requires(hglrt::detail::bundle<S> && !hglrt::detail::tuple_schema<S>)
+struct Collapsing<S> {
+    static constexpr bool ever = true;
+    using D = change_of<S>;
+
+    static bool conflict(const D& earlier, const D& later) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ((part_of<I>(earlier).has_value() && part_of<I>(later).has_value()) || ...);
+        }(fields_of);
+    }
+    static void join(D& earlier, D&& later) {
+        const auto take = [](auto& held, auto& given) {
+            if (given.has_value()) {
+                held = std::move(given);
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (take(part_of<I>(earlier), part_of<I>(later)), ...);
+        }(fields_of);
+    }
+
+  private:
+    static constexpr std::make_index_sequence<hglrt::detail::field_count<S>> fields_of{};
+};
+
+// ---- Merging (CSVC-11) ---------------------------------------------------------
+//
+// What several deltas of one form come to. Each class below has:
+//
+//   takes_any    whether it merges any delta of its form
+//   (fresh)      made for a part that holds nothing before the first delta, as
+//                one does that was removed, or for one of which that is not known
+//   takes(d)     whether it can merge `d`, asked before `merge`
+//   merge(d)     merges `d`, the later
+//   before()     the first of the two deltas, or none where `after` says all
+//   after()      the second, which takes what is held: called last, and once
+
+/// Of a delta that is all that its part then holds: the last.
+template <class D>
+class Last {
+  public:
+    static constexpr bool takes_any = true;
+
+    explicit Last(bool) {}
+    [[nodiscard]] bool takes(const D&) const { return true; }
+    void merge(D&& change) { last_.emplace(std::move(change)); }
+    [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
+    [[nodiscard]] D after() { return *std::move(last_); }
+
+  private:
+    std::optional<D> last_;
+};
+
+/// Of a struct or a tuple, D its delta and each M what its part's come to.
+template <class D, class... M>
+class MergedParts {
+  public:
+    static constexpr bool takes_any = (M::takes_any && ...);
+
+    explicit MergedParts(bool fresh) : fresh_(fresh) {}
+
+    [[nodiscard]] bool takes(const D& change) const {
+        if constexpr (takes_any) {
+            return true;
+        } else {
+            const auto taken = [&]<class Part>(const std::optional<Part>& held, const auto& given) {
+                return !given.has_value() || (held.has_value() ? held->takes(*given) : Part(fresh_).takes(*given));
+            };
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (taken(std::get<I>(parts_), part_of<I>(change)) && ...);
+            }(all);
+        }
+    }
+    void merge(D&& change) {
+        const auto one = [&](auto& held, auto& given) {
+            if (given.has_value()) {
+                if (!held.has_value()) {
+                    held.emplace(fresh_);
+                }
+                held->merge(*std::move(given));
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (one(std::get<I>(parts_), part_of<I>(change)), ...);
+        }(all);
+    }
+    [[nodiscard]] std::optional<D> before() {
+        D made{};
+        bool any = false;
+        const auto one = [&](auto& held, auto& out) {
+            if (held.has_value()) {
+                if (auto first = held->before(); first.has_value()) {
+                    out = *std::move(first);
+                    any = true;
+                }
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (one(std::get<I>(parts_), part_of<I>(made)), ...);
+        }(all);
+        return any ? std::optional<D>{std::move(made)} : std::nullopt;
+    }
+    [[nodiscard]] D after() {
+        D made{};
+        const auto one = [](auto& held, auto& out) {
+            if (held.has_value()) {
+                out = held->after();
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (one(std::get<I>(parts_), part_of<I>(made)), ...);
+        }(all);
+        return made;
+    }
+
+  private:
+    static constexpr std::index_sequence_for<M...> all{};
+
+    std::tuple<std::optional<M>...> parts_{};
+    bool fresh_;
+};
+
+/// Of a set: the last that was said of each member. One delta says it all, as a
+/// member that is removed and added again has lost nothing.
+template <class D>
+class MergedSet {
+  public:
+    static constexpr bool takes_any = true;
+
+    explicit MergedSet(bool) {}
+    [[nodiscard]] bool takes(const D&) const { return true; }
+    void merge(D&& change) {
+        for (const auto& member : change.removed) {
+            net_.added.erase(member);
+        }
+        for (const auto& member : change.added) {
+            net_.removed.erase(member);
+        }
+        net_.removed.merge(std::move(change.removed));
+        net_.added.merge(std::move(change.added));
+    }
+    [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
+    [[nodiscard]] D after() { return std::move(net_); }
+
+  private:
+    D net_{};
+};
+
+/// What was said of a dictionary's key or a list's position: whether it was
+/// removed at all, and what has been set since, or none where it ends removed.
+template <class M>
+struct MergedEntry {
+    bool removed = false;
+    std::optional<M> set{};
+
+    void remove() {
+        removed = true;
+        set.reset();
+    }
+    template <class D>
+    void merge(D&& change, bool fresh) {
+        if (!set.has_value()) {
+            set.emplace(fresh || removed);
+        }
+        set->merge(std::forward<D>(change));
+    }
+    template <class D>
+    [[nodiscard]] bool takes(const D& change, bool fresh) const {
+        return set.has_value() ? set->takes(change) : M(fresh || removed).takes(change);
+    }
+};
+
+/// Of a dictionary, M what an entry's deltas come to.
+template <class D, class M>
+class MergedDict {
+  public:
+    static constexpr bool takes_any = M::takes_any;
+
+    explicit MergedDict(bool fresh) : fresh_(fresh) {}
+
+    [[nodiscard]] bool takes(const D& change) const {
+        if constexpr (!takes_any) {
+            for (const auto& [key, given] : change.updated) {
+                const auto held = entries_.find(key);
+                if (!(held != entries_.end() ? held->second.takes(given, fresh_) : M(fresh_).takes(given))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    void merge(D&& change) {
+        for (const auto& key : change.removed) {
+            entries_[key].remove();
+        }
+        for (auto& [key, given] : change.updated) {
+            entries_[key].merge(std::move(given), fresh_);
+        }
+    }
+    [[nodiscard]] std::optional<D> before() {
+        D made{};
+        for (auto& [key, entry] : entries_) {
+            if (!entry.set.has_value()) {
+                continue;
+            }
+            if (entry.removed) {
+                made.removed.insert(key);
+            } else if (auto first = entry.set->before(); first.has_value()) {
+                made.updated.emplace(key, *std::move(first));
+            }
+        }
+        return made.removed.empty() && made.updated.empty() ? std::nullopt : std::optional<D>{std::move(made)};
+    }
+    [[nodiscard]] D after() {
+        D made{};
+        for (auto& [key, entry] : entries_) {
+            if (entry.set.has_value()) {
+                made.updated.emplace(key, entry.set->after());
+            } else {
+                made.removed.insert(key);
+            }
+        }
+        return made;
+    }
+
+  private:
+    using Key = typename decltype(D::removed)::value_type;
+
+    dict<Key, MergedEntry<M>> entries_{};
+    bool fresh_;
+};
+
+/// Of a list, M what a position's deltas come to, and `Shape` its form
+/// (`list_schema`). A growing one has a size, which is known from the first
+/// delta that gives one, and from the start of one that held nothing.
+template <class D, class M, class Shape>
+class MergedList {
+  public:
+    static constexpr bool takes_any = false;
+
+    explicit MergedList(bool fresh) : fresh_(fresh) {
+        if (Shape::growing && fresh) {
+            size_ = least_ = 0;
+        }
+    }
+
+    /// Not a position outside the list, nor a size that a fixed list has not,
+    /// each of which fails where it is published (TYPE-16f), nor a count to drop
+    /// from a size that is not known.
+    [[nodiscard]] bool takes(const D& change) const {
+        const bool below = (!change.updated.empty() && change.updated.begin()->first < 0) ||
+                           (!change.removed.empty() && *change.removed.begin() < 0);
+        if (below) {
+            return false;
+        }
+        const auto within = [](const auto& positions, i64 last, std::size_t size) {
+            return positions.empty() || static_cast<std::uint64_t>(last) < size;
+        };
+        const i64 updated = change.updated.empty() ? 0 : change.updated.rbegin()->first;
+        if constexpr (Shape::growing) {
+            if (change.size_modified.has_value()) {
+                if (*change.size_modified < 0 && !size_.has_value()) {
+                    return false;
+                }
+                if (!within(change.updated, updated, hglrt::detail::list_size_after(size_.value_or(0), change))) {
+                    return false;
+                }
+            }
+        } else {
+            const i64 removed = change.removed.empty() ? 0 : *change.removed.rbegin();
+            if (!within(change.updated, updated, Shape::size) || !within(change.removed, removed, Shape::size) ||
+                (change.size_modified.has_value() && *change.size_modified != static_cast<i64>(Shape::size))) {
+                return false;
+            }
+        }
+        if constexpr (!M::takes_any) {
+            for (const auto& [position, given] : change.updated) {
+                const auto held = entries_.find(position);
+                const bool fresh = dropped(position);
+                if (!(held != entries_.end() ? held->second.takes(given, fresh) : M(fresh).takes(given))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void merge(D&& change) {
+        if constexpr (Shape::growing) {
+            if (change.size_modified.has_value()) {
+                resize(hglrt::detail::list_size_after(size_.value_or(0), change));
+            }
+        }
+        for (const i64 position : change.removed) {
+            if (size_.has_value() && static_cast<std::uint64_t>(position) >= *size_) {
+                continue;
+            }
+            Entry& entry = entries_[position];
+            if (grown_ == position && entry.set.has_value()) {
+                growth_ = entry.set->after();
+            }
+            entry.remove();
+        }
+        for (auto& [position, given] : change.updated) {
+            entries_[position].merge(std::move(given), dropped(position));
+        }
+        if constexpr (Shape::growing) {
+            if (!change.updated.empty()) {
+                const i64 last = change.updated.rbegin()->first;
+                if (size_.has_value()) {
+                    size_ = std::max(*size_, static_cast<std::size_t>(last) + 1);
+                } else if (!grown_.has_value() || last > *grown_) {
+                    grown_ = last;
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] std::optional<D> before() {
+        D made{};
+        if (size_ != least_) {
+            made.size_modified = static_cast<i64>(*least_);
+        }
+        for (auto& [position, entry] : entries_) {
+            if (dropped(position)) {
+                break;
+            }
+            if (!entry.set.has_value()) {
+                // The list grew to hold it, and `after` only removes it.
+                if (grown_ == position) {
+                    made.updated.emplace(position, *std::move(growth_));
+                }
+            } else if (entry.removed) {
+                made.removed.insert(position);
+            } else if (auto first = entry.set->before(); first.has_value()) {
+                made.updated.emplace(position, *std::move(first));
+            }
+        }
+        const bool none = !made.size_modified.has_value() && made.updated.empty() && made.removed.empty();
+        return none ? std::nullopt : std::optional<D>{std::move(made)};
+    }
+
+    [[nodiscard]] D after() {
+        D made{};
+        if (size_.has_value()) {
+            made.size_modified = static_cast<i64>(*size_);
+        }
+        for (auto& [position, entry] : entries_) {
+            if (entry.set.has_value()) {
+                made.updated.emplace(position, entry.set->after());
+            } else {
+                made.removed.insert(position);
+            }
+        }
+        return made;
+    }
+
+  private:
+    using Entry = MergedEntry<M>;
+
+    /// Whether what the position held before the first delta is gone, by the
+    /// size the list then had.
+    [[nodiscard]] bool dropped(i64 position) const {
+        return fresh_ || (least_.has_value() && static_cast<std::uint64_t>(position) >= *least_);
+    }
+
+    void resize(std::size_t size) {
+        size_ = size;
+        least_ = std::min(least_.value_or(size), size);
+        entries_.erase(entries_.lower_bound(static_cast<i64>(size)), entries_.end());
+        grown_.reset();
+        growth_.reset();
+    }
+
+    std::map<i64, Entry> entries_{};
+    /// The size now and the least since the first delta, where they are known.
+    std::optional<std::size_t> size_{};
+    std::optional<std::size_t> least_{};
+    /// The last position set while the size is not known, which the list grew to
+    /// hold, and once that is removed the delta that it had.
+    std::optional<i64> grown_{};
+    std::optional<typename D::member_delta> growth_{};
+    bool fresh_;
+};
+
+/// What the deltas P of a value F that one endpoint holds whole come to. They
+/// are applied to F part by part (`apply_part`, structs.h), and F holds no list
+/// that has a delta of its own.
+template <class F, class P>
+struct held_whole {
+    static_assert(std::is_same_v<F, P>, "hglrt: no merging of this delta");
+    using type = Last<P>;
+};
+
+/// Of a nullable `T?`, D the delta of T: whether it was null, and what was set
+/// since. `AtEndpoint` where it is the endpoint's, of which a tuple given in
+/// every position replaces the one held.
+template <class T, class D, bool AtEndpoint>
+class MergedNullable {
+  public:
+    static constexpr bool takes_any = true;
+    using Delta = nullable_delta<T, D>;
+
+    explicit MergedNullable(bool) {}
+    [[nodiscard]] bool takes(const Delta&) const { return true; }
+    void merge(Delta&& change) {
+        if (!change.value.has_value()) {
+            null_ = true;
+            set_.reset();
+            return;
+        }
+        if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
+            if (hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
+                set_.reset();
+            }
+        }
+        if (!set_.has_value()) {
+            set_.emplace(null_);
+        }
+        set_->merge(*std::move(change.value));
+    }
+    [[nodiscard]] std::optional<Delta> before() {
+        if (!set_.has_value()) {
+            return std::nullopt;
+        }
+        if (null_) {
+            return Delta{};
+        }
+        if (auto first = set_->before(); first.has_value()) {
+            return Delta{*std::move(first)};
+        }
+        return std::nullopt;
+    }
+    [[nodiscard]] Delta after() { return set_.has_value() ? Delta{set_->after()} : Delta{}; }
+
+  private:
+    bool null_ = false;
+    std::optional<typename held_whole<T, D>::type> set_{};
+};
+
+template <class T, class D>
+    requires(!std::is_same_v<T, D>)
+struct held_whole<std::optional<T>, nullable_delta<T, D>> {
+    using type = MergedNullable<T, D, false>;
+};
+template <class T>
+struct held_whole<std::optional<T>, nullable_delta<T, T>> {
+    using type = Last<nullable_delta<T, T>>;
+};
+template <class F, class P>
+    requires(hglrt::detail::nullable_whole<F> && !std::is_same_v<F, P>)
+struct held_whole<F, P> {
+  private:
+    static_assert(std::is_same_v<P, delta_t<F>>, "hglrt: no merging of this delta");
+    template <std::size_t I>
+    using field = std::remove_cvref_t<decltype(part_of<I>(std::declval<F&>()))>;
+    template <std::size_t I>
+    using given = typename std::remove_cvref_t<decltype(part_of<I>(std::declval<P&>()))>::value_type;
+
+    static constexpr std::size_t count = [] {
+        if constexpr (hglrt::detail::is_tuple<F>::value) {
+            return std::tuple_size_v<F>;
+        } else {
+            return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<F>)>>;
+        }
+    }();
+    template <std::size_t... I>
+    static auto parts(std::index_sequence<I...>)
+        -> std::type_identity<MergedParts<P, typename held_whole<field<I>, given<I>>::type...>>;
+
+  public:
+    using type = typename decltype(parts(std::make_index_sequence<count>{}))::type;
+};
+
+/// What the deltas of the form `Schema` come to.
+template <class Schema>
+struct merged_of;
+template <class Schema>
+using merged_of_t = typename merged_of<Schema>::type;
+
+template <class T>
+struct merged_of<hgraph::TS<T>> {
+  private:
+    using Value = schema_value_t<hgraph::TS<T>>;
+    using D = change_of<hgraph::TS<T>>;
+    template <class M>
+    struct at_endpoint {
+        using type = M;
+    };
+    template <class V, class E>
+    struct at_endpoint<MergedNullable<V, E, false>> {
+        using type = MergedNullable<V, E, true>;
+    };
+
+  public:
+    using type = typename at_endpoint<typename held_whole<Value, D>::type>::type;
+};
+template <class K>
+struct merged_of<hgraph::TSS<K>> {
+    using type = MergedSet<change_of<hgraph::TSS<K>>>;
+};
+template <class K, class V>
+struct merged_of<hgraph::TSD<K, V>> {
+    using type = MergedDict<change_of<hgraph::TSD<K, V>>, merged_of_t<V>>;
+};
+template <class C, auto N>
+struct merged_of<hgraph::TSL<C, N>> {
+    using type =
+        MergedList<change_of<hgraph::TSL<C, N>>, merged_of_t<C>, hglrt::detail::list_schema<hgraph::TSL<C, N>>>;
+};
+template <class S>
+    requires hglrt::detail::bundle<S>
+struct merged_of<S> {
+  private:
+    template <std::size_t... I>
+    static auto parts(std::index_sequence<I...>)
+        -> std::type_identity<
+            MergedParts<change_of<S>, merged_of_t<typename hglrt::detail::field_of<I, S>::schema>...>>;
+
+  public:
+    using type = typename decltype(parts(std::make_index_sequence<hglrt::detail::field_count<S>>{}))::type;
+};
+
+/// The same of what is offered as D: the last where D is its value.
+template <class D, class Schema>
+struct merged_offers : merged_of<Schema> {};
+template <class D>
+struct merged_offers<D, void> {
+    using type = Last<D>;
+};
+
+/// Every offer that has merged into one arrival, as the deltas to publish in
+/// order.
+template <class D, class Schema>
+class Merging {
+    using Merged = typename merged_offers<D, Schema>::type;
+
+  public:
+    [[nodiscard]] bool empty() const noexcept { return steps_.empty(); }
+
+    /// Merges `delta`, the later.
+    void merge(D&& delta) {
+        if (!steps_.empty()) {
+            Step& last = steps_.back();
+            // One alone is held, and published, as it was offered.
+            if (D* alone = std::get_if<D>(&last); alone != nullptr) {
+                if (Merged merged(false); merged.takes(*alone)) {
+                    merged.merge(std::move(*alone));
+                    last.template emplace<Merged>(std::move(merged));
+                }
+            }
+            if (Merged* merged = std::get_if<Merged>(&last); merged != nullptr && merged->takes(delta)) {
+                merged->merge(std::move(delta));
+                return;
+            }
+        }
+        steps_.emplace_back(std::in_place_type<D>, std::move(delta));
+    }
+
+    /// The deltas, which it then holds no longer.
+    [[nodiscard]] std::vector<D> take() {
+        std::vector<D> taken;
+        for (Step& step : steps_) {
+            if (D* alone = std::get_if<D>(&step); alone != nullptr) {
+                taken.push_back(std::move(*alone));
+                continue;
+            }
+            Merged& merged = std::get<Merged>(step);
+            if (auto first = merged.before(); first.has_value()) {
+                taken.push_back(*std::move(first));
+            }
+            taken.push_back(merged.after());
+        }
+        steps_.clear();
+        return taken;
+    }
+
+  private:
+    using Step = std::variant<D, Merged>;
+    std::vector<Step> steps_{};
+};
+
+} // namespace detail
+
+/// What waits for the plain call and for `burst`, the earliest first.
+template <class D, class Schema = void>
+class Arrivals {
+  public:
+    [[nodiscard]] bool empty() const noexcept { return pending_.empty(); }
+    [[nodiscard]] std::size_t size() const noexcept { return pending_.size(); }
+    /// How many of the first a cycle under way may take.
+    [[nodiscard]] std::size_t fixed() const noexcept { return fixed_; }
+
+    /// Holds an accepted offer. It joins the last arrival where that was not
+    /// pending as the cycle under way began and the two do not conflict, and is
+    /// an arrival of its own otherwise (CSVC-20, items 5 and 6).
+    void push(D&& delta) {
+        if constexpr (detail::Collapsing<Schema>::ever) {
+            if (pending_.size() > fixed_ && !detail::Collapsing<Schema>::conflict(pending_.back(), delta)) {
+                detail::Collapsing<Schema>::join(pending_.back(), std::move(delta));
+                return;
+            }
+        }
+        pending_.push_back(std::move(delta));
+    }
+
+    /// Takes the earliest, which the cycle under way may take.
+    [[nodiscard]] D pop() {
+        D taken = std::move(pending_.front());
+        pending_.pop_front();
+        --fixed_;
+        return taken;
+    }
+
+    /// A cycle begins, which may take what is pending, and ends.
+    void begin_cycle() noexcept { fixed_ = pending_.size(); }
+    void end_cycle() noexcept { fixed_ = 0; }
+
+  private:
+    std::deque<D> pending_{};
+    std::size_t fixed_ = 0;
+};
+
+/// What waits for `conflate`: one arrival, and beside the candidate of the cycle
+/// under way what is accepted until that is taken (CSVC-11).
+template <class D, class Schema = void>
+class Conflated {
+  public:
+    [[nodiscard]] bool empty() const noexcept { return pending_.empty() && beside_.empty(); }
+
+    /// Merges an accepted offer into the one arrival, or beside the candidate.
+    void push(D&& delta) { (candidate_ ? beside_ : pending_).merge(std::move(delta)); }
+
+    /// Takes the cycle's candidate, where it has one still: the deltas to publish
+    /// in order, in one evaluation.
+    [[nodiscard]] std::vector<D> take() {
+        if (!std::exchange(candidate_, false)) {
+            return {};
+        }
+        std::vector<D> taken = pending_.take();
+        std::swap(pending_, beside_);
+        return taken;
+    }
+
+    /// A cycle begins, whose candidate is what is pending.
+    void begin_cycle() noexcept { candidate_ = !pending_.empty(); }
+    /// It ends: a candidate not taken merges with what was held beside it.
+    void end_cycle() {
+        if (std::exchange(candidate_, false)) {
+            // Of a `std::vector<bool>` each is a reference to a bit, made as it is read.
+            for (auto&& delta : beside_.take()) {
+                pending_.merge(D(std::move(delta)));
+            }
+        }
+    }
+
+  private:
+    detail::Merging<D, Schema> pending_{};
+    detail::Merging<D, Schema> beside_{};
+    bool candidate_ = false;
+};
+
+/// Publishes to `out`, in one evaluation, the arrival that `changes` say in
+/// order, what `Conflated::take` gives. Its net change is what is published, so
+/// an entry that is removed and set again as it was is no tick and leaves
+/// `last_modified` (CSVC-3, item 3; CSVC-11; END-5). A set and a dictionary of
+/// the forms that `KeyedEvaluation` models are settled by it. Any other form is
+/// written once for each delta, as a handler that writes it twice does (#2026).
+template <class O, class D>
+void publish_net(const O& out, const std::vector<D>& changes, std::source_location where) {
+    if constexpr (keyed_detail::is_staged_keyed_collection<schema_of<O>>::value) {
+        KeyedEvaluation<O>{out}.run([&](auto& staged) {
+            for (const D& change : changes) {
+                staged.write(change);
+            }
+        });
+    } else {
+        for (const D& change : changes) {
+            publish_as_form(out, change, where);
+        }
+    }
+}
+
+} // namespace hglrt::channels

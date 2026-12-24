@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
-use super::arguments::{Slot, Takes};
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
@@ -23,7 +22,7 @@ use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
     infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
-    tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
+    widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::operands::generic_default;
@@ -34,6 +33,8 @@ use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
+use super::slots::{Slot, Takes};
+use super::unification::{tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{

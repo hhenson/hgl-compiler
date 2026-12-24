@@ -5,20 +5,21 @@ use crate::body::TokenSite;
 use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
 
-use super::arguments::{Slot, Takes};
+use super::call_terms::{
+    CallbackLawInput, CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement,
+    Wanted,
+};
 use super::callback_evidence::{
-    CallbackEvidence, MemberReading, ReadingFailure, ReflectedResultEvidence, ResultRequirement,
-    select_readings,
+    CallbackEvidence, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
-use super::candidates::{
-    CallbackOption, CallbackOptionSource, CallbackRequest, Chosen, Given, Key, Wanted, in_instance,
-};
+use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::spread_operands;
-use super::inference::{ExplicitGenerics, infer, mentions, tuple_pack_bindings, type_pack, unsaid};
-use super::law_calls::CallbackLawInput;
+use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings, unsaid};
 use super::operands::generic_default;
+use super::slots::{Slot, Takes};
+use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{

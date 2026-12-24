@@ -35,6 +35,7 @@
 #include <type_traits>
 #include <typeindex>
 #include <utility>
+#include <vector>
 
 namespace hglrt::channels {
 
@@ -176,6 +177,7 @@ class End {
 
     /// As `Receiving` has them.
     [[nodiscard]] virtual std::optional<result_delta> take() = 0;
+    [[nodiscard]] virtual std::vector<result_delta> take_merged() = 0;
     [[nodiscard]] virtual list<result_delta> take_burst() = 0;
 
     /// As `Channel` has it.
@@ -201,7 +203,10 @@ class Served final : public End<R, S> {
     using Base = End<R, S>;
 
   public:
-    using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>,
+    /// The form of the result type where its delta is a type of its own.
+    using Result = std::conditional_t<std::is_same_v<typename detail::carried<R>::delta, typename detail::carried<R>::type>,
+                                      void, R>;
+    using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>, Result,
                             std::conditional_t<std::is_void_v<R>, void, typename Base::result_delta>, Received>;
 
     Served(Serving& channel, Sent sent) : Base(channel), channel_(channel), sent_(std::move(sent)) {}
@@ -211,6 +216,13 @@ class Served final : public End<R, S> {
             return std::nullopt;
         } else {
             return channel_.take();
+        }
+    }
+    [[nodiscard]] std::vector<typename Base::result_delta> take_merged() override {
+        if constexpr (std::is_void_v<R>) {
+            return {};
+        } else {
+            return channel_.take_merged();
         }
     }
     [[nodiscard]] list<typename Base::result_delta> take_burst() override {
@@ -269,7 +281,8 @@ Opened serve(hgraph::Wiring& wiring, Adaptors& adaptors, std::string_view name, 
     using Served = detail::Served<P, R, S, Received, Sent>;
     using Serving = typename Served::Serving;
     settings.form = Form::uncalled;
-    Serving& channel = adaptors.bind<P, typename Serving::parameter, typename Serving::result_delta>(
+    Serving& channel =
+        adaptors.bind<P, typename Serving::parameter, typename Served::Result, typename Serving::result_delta>(
         std::move(options), std::move(settings), std::move(received));
     auto end = std::make_shared<Served>(channel, std::move(sent));
     detail::opened(name, typeid(End), static_cast<End*>(end.get()), channel);

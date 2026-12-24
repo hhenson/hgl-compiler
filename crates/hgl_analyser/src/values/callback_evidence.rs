@@ -2,6 +2,7 @@
 //! Part of the analyser's typing pass for static function arguments.
 
 use super::SourceUse;
+use super::call_terms::{CallbackLawInput, ResultRequirement};
 use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
 
@@ -9,11 +10,11 @@ use super::Candidate;
 use super::Typer;
 use super::dependent_packs::{bind, dependent_slot, pack_exclusions, reflected_argument};
 use super::fit::{open, whole};
-use super::inference::{infer, mentions, type_pack, unsaid};
-use super::law_calls::CallbackLawInput;
+use super::inference::{mentions, unsaid};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
+use super::unification::{infer, type_pack};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
     weight,
@@ -392,13 +393,6 @@ pub(super) struct ReflectedResultEvidence {
     pub(super) shapes: Vec<Type>,
     /// Receiver requirements that can be checked against a candidate result (GEN-3).
     pub(super) requirements: Vec<ResultRequirement>,
-}
-
-/// The result type and known bindings of one receiving declaration.
-pub(super) struct ResultRequirement {
-    declaration: (usize, usize),
-    known: Vec<Option<Argument>>,
-    defaulted: Vec<usize>,
 }
 
 impl ResultRequirement {

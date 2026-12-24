@@ -1,0 +1,92 @@
+//! Which argument of a call takes which parameter or field (EXPR-2, TYPE-5), and what is checked of it.
+
+use crate::body::TokenSite;
+use crate::hir;
+use crate::hir::Expr;
+use crate::types::{Pack, Type};
+use crate::values::SourceUse;
+
+/// What takes the arguments of a call.
+///
+/// `#[derive(Clone, Copy, PartialEq)]` asks the compiler to write the
+/// code that copies one of these and compares two of them.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Takes {
+    /// The parameters of a function: positional arguments, then named
+    /// ones (EXPR-2).
+    Parameters,
+    /// The fields of a struct: named arguments only (TYPE-5).
+    Fields,
+}
+
+impl Takes {
+    /// The word a message uses for one of them.
+    pub(super) fn noun(self) -> &'static str {
+        match self {
+            Takes::Parameters => "parameter",
+            Takes::Fields => "field",
+        }
+    }
+}
+
+/// An argument tied to a place before its value is read.
+pub(super) struct Assigned {
+    /// The index of its parameter or field.
+    pub(super) slot: Option<usize>,
+    /// The position and key within the capture when the slot is a pack.
+    pub(super) pack: Option<(usize, hir::PackKey)>,
+    /// Its source name, where it has one.
+    pub(super) name: Option<TokenSite>,
+    /// The value written by the call.
+    pub(super) value: SourceUse,
+    /// The source key and typed read for an entry supplied by a spread.
+    pub(super) forwarded: Option<(hir::PackKey, Expr)>,
+}
+
+impl Assigned {
+    /// The supplied name, whether written in this call or forwarded.
+    pub(super) fn name_text(&self) -> Option<&str> {
+        self.name
+            .as_ref()
+            .map(|token| token.text.as_ref())
+            .or_else(|| match &self.forwarded {
+                Some((hir::PackKey::Name(name), _)) => Some(name),
+                _ => None,
+            })
+    }
+}
+
+/// What an argument may be given to: a parameter of a function, or a
+/// field of a struct.
+pub(super) struct Slot<'a> {
+    /// Its name.
+    pub(super) name: &'a str,
+    /// True for a parameter that only a call's braces can name (FN-18).
+    pub(super) configuration: bool,
+    /// True for a parameter declared `const` (FN-1).
+    pub(super) constant: bool,
+    /// Its type; not known when it names a generic parameter that
+    /// nothing has given an argument.
+    pub(super) ty: Type,
+    /// True when a call that gives it nothing is rejected.
+    pub(super) required: bool,
+    /// The pack it is, when it is one (FN-8).
+    pub(super) pack: Option<Pack>,
+    /// How many arguments the pack takes (GEN-10).
+    pub(super) pack_bounds: (u64, Option<u64>),
+    /// Where the types a call writes for the pack expand a pack of the
+    /// caller's, the least and the greatest that pack may hold: the
+    /// arguments written out are as many for each (GEN-29a).
+    pub(super) written_out: Option<(u64, Option<u64>)>,
+    /// The generic parameter of a heterogeneous pack, when it has one.
+    pub(super) type_pack: Option<usize>,
+    /// True for a parameter of a `const fn`: a trace given to it is the
+    /// list of its publications there (TST-16).
+    pub(super) listed: bool,
+}
+
+impl Slot<'_> {
+    pub(super) fn takes_position(&self) -> bool {
+        !self.configuration && self.pack.is_none()
+    }
+}

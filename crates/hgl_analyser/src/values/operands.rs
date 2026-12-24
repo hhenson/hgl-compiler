@@ -2,6 +2,7 @@
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
 
+use super::read_state::{ExpressionFit, ValueUse};
 pub(crate) use crate::program_tables::SourceUse;
 use std::sync::Arc;
 
@@ -704,7 +705,20 @@ impl Typer<'_> {
         node: &SourceUse,
         expected: Option<&crate::Type>,
     ) -> crate::hir::Expr {
-        self.expression(node, expected)
+        self.read_source_with_fit(node, expected, ExpressionFit::Value)
+    }
+
+    /// The same with the fit of the operand around it, as a part of a
+    /// literal is read. Every written expression is read again through
+    /// here (R1, EXPR-5).
+    pub(super) fn read_source_with_fit(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&crate::Type>,
+        fit: ExpressionFit,
+    ) -> crate::hir::Expr {
+        self.expression_with_fit(node, expected, ValueUse::Required, fit)
+            .0
     }
 
     /// Dispatch a borrowed operand with the same expected type.

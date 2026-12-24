@@ -1,0 +1,226 @@
+// Unit tests of the arrivals of a channel that a native adaptor serves
+// (arrivals.h): which deltas join (CSVC-20, items 5 and 6), and what several
+// merge into under `conflate` (CSVC-11). connector_tests.cpp has the connector
+// over them, and the arrivals_merge tests hold what `conflate` publishes against
+// what the offers publish one by one.
+#include "arrivals_merging.h"
+
+using namespace hglrt_arrivals_test;
+
+namespace {
+
+/// What `conflate` publishes of `offers`, made before a cycle begins.
+template <class Schema>
+std::vector<Change<Schema>> conflated(std::vector<Change<Schema>> offers) {
+    Conflated<Change<Schema>, Schema> pending;
+    for (auto& offer : offers) {
+        pending.push(std::move(offer));
+    }
+    pending.begin_cycle();
+    return pending.take();
+}
+
+/// The arrivals that `offers`, all accepted before a cycle begins, leave.
+template <class Schema>
+std::vector<Change<Schema>> collapsed(std::vector<Change<Schema>> offers) {
+    Arrivals<Change<Schema>, Schema> pending;
+    for (auto& offer : offers) {
+        pending.push(std::move(offer));
+    }
+    pending.begin_cycle();
+    std::vector<Change<Schema>> all;
+    while (pending.fixed() > 0) {
+        all.push_back(pending.pop());
+    }
+    CHECK(pending.empty());
+    return all;
+}
+
+using Book = TSD<str, Int>;
+using BookD = dict_delta<str, i64>;
+using RowsD = list_delta<list<i64>>;
+using PairsD = Change<Pairs>;
+
+} // namespace
+
+TEST_SUITE("arrivals") {
+
+// ---- Collapsing (CSVC-20) ------------------------------------------------------------
+
+TEST_CASE("CSVC-20, item 5: a dictionary's deltas join where they name no key in common") {
+    CHECK(collapsed<Book>({{{{"a", 1}}, {}}, {{{"b", 2}}, {}}, {{{"a", 3}}, {}}}) ==
+          std::vector<BookD>{{{{"a", 1}, {"b", 2}}, {}}, {{{"a", 3}}, {}}});
+    // A key that either removes is named.
+    CHECK(collapsed<Book>({{{{"a", 1}}, {}}, {{}, {"b"}}, {{{"b", 3}}, {}}, {{}, {"a"}}, {{}, {"a"}}}) ==
+          std::vector<BookD>{{{{"a", 1}}, {"b"}}, {{{"b", 3}}, {"a"}}, {{}, {"a"}}});
+    // The fields within an entry are not compared.
+    const PairsD a{{{1, PairD{.a = 1}}}, {}};
+    const PairsD b{{{1, PairD{.b = 2}}}, {}};
+    CHECK(collapsed<Pairs>({a, b}) == std::vector<PairsD>{a, b});
+}
+
+TEST_CASE("CSVC-20, item 5: a set's deltas join where they name no member in common") {
+    using D = set_delta<str>;
+    using Names = TSS<str>;
+    CHECK(collapsed<Names>({{{"a"}, {}}, {{"b"}, {}}, {{}, {"c"}}}) == std::vector<D>{{{"a", "b"}, {"c"}}});
+    const std::vector<D> apart{{{"a"}, {}}, {{}, {"a"}}, {{"a"}, {}}, {{"a"}, {}}};
+    CHECK(collapsed<Names>(apart) == apart);
+    const std::vector<D> removed{{{}, {"a"}}, {{}, {"a"}}};
+    CHECK(collapsed<Names>(removed) == removed);
+}
+
+TEST_CASE("CSVC-20, item 5: a struct's deltas join where they name no field in common") {
+    CHECK(collapsed<PairTS>({{.a = 1}, {.a = 1, .b = 2}, {.a = 3}, {.b = 4}}) ==
+          std::vector<PairD>{{.a = 1}, {.a = 1, .b = 2}, {.a = 3, .b = 4}});
+}
+
+TEST_CASE("CSVC-20, item 5: a list's deltas join where they name no position in common") {
+    CHECK(collapsed<Rows>({{.updated = {{0, 1}}}, {.updated = {{1, 2}}}, {.removed = {2}}}) ==
+          std::vector<RowsD>{{.updated = {{0, 1}, {1, 2}}, .removed = {2}}});
+    CHECK(collapsed<TSL<Int, 2>>({{.updated = {{0, 1}}}, {.updated = {{1, 2}}}}).size() == 1);
+    // A `size_modified` names every position, so none that names one joins it.
+    for (const std::vector<RowsD>& apart : std::vector<std::vector<RowsD>>{
+             {{.updated = {{0, 1}}}, {.removed = {0}}},
+             {{.updated = {{0, 1}}}, {.size_modified = 3}},
+             {{.size_modified = 3}, {.removed = {0}}},
+             {{.size_modified = 3}, {.size_modified = 3}},
+         }) {
+        CHECK(collapsed<Rows>(apart) == apart);
+    }
+}
+
+TEST_CASE("CSVC-20, item 5: a delta that names nothing joins, and the arrival stands") {
+    CHECK(collapsed<Book>({{{{"a", 1}}, {}}, {}}) == std::vector<BookD>{{{{"a", 1}}, {}}});
+    CHECK(collapsed<Book>({{}, {}}) == std::vector<BookD>{{}});
+    CHECK(collapsed<Rows>({{.size_modified = 3}, {}}) == std::vector<RowsD>{{.size_modified = 3}});
+    CHECK(collapsed<Rows>({{}, {.size_modified = 3}}) == std::vector<RowsD>{{.size_modified = 3}});
+    CHECK(collapsed<PairTS>({{}, {.a = 1}}) == std::vector<PairD>{{.a = 1}});
+}
+
+TEST_CASE("CSVC-20, item 5: a delta of any other type never joins") {
+    using Whole = TS<hglrt::dict<i64, i64>>;
+    CHECK(collapsed<Whole>({{{1, 1}}, {{2, 2}}}).size() == 2);
+    // A `delta<set<str>>` is atomic, though it is a set's delta (TYPE-16b).
+    CHECK(collapsed<TS<set_delta<str>>>({{{"a"}, {}}, {{"b"}, {}}}).size() == 2);
+    // An atomic struct's delta is the struct.
+    CHECK(collapsed<TS<t::Pair>>({{1, 2}, {3, 4}}).size() == 2);
+    CHECK(collapsed<TS<Optional<i64>>>({i64{1}, {}}).size() == 2);
+    CHECK(collapsed<TS<Optional<t::Pair>>>({PairD{.a = 1}, PairD{.b = 1}}).size() == 2);
+    using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
+    CHECK(collapsed<Tuple>({{1, std::nullopt}, {std::nullopt, 2}}).size() == 2);
+    Arrivals<i64> numbers;
+    numbers.push(1);
+    numbers.push(1);
+    CHECK(numbers.size() == 2);
+}
+
+TEST_CASE("CSVC-20, item 6: nothing joins an arrival that was pending as the cycle under way began") {
+    Arrivals<BookD, Book> pending;
+    pending.push({{{"a", 1}}, {}});
+    pending.begin_cycle();
+    pending.push({{{"b", 2}}, {}});
+    pending.push({{{"c", 3}}, {}});
+    CHECK(pending.size() == 2);
+    CHECK(pending.fixed() == 1);
+    SUBCASE("the cycle takes it") {
+        CHECK(pending.pop() == BookD{{{"a", 1}}, {}});
+        pending.push({{{"a", 4}}, {}});
+        pending.end_cycle();
+        pending.begin_cycle();
+        CHECK(pending.pop() == BookD{{{"a", 4}, {"b", 2}, {"c", 3}}, {}});
+        CHECK(pending.empty());
+    }
+    SUBCASE("the cycle leaves it, the last pending") {
+        Arrivals<BookD, Book> left;
+        left.push({{{"a", 1}}, {}});
+        left.begin_cycle();
+        left.end_cycle();
+        left.push({{{"b", 2}}, {}});
+        CHECK(left.size() == 1);
+    }
+}
+
+// ---- Merging (CSVC-11) ----------------------------------------------------------------
+
+TEST_CASE("CSVC-11: offers merge conflict or none, the later winning") {
+    CHECK(conflated<Book>({{{{"a", 1}}, {}}, {{{"b", 2}}, {}}, {{{"a", 3}}, {}}}) ==
+          std::vector<BookD>{{{{"a", 3}, {"b", 2}}, {}}});
+    CHECK(conflated<Book>({{{{"a", 1}}, {}}, {{}, {"a"}}}) == std::vector<BookD>{{{}, {"a"}}});
+    CHECK(conflated<PairTS>({{.a = 1}, {.a = 1, .b = 2}, {.a = 3}, {.b = 4}}) ==
+          std::vector<PairD>{{.a = 3, .b = 4}});
+    CHECK(conflated<Pairs>({{{{1, PairD{.a = 1}}}, {}}, {{{1, PairD{.b = 2}}}, {}}}) ==
+          std::vector<PairsD>{{{{1, PairD{.a = 1, .b = 2}}}, {}}});
+    // One that names nothing is an arrival, and one offer is given as it was.
+    CHECK(conflated<Book>({{}}) == std::vector<BookD>{{}});
+    CHECK(conflated<Book>({{}, {}}) == std::vector<BookD>{{}});
+    CHECK(conflated<Int>({1, 2, 3}) == std::vector<i64>{3});
+    Conflated<bool> flags;
+    flags.push(true);
+    flags.begin_cycle();
+    flags.push(false);
+    flags.end_cycle();
+    flags.begin_cycle();
+    CHECK(flags.take() == std::vector<bool>{false});
+}
+
+TEST_CASE("CSVC-11: a key removed and set again with fewer fields is removed first") {
+    CHECK(conflated<Pairs>({{{}, {1}}, {{{1, PairD{.a = 1}}}, {}}}) ==
+          std::vector<PairsD>{{{}, {1}}, {{{1, PairD{.a = 1}}}, {}}});
+}
+
+TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {
+    Conflated<PairsD, Pairs> pending;
+    for (i64 offer = 0; offer < 10'000; ++offer) {
+        pending.push({{{offer % 3, PairD{.a = offer}}}, {(offer + 1) % 3}});
+    }
+    pending.begin_cycle();
+    const std::vector<PairsD> taken = pending.take();
+    REQUIRE(taken.size() == 2);
+    for (const PairsD& change : taken) {
+        CHECK(change.updated.size() + change.removed.size() <= 3);
+    }
+    Conflated<RowsD, Rows> rows;
+    for (i64 offer = 0; offer < 10'000; ++offer) {
+        rows.push({.updated = {{offer % 5, offer}}, .size_modified = 5});
+        rows.push({.size_modified = -1});
+    }
+    rows.begin_cycle();
+    CHECK(rows.take().size() <= 2);
+}
+
+TEST_CASE("CSVC-11, TYPE-16e: a list that drops a count from a size not known starts a step of its own") {
+    CHECK(conflated<Rows>({{.updated = {{0, 1}}}, {.size_modified = -1}, {.updated = {{0, 2}}}, {.updated = {{0, 3}}}}) ==
+          std::vector<RowsD>{{.updated = {{0, 1}}}, {.size_modified = -1}, {.updated = {{0, 3}}}});
+    // The size is known once a delta has given one.
+    CHECK(conflated<Rows>({{.size_modified = 3}, {.size_modified = -1}, {.updated = {{2, 5}}}}) ==
+          std::vector<RowsD>{{.size_modified = 2}, {.updated = {{2, 5}}, .size_modified = 3}});
+}
+
+TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {
+    using Two = TSL<Int, 2>;
+    using TwoD = Change<Two>;
+    for (const RowsD& wrong : std::vector<RowsD>{
+             {.updated = {{-1, 1}}},
+             {.removed = {-1}},
+             {.updated = {{2, 1}}, .size_modified = 2},
+         }) {
+        const RowsD empty{.size_modified = 0};
+        CHECK(conflated<Rows>({{.updated = {{0, 1}}}, wrong, empty, empty}) ==
+              std::vector<RowsD>{{.updated = {{0, 1}}}, wrong, empty});
+    }
+    for (const TwoD& wrong : std::vector<TwoD>{
+             {.updated = {{2, 1}}},
+             {.removed = {2}},
+             {.size_modified = 1},
+         }) {
+        CHECK(conflated<Two>({wrong, {.removed = {0}}}) == std::vector<TwoD>{wrong, {.removed = {0}}});
+    }
+    // Within an entry too.
+    using Lists = TSD<i64, Two>;
+    using ListsD = Change<Lists>;
+    const ListsD wrong{{{1, TwoD{.updated = {{2, 1}}}}}, {}};
+    const ListsD removed{{}, {1}};
+    CHECK(conflated<Lists>({wrong, removed}) == std::vector<ListsD>{wrong, removed});
+}
+
+} // TEST_SUITE
