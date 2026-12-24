@@ -40,7 +40,7 @@ use crate::graphs::{
 
 /// Where a selection is written: what lowering needs of the graph
 /// around it.
-pub struct Site<'a> {
+pub(crate) struct Site<'a> {
     /// The analysed program.
     pub program: &'a Program,
     /// Lowered specializations reached while building a child (FN-17).
@@ -66,6 +66,9 @@ pub struct Site<'a> {
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.
     pub result: Option<&'a Type>,
+    /// The passes that a graph's returning loops may be written out as
+    /// ([`GraphBody`](crate::body::GraphBody)).
+    pub passes: usize,
 }
 
 /// Which statement a selection is.
@@ -989,7 +992,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
 /// of this pass, including first bindings on both arms of a selection.
-pub fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
     // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
     // including nested cases. A temporal switch has separate child graphs.
     match statement {

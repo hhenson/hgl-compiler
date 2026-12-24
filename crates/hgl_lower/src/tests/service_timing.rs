@@ -6,6 +6,7 @@
 use hgl_analyser::{Detail, InterfaceKind};
 use hgl_diagnostics::Diagnostics;
 
+use super::PASSES;
 use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
 
@@ -45,7 +46,7 @@ fn text(adaptors: &str, binds: &str, entry: &str) -> String {
 fn timing(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
     let program = super::program(files);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let (_, _, plan) = lowered.services.plans().next().expect("a plan");
     let name =
@@ -110,7 +111,7 @@ fn the_feedbacks_of_desk() {
 #[test]
 fn every_client_has_one_timing() {
     let program = super::program(&[DESK]);
-    let lowered = crate::lower(&program, LIMITS, &mut Diagnostics::new());
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let plans = lowered.services.plans();
     let serves: Vec<_> = plans.map(|(_, _, plan)| &plan.graphs[0].serves).collect();
     assert_eq!(serves.len(), 4);
@@ -599,7 +600,7 @@ test t {
 ";
     let program = super::program(&[("m.hgl", text)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let services = &lowered.services;
     let (_, _, plan) = services.plans().next().expect("a plan");

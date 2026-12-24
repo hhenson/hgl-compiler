@@ -6,10 +6,10 @@
 //! graph statement --[lower]--> Statement { steps, ends } --> (target prints)
 //! ```
 //!
-//! A target's walk asks [`lower`] once for each statement of a graph's body
-//! and prints the steps. All that a statement holds is lowered with it: an
-//! arm, a block, a selection's children and a loop's passes. The next move
-//! of #1657 takes the walk.
+//! [`run`] is the walk: each statement of a graph's body
+//! ([`GraphBody`](crate::body::GraphBody)), or of what one holds, with what
+//! those before it bind. All that a statement holds is lowered with it: an
+//! arm, a block, a selection's children and a loop's passes.
 
 use std::borrow::Cow;
 
@@ -104,16 +104,10 @@ pub struct Inside {
 /// Lowers `statement`, which `rest` follows in its run. `in_value` is true
 /// inside an ordinary expression, whose `return` gives that expression's
 /// value and not the graph's.
-pub fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    let lowered = one(site, statement, rest, in_value);
-    crate::check::debug_statement(&lowered, site);
-    lowered
-}
-
-fn one(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
+pub(crate) fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
     let (steps, ends) = match selection::statement(site, statement, rest, in_value) {
         Some(Selected::Steps(steps, ends)) => (steps, ends),
-        Some(Selected::Again(statement)) => (one(site, &statement, &[], in_value).steps, true),
+        Some(Selected::Again(statement)) => (lower(site, &statement, &[], in_value).steps, true),
         None => {
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
@@ -147,7 +141,7 @@ pub(crate) fn run(
             bound: &bound,
             ..*site
         };
-        let next = one(&here, statement, &statements[index + 1..], in_value);
+        let next = lower(&here, statement, &statements[index + 1..], in_value);
         let ends = next.ends;
         lowered.push(next);
         if ends {
@@ -325,6 +319,11 @@ fn unwired(site: &Site, statement: &Stmt, in_value: bool) -> Step {
         | Stmt::Return {
             value: Some(value), ..
         } if value.is_connection() => refused(value.at, &reasons::CONNECTION_HERE),
+        // GEN-21c: a place in a connection of a `T?`, which `wire` rebinds no
+        // part of.
+        Stmt::AssignPlace { place, at, .. } if place.is_connection() => {
+            refused(*at, &reasons::PLACE_ASSIGNMENT)
+        }
         Stmt::Declare { .. }
         | Stmt::Assign { .. }
         | Stmt::AssignPlace { .. }

@@ -3,12 +3,9 @@
 //!
 //! A golden holds the fixture's [`Lowered`](crate::Lowered) as
 //! [`print::lowered`] writes it, the plan of each eval's run and each
-//! application's run statement among it (`runs`, #1950), then each statement of each graph of
-//! module `m`, lowered where it stands as a target's walk asks for it:
-//! by [`statement::lower`](crate::statement::lower). Each statement then binds what it binds on every path
-//! (`selection::bind_statement`, CTRL-10, CTRL-14). The walk stops after a statement whose step takes
-//! the statements after it. Lowering's checker runs on each of them
-//! ([`crate::check`]).
+//! application's run statement among it (`runs`, #1950), then the body of each
+//! graph of module `m`, whole, as [`print::graphs`] does (#1657). Lowering's
+//! checker runs on each of them ([`crate::check`]).
 //!
 //! Renew them with
 //!
@@ -19,18 +16,14 @@
 //! and read the diff: each changed line is a change to what lowering
 //! gives a target.
 
-use std::fmt::Write;
 use std::path::PathBuf;
 
-use hgl_analyser::hir::ValueCategory;
-use hgl_analyser::{Detail, LocalKind, Phase, Program};
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
-use crate::print::{self, Printer};
-use crate::selection::{self, Site};
+use crate::print;
 
-use super::program;
+use super::{PASSES, program};
 
 /// The limits the fixtures are lowered under (FN-17), as the other
 /// tests of this crate use.
@@ -132,93 +125,12 @@ fn the_printed_form_is_stable() {
 fn printed(path: &str, text: &str) -> String {
     let program = program(&[(path, text)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mut out = format!("=== fixture {path}\n");
     out.push_str(&print::lowered(&lowered));
-    out.push_str("=== places\n");
-    let module = program.module("m").expect("a fixture of module m");
-    let index = program
-        .modules
-        .iter()
-        .position(|unit| unit.path == "m")
-        .expect("module m");
-    for (declaration, written) in module.declarations.iter().enumerate() {
-        if module.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-            continue;
-        }
-        let Some(Some(_)) = module.bodies.get(declaration) else {
-            continue;
-        };
-        out.push_str(&hgl_analyser::dump_owner(
-            &program,
-            index,
-            "graph",
-            &written.name,
-            written.at,
-        ));
-        places(&mut out, &program, &lowered, index, declaration);
-    }
+    let module = program.modules.iter().position(|unit| unit.path == "m");
+    assert!(module.is_some(), "a fixture of module m");
+    out.push_str(&print::graphs(&lowered, module));
     out
-}
-
-/// Each statement of one graph, lowered where it stands.
-fn places(
-    out: &mut String,
-    program: &Program,
-    lowered: &crate::Lowered,
-    module: usize,
-    declaration: usize,
-) {
-    let unit = &program.modules[module];
-    let body = unit.bodies[declaration].as_ref().expect("a graph body");
-    let Detail::Callable(signature) = &unit.details[declaration] else {
-        panic!("a graph is callable");
-    };
-    let connections: Vec<bool> = (0..body.locals.len())
-        .map(|local| {
-            signature
-                .parameters
-                .get(local)
-                .is_some_and(|parameter| !parameter.constant)
-                || body.locals[local].category == ValueCategory::Connection
-        })
-        .collect();
-    let is_connection = move |local: usize| connections[local];
-    let mut bound: Vec<usize> = (0..body.locals.len())
-        .filter(|&local| body.locals[local].kind == LocalKind::Parameter)
-        .collect();
-    let printer = Printer::new(program)
-        .with_instances(&lowered.instances)
-        .with_locals(&body.locals);
-    for (index, statement) in body.statements.iter().enumerate() {
-        let site = Site {
-            program,
-            instances: &lowered.instances,
-            locals: &body.locals,
-            statements: &body.statements,
-            hoisted: &[],
-            bound: &bound,
-            is_connection: &is_connection,
-            readers: &lowered.readers,
-            unrolled: false,
-            result: signature.result.as_ref(),
-        };
-        let _ = writeln!(out, "  statement {index}");
-        let walked =
-            crate::statement::lower(&site, statement, &body.statements[index + 1..], false);
-        indented(out, &printer.statement(&walked));
-        if walked.ends {
-            break;
-        }
-        // CTRL-10, CTRL-14: what the statement binds on every path,
-        // including a first binding on each arm of a selection.
-        selection::bind_statement(program, &mut bound, statement);
-    }
-}
-
-fn indented(out: &mut String, text: &str) {
-    for line in text.lines() {
-        let _ = writeln!(out, "    {line}");
-    }
 }

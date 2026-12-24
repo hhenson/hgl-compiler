@@ -13,7 +13,7 @@ use crate::types::fixed_list_size;
 use crate::wire::{self, Builder, Operand};
 
 mod returns;
-pub use returns::expand_returning_loops;
+pub(crate) use returns::expand_returning_loops;
 
 /// A graph loop composed one pass at a time (CTRL-15, EXPR-17).
 #[derive(Debug, Clone)]

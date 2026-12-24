@@ -779,9 +779,9 @@ run @0:764..827 sequenced simulation
             options: None,
           }
   record list<i64, 2> core.record`list_i64__2_` whole
-=== places
+=== graphs 2
 --- m graph `selected` @0:153..161 line 5
-  statement 0
+  graph inputs [xs#0, flag#1] configured [route#2] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:233..353
         pass
@@ -883,7 +883,7 @@ run @0:764..827 sequenced simulation
                   steps
       return: list<i64, 2> = alias %0 @0:233..353
 --- m graph `nested_selected` @0:358..373 line 11
-  statement 0
+  graph inputs [xs#0, flag#1] configured [route#2] stores [] built gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:445..611
         pass

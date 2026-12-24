@@ -182,6 +182,7 @@ fn a_loop_over_a_pack_takes_its_parts() {
         readers: &readers,
         unrolled: false,
         result: instance.signature.result.as_ref(),
+        passes: crate::tests::PASSES,
     };
     let lowered = super::statement(&site, &body.statements[1], &body.statements[2..]);
     let [Step::Wire(made), Step::Each(each)] = lowered.steps.as_slice() else {

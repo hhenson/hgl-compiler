@@ -279,7 +279,12 @@ impl<'a> BuildRequest<'a> {
         };
         let root = |at: Location| providers::root(trees, at);
         let mut unwritten = Diagnostics::new();
-        let lowered = hgl_lower::lower(program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
+        let lowered = hgl_lower::lower(
+            program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut unwritten,
+        );
         let mut output = if !self.tests {
             hgl_hgraph::transpile_production(&lowered, &position, self.debug, &root, &mut unwritten)
         } else if self.debug {

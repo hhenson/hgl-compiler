@@ -41,6 +41,7 @@
 
 use hgl_analyser::{DeclarationKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_lower::body::Graphs;
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
@@ -181,6 +182,7 @@ pub(crate) fn module(
     let readers = &lowered.readers;
     let runs = &lowered.runs;
     let services = &lowered.services;
+    let graphs = &lowered.graphs;
     let mut emitter = Emitter {
         program,
         module: index,
@@ -192,6 +194,7 @@ pub(crate) fn module(
         readers,
         runs,
         services,
+        graphs,
         sites: None,
         called: Vec::new(),
         test: None,
@@ -268,6 +271,8 @@ struct Emitter<'a> {
     runs: &'a Runs,
     /// What serves each service, and what each body calls of them.
     services: &'a Services,
+    /// The body of each graph, as lowering gives it.
+    graphs: &'a Graphs,
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,
@@ -303,8 +308,8 @@ struct Emitter<'a> {
     /// function it lifts (`lifting`), which a test, a function, cannot
     /// hold with its name.
     ahead: Vec<String>,
-    /// What `control` keeps while it writes a graph: what has a
-    /// value where a child graph is written (`control`).
+    /// What `control` keeps while it writes a graph: what wires of the
+    /// value code being written (`control`).
     control: control::State,
 }
 

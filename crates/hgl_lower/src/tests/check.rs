@@ -22,7 +22,7 @@ const MAPPING: &str = include_str!("fixtures/mapping/m.hgl");
 const COMPREHENSION: &str = include_str!("fixtures/comprehension/m.hgl");
 
 /// Calls `then` with the site of graph `name`'s body in module `m`,
-/// where a target's walk would lower its result, and that body.
+/// where its result is lowered, and that body.
 fn at<R>(program: &Program, name: &str, then: impl FnOnce(&Site, &Body) -> R) -> R {
     let body = body(program, "m", name);
     let signature = signature(program, "m", name);
@@ -65,13 +65,14 @@ fn site<'a>(
         readers,
         unrolled: false,
         result: None,
+        passes: crate::tests::PASSES,
     }
 }
 
 /// The run of graph `name`'s result and the scope it was lowered in.
 fn lowered(program: &Program, name: &str) -> (Run, Scope) {
     at(program, name, |site, body| {
-        let run = wire::value(site, returned(body)).expect("the fixture lowers");
+        let run = crate::tests::value(site, returned(body)).expect("the fixture lowers");
         let scope = Scope {
             locals: body.locals.len(),
             inputs: 0,

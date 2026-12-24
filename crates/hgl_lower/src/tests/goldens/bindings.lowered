@@ -405,12 +405,11 @@
     (false, None)
 === readers
 === runs 0
-=== places
+=== graphs 1
 --- m graph `chosen` @0:150..156 line 5
-  statement 0
+  graph inputs [flag#0, a#1, b#2] configured [] stores [] built gives [return: i64]
     steps
       reserve x#3
-  statement 1
     steps
       x#3 = selection if flag#0: bool @0:216..220 inputs [a#1, b#2] configured [] stores [] @0:213..245
         branch true declares [x#3] sources [x#3]
@@ -423,7 +422,6 @@
             steps
               x#3 = alias b#2 @0:238..243
             steps
-  statement 2
     steps
       %0: i64 = selection if flag#0: bool @0:260..264 inputs [b#2, x#3] configured [] stores [] @0:257..281
         branch true declares [] sources [x#3]

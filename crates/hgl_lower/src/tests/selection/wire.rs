@@ -41,7 +41,7 @@ fn unused(a: i64) {
 fn nested_calls_and_selections_share_one_temp_space() {
     let program = program(&[("m.hgl", SOURCE)]);
     let at = At::new(&program, "nested", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     assert!(matches!(run.result, Operand::Temp { name: Temp(5) }));
     for (index, step) in run.steps.iter().enumerate() {
         let output = match step {
@@ -291,7 +291,7 @@ fn member(e: error) -> str => e.context.phase
 
 fn steps(program: &hgl_analyser::Program, name: &str) -> Vec<Step> {
     let at = At::new(program, name, 0);
-    wire::value(&at.site(false, true), returned(at.body))
+    crate::tests::value(&at.site(false, true), returned(at.body))
         .unwrap()
         .steps
 }
@@ -519,7 +519,7 @@ fn a_constant_given_to_a_nullable_atomic_is_an_atomic_constant() {
          fn give() -> i64 => take(S(a: 1))\n",
     )]);
     let at = At::new(&program, "give", 0);
-    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
     let constant = run.steps.iter().find_map(|step| match step {
         Step::Wire(Wire {
             what: Wired::Constant { ty, .. },

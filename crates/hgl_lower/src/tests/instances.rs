@@ -7,7 +7,7 @@ use hgl_analyser::{Detail, Program, Scalar, Type};
 
 use crate::instances::CallableLimits;
 
-use super::{body, declaration, program, returned};
+use super::{PASSES, body, declaration, program, returned};
 
 const TEST_CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 1,
@@ -860,7 +860,7 @@ test calls {
 "#,
     )]);
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(std::ptr::eq(lowered.program, &program));
     let module = program.module_index("m").expect("fixture module");
@@ -895,9 +895,9 @@ const fn first() -> i64 => outer(identity, 1)
         depth: 64,
         growth: 4,
     };
-    let lowered = crate::lower(&program, generous, &mut diagnostics);
+    let lowered = crate::lower(&program, generous, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(lowered.instances.declared(module, outer).len(), 1);
-    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, PASSES, &mut diagnostics);
     assert!(lowered.instances.declared(module, outer).is_empty());
 }

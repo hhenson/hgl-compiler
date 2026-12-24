@@ -11,7 +11,7 @@ use crate::each::{Each, Over};
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Step, bind_statement};
 use crate::statement::{Evaluate, Statement};
-use crate::wire::{self, Operand, Temp, Wire, Wired};
+use crate::wire::{Operand, Temp, Wire, Wired};
 
 const SOURCE: &str = r#"module m
 fn seen(x: f64) {}
@@ -64,7 +64,7 @@ fn choice(at: &At, index: usize) -> Choice {
 
 /// The one choice of the run that is the result of graph `name`.
 fn result(at: &At) -> Choice {
-    let run = wire::value(&at.site(false, true), returned(at.body)).expect("it lowers");
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).expect("it lowers");
     assert!(matches!(run.result, Operand::Temp { name: Temp(0) }));
     match <[Step; 1]>::try_from(run.steps) {
         Ok([Step::Choice(choice)]) => choice,
@@ -251,7 +251,7 @@ fn a_choice_in_a_value_that_returns_is_refused() {
     let program = program(&[("m.hgl", SOURCE)]);
     let at = At::new(&program, "returning", 0);
     let result: &Expr = returned(at.body);
-    let run = wire::value(&at.site(false, true), result).expect("a run");
+    let run = crate::tests::value(&at.site(false, true), result).expect("a run");
     let refused = run.steps.iter().find_map(|step| match step {
         Step::Wire(Wire {
             what: Wired::Alias { of: Err(error) },

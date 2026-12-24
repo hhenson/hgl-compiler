@@ -21,7 +21,7 @@ use crate::selection::{Unwritten, continuation_arms};
 /// arm that continues. A graph without such loops stays borrowed. The target
 /// supplies a budget for the passes its nested selection writer can print,
 /// a pass counting once for each continuation that writes it (#1503).
-pub fn expand_returning_loops<'a>(
+pub(crate) fn expand_returning_loops<'a>(
     program: &Program,
     body: &'a Body,
     pass_budget: usize,

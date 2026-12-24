@@ -1,0 +1,123 @@
+//! The body of each graph, whole (`body`, #1657).
+
+use hgl_analyser::hir::Callee;
+use hgl_diagnostics::Diagnostics;
+
+use super::{PASSES, body, declaration, program};
+use crate::Lowered;
+use crate::body::Lowering;
+use crate::instances::CallableLimits;
+use crate::reasons;
+use crate::selection::{Output, Step};
+use crate::services::BodyId;
+use crate::wire::Wired;
+
+const SOURCE: &str = r"module m
+struct Pair {
+    a: f64
+    b: f64
+}
+fn looped(p: f64, q: bool, const n: i64) -> f64 {
+    for i in 0..<3 { if q { return p } }
+    return 0.0
+}
+fn placed(p: f64) -> f64 {
+    var pair: Pair? = Pair(a: p, b: p)
+    pair.a = p
+    return p
+}
+fn called(p: f64, xs: list<f64, 2>, f: fn(f64) -> f64) -> f64 => f(p)
+fn given(p: f64, xs: list<f64, 2>) -> f64 => called(p, xs, fn(x: f64) => x)
+fn generic<T>(x: T) -> T => x
+fn node(x: f64) -> f64 {
+    when { return x }
+}
+";
+
+const LIMITS: CallableLimits = CallableLimits {
+    size: 128,
+    depth: 16,
+    growth: 16,
+};
+
+fn graph<'a>(lowered: &'a Lowered, name: &str) -> Option<&'a Lowering> {
+    let modules = &lowered.program.modules;
+    let module = modules.iter().position(|unit| unit.path == "m");
+    let module = module.expect("module m");
+    let id = (module, declaration(&modules[module], name));
+    lowered.graphs.body(BodyId::Declared(id))
+}
+
+/// CTRL-5: the root takes its parameters and gives its result, and the
+/// passes of a loop that returns are written out where the target's budget
+/// admits them, with locals of their own.
+#[test]
+fn a_graph_is_lowered_whole_within_the_pass_budget() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let lower = |passes| crate::lower(&program, LIMITS, passes, &mut Diagnostics::new());
+    let written = body(&program, "m", "looped");
+    let lowered = lower(3);
+    let looped = graph(&lowered, "looped").expect("a graph");
+    let looped = looped.as_ref().expect("three passes");
+    assert!(looped.body(written).locals.len() > written.locals.len());
+    assert_eq!(looped.graph.captures.inputs, [0, 1]);
+    assert_eq!(looped.graph.captures.configured, [2]);
+    assert!(matches!(
+        looped.graph.gives.as_slice(),
+        [Output::Returned(_)]
+    ));
+    assert!(looped.graph.body.last().expect("a selection").ends);
+    let lowered = lower(2);
+    let refused = graph(&lowered, "looped").expect("a graph").as_ref();
+    let refused = refused.expect_err("two passes");
+    assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+}
+
+/// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.
+#[test]
+fn a_place_in_a_nullable_connection_is_refused() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let placed = graph(&lowered, "placed").expect("a graph");
+    let placed = placed.as_ref().expect("no loop");
+    let [Step::Refused { error, .. }] = placed.graph.body[1].steps.as_slice() else {
+        panic!("a refusal, not {:?}", placed.graph.body[1])
+    };
+    assert_eq!(error.reason, &reasons::PLACE_ASSIGNMENT);
+}
+
+/// FN-17, GEN-2: an anonymous function's graph is its one call's. A generic
+/// declaration has no graph but its instances', and a node has none.
+#[test]
+fn each_graph_has_one_place() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    for name in ["generic", "node", "called"] {
+        assert!(graph(&lowered, name).is_none(), "{name}");
+    }
+    let mut anonymous = 0;
+    for (id, body) in lowered.graphs.bodies() {
+        let BodyId::Instance(position) = id else {
+            continue;
+        };
+        let (module, _) = lowered.instances.at(position).unwrap().key().declaration;
+        if program.modules[module].path != "m" {
+            continue;
+        }
+        for statement in &body.as_ref().expect("no loop").graph.body {
+            for step in &statement.steps {
+                if let Step::Wire(wire) = step
+                    && let Wired::Call { call } = &wire.what
+                {
+                    assert!(matches!(call.callee, Callee::Anonymous(_)));
+                    let graph = call.graph.as_deref().expect("the call's graph");
+                    let graph = &graph.as_ref().expect("no loop").graph;
+                    assert_eq!(graph.captures.inputs, [0]);
+                    assert_eq!(graph.body.len(), 1);
+                    anonymous += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(anonymous, 1);
+}

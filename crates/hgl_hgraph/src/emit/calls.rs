@@ -152,7 +152,7 @@ impl Emitter<'_> {
                 return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
             }
             let signature = anonymous_signature(function);
-            let Some(name) = self.anonymous_helper(function, &signature, false) else {
+            let Some(name) = self.anonymous_helper(function, &signature, None) else {
                 return "0".to_string();
             };
             let Some(arguments) = anonymous_arguments(scope, function, arguments) else {

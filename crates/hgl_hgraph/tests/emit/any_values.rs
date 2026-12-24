@@ -23,7 +23,12 @@ fn refused_past_null_errors(text: &str) -> Vec<String> {
         );
     }
     let mut reported = Diagnostics::new();
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut reported);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut reported,
+    );
     transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,

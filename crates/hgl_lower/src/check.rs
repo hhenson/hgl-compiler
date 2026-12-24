@@ -153,8 +153,16 @@ pub fn run(run: &Run, scope: Scope) -> Result<(), Vec<Violation>> {
     checker.finish()
 }
 
-/// Checks a statement [`statement::lower`](crate::statement::lower)
-/// gives: a run of steps, or one step that is the statement whole.
+/// Checks a graph's body, whole ([`GraphBody`](crate::body::GraphBody)): an
+/// anonymous function's is checked where it is lowered.
+pub fn graph(graph: &Graph, scope: Scope) -> Result<(), Vec<Violation>> {
+    let mut checker = Checker::default();
+    checker.body("graph".to_string(), &graph.body, &[], scope);
+    checker.finish()
+}
+
+/// Checks one statement of a graph: a run of steps, or one step that is the
+/// statement whole.
 pub fn statement(statement: &Statement, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
     checker.statement(statement, &[], scope);
@@ -295,13 +303,14 @@ pub(crate) fn debug_run(result: &Result<Run, Unwritten>, site: &Site, inputs: us
     }
 }
 
-/// In a debug build, panics where a statement breaks a rule.
-pub(crate) fn debug_statement(value: &Statement, site: &Site) {
+/// In a debug build, panics where a graph's body breaks a rule.
+pub(crate) fn debug_graph(value: &Graph, site: &Site) {
     if cfg!(debug_assertions) {
-        fail(statement(value, scope(site, 0)), || {
+        fail(graph(value, scope(site, 0)), || {
             crate::print::Printer::new(site.program)
+                .with_instances(site.instances)
                 .with_locals(site.locals)
-                .statement(value)
+                .graph(value)
         });
     }
 }
