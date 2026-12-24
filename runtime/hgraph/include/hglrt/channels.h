@@ -316,8 +316,8 @@ class Receiving : public Linked<connector<D>> {
     }
 
     /// The arrival a cycle takes under `conflate`, the one that was pending as it
-    /// began, or none: the deltas that say it, to be published in order in one
-    /// evaluation (CSVC-11, arrivals.h).
+    /// began, or none: the deltas that say it, for `publish_net` (CSVC-11,
+    /// arrivals.h).
     [[nodiscard]] std::vector<D> take_merged() {
         const auto held = this->locked();
         return conflated_.take();
@@ -654,10 +654,7 @@ struct Take {
                 out.set(std::move(taken));
             }
         } else if constexpr (F == Form::conflate) {
-            // One arrival, whose net change is that of these (END-5).
-            for (const typename C::result_delta& change : channel.value().channel->take_merged()) {
-                publish_as_form(out, change, std::source_location::current());
-            }
+            publish_net(out, channel.value().channel->take_merged(), std::source_location::current());
         } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
             publish_as_form(out, *taken, std::source_location::current());
         }

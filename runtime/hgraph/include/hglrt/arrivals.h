@@ -16,9 +16,9 @@
 //   - `Merging`: under `conflate` every delta merges into the one pending
 //     (CSVC-11). One delta does not always say it: a key that is removed and
 //     then set again with fewer fields has lost some, and no value is held here
-//     to name them. Two do, published in order in one evaluation, whose net
-//     change is the arrival (END-5): `before`, what was removed, and `after`,
-//     what is set. What is held grows with the parts that the offers name, and
+//     to name them. Two do, whose net change is the arrival (END-5): `before`,
+//     what was removed, and `after`, what is set. `publish_net` publishes them
+//     in one evaluation. What is held grows with the parts that the offers name, and
 //     not with the offers.
 //
 // A list that shrinks by a count, `size_modified: -1`, is the exception: where
@@ -43,6 +43,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <source_location>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -811,5 +812,26 @@ class Conflated {
     detail::Merging<D, Schema> beside_{};
     bool candidate_ = false;
 };
+
+/// Publishes to `out`, in one evaluation, the arrival that `changes` say in
+/// order, what `Conflated::take` gives. Its net change is what is published, so
+/// an entry that is removed and set again as it was is no tick and leaves
+/// `last_modified` (CSVC-3, item 3; CSVC-11; END-5). A set and a dictionary of
+/// the forms that `KeyedEvaluation` models are settled by it. Any other form is
+/// written once for each delta, as a handler that writes it twice does (#2026).
+template <class O, class D>
+void publish_net(const O& out, const std::vector<D>& changes, std::source_location where) {
+    if constexpr (keyed_detail::is_staged_keyed_collection<schema_of<O>>::value) {
+        KeyedEvaluation<O>{out}.run([&](auto& staged) {
+            for (const D& change : changes) {
+                staged.write(change);
+            }
+        });
+    } else {
+        for (const D& change : changes) {
+            publish_as_form(out, change, where);
+        }
+    }
+}
 
 } // namespace hglrt::channels

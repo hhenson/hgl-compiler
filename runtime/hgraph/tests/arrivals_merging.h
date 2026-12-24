@@ -4,8 +4,8 @@
 // of them all takes 2.5 GB under the sanitizers.
 //
 // Random offers of each form go to two outputs in one simulated run, in a
-// cycle each to the one and merged in one evaluation to the other, and the two
-// hold the same after each batch.
+// cycle each to the one and merged in one evaluation to the other. The two hold
+// the same after each batch, and each wakes its reader for a net change alone.
 #pragma once
 
 #include <hglrt/arrivals.h>
@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <optional>
 #include <random>
+#include <source_location>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -252,6 +253,29 @@ struct Random {
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
     bool one_in(i64 count) { return below(count) == 0; }
 
+    /// Whether a batch of the dictionary's deltas D removes a key and restores it.
+    template <class D>
+    bool restores() {
+        if constexpr (requires(D change) { change.updated; } && !requires(D change) { change.size_modified; }) {
+            return one_in(4);
+        } else {
+            return false;
+        }
+    }
+    /// Of such a batch, the removal of `key` or what then restores it.
+    template <class D>
+    static D restore(i64 key, bool sets) {
+        D made;
+        if constexpr (requires { made.updated; }) {
+            if (sets) {
+                made.updated.emplace(key, typename D::member_delta{});
+            } else {
+                made.removed.insert(key);
+            }
+        }
+        return made;
+    }
+
     /// A delta that its form takes, whatever the result holds.
     template <class D>
     D make() {
@@ -310,17 +334,46 @@ struct Random {
 
 // ---- Two outputs ------------------------------------------------------------------
 
-/// What an output is given in each cycle of a run, and what it held as the cycle
-/// ended.
+/// Whether a delta names a value that publishes whole, a scalar's or a
+/// nullable's, which ticks on a repeat (END-2). All else ticks only where it
+/// changes what is held.
+template <class D>
+bool names_a_value(const D& change) {
+    if constexpr (requires { change.added; }) {
+        return false;
+    } else if constexpr (requires { change.updated; }) {
+        return std::ranges::any_of(change.updated, [](const auto& entry) { return names_a_value(entry.second); });
+    } else if constexpr (hglrt::detail::is_tuple<D>::value) {
+        return std::apply([](const auto&... part) { return ((part.has_value() && names_a_value(*part)) || ...); },
+                          change);
+    } else if constexpr (requires { hglrt::fields<D>::members; }) {
+        return std::apply(
+            [&](const auto... member) {
+                return (((change.*member).has_value() && names_a_value(*(change.*member))) || ...);
+            },
+            hglrt::fields<D>::members);
+    } else {
+        return true;
+    }
+}
+
+/// What an output is given in each cycle of a run, what it held as the cycle
+/// ended and whether that was new, whether its `last_modified`, where it
+/// had one, was then the cycle's time, and the delta its reader was woken with,
+/// or none.
 template <class D>
 struct Side {
     std::vector<std::vector<D>> given;
     std::vector<std::string> held;
+    std::vector<bool> changed;
+    std::vector<std::optional<bool>> modified;
+    std::vector<std::optional<std::string>> woke;
 };
 template <class Schema>
 std::array<Side<Change<Schema>>, 2> sides;
 
-/// Publishes what the side `which` is given, one cycle after another.
+/// Publishes what the side `which` is given, one cycle after another: to the
+/// first as the plain call does, to the second as `conflate` does.
 template <class Schema>
 struct Publish {
     static constexpr auto name = "test::publish_side";
@@ -329,10 +382,18 @@ struct Publish {
     static void eval(hgraph::Scalar<"which", i64> which, hgraph::DateTime now, hgraph::NodeScheduler scheduler,
                      hgraph::Out<Schema> out) {
         auto& side = sides<Schema>[static_cast<std::size_t>(which.value())];
-        for (const Change<Schema>& change : side.given[side.held.size()]) {
-            hglrt::publish_as_form(out, change, std::source_location::current());
+        const std::string before = held(out);
+        const auto& given = side.given[side.held.size()];
+        if (which.value() == 1 && !given.empty()) {
+            hglrt::channels::publish_net(out, given, std::source_location::current());
+        } else if (!given.empty()) {
+            hglrt::publish_as_form(out, given.front(), std::source_location::current());
         }
         side.held.push_back(held(out));
+        side.changed.push_back(side.held.back() != before);
+        const auto last = hglrt::fn_last_modified(out);
+        side.modified.push_back(last.has_value() ? std::optional{*last == now} : std::nullopt);
+        side.woke.emplace_back();
         if (side.held.size() < side.given.size()) {
             scheduler.schedule(now + std::chrono::microseconds{1});
         }
@@ -343,20 +404,51 @@ struct Publish {
 template <class Schema>
 struct ReadSide {
     static constexpr auto name = "test::read_side";
-    static void eval(hgraph::In<"side", Schema, hgraph::InputValidity::Unchecked>) {}
+    static void eval(hgraph::In<"side", Schema, hgraph::InputValidity::Unchecked> side,
+                     hgraph::Scalar<"which", i64> which) {
+        sides<Schema>[static_cast<std::size_t>(which.value())].woke.back() =
+            text(hglrt::endpoint_read<Schema>::delta(side));
+    }
 };
 
 template <class Schema>
 void run_sides() {
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
         for (const i64 which : {0, 1}) {
-            hgraph::wire<ReadSide<Schema>>(wiring, hgraph::wire<Publish<Schema>>(wiring, which));
+            hgraph::wire<ReadSide<Schema>>(wiring, hgraph::wire<Publish<Schema>>(wiring, which), which);
         }
     });
 }
 
+/// Whether two deltas of the form are published as their net change. Those of a
+/// form published by its parts are not yet, a struct's, a tuple's or a list's
+/// within a dictionary among them (#2026, #2586, #2757).
+template <class Schema>
+constexpr bool settled = !hglrt::keyed_detail::published_by_parts<Schema>::value;
+
+/// Checks that the reader of `side` was woken, and `last_modified` moved, in the
+/// cycles whose net change says something and in no other. `most` is how many
+/// deltas a cycle is given.
+template <class D>
+void ticks_with_its_changes(const Side<D>& side, std::size_t most) {
+    for (std::size_t cycle = 0; cycle < side.given.size(); ++cycle) {
+        const auto& given = side.given[cycle];
+        std::string offers = cycle == 0 ? "nothing" : side.held[cycle - 1];
+        for (const D& change : given) {
+            offers += "\n  " + text(change);
+        }
+        offers += "\nwoke with " + side.woke[cycle].value_or("nothing");
+        CAPTURE(offers);
+        REQUIRE(given.size() <= most);
+        const bool ticks = !given.empty() && (side.changed[cycle] || names_a_value(given.back()));
+        REQUIRE(side.woke[cycle].has_value() == ticks);
+        REQUIRE(side.modified[cycle].value_or(ticks) == ticks);
+    }
+}
+
 /// `batches` of up to six random offers, each batch merged as `conflate` merges
-/// it. Half of them have some offered beside a candidate that is not taken.
+/// it. Half of them have some offered beside a candidate that is not taken. Of a
+/// dictionary, a quarter remove a key and set it again with nothing in it.
 template <class Schema>
 void merges_as_in_order(int batches = 1500) {
     using D = Change<Schema>;
@@ -371,10 +463,12 @@ void merges_as_in_order(int batches = 1500) {
     for (int batch = 0; batch < batches; ++batch) {
         Conflated<D, Schema> pending;
         std::string offers;
-        const i64 count = 1 + random.below(6);
+        const bool restores = random.restores<D>();
+        const i64 key = random.below(3);
+        const i64 count = restores ? 2 : 1 + random.below(6);
         const i64 candidate = random.one_in(2) ? random.below(count) : count;
         for (i64 offer = 0; offer < count; ++offer) {
-            const D change = random.make<D>();
+            const D change = restores ? random.restore<D>(key, offer == 1) : random.make<D>();
             offers += "\n  " + text(change);
             if (offer == candidate) {
                 pending.begin_cycle();
@@ -402,6 +496,11 @@ void merges_as_in_order(int batches = 1500) {
         CAPTURE(offers);
         REQUIRE(merged.held[last] == in_order.held[last]);
         before = in_order.held[last];
+    }
+    // A wake for each net change, and for nothing else (CSVC-3, item 3; END-5).
+    ticks_with_its_changes(in_order, 1);
+    if constexpr (settled<Schema>) {
+        ticks_with_its_changes(merged, 2);
     }
 }
 
