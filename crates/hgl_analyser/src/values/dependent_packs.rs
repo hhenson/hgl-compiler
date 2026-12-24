@@ -621,7 +621,8 @@ impl Typer<'_> {
     /// function `callback`, where it asks a law of its own parameter,
     /// judged with the functions that `entries`, the pack declared for the
     /// callback, give it by key. The law is not known where the callback
-    /// is read, before the pack binds that parameter.
+    /// is read, before the pack binds that parameter. One of a parameter
+    /// `entries` gives no function is not asked.
     fn forwarded_function_laws_met(&mut self, callback: &Expr, entries: &[(&Expr, &PackKey)]) {
         let ExprKind::StaticCallable(target) = &callback.kind else {
             return;
@@ -661,12 +662,8 @@ impl Typer<'_> {
                 })
             })
             .collect();
-        let laws = self.function_laws(target, &arguments);
-        if type_packs.is_empty() {
-            self.requires_met_with_laws(callback.at, target, generics, &laws);
-        } else {
-            self.pack_requires_met_with_laws(callback.at, target, generics, type_packs, &laws);
-        }
+        // FN-8d: a parameter the pack leaves out is given no function here.
+        self.given_on_requires_met(callback.at, target, (generics, type_packs), &arguments);
     }
 
     /// A function named in a pack declared for a callback, not yet read

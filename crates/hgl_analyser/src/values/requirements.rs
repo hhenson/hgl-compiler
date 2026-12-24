@@ -800,11 +800,6 @@ impl<'a> Typer<'a> {
                     &[],
                 );
             }
-            // GEN-18, FN-17e: a function given on as an argument is given
-            // none itself here, so a law its `requires` asks is not bound
-            // yet. The call that binds it judges the condition
-            // ([`Typer::forwarded_function_laws_met`]).
-            None if laws.is_empty() && !self.function_laws(callee, &[]).is_empty() => {}
             None if judgeable(program, callee, generics)
                 && self.solver.misdeclared() == misdeclared
                 && !rejected_where_written(self.results.diagnostics, &condition) =>
@@ -829,6 +824,26 @@ impl<'a> Typer<'a> {
     fn leave_provisional(&self, before: u32, condition: &SourceUse, at: Location) {
         if self.solver.provisional() > before {
             self.defer_use(condition, crate::program_tables::Entry::Select, at);
+        }
+    }
+
+    /// GEN-3, GEN-18 condition 2, FN-17e condition 2: the `requires` of
+    /// `callee` where it is itself given as an argument, with the functions
+    /// that `arguments` are known to bind to its own parameters. There are
+    /// none where it is read, before the call binds them, and the law of a
+    /// parameter bound to none is not asked ([`Typer::laws_where_bound`]).
+    pub(super) fn given_on_requires_met(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[hir::Argument],
+    ) {
+        let laws = self.laws_where_bound(callee, arguments);
+        if type_packs.is_empty() {
+            self.requires_met_with_laws(at, callee, generics, &laws);
+        } else {
+            self.pack_requires_met_with_laws(at, callee, generics, type_packs, &laws);
         }
     }
 
@@ -2166,6 +2181,44 @@ impl<'a> Typer<'a> {
                     .find(|argument| argument.parameter == Some(parameter))
                     .map(|argument| &argument.value)
             })
+        })
+    }
+
+    /// GEN-18, FN-17e: [`Typer::function_laws`] where `callee` is itself given
+    /// as an argument, and `arguments` are the functions the call is known to
+    /// bind to its parameters. The law of a parameter bound to none, one the
+    /// callback is read before or a pack leaves out (FN-8d), is not asked: it
+    /// takes the answer that lets the condition hold ([`favourable`]).
+    ///
+    /// [`favourable`]: super::law_calls::favourable
+    fn laws_where_bound(
+        &self,
+        callee: (usize, usize),
+        arguments: &[hir::Argument],
+    ) -> Vec<LawAnswer> {
+        let module = &self.env.program.modules[callee.0];
+        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
+            return Vec::new();
+        };
+        let Detail::Callable(signature) = &module.details[callee.1] else {
+            return Vec::new();
+        };
+        let favourable = super::law_calls::favourable(&condition);
+        super::law_calls::verdicts(&condition, &|node| {
+            self.law_answer(
+                callee,
+                signature,
+                node,
+                &|typer, parameter, law| match arguments
+                    .iter()
+                    .find(|argument| argument.parameter == Some(parameter))
+                {
+                    Some(argument) => typer.law_value(law, &argument.value),
+                    None => favourable
+                        .iter()
+                        .find_map(|(site, answer)| (*site == node.site()).then_some(*answer)),
+                },
+            )
         })
     }
 

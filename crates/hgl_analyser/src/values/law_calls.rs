@@ -6,6 +6,7 @@ use super::fit::whole;
 use super::inference::mentions;
 use super::operands::generic_default;
 use super::{Candidate, Typer};
+use crate::body::terms::{Operand, Predicate};
 use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
@@ -243,6 +244,41 @@ impl Typer<'_> {
         }
         crate::laws::value(self.env.program, law, expression)
     }
+}
+
+/// GEN-18: the answer to each law `condition` asks, by its site, that lets
+/// the condition hold, for the law of a parameter the call binds no
+/// function to. The law is not asked, so it alone never refuses the call,
+/// and a condition that is false with these answers is false whatever the
+/// law is (GEN-3). A law under a `!` lets it hold where the law is absent.
+pub(super) fn favourable(condition: &SourceUse) -> Vec<(crate::body::Site, bool)> {
+    fn read(node: &SourceUse, wanted: bool, found: &mut Vec<(crate::body::Site, bool)>) {
+        let node = &node.condition_term();
+        match node.predicate() {
+            Some(Predicate::Call) => found.push((node.site(), wanted)),
+            Some(Predicate::Not) => {
+                if let Some(negated) = node.operand(Operand::Sole) {
+                    read(&negated, !wanted, found);
+                }
+            }
+            Some(Predicate::And | Predicate::Or) => {
+                for side in [Operand::Left, Operand::Right] {
+                    if let Some(side) = node.operand(side) {
+                        read(&side, wanted, found);
+                    }
+                }
+            }
+            None if node.quantifier().is_some() => {
+                if let Some(body) = node.iteration_body() {
+                    read(&body, wanted, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    read(condition, true, &mut found);
+    found
 }
 
 /// Collect this call's answers to the built-in law requirements: for
