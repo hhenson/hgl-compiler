@@ -303,7 +303,9 @@ class Receiving : public Linked<connector<D>> {
         const auto held = this->locked();
         return this->open_in(opening, held) && accepted(delta, held);
     }
-    void send_blocking(D delta, std::optional<std::size_t> opening) {
+    /// `delta` is a reference, so that an offer is moved only with the lock held,
+    /// as it is accepted or begins to wait.
+    void send_blocking(D&& delta, std::optional<std::size_t> opening) {
         auto held = this->locked();
         if (!this->open_in(opening, held)) {
             return;

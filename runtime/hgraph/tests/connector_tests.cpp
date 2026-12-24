@@ -274,6 +274,17 @@ TEST_CASE("CSVC-2, item 4: room goes to the offer that has waited longest") {
     run.cycle([&] { CHECK_FALSE(run.take().has_value()); });
 }
 
+TEST_CASE("CSVC-31: the offer to a closed channel that would wait is not moved") {
+    // `waiting_offer` rests on it: no move comes before the lock is taken and
+    // the channel is found open.
+    Script<Noted> run;
+    run.started();
+    run.adaptors.stop(run.now);
+    std::latch moved{1};
+    run.out().send_blocking(Noted{1, &moved});
+    CHECK_FALSE(moved.try_wait());
+}
+
 TEST_CASE("CSVC-2: an offer does not overtake one that waits") {
     Script<Noted> run{{.max_pending = 1}};
     run.started();
