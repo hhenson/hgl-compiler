@@ -250,16 +250,20 @@ struct impl_
         {
             return;
         }
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 72 (TIME-3)
         if (::hglrt::fn_valid(flag_hgl) && ::hglrt::fn_valid(low_hgl) && ::hglrt::fn_valid(high_hgl) && ::hglrt::fn_modified(flag_hgl))
         {
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 1, 0.0, 0.0))
             {
+                invalidated_.designate();
                 designates_ = 0;
                 ::hglrt::follow_designation(designated_01_, out_);
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 2, 0.0, 0.0))
             {
+                invalidated_.designate();
                 designates_ = 1;
                 ::hglrt::follow_designation(designated_02_, out_);
                 return;
@@ -267,7 +271,7 @@ struct impl_
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 0, 0.0, 0.0))
             {
                 designates_ = -1;
-                ::hglrt::fn_invalidate(out_);
+                (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
             }
         }
     }
@@ -689,15 +693,18 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"on", ::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::In<"low", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> low_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 184 (TIME-3)
         if (::hglrt::fn_modified(on_hgl))
         {
             if (::hglrt::checked_value(on_hgl))
             {
+                invalidated_.designate();
                 out_.set(::hglrt::designation(low_hgl));
                 return;
             }
-            ::hglrt::fn_invalidate(out_);
+            (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
         }
     }
 };

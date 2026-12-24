@@ -974,27 +974,30 @@ struct StagedInvalidationWriter {
             } else if (step.value() == 2) {
                 hglrt::keyed_publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
             } else if (step.value() == 3) {
-                // Invalidate then coalesce writes leaves the output valid and modified with the net delta.
+                // No write follows an invalidate in one evaluation: a delta that names no
+                // change would make the dictionary valid and empty (TIME-7).
                 hglrt::fn_invalidate(out_);
-                hglrt::keyed_publish(
-                    out_, NestedSetBookDelta{{{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{101}, {}}}}, {}}}},
-                                             {}});
-                hglrt::keyed_publish(out_, NestedSetBookDelta{{}, {1}});
-                hglrt::keyed_publish(
-                    out_, NestedSetBookDelta{{{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{102}, {}}}}, {}}}},
-                                             {}});
-                CHECK(hglrt::fn_valid(out_));
-                CHECK(hglrt::fn_modified(out_));
-                CHECK(hglrt::fn_all_valid(out_));
-                const auto expected = NestedSetBookDelta{
-                    {{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{102}, {100}}}}, {}}}}, {2}};
-                CHECK(hglrt::fn_delta_value(out_) == expected);
+                const auto code = [](auto&& write) -> std::optional<hgraph::Str> {
+                    try {
+                        write();
+                    } catch (const hglrt::Failure& failure) {
+                        return failure.error().code;
+                    }
+                    return std::nullopt;
+                };
+                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBook{}); }) ==
+                      hglrt::codes::write_after_invalidate);
+                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBookDelta{}); }) ==
+                      hglrt::codes::write_after_invalidate);
+                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBookDelta{{}, {1}}); }) ==
+                      hglrt::codes::write_after_invalidate);
+                CHECK_FALSE(hglrt::fn_valid(out_));
             }
         });
     }
 };
 
-TEST_CASE("KeyedEvaluation handles invalidate(out) ordering and coalesces post-invalidation writes (TIME-7, END-4)") {
+TEST_CASE("KeyedEvaluation drops what invalidate(out) follows and fails a write after it (TIME-7, END-4)") {
     nested_restore_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         hgraph::wire<NestedRestoreWatcher>(
@@ -1005,89 +1008,18 @@ TEST_CASE("KeyedEvaluation handles invalidate(out) ordering and coalesces post-i
         {{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{100}, {}}}}, {}}},
          {2, hglrt::dict_delta<i64, Members>{{{20, MembersDelta{{200}, {}}}}, {}}}},
         {}};
-    const auto restored_delta = NestedSetBookDelta{
-        {{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{102}, {100}}}}, {}}}}, {2}};
     CHECK(nested_restore_seen ==
           std::vector<Seen<NestedSetBook, NestedSetBookDelta>>{
               {start, true, true, seeded, seeded_delta},
               {start + 1us, false, false, std::nullopt, std::nullopt},
               {start + 2us, true, true, seeded, seeded_delta},
-              {start + 3us, true, true, NestedSetBook{{1, {{10, {102}}}}}, restored_delta},
+              {start + 3us, false, false, std::nullopt, std::nullopt},
           });
 }
 
 using SetBook = hglrt::dict<i64, Members>;
 using SetBookDelta = hglrt::dict_delta<i64, Members>;
 using SetBookSchema = hgraph::TSD<i64, MembersSchema>;
-
-std::vector<Seen<SetBook, SetBookDelta>> set_book_invalidation_seen;
-
-struct StagedInvalidationSiblingsWriter {
-    static constexpr auto name = "test::staged_invalidation_siblings_writer";
-
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<SetBookSchema> out) {
-        hglrt::KeyedEvaluation<decltype(out)> staged{out};
-        staged.run([&](auto& out_) {
-            if (step.value() == 0) {
-                hglrt::keyed_publish(out_, SetBook{{1, {10}}, {2, {20}}, {3, {}}});
-            } else if (step.value() == 1) {
-                hglrt::fn_invalidate(out_);
-                hglrt::keyed_publish(out_, SetBookDelta{{{1, MembersDelta{{10}, {}}},
-                                                         {2, MembersDelta{{21}, {}}},
-                                                         {3, MembersDelta{}}},
-                                                        {}});
-                hglrt::keyed_publish(out_, SetBookDelta{{}, {99}});
-                const auto expected = SetBookDelta{{{2, MembersDelta{{21}, {20}}}}, {}};
-                CHECK(hglrt::fn_valid(out_));
-                CHECK(hglrt::fn_modified(out_));
-                CHECK(hglrt::fn_all_valid(out_));
-                CHECK(hglrt::fn_delta_value(out_) == expected);
-            } else if (step.value() == 2) {
-                hglrt::fn_invalidate(out_);
-                hglrt::keyed_publish(out_, SetBookDelta{{{1, MembersDelta{{10}, {}}},
-                                                         {2, MembersDelta{{21}, {}}},
-                                                         {3, MembersDelta{}}},
-                                                        {}});
-                hglrt::keyed_publish(out_, SetBookDelta{{}, {99}});
-                CHECK(hglrt::fn_valid(out_));
-                CHECK(hglrt::fn_modified(out_));
-                CHECK(hglrt::fn_all_valid(out_));
-                CHECK(hglrt::fn_delta_value(out_) == SetBookDelta{});
-            }
-        });
-    }
-};
-
-struct StagedInvalidationSiblingsWatcher {
-    static constexpr auto name = "test::staged_invalidation_siblings_watcher";
-
-    static void eval(hgraph::In<"book", SetBookSchema, hgraph::InputValidity::Unchecked> book,
-                     hgraph::DateTime now) {
-        set_book_invalidation_seen.push_back(seen_of(now, book));
-    }
-};
-
-TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) with unchanged siblings "
-          "(TIME-7, END-3, END-4)") {
-    set_book_invalidation_seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<StagedInvalidationSiblingsWatcher>(
-            wiring, hgraph::wire<StagedInvalidationSiblingsWriter>(wiring, replayed(wiring, Dense<i64>{0, 1, 2})));
-    });
-    const auto seeded = SetBook{{1, {10}}, {2, {20}}, {3, {}}};
-    const auto seeded_delta = SetBookDelta{{{1, MembersDelta{{10}, {}}},
-                                            {2, MembersDelta{{20}, {}}},
-                                            {3, MembersDelta{}}},
-                                           {}};
-    const auto updated = SetBook{{1, {10}}, {2, {21}}, {3, {}}};
-    const auto updated_delta = SetBookDelta{{{2, MembersDelta{{21}, {20}}}}, {}};
-    CHECK(set_book_invalidation_seen ==
-          std::vector<Seen<SetBook, SetBookDelta>>{
-              {start, true, true, seeded, seeded_delta},
-              {start + 1us, true, true, updated, updated_delta},
-              {start + 2us, true, true, updated, SetBookDelta{}},
-          });
-}
 
 // ---- Direct replay vs KeyedEvaluation on hgraph 0.9.41 (TIME-7, END-3) -----
 
@@ -1101,7 +1033,6 @@ enum class ScalarReplayCase {
     HeldKeySingleAndEqualRestore,
     DisjointAndSiblingCancel,
     UpdateThenRemoveHeld,
-    InvalidateThenRestore,
     CancelValid,
     CancelUnsetThenValid,
     WholeEmptyAfterDelta,
@@ -1157,16 +1088,6 @@ void emit_scalar_replay_case(ScalarReplayCase scenario, i64 step, Out& out) {
         } else if (step == 2) {
             hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
             hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
-        }
-        break;
-    case ScalarReplayCase::InvalidateThenRestore:
-        if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
-        } else if (step == 2) {
-            hglrt::fn_invalidate(out);
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 30}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {3}});
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 31}}, {}});
         }
         break;
     case ScalarReplayCase::CancelValid:
@@ -1305,11 +1226,6 @@ TEST_CASE("Direct scalar dictionary replay matches KeyedEvaluation on restored k
                      {
                          {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
                          {start + 1us, true, true, IntBook{}, IntBookDelta{{}, {1}}},
-                     });
-    expect_identical(ScalarReplayCase::InvalidateThenRestore, Dense<i64>{1, 2},
-                     {
-                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
-                         {start + 1us, true, true, IntBook{{3, 31}}, IntBookDelta{{{3, 31}}, {1}}},
                      });
 }
 
@@ -1575,16 +1491,18 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     Replay::both({publish, {{D{{}, {1}}, restored}, restored, update}});
 
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
-    // Restoring the same keys publishes the changed entries alone. Direct
-    // replay agrees since hgraph 0.9.39, which settles an evaluation's
-    // writes before it wakes a subscriber (hgraph#2198).
+    // A later cycle starts afresh. Direct replay agrees since hgraph
+    // 0.9.39, which settles an evaluation's writes before it wakes a
+    // subscriber (hgraph#2198).
     Replay::both({
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
-        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{changed}, changed, D{changed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
-        {{Replay::Invalidate{}, add, remove}, V{}, D{}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{add, remove}, V{}, D{}},
     });
 
     Replay::both({
@@ -1598,10 +1516,13 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         {{add, update, remove}, changed, update},
         {{add, remove, update}, changed, update},
         {{update, D{{}, {1}}, D{{{1, {1, 10}}}, {}}}, seed, D{{{1, {1, 10}}}, {}}},
-        {{Replay::Invalidate{}, add, remove}, V{}, D{{}, {1, 2}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{add, remove}, V{}, D{}},
         {{add, remove, add}, V{{8, {8, 80}}}, add},
-        {{Replay::Invalidate{}, seed}, seed, D{seed, {8}}},
-        {{Replay::Invalidate{}, update}, V{{1, {1, 11}}}, D{update.updated, {2}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{seed}, seed, D{seed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{update}, V{{1, {1, 11}}}, update},
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
     });
@@ -1613,12 +1534,13 @@ TEST_CASE("direct scalar dictionary writes settle before subscribers wake (SET-1
     using V = Replay::Value;
     const V seed{{1, 10}};
     const V changed{{1, 11}};
-    // Restoring the same keys leaves the key set quiet, and a publication
-    // invalidated in the same evaluation wakes no one (hgraph#2198).
+    // A publication invalidated in the same evaluation wakes no one
+    // (hgraph#2198).
     Replay::both({
         {{seed, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
-        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{changed}, changed, D{changed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
     });
 }
@@ -1656,13 +1578,8 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     compare({{D{{}, {2}}, D{{{2, {}}}, {}}}, seed, std::nullopt}, seed, D{});
     // Direct restore drops the old key 10 and names its removal (#2227).
     Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
-    // Direct invalidation and republication updates the unchanged empty
-    // sibling. The key-set subscriber stays quiet since hgraph 0.9.39
-    // (SET-1, hgraph#2198).
-    const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
-    Replay::check<true>({seeded, restore});
-    const D with_sibling{{{1, IntBookDelta{{{12, 200}}, {10}}}, {2, {}}}, {}};
-    Replay::check<false>({seeded, {restore.writes, changed, with_sibling}});
+    // A cycle after an invalidation publishes every entry afresh.
+    Replay::both({seeded, {{Replay::Invalidate{}}, std::nullopt, std::nullopt}, {{changed}, changed, D{{{1, IntBookDelta{{{12, 200}}, {}}}, {2, {}}}, {}}}});
 }
 
 // ---- A set's direct replay vs KeyedEvaluation (TIME-7, END-3) ---------------

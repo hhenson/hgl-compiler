@@ -151,6 +151,8 @@ mod whole_forms;
 mod window_children;
 #[path = "hgraph/window_values.rs"]
 mod window_values;
+#[path = "hgraph/write_after_invalidate.rs"]
+mod write_after_invalidate;
 
 use std::fs;
 use std::path::Path;
@@ -1733,7 +1735,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 39 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4464,7 +4466,7 @@ export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
         if step == 0 { return ["a": [1, 2], "z": [8]] }
-        invalidate(out)
+        if step == 1 { invalidate(out) }
         return ["a": [1, 2], "z": [9]]
     }
 }

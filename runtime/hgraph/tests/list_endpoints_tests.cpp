@@ -1249,4 +1249,21 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
           Seen{D{.updated = {{0, 10}}}, D{.updated = {{0, 10}, {1, 21}}}, D{.removed = {1}}});
 }
 
+TEST_CASE("which list writes give an invalid list a value (TIME-7, END-3)") {
+    using Given = hglrt::gives_value<Growing>;
+    using GivenPair = hglrt::gives_value<Pair>;
+    using Delta = list_delta<list<i64>>;
+    using PairDelta = list_delta<std::array<i64, 2>>;
+    CHECK(Given::of(list<i64>{}));
+    CHECK(Given::of(list<i64>{1}));
+    // One that leaves no position makes the list valid and empty; one that
+    // leaves positions and gives none a value does not.
+    CHECK(Given::of(Delta{}));
+    CHECK(Given::of(Delta{.updated = {{0, 1}}}));
+    CHECK_FALSE(Given::of(Delta{.size_modified = 2}));
+    CHECK(GivenPair::of(std::array<i64, 2>{1, 2}));
+    CHECK_FALSE(GivenPair::of(PairDelta{}));
+    CHECK(GivenPair::of(PairDelta{.updated = {{1, 5}}}));
+}
+
 } // namespace

@@ -232,7 +232,8 @@ class WindowArrival {
 
     /// `return value` or `out = value`: `value` is the cycle's arrival, in
     /// place of any written before it in the evaluation.
-    void hold(const window_value_t<E>& value) {
+    void hold(const window_value_t<E>& value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(window_, value, where);
         held_ = value;
         preview_.reset();
     }
@@ -267,9 +268,11 @@ class WindowArrival {
     /// The live result used for observations before an arrival is held.
     const E& published() const { return window_; }
 
-    /// END-4: withdraw even a pending first publication, then let a later
-    /// write start a fresh history. Repeated withdrawals alone stay silent.
+    /// END-4: withdraw even a pending first publication. No write follows in
+    /// this evaluation (TIME-7), and one of a later cycle starts a fresh
+    /// history. Repeated withdrawals alone stay silent.
     void invalidate() {
+        invalidation_.mark();
         if (!window_.valid()) {
             arrive();
         }
@@ -306,6 +309,7 @@ class WindowArrival {
     const E& window_;
     std::optional<window_value_t<E>> held_{};
     std::optional<hgraph::TSOutput> preview_{};
+    Invalidation invalidation_{};
 };
 
 /// END-1 and TIME-7: the pending arrival makes the result valid.

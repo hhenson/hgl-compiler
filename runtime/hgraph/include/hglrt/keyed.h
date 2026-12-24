@@ -958,10 +958,10 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || (!cleared_ && output_.valid()); }
+    bool valid() const { return wrote_ || output_.valid(); }
 
     /// Whether the staged writes would publish a tick on top of `output_`.
-    bool modified() const { return staged_tick() || (!cleared_ && output_.modified()); }
+    bool modified() const { return staged_tick() || output_.modified(); }
 
     /// Time of the most recent staged or already published change.
     hgraph::DateTime last_modified_time() const {
@@ -974,9 +974,6 @@ class KeyedEvaluation {
             writes.all_valid(output, true);
         }
     {
-        if (cleared_) {
-            return wrote_;
-        }
         return whole_.has_value() || staged_.all_valid(output_, wrote_);
     }
 
@@ -989,23 +986,27 @@ class KeyedEvaluation {
         return staged_.delta();
     }
 
-    /// END-4: clear the staged state and any pre-existing publication.
+    /// END-4: drop what is staged, and clear what the output holds. No write
+    /// follows in this evaluation (TIME-7).
     void invalidate() {
-        staged_.withdraw(original());
+        staged_ = {};
         whole_.reset();
         wrote_ = false;
-        cleared_ = true;
+        invalidation_.mark();
+        fn_invalidate(output_);
     }
 
     /// TIME-7: a whole write supersedes every earlier write. Leave it whole
     /// until an observation, later delta or commit computes the net change.
-    void write(Value value) {
+    void write(Value value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, value, where);
         whole_.emplace(std::move(value));
         wrote_ = true;
     }
 
     /// Record a delta against the sparse state of touched keys, in source order.
-    void write(const Delta& delta) {
+    void write(const Delta& delta, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, delta, where);
         materialize_whole();
         wrote_ = true;
         staged_.record(original(), delta);
@@ -1041,30 +1042,12 @@ class KeyedEvaluation {
 
     bool staged_tick() const {
         materialize_whole();
-        return wrote_ && (staged_.has_change() || cleared_ || !output_.valid());
-    }
-
-    void touch_output() const {
-        if constexpr (detail::is_dict<Value>::value) {
-            keyed_detail::touch_dictionary(output_);
-        } else {
-            output_.base().as_set().begin_mutation(output_.evaluation_time()).touch();
-        }
+        return wrote_ && (staged_.has_change() || !output_.valid());
     }
 
     void commit() {
-        if (cleared_ && !wrote_) {
-            fn_invalidate(output_);
-            return;
-        }
         if (staged_tick()) {
-            if (cleared_ && output_.valid() && !staged_.has_change()) {
-                // END-4: invalidate followed by writes that leave every entry
-                // unchanged still ticks with an empty delta, matching staged_delta().
-                touch_output();
-            } else {
-                keyed_publish(output_, staged_.delta());
-            }
+            keyed_publish(output_, staged_.delta());
         }
     }
 
@@ -1072,7 +1055,7 @@ class KeyedEvaluation {
     mutable keyed_detail::KeyedWrites<schema> staged_{};
     mutable std::optional<Value> whole_{};
     bool wrote_{};
-    bool cleared_{};
+    Invalidation invalidation_{};
 };
 
 /// END-4: clear a staged keyed output within its evaluation.
@@ -1083,14 +1066,16 @@ void fn_invalidate(KeyedEvaluation<O>& out) {
 
 /// A keyed write within an evaluation is held until its result is known.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta) {
-    out.write(delta);
+void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
+                   std::source_location where = std::source_location::current()) {
+    out.write(delta, where);
 }
 
 /// A whole keyed publication replaces what the evaluation currently holds.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value) {
-    out.write(std::move(value));
+void keyed_publish(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value,
+                   std::source_location where = std::source_location::current()) {
+    out.write(std::move(value), where);
 }
 
 namespace keyed_detail {

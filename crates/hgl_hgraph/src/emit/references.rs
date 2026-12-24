@@ -93,6 +93,7 @@ impl Family for References {
                 value: Some(value), ..
             } if designates(value) => {
                 if let Some(written) = emitter.designation(scope, &signature, value, depth) {
+                    text.push_str(&emitter.admitted_designation(&indent));
                     text.push_str(&format!("{written}{indent}return;\n"));
                 }
                 true
@@ -106,6 +107,7 @@ impl Family for References {
                 ..
             } if is_out(&body.locals, *local) && designates(value) => {
                 if let Some(written) = emitter.designation(scope, &signature, value, depth) {
+                    text.push_str(&emitter.admitted_designation(&indent));
                     text.push_str(&written);
                 }
                 true

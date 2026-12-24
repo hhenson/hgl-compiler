@@ -665,6 +665,32 @@ struct publisher<hgraph::TSL<C, N>> {
     }
 };
 
+/// A list's delta gives a list that is not valid a value where it leaves the
+/// list with no position, valid and empty, or gives a position one. One that
+/// leaves positions and a value in none of them does not (TIME-7).
+template <class C, auto N>
+struct gives_value<hgraph::TSL<C, N>> {
+    template <class V>
+    static bool of(const V& value) {
+        using Shape = detail::list_schema<hgraph::TSL<C, N>>;
+        if constexpr (std::is_same_v<V, typename endpoint_read<hgraph::TSL<C, N>>::delta_type>) {
+            for (const auto& [index, element] : value.updated) {
+                static_cast<void>(index);
+                if (gives_value<C>::of(element)) {
+                    return true;
+                }
+            }
+            if constexpr (Shape::growing) {
+                return detail::list_size_after(0, value) == 0;
+            } else {
+                return Shape::size == 0;
+            }
+        } else {
+            return true;
+        }
+    }
+};
+
 /// `return value` or `out = value` to the list output `out` (TIME-7): a
 /// complete value of the result's type T, published whole, or a `delta<T>`,
 /// published as that change, each as the output's form publishes

@@ -599,7 +599,8 @@ hgraph: partial
 analyser: partial
 
 - `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
-- Left: reject definite writes after invalidation (TIME-7).
+- A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
+- Left: `invalidate` of a part of `out` (#2024).
 
 hgraph: partial
 
@@ -612,7 +613,8 @@ hgraph: partial
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
-- Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
+- A write after an invalidation in one evaluation fails with `value.write_after_invalidate` (TIME-7).
+- Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
 ## END-5
 

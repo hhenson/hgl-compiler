@@ -1696,4 +1696,25 @@ TEST_CASE("a recursive nullable written whole beside a window collection is no w
                            {start + 1us, Change{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}});
 }
 
+TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it sets a part (TIME-7)") {
+    using Given = hglrt::gives_value<QuoteTS>;
+    CHECK(Given::of(t::Quote{1, 2}));
+    CHECK_FALSE(Given::of(t::d_::Quote{}));
+    CHECK(Given::of(t::d_::Quote{{}, 2}));
+    // A field whose own delta sets nothing gives nothing.
+    using GivenBook = hglrt::gives_value<BookTS>;
+    CHECK_FALSE(GivenBook::of(t::d_::Book{t::d_::Quote{}, {}}));
+    CHECK(GivenBook::of(t::d_::Book{t::d_::Quote{1, {}}, {}}));
+    using GivenPair = hglrt::gives_value<PairTS>;
+    using PairDelta = hglrt::delta_t<std::tuple<i64, i64>>;
+    CHECK(GivenPair::of(std::tuple<i64, i64>{1, 2}));
+    CHECK_FALSE(GivenPair::of(PairDelta{}));
+    CHECK(GivenPair::of(PairDelta{std::nullopt, 2}));
+    // A nullable tuple is null, or a tuple with a position given.
+    using GivenNullable = hglrt::gives_value<hgraph::TS<hgraph::Optional<std::tuple<i64, i64>>>>;
+    CHECK(GivenNullable::of(std::optional<std::tuple<i64, i64>>{}));
+    CHECK_FALSE(GivenNullable::of(PairDelta{}));
+    CHECK(GivenNullable::of(PairDelta{1, std::nullopt}));
+}
+
 } // namespace

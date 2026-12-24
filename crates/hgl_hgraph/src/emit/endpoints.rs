@@ -12,7 +12,7 @@
 //! | `modified(a)`, `modified(a, b)`, `modified()` (END-2) | `::hglrt::fn_modified(a)`, any of them, any temporal input |
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
-//! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)` |
+//! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
 //! | `is_active(a)`, an `endpoint<T>` argument of a native (TIME-9, TYPE-12) | `::hglrt::fn_is_active(a)`: the view itself, which the natives take as it is |
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
@@ -560,9 +560,10 @@ fn endpoint(
             if views.len() == 1 && emitter.role(named[0]) == Role::Out =>
         {
             scope.acted = true;
-            emitter
+            let invalidation = emitter
                 .invalidate_result()
-                .unwrap_or_else(|| native("fn_invalidate", &views[0]))
+                .unwrap_or_else(|| native("fn_invalidate", &views[0]));
+            emitter.marked(invalidation)
         }
         _ => emitter.missing(value.at, &format!("`{}` here", operation.name())),
     }

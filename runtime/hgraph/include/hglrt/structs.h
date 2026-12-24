@@ -499,6 +499,36 @@ struct publisher<S> {
     }
 };
 
+/// The delta of a struct or a tuple gives one that is not valid a value where
+/// it gives a field or a position one, or where the type has none (TIME-7):
+/// `delta<Quote>()` sets no child, and changes no validity.
+template <class S>
+    requires detail::bundle<S>
+struct gives_value<S> {
+    template <class V>
+    static bool of(const V& value) {
+        constexpr std::size_t count = detail::field_count<S>;
+        if constexpr (count != 0 && std::is_same_v<V, typename endpoint_read<S>::delta_type>) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                const auto given = [](const auto& part, auto schema) {
+                    return part.has_value() && gives_value<typename decltype(schema)::type>::of(*part);
+                };
+                if constexpr (detail::is_tuple<V>::value) {
+                    return (given(std::get<I>(value),
+                                  std::type_identity<typename detail::field_of<I, S>::schema>{}) ||
+                            ...);
+                } else {
+                    return (given(value.*std::get<I>(detail::members_of<V>),
+                                  std::type_identity<typename detail::field_of<I, S>::schema>{}) ||
+                            ...);
+                }
+            }(std::make_index_sequence<count>{});
+        } else {
+            return true;
+        }
+    }
+};
+
 // ---- A nullable struct or tuple, `Quote?`, `tuple<i64, i64>?` (TYPE-14, TYPE-15)
 //
 // A nullable of a struct or of a tuple is held whole at one endpoint,
@@ -746,6 +776,23 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
         }
         detail::apply_whole_delta(held, *delta.value);
         whole(out, std::optional<T>{std::move(held)}, where);
+    }
+};
+
+/// The delta of a nullable tuple that gives none of its positions publishes
+/// nothing (`publisher`), and so gives it no value (TIME-7).
+template <class T>
+    requires(detail::nullable_whole<T> && detail::is_tuple<T>::value)
+struct gives_value<hgraph::TS<hgraph::Optional<T>>> {
+    template <class V>
+    static bool of(const V& value) {
+        if constexpr (std::is_same_v<V, delta_t<std::optional<T>>>) {
+            return !value.value.has_value() || of(*value.value);
+        } else if constexpr (std::is_same_v<V, delta_t<T>>) {
+            return detail::extent_of<T>(value) != detail::delta_extent::none;
+        } else {
+            return true;
+        }
     }
 };
 

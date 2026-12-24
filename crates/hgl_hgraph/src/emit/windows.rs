@@ -501,7 +501,7 @@ impl Family for Windows {
                 scope.acted = true;
                 let view = emitter.view(locals, *local)?;
                 if holding(emitter, &view) {
-                    Some(format!("{ARRIVAL}.invalidate()"))
+                    Some(emitter.marked(format!("{ARRIVAL}.invalidate()")))
                 } else {
                     Some(format!("{}({view})", library("window_invalidate")))
                 }
