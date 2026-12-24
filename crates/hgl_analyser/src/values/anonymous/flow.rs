@@ -64,10 +64,10 @@ pub(super) fn result_is_live(
     nested_calls: &[(Location, Rc<ImmediateCall>)],
 ) -> bool {
     let mut range_aliases = HashMap::new();
-    remember_range_aliases(body, &typer.flow.locals, &mut range_aliases);
+    remember_range_aliases(body, typer.flow.locals(), &mut range_aliases);
     let mut flow = Flow {
         typer,
-        locals: &typer.flow.locals,
+        locals: typer.flow.locals(),
         nested_calls,
         call_categories: HashMap::new(),
         replaying: false,

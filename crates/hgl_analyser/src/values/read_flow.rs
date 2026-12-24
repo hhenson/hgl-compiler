@@ -8,45 +8,46 @@ use hgl_diagnostics::Location;
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact};
 use crate::{
-    hir::{Local, LocalId, PackKey},
+    hir::{Local, LocalId, PackKey, ValueCategory},
     types::{Argument, Type},
 };
 
 /// The local state a read owns. Modes and the requirement solver have separate state.
+/// Other files read it through accessors and change it by the operations below.
 // `PartialEq` compares two readers' states: the rollback check, and the
 // context a memoised reading was read in (`super::readings`).
 #[derive(Clone, Default, PartialEq)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(super) struct Flow {
     /// The parameters and locals found so far.
-    pub(super) locals: Vec<Local>,
+    locals: Vec<Local>,
     /// The local each declaration is, by where its name is declared.
-    pub(super) declared: HashMap<Location, LocalId>,
+    declared: HashMap<Location, LocalId>,
     /// For each local, whether every path to here has given it a value
     /// (EXPR-3).
-    pub(super) assigned: Vec<bool>,
+    assigned: Vec<bool>,
     /// True when every path to here has returned from the function
     /// (CTRL-5).
-    pub(super) returned: bool,
+    returned: bool,
     /// True once a statement this pass does not read has been met: it
     /// may return, so the function is not said to end with no value.
-    pub(super) unsure: bool,
+    unsure: bool,
     /// Inside a branch of an `if` whose condition is a connection, how
     /// many locals there were where the nearest such `if` began: a
     /// `var` before that is declared outside it (CTRL-14).
-    pub(super) temporal: Option<usize>,
+    temporal: Option<usize>,
     /// True once a `return` with a value stands in a branch selected at
     /// runtime: the graph's result is then the continuation's where the
     /// branch is not selected, so every path returns (CTRL-14).
-    pub(super) must_return: bool,
+    must_return: bool,
     /// For a switch or a conditional whose tail would return on every
     /// path, the switches whose enum coverage must still be proved
     /// (CTRL-6, CTRL-14).
-    pub(super) returning_tails: HashMap<Location, Vec<Location>>,
+    returning_tails: HashMap<Location, Vec<Location>>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
-    pub(super) unrolled_range_bindings: Vec<LocalId>,
+    unrolled_range_bindings: Vec<LocalId>,
     /// The local that is a node's injected `out`, its result (TIME-7).
-    pub(super) out: Option<LocalId>,
+    out: Option<LocalId>,
     /// What tests have proved where the pass is reading: a binding is
     /// not null (ERR-12), or a temporal input is valid (TIME-4). A
     /// binding that is refined is immutable, and an input's validity
@@ -54,57 +55,529 @@ pub(super) struct Flow {
     /// the end of the block it is proved in: the list grows as tests
     /// are met, and is cut back to where it stood when a branch or a
     /// block ends.
-    pub(super) present: Vec<Fact>,
+    present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
-    pub(super) provisional_locals: HashMap<LocalId, Type>,
+    provisional_locals: HashMap<LocalId, Type>,
     /// Inferred bindings of a generic value parameter of no one known
     /// type, each with where that is declared (GEN-7d).
-    pub(super) untyped_locals: HashMap<LocalId, Location>,
+    untyped_locals: HashMap<LocalId, Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
     /// another name, and is held to the same rule, whether or not core
     /// has given the capability a type.
-    pub(super) aliases: HashMap<LocalId, LocalId>,
+    aliases: HashMap<LocalId, LocalId>,
     /// Where each inferred `let` holding a child endpoint comes from
     /// (ERR-14). Known paths still require the same guards at a read.
-    pub(super) bound_children: HashMap<LocalId, ChildOrigin>,
+    bound_children: HashMap<LocalId, ChildOrigin>,
     /// The locals a capture is bound to, each with what its `.value`
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
-    pub(super) captures: HashMap<LocalId, CapturedOutput>,
+    captures: HashMap<LocalId, CapturedOutput>,
     /// True once `start` has used the node's scheduler or alarm, which
     /// may then wake it (TIME-3).
-    pub(super) driven: bool,
+    driven: bool,
     /// Where the node writes `modified([])`, which subscribes to no
     /// input: the node's scheduler or alarm is what wakes the handler
     /// (TIME-3). The hooks may be written in any order, so each is
     /// judged when the whole node has been read.
-    pub(super) undriven: Vec<Location>,
+    undriven: Vec<Location>,
     /// Active computed-pack passes, from the outermost to the current one.
-    pub(super) pack_passes: Vec<(String, PackKey)>,
+    pack_passes: Vec<(String, PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
-    pub(super) field_passes: Vec<(Location, Argument)>,
+    field_passes: Vec<(Location, Argument)>,
     /// The loops being read over a value of a generic struct parameter
     /// (CTRL-12, GEN-10): where each binds its field value, with the
     /// type it loops over.
-    pub(super) field_items: Vec<(Location, String, Type)>,
+    field_items: Vec<(Location, String, Type)>,
     /// The same loops' name bindings (CTRL-15), each with the type it
     /// loops over and the type of its field value where it binds one:
     /// `getattr_(other, name)` reads the field the pass names (GEN-19).
-    pub(super) field_names: Vec<(LocalId, Type, Option<Type>)>,
+    field_names: Vec<(LocalId, Type, Option<Type>)>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
-    pub(super) bound_packs: HashMap<LocalId, BoundPack>,
+    bound_packs: HashMap<LocalId, BoundPack>,
     /// The generic value parameters of the declaration being read that
     /// its `requires` binds, each where it is declared with the constant
     /// it is bound to (GEN-3: "A positive conjunctive equality may bind
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
-    pub(super) bound: Vec<(Location, Argument)>,
+    bound: Vec<(Location, Argument)>,
     /// The generic value parameters its `requires` says are the same
     /// constant as another or as one written, each with that one, which
     /// is what it stands for in a type (GEN-7, D1). No chain comes back.
-    pub(super) equated: Vec<(Location, Argument)>,
+    equated: Vec<(Location, Argument)>,
+}
+
+/// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
+pub(super) struct LoopMark {
+    ranges: usize,
+    field_items: usize,
+    field_names: usize,
+}
+
+/// What a read asks of its flow.
+impl Flow {
+    /// The parameters and locals found so far.
+    pub(super) fn locals(&self) -> &[Local] {
+        &self.locals
+    }
+
+    /// The local each declaration is, by where its name is declared.
+    pub(super) fn declared(&self) -> &HashMap<Location, LocalId> {
+        &self.declared
+    }
+
+    /// For each local, whether every path to here has given it a value (EXPR-3).
+    pub(super) fn assigned(&self) -> &[bool] {
+        &self.assigned
+    }
+
+    /// Whether every path to here has returned (CTRL-5).
+    pub(super) fn returned(&self) -> bool {
+        self.returned
+    }
+
+    /// Whether a statement this pass does not read may have returned.
+    pub(super) fn unsure(&self) -> bool {
+        self.unsure
+    }
+
+    /// How many locals there were where the nearest `if` selected at runtime
+    /// began (CTRL-14).
+    pub(super) fn temporal(&self) -> Option<usize> {
+        self.temporal
+    }
+
+    /// Whether a `return` with a value stands in a branch selected at runtime
+    /// (CTRL-14).
+    pub(super) fn must_return(&self) -> bool {
+        self.must_return
+    }
+
+    /// The switches each tail's return waits for (CTRL-6, CTRL-14).
+    pub(super) fn returning_tails(&self) -> &HashMap<Location, Vec<Location>> {
+        &self.returning_tails
+    }
+
+    /// The names of the graph range passes being read (CTRL-16).
+    pub(super) fn unrolled_range_bindings(&self) -> &[LocalId] {
+        &self.unrolled_range_bindings
+    }
+
+    /// The local that is the node's injected `out` (TIME-7).
+    pub(super) fn out(&self) -> Option<LocalId> {
+        self.out
+    }
+
+    /// What tests have proved here (ERR-12, TIME-4).
+    pub(super) fn present(&self) -> &[Fact] {
+        &self.present
+    }
+
+    /// The bindings whose type an instance's selection decides.
+    pub(super) fn provisional_locals(&self) -> &HashMap<LocalId, Type> {
+        &self.provisional_locals
+    }
+
+    /// The bindings of a generic value parameter of no one known type (GEN-7d).
+    pub(super) fn untyped_locals(&self) -> &HashMap<LocalId, Location> {
+        &self.untyped_locals
+    }
+
+    /// The capability each local bound to one is (TIME-8).
+    pub(super) fn aliases(&self) -> &HashMap<LocalId, LocalId> {
+        &self.aliases
+    }
+
+    /// Where each `let` that holds a child endpoint comes from (ERR-14).
+    pub(super) fn bound_children(&self) -> &HashMap<LocalId, ChildOrigin> {
+        &self.bound_children
+    }
+
+    /// What the `.value` of each bound capture is (ERR-7).
+    pub(super) fn captures(&self) -> &HashMap<LocalId, CapturedOutput> {
+        &self.captures
+    }
+
+    /// Whether `start` has used the node's scheduler or alarm (TIME-3).
+    pub(super) fn driven(&self) -> bool {
+        self.driven
+    }
+
+    /// The computed-pack passes being read, the outermost first.
+    pub(super) fn pack_passes(&self) -> &[(String, PackKey)] {
+        &self.pack_passes
+    }
+
+    /// The struct field each loop pass being read names (CTRL-16).
+    pub(super) fn field_passes(&self) -> &[(Location, Argument)] {
+        &self.field_passes
+    }
+
+    /// The field value each generic field loop binds (CTRL-12, GEN-10).
+    pub(super) fn field_items(&self) -> &[(Location, String, Type)] {
+        &self.field_items
+    }
+
+    /// The field name each generic field loop binds (CTRL-15, GEN-19).
+    pub(super) fn field_names(&self) -> &[(LocalId, Type, Option<Type>)] {
+        &self.field_names
+    }
+
+    /// The packs bound by `let`.
+    pub(super) fn bound_packs(&self) -> &HashMap<LocalId, BoundPack> {
+        &self.bound_packs
+    }
+
+    /// The generic value parameters with a constant (GEN-3).
+    pub(super) fn bound(&self) -> &[(Location, Argument)] {
+        &self.bound
+    }
+
+    /// The generic value parameters that stand for another (GEN-7, D1).
+    pub(super) fn equated(&self) -> &[(Location, Argument)] {
+        &self.equated
+    }
+}
+
+/// The locals: declared, settled, and handed over where a read ends.
+impl Flow {
+    /// Adds a local that a name declares. `assigned` says whether it has a
+    /// value from the start (EXPR-3).
+    pub(super) fn declare(&mut self, local: Local, assigned: bool) -> LocalId {
+        let at = local.at;
+        let id = self.add_local(local, assigned);
+        self.declared.insert(at, id);
+        id
+    }
+
+    /// Adds a local the reader makes for itself: it has a value, and no
+    /// declaration is found as it ([`Flow::declared`]).
+    pub(super) fn declare_unnamed(&mut self, local: Local) -> LocalId {
+        self.add_local(local, true)
+    }
+
+    fn add_local(&mut self, local: Local, assigned: bool) -> LocalId {
+        let id = self.locals.len();
+        self.locals.push(local);
+        self.assigned.push(assigned);
+        id
+    }
+
+    /// Reads on with `locals`, another scope's. Their declarations are
+    /// found once [`Flow::index_locals`] has read them.
+    pub(super) fn replace_locals(&mut self, locals: Vec<Local>) {
+        self.locals = locals;
+    }
+
+    /// Exchanges the locals with a graph's, for one reading in its scope.
+    pub(super) fn swap_locals(&mut self, locals: &mut Vec<Local>) {
+        std::mem::swap(&mut self.locals, locals);
+    }
+
+    /// Finds each local by its declaration again, all of them assigned.
+    pub(super) fn index_locals(&mut self) {
+        self.declared = self
+            .locals
+            .iter()
+            .enumerate()
+            .map(|(id, local)| (local.at, id))
+            .collect();
+        self.assigned = vec![true; self.locals.len()];
+    }
+
+    /// Leaves every local out of scope (UNIT-7).
+    pub(super) fn leave_locals_out(&mut self) {
+        self.locals.clear();
+        self.declared.clear();
+        self.assigned.clear();
+    }
+
+    /// Hands over the locals at the end of a read.
+    pub(super) fn take_locals(&mut self) -> Vec<Local> {
+        std::mem::take(&mut self.locals)
+    }
+
+    /// Hands over one default's locals and leaves nothing of it to the next
+    /// (UNIT-7).
+    pub(super) fn take_default_locals(&mut self) -> Vec<Local> {
+        self.declared.clear();
+        self.assigned.clear();
+        self.returned = false;
+        self.take_locals()
+    }
+
+    /// Says whether a local holds a value or a connection (EXPR-3).
+    pub(super) fn settle_category(&mut self, local: LocalId, category: ValueCategory) {
+        self.locals[local].category = category;
+    }
+
+    /// Gives a local the type its initializer settled to.
+    pub(super) fn settle_type(&mut self, local: LocalId, ty: Type) {
+        self.locals[local].ty = ty;
+    }
+}
+
+/// What a new local is.
+impl Flow {
+    /// The local is a capability under another name (TIME-8).
+    pub(super) fn record_alias(&mut self, local: LocalId, capability: LocalId) {
+        self.aliases.insert(local, capability);
+    }
+
+    /// The local holds the child endpoint `origin` (ERR-14).
+    pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
+        self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds a capture whose `.value` is `output` (ERR-7).
+    pub(super) fn record_capture(&mut self, local: LocalId, output: CapturedOutput) {
+        self.captures.insert(local, output);
+    }
+
+    /// The local's type waits for an instance's selection, `ty` until then.
+    pub(super) fn record_provisional(&mut self, local: LocalId, ty: Type) {
+        self.provisional_locals.insert(local, ty);
+    }
+
+    /// The local holds the generic value parameter declared at `parameter`,
+    /// of no one known type (GEN-7d).
+    pub(super) fn record_untyped(&mut self, local: LocalId, parameter: Location) {
+        self.untyped_locals.insert(local, parameter);
+    }
+
+    /// The local names a pack (FN-19).
+    pub(super) fn record_pack(&mut self, local: LocalId, pack: BoundPack) {
+        self.bound_packs.insert(local, pack);
+    }
+}
+
+/// What tests have proved where the pass is reading.
+impl Flow {
+    /// Adds proved facts. They hold until [`Flow::cut_facts`].
+    pub(super) fn prove(&mut self, facts: impl IntoIterator<Item = Fact>) {
+        self.present.extend(facts);
+    }
+
+    /// Cuts the facts back to the first `frame`, where a branch or a block
+    /// ends.
+    pub(super) fn cut_facts(&mut self, frame: usize) {
+        self.present.truncate(frame);
+    }
+
+    /// Reads on with the facts of another place, and gives those known
+    /// here, for the caller to put back.
+    pub(super) fn replace_facts(&mut self, facts: Vec<Fact>) -> Vec<Fact> {
+        std::mem::replace(&mut self.present, facts)
+    }
+}
+
+/// The path being read: what is assigned on it, and whether it returned. A
+/// path that has ended is given as those two.
+impl Flow {
+    /// Gives a local its value (CTRL-11).
+    pub(super) fn assign(&mut self, local: LocalId) {
+        self.assigned[local] = true;
+    }
+
+    /// Takes every local as assigned, after a form that is not read.
+    pub(super) fn assign_all(&mut self) {
+        self.assigned.fill(true);
+    }
+
+    /// Begins a path on which nothing has returned.
+    pub(super) fn begin_path(&mut self) {
+        self.returned = false;
+    }
+
+    /// Goes back to the path as it stood at `assigned` and `returned`. A
+    /// local declared since is `since`: assigned, when its block has ended;
+    /// not assigned, when it is a `switch` case's (UNIT-12).
+    pub(super) fn resume(&mut self, assigned: &[bool], returned: bool, since: bool) {
+        self.assigned = restored(assigned, self.locals.len(), since);
+        self.returned = returned;
+    }
+
+    /// Reads on where two branches meet (CTRL-5, CTRL-11).
+    pub(super) fn join(&mut self, first: (&[bool], bool), second: (&[bool], bool)) {
+        self.assigned = joined(first, second, self.locals.len());
+        self.returned = first.1 && second.1;
+    }
+
+    /// Reads on after an operand that may not be evaluated, where this path
+    /// meets the one that skipped it (EXPR-6).
+    pub(super) fn join_skipped(&mut self, assigned: &[bool], returned: bool) {
+        self.assigned = joined(
+            (&self.assigned, self.returned),
+            (assigned, returned),
+            self.locals.len(),
+        );
+        self.returned = returned;
+    }
+
+    /// Reads on after a `switch` that leaves no value out, from the end of
+    /// each case (CTRL-11).
+    pub(super) fn join_cases(&mut self, ends: &[(Vec<bool>, bool)]) {
+        self.assigned = (0..self.locals.len())
+            .map(|local| {
+                // A local a later case declares is not assigned at the end
+                // of an earlier one.
+                ends.iter().all(|(assigned, returned)| {
+                    *returned || assigned.get(local).copied().unwrap_or(false)
+                })
+            })
+            .collect();
+        self.returned = ends.iter().all(|(_, returned)| *returned);
+    }
+
+    /// Enters a branch selected at runtime: a `var` of now is declared
+    /// outside it (CTRL-14).
+    pub(super) fn enter_runtime_branch(&mut self) {
+        self.temporal = Some(self.locals.len());
+    }
+
+    /// Leaves it for `outer`, what [`Flow::temporal`] was before.
+    pub(super) fn leave_runtime_branch(&mut self, outer: Option<usize>) {
+        self.temporal = outer;
+    }
+
+    /// Enters an anonymous function: a `return` is its own (CTRL-5).
+    pub(super) fn enter_function(&mut self) {
+        self.temporal = None;
+        self.must_return = false;
+        self.returned = false;
+        self.unsure = false;
+    }
+}
+
+/// The generic value parameters with a constant, and the loop passes that
+/// bind more of them.
+impl Flow {
+    /// Sets what the declaration's `requires` binds (GEN-3) and equates
+    /// (GEN-7, D1).
+    pub(super) fn bind_generics(
+        &mut self,
+        bound: Vec<(Location, Argument)>,
+        equated: Vec<(Location, Argument)>,
+    ) {
+        self.bound = bound;
+        self.equated = equated;
+    }
+
+    /// Enters the pass of a pack's `key`, which `name` reads as `bound`
+    /// (FN-19, CTRL-16). Gives what [`Flow::leave_pack_pass`] takes.
+    pub(super) fn enter_pack_pass(
+        &mut self,
+        bound: (Location, Argument),
+        name: String,
+        key: PackKey,
+    ) -> usize {
+        let outer = self.bound.len();
+        self.bound.push(bound);
+        self.pack_passes.push((name, key));
+        outer
+    }
+
+    /// Leaves the pass [`Flow::enter_pack_pass`] entered.
+    pub(super) fn leave_pack_pass(&mut self, outer: usize) {
+        self.pack_passes.pop();
+        self.bound.truncate(outer);
+    }
+
+    /// Enters the pass of a struct's field, which the name declared at `at`
+    /// reads as `field` (CTRL-16).
+    pub(super) fn enter_field_pass(&mut self, at: Location, field: Argument) {
+        self.field_passes.push((at, field));
+    }
+
+    /// Leaves the pass [`Flow::enter_field_pass`] entered.
+    pub(super) fn leave_field_pass(&mut self) {
+        self.field_passes.pop();
+    }
+
+    /// Where the loops being read stand, for [`Flow::leave_loop`].
+    pub(super) fn loop_mark(&self) -> LoopMark {
+        LoopMark {
+            ranges: self.unrolled_range_bindings.len(),
+            field_items: self.field_items.len(),
+            field_names: self.field_names.len(),
+        }
+    }
+
+    /// Binds the names of a range with constant bounds (CTRL-16).
+    pub(super) fn bind_range(&mut self, names: &[LocalId]) {
+        self.unrolled_range_bindings.extend_from_slice(names);
+    }
+
+    /// Binds the field value of a loop over a generic struct: where it is
+    /// declared, its name, and the type looped over (CTRL-12, GEN-10).
+    pub(super) fn bind_field_item(&mut self, item: (Location, String, Type)) {
+        self.field_items.push(item);
+    }
+
+    /// Binds the field name of a loop over the generic struct `over`, with
+    /// the type of its field value where it binds one (CTRL-15, GEN-19).
+    pub(super) fn bind_field_name(&mut self, name: LocalId, over: Type, value: Option<Type>) {
+        self.field_names.push((name, over, value));
+    }
+
+    /// Leaves the loop entered at `outer`.
+    pub(super) fn leave_loop(&mut self, outer: LoopMark) {
+        self.unrolled_range_bindings.truncate(outer.ranges);
+        self.field_items.truncate(outer.field_items);
+        self.field_names.truncate(outer.field_names);
+    }
+}
+
+/// The facts of a body.
+impl Flow {
+    /// The path has returned (CTRL-5).
+    pub(super) fn record_return(&mut self) {
+        self.returned = true;
+    }
+
+    /// A `return` with a value stands in a branch selected at runtime
+    /// (CTRL-14).
+    pub(super) fn record_runtime_return(&mut self) {
+        self.must_return = true;
+    }
+
+    /// A statement was not read, and may return.
+    pub(super) fn record_unread(&mut self) {
+        self.unsure = true;
+    }
+
+    /// The tail at `at` returns once the coverage of `switches` is proved;
+    /// `None` where it waits for none (CTRL-6, CTRL-14).
+    pub(super) fn record_returning_tail(&mut self, at: Location, switches: Option<Vec<Location>>) {
+        match switches {
+            Some(switches) => self.returning_tails.insert(at, switches),
+            None => self.returning_tails.remove(&at),
+        };
+    }
+
+    /// The local is the node's injected `out` (TIME-7).
+    pub(super) fn record_out(&mut self, local: LocalId) {
+        self.out = Some(local);
+    }
+
+    /// `start` uses the node's scheduler or alarm (TIME-3).
+    pub(super) fn record_driven(&mut self) {
+        self.driven = true;
+    }
+
+    /// The node writes `modified([])` at `selector`; one is kept once
+    /// (TIME-3).
+    pub(super) fn record_undriven(&mut self, selector: Location) {
+        if !self.undriven.contains(&selector) {
+            self.undriven.push(selector);
+        }
+    }
+
+    /// Hands over the selectors [`Flow::record_undriven`] kept.
+    pub(super) fn take_undriven(&mut self) -> Vec<Location> {
+        std::mem::take(&mut self.undriven)
+    }
 }
 
 impl Flow {
@@ -186,10 +659,32 @@ impl Flow {
     }
 }
 
+/// What was assigned at `before`, for as many locals as there are now.
+/// One declared since is `since`: assigned, when its block has ended
+/// and it is in scope no more; not assigned, when it is a `switch`
+/// case's, which is in scope after the `switch` (UNIT-12) on paths that
+/// did not declare it.
+fn restored(before: &[bool], count: usize, since: bool) -> Vec<bool> {
+    let mut assigned = before.to_vec();
+    assigned.resize(count, since);
+    assigned
+}
+
+/// What is assigned where two paths meet: a local both assign, a path
+/// that has returned counting as assigning all (CTRL-5: "Definite
+/// assignment ignores paths that have already returned").
+fn joined(first: (&[bool], bool), second: (&[bool], bool), count: usize) -> Vec<bool> {
+    let on = |(assigned, returned): (&[bool], bool), local: usize| {
+        returned || assigned.get(local).copied().unwrap_or(true)
+    };
+    (0..count)
+        .map(|local| on(first, local) && on(second, local))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hir::ValueCategory;
     use crate::program::LocalKind;
     use crate::types::Scalar;
     use hgl_source::{SourceMap, Span};
