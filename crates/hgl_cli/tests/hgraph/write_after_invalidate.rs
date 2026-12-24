@@ -328,7 +328,7 @@ test a_replaced_entry_gives_nothing {
 }
 
 # TYPE-16f: an update outside the size its delta gives fails as such.
-fn shrunk() -> list<Quote> {
+fn shrunk(step: i64) -> list<Quote> {
     inject out
     when {
         invalidate(out)
@@ -338,7 +338,7 @@ fn shrunk() -> list<Quote> {
 }
 
 test an_update_outside_the_reduced_list_fails {
-    assert raises("value.index_out_of_range") { eval shrunk() }
+    assert raises("value.index_out_of_range") { eval shrunk(step: [1]) }
 }
 
 # FN-19: an entry of a pack is an input. One that received nothing writes
