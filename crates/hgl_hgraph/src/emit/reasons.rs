@@ -209,6 +209,7 @@ mod tests {
             WIRE,
             [
                 include_str!("../../../hgl_lower/src/statement.rs"),
+                include_str!("../../../hgl_lower/src/choice.rs"),
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/comprehension.rs"),

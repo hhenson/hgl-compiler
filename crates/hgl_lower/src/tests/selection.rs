@@ -8,12 +8,13 @@ use hgl_analyser::{LocalKind, Program};
 use crate::instances::{CallableLimits, Instances};
 use crate::reasons;
 use crate::selection::{
-    Form, Key, Output, Selection, Site, Step, Unwritten, continuation_arms, value,
+    self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms, value,
 };
-use crate::statement::{Walked, lower};
+use crate::statement::{Ordinary, Statement, lower};
 
 use super::{body, program, signature};
 
+mod choice;
 mod wire;
 
 /// A graph's site before statement `index` of `name`'s body: the locals
@@ -81,6 +82,8 @@ impl<'p> At<'p> {
             program: self.program,
             instances: &self.instances,
             locals: &self.body.locals,
+            statements: &self.body.statements,
+            hoisted: &[],
             bound: &self.bound,
             is_connection: &self.is_connection,
             readers: &self.readers,
@@ -102,11 +105,11 @@ impl<'p> At<'p> {
     }
 
     /// Statement `index`, lowered where it stands.
-    fn lower(&self, index: usize) -> Walked {
+    fn lower(&self, index: usize) -> Statement {
         self.lower_with(index, false, true)
     }
 
-    fn lower_with(&self, index: usize, unrolled: bool, result: bool) -> Walked {
+    fn lower_with(&self, index: usize, unrolled: bool, result: bool) -> Statement {
         let statements = &self.body.statements;
         statement(
             &self.site(unrolled, result),
@@ -117,26 +120,26 @@ impl<'p> At<'p> {
 }
 
 /// A statement of the graph itself, whose `return` is the graph's.
-fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Walked {
+fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Statement {
     lower(site, statement, rest, false)
 }
 
 /// The one step of a statement, and whether what follows is in it.
-fn step(walked: Walked) -> (Step, bool) {
-    let Ok([step]) = <[Step; 1]>::try_from(walked.statement.steps) else {
+fn step(walked: Statement) -> (Step, bool) {
+    let Ok([step]) = <[Step; 1]>::try_from(walked.steps) else {
         panic!("a statement of one step")
     };
     (step, walked.ends)
 }
 
-fn selection(walked: Walked) -> (Selection, bool) {
+fn selection(walked: Statement) -> (Selection, bool) {
     match step(walked) {
         (Step::Selection(selection), ends) => (selection, ends),
         _ => panic!("a selection"),
     }
 }
 
-fn unwritten(walked: Walked) -> (Unwritten, bool) {
+fn unwritten(walked: Statement) -> (Unwritten, bool) {
     match step(walked) {
         (Step::Refused { error, .. }, ends) => (
             Unwritten {
@@ -150,17 +153,24 @@ fn unwritten(walked: Walked) -> (Unwritten, bool) {
 }
 
 /// A statement rewritten with what follows it (CTRL-5).
-fn continued(walked: Walked) -> Stmt {
-    match step(walked) {
-        (Step::Hir(statement), true) => statement,
-        other => panic!("expected a rewritten statement, got {other:?}"),
+fn continued(at: &At, index: usize) -> Stmt {
+    let (given, ends) = step(at.lower(index));
+    assert!(ends && matches!(given, Step::Choice(_) | Step::Block(_)));
+    let statements = &at.body.statements;
+    match selection::statement(
+        &at.site(false, true),
+        &statements[index],
+        &statements[index + 1..],
+    ) {
+        Some(Selected::Again(statement)) => statement,
+        _ => panic!("expected a rewritten statement"),
     }
 }
 
 /// True where the statement is a run of steps that ends in a wire: its
 /// returning `if` stays a value.
-fn wires(walked: &Walked) -> bool {
-    !walked.ends && matches!(walked.statement.steps.last(), Some(Step::Wire(_)))
+fn wires(walked: &Statement) -> bool {
+    !walked.ends && matches!(walked.steps.last(), Some(Step::Wire(_)))
 }
 
 const SOURCE: &str = r#"module m
@@ -1015,7 +1025,7 @@ fn ordinary_branches_continue_in_each_arm() {
     let program = program(&[("m.hgl", SOURCE)]);
     for name in ["continued_if", "continued_switch"] {
         let at = At::new(&program, name, 0);
-        let rewritten = continued(at.lower(0));
+        let rewritten = continued(&at, 0);
         let arms = match &rewritten {
             Stmt::Expr(Expr {
                 kind:
@@ -1050,7 +1060,7 @@ fn a_returning_argument_stands_as_a_statement() {
     let Stmt::Expr(Expr {
         kind: ExprKind::Block { statements, .. },
         ..
-    }) = continued(at.lower(0))
+    }) = continued(&at, 0)
     else {
         panic!("continued block")
     };
@@ -1151,7 +1161,7 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
         );
     } // A later argument that calls a graph with no such literal goes on.
     let at = At::new(&program, "graph_after", 0);
-    continued(at.lower(0));
+    continued(&at, 0);
 }
 
 /// CTRL-5, CTRL-15: a refused returning argument is no return that an
@@ -1170,7 +1180,7 @@ fn a_refused_returning_argument_is_not_budgeted() {
     let arm = crate::graphs::alternative_statements(Some(then));
     assert!(!crate::graphs::nested_return(&program, &arm));
     assert!(continuation_arms(&program, &at.body.statements[0], &|_| false).is_none());
-    assert!(matches!(step(at.lower(0)), (Step::Hir(_), false)));
+    assert!(matches!(step(at.lower(0)), (Step::Choice(_), false)));
 }
 
 /// CTRL-5, UNIT-12: a continuing branch's statements come before the
@@ -1182,7 +1192,7 @@ fn a_continuing_branch_runs_its_statements_first() {
     let Stmt::Expr(Expr {
         kind: ExprKind::Block { statements, .. },
         ..
-    }) = continued(at.lower(0))
+    }) = continued(&at, 0)
     else {
         panic!("continued block")
     };
@@ -1396,12 +1406,12 @@ fn unresolved<const N: i64>(items: list<i64, N>) { for item in items { record(it
     let range = each(2);
     assert_eq!(range.names, at.locals(&["index"]));
     assert!(matches!(range.over, Over::Range { lower, upper }
-        if matches!(lower.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(1)))
-        && matches!(upper.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(3)))));
+        if matches!(lower.value.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(1)))
+        && matches!(upper.value.kind, ExprKind::Literal(hgl_analyser::hir::Value::Int(3)))));
     let values = each(3);
     assert_eq!(values.names, at.locals(&["key", "value"]));
     assert!(
-        matches!(values.over, Over::Values(Expr { kind: ExprKind::Local(id), .. }) if id == at.local("table"))
+        matches!(values.over, Over::Values(Ordinary { value: Expr { kind: ExprKind::Local(id), .. }, .. }) if id == at.local("table"))
     );
 
     assert!(matches!(
@@ -1615,7 +1625,7 @@ fn exposed(key: bool, other: bool) -> i64 {
 }
 
 /// FN-3, FN-7, FN-9, CTRL-14: a statement that wires nothing is one step,
-/// and only one that holds statements is left whole (#1657).
+/// and so is one that holds statements (CTRL-1, CTRL-12).
 #[test]
 fn a_statement_that_wires_nothing_is_one_step() {
     let program = program(&[(
@@ -1647,7 +1657,8 @@ fn g(p: f64, const n: i64) {
                 Step::Evaluate(_) => "evaluate",
                 Step::Reserve(local) if local == at.local("sum") => "reserve sum",
                 Step::Leave => "leave",
-                Step::Hir(_) => "whole",
+                Step::Choice(_) => "choice",
+                Step::Each(each) if matches!(each.over, crate::each::Over::While(_)) => "while",
                 Step::Wire(_) => "wire",
                 other => panic!("statement {index}: {other:?}"),
             }
@@ -1663,8 +1674,8 @@ fn g(p: f64, const n: i64) {
             "evaluate",
             "evaluate",
             "evaluate",
-            "whole",
-            "whole",
+            "choice",
+            "while",
             "wire",
             "leave",
         ]

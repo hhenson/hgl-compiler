@@ -78,15 +78,9 @@ impl Emitter<'_> {
             // the left port when either side can rebind a `var` the other
             // reads; a temporary is already held.
             let rebinds = |operand: Option<&Result<Operand, wire::Unwritten>>| {
-                matches!(
-                    operand,
-                    Some(Ok(Operand::Temp { .. } | Operand::Hir { .. }))
-                )
+                matches!(operand, Some(Ok(Operand::Temp { .. })))
             };
-            if other.is_some()
-                && !matches!(of, Ok(Operand::Temp { .. }))
-                && (rebinds(Some(of)) || rebinds(other))
-            {
+            if other.is_some() && !printer.holds(of) && (rebinds(Some(of)) || rebinds(other)) {
                 port = Printer::hold(self, scope, "left", "auto", port);
             }
             scope.acted = true;
@@ -419,13 +413,11 @@ impl Emitter<'_> {
                     )
                 }
             };
-            wired.push(
-                if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
-                    Printer::hold(self, scope, "argument", "auto", argument)
-                } else {
-                    argument
-                },
-            );
+            wired.push(if sequenced && !printer.holds(&input.from) {
+                Printer::hold(self, scope, "argument", "auto", argument)
+            } else {
+                argument
+            });
         }
         let schema = match result {
             Some(result) => {
@@ -569,7 +561,7 @@ impl Emitter<'_> {
                     )?;
                     (port.argument, port.written, port.designation)
                 };
-            let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
+            let snapshot = sequenced && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)
             } else {
@@ -662,7 +654,8 @@ impl Emitter<'_> {
         let refs = format!("::hgraph::REF<{schema}>");
         if dual {
             if ports.reference.is_none()
-                && !matches!(input.from, Ok(Operand::Temp { .. } | Operand::Local { .. }))
+                && !printer.holds(&input.from)
+                && !matches!(input.from, Ok(Operand::Local { .. }))
             {
                 // EXPR-2: evaluate the argument once for both routes.
                 ports.value = Printer::hold(self, scope, "argument", "auto", ports.value);

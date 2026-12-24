@@ -45,15 +45,16 @@ use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Callee, Local, Stmt};
+use hgl_analyser::hir::{Callee, Local};
 use hgl_diagnostics::Location;
 
 use crate::Lowered;
+use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
-use crate::statement::{Evaluate, Walked};
+use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
     Operand, Parent, Parts, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
@@ -328,11 +329,22 @@ impl<'a> Printer<'a> {
     }
 
     /// A statement as [`statement::lower`](crate::statement::lower) gives it.
-    pub fn statement(&self, walked: &Walked) -> String {
+    pub fn statement(&self, statement: &Statement) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "steps{}", if walked.ends { " ends" } else { "" });
-        self.steps(&mut out, INDENT, &walked.statement.steps);
+        self.statement_at(&mut out, 0, statement);
         out
+    }
+
+    fn statement_at(&self, out: &mut String, indent: usize, statement: &Statement) {
+        let ends = if statement.ends { " ends" } else { "" };
+        let _ = writeln!(out, "{}steps{ends}", pad(indent));
+        self.steps(out, indent + INDENT, &statement.steps);
+    }
+
+    fn statements(&self, out: &mut String, indent: usize, statements: &[Statement]) {
+        for statement in statements {
+            self.statement_at(out, indent, statement);
+        }
     }
 
     /// A selection as [`selection::value`] gives it.
@@ -355,9 +367,15 @@ impl<'a> Printer<'a> {
             Step::Reduction(reduction) => self.reduction(out, indent, reduction),
             Step::Selection(selection) => self.selection_step(out, indent, selection),
             Step::Each(each) => self.each(out, indent, each),
-            Step::Evaluate(Evaluate { statement }) => {
-                self.typed_tree(out, indent, "evaluate", statement);
+            Step::Evaluate(evaluate) => {
+                let mut line = Line::default();
+                let k = line.payload("statement", &evaluate.statement);
+                self.inside(&mut line, &evaluate.inside);
+                line.text = format!("evaluate {k}");
+                self.flush(out, indent, line);
             }
+            Step::Choice(choice) => self.choice(out, indent, choice),
+            Step::Block(block) => self.block(out, indent, block),
             Step::Reserve(local) => {
                 let _ = writeln!(out, "{}reserve {}", pad(indent), self.local(*local));
             }
@@ -374,16 +392,88 @@ impl<'a> Printer<'a> {
                 line.text = text;
                 self.flush(out, indent, line);
             }
-            Step::Hir(statement) => self.typed_tree(out, indent, "hir", statement),
+            Step::Hir(statement) => {
+                let mut line = Line::default();
+                let k = line.payload("statement", statement);
+                line.text = format!("hir {k}");
+                self.flush(out, indent, line);
+            }
         }
     }
 
-    /// A step that is a statement of the typed tree.
-    fn typed_tree(&self, out: &mut String, indent: usize, step: &str, statement: &Stmt) {
+    /// `%0: i64 = choice if [0] @0:1..2`, then each arm.
+    fn choice(&self, out: &mut String, indent: usize, choice: &Choice) {
         let mut line = Line::default();
-        let k = line.payload("statement", statement);
-        line.text = format!("{step} {k}");
+        let on = self.ordinary(&mut line, "on", &choice.on);
+        let else_if = if choice.else_if { "else " } else { "" };
+        let binds: Vec<_> = choice
+            .binds
+            .iter()
+            .map(|local| self.local(*local))
+            .collect();
+        line.text = format!(
+            "{} = choice {else_if}{} {on} binds [{}] {}",
+            self.outputs(choice.gives.as_slice()),
+            choice.form.keyword(),
+            binds.join(", "),
+            at(choice.at)
+        );
         self.flush(out, indent, line);
+        for Arm { key, body, gives } in &choice.arms {
+            let mut line = Line::default();
+            let key = self.key(&mut line, key);
+            let gives = self.taken(&mut line, gives.as_ref());
+            line.text = format!("arm {key}{gives}");
+            self.flush(out, indent + INDENT, line);
+            self.statements(out, indent + 2 * INDENT, body);
+        }
+    }
+
+    /// `_ = block @0:1..2`, then its statements.
+    fn block(&self, out: &mut String, indent: usize, block: &Block) {
+        let mut line = Line::default();
+        let from = self.taken(&mut line, block.from.as_ref());
+        line.text = format!(
+            "{} = block{from} {}",
+            self.outputs(block.gives.as_slice()),
+            at(block.at)
+        );
+        self.flush(out, indent, line);
+        self.statements(out, indent + INDENT, &block.body);
+    }
+
+    /// Value code: the typed tree's, and then what of it wires.
+    fn ordinary(&self, line: &mut Line, label: &str, value: &Ordinary) -> String {
+        let k = line.payload(label, &value.value);
+        self.inside(line, &value.inside);
+        k
+    }
+
+    /// Each `if` or block of value code that wires, `inside @0:1..2`, and its
+    /// statements.
+    fn inside(&self, line: &mut Line, inside: &[Inside]) {
+        for entry in inside {
+            let mut text = format!("inside {}\n", at(entry.at));
+            self.statements(&mut text, INDENT, &entry.body);
+            line.payloads.push(text);
+        }
+    }
+
+    /// What an arm or a block gives, taken in its last statement.
+    fn taken(&self, line: &mut Line, from: Option<&Operand>) -> String {
+        from.map_or_else(String::new, |from| {
+            format!(" gives {}", self.operand(line, from))
+        })
+    }
+
+    /// What selects a branch or an arm.
+    fn key(&self, line: &mut Line, key: &Key) -> String {
+        match key {
+            Key::Condition(value) => value.to_string(),
+            Key::Label(label) => format!("case {}", line.payload("label", label)),
+            Key::Default => "default".to_string(),
+            Key::Unmatched => "unmatched".to_string(),
+        }
     }
 
     fn wire(&self, out: &mut String, indent: usize, wire: &Wire) {
@@ -547,7 +637,7 @@ impl<'a> Printer<'a> {
                 self.ty(ty),
                 if *save_parent { " saved" } else { "" }
             ),
-            Selector::At(index) => format!("at {}", line.payload("index", index)),
+            Selector::At(index) => format!("at {}", self.ordinary(line, "index", index)),
             Selector::Followed { by, key, at: from } => {
                 let by = match by {
                     Follow::Position => "position".to_string(),
@@ -748,12 +838,7 @@ impl<'a> Printer<'a> {
 
     fn branch(&self, out: &mut String, indent: usize, branch: &Branch) {
         let mut line = Line::default();
-        let key = match &branch.key {
-            Key::Condition(value) => value.to_string(),
-            Key::Label(label) => format!("case {}", line.payload("label", label)),
-            Key::Default => "default".to_string(),
-            Key::Unmatched => "unmatched".to_string(),
-        };
+        let key = self.key(&mut line, &branch.key);
         let declares: Vec<_> = branch
             .declares
             .iter()
@@ -788,10 +873,15 @@ impl<'a> Printer<'a> {
             }
             Over::Range { lower, upper } => format!(
                 "range {}..<{}",
-                line.payload("lower", lower),
-                line.payload("upper", upper)
+                self.ordinary(&mut line, "lower", lower),
+                self.ordinary(&mut line, "upper", upper)
             ),
-            Over::Values(values) => format!("values {}", line.payload("values", values)),
+            Over::Values(values) => {
+                format!("values {}", self.ordinary(&mut line, "values", values))
+            }
+            Over::While(condition) => {
+                format!("while {}", self.ordinary(&mut line, "while", condition))
+            }
         };
         let names: Vec<_> = each.names.iter().map(|local| self.local(*local)).collect();
         let (gives, entry) = match &each.entry {
@@ -884,12 +974,11 @@ impl<'a> Printer<'a> {
             Operand::Local { local } => self.local(*local),
             Operand::Temp { name } => format!("%{}", name.0),
             Operand::Input { index } => format!("in#{index}"),
-            Operand::Value { value } => format!("value {}", line.payload("value", value)),
+            Operand::Value { value } => format!("value {}", self.ordinary(line, "value", value)),
             Operand::Default { parameter, value } => {
                 format!("default p{parameter} {}", line.payload("default", value))
             }
             Operand::Null {} => "null".to_string(),
-            Operand::Hir { value } => format!("hir {}", line.payload("value", value)),
         }
     }
 

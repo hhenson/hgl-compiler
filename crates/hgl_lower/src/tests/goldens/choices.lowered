@@ -1,0 +1,798 @@
+=== fixture choices/m.hgl
+=== instances 7
+--- core instance 0 `join` @4:149138..149142 line 3976
+  suffix:
+    "arguments_1_0__list_str_"
+  key:
+    InstanceKey {
+      declaration: (0, 120),
+      generics: [],
+      packs: [],
+      functions: [],
+      pack_entries: Some([(1, Position(0), Whole("list<str>"))]),
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "separator",
+          at: @4:149143..149152,
+          configuration: true,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: true,
+        },
+        Parameter {
+          name: "pack_1_0",
+          at: @4:149165..149171,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(Str), size: None },
+          pack: None,
+          pack_bounds: (1, Some(1)),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 1 `on_or_after` @1:8953..8964 line 269
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 127),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:8968..8971,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:8979..8987,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 2 `on_or_before` @1:9220..9232 line 279
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 128),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:9236..9239,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:9247..9255,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 3 `business_days_on` @1:10086..10102 line 300
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 131),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10106..10109,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10117..10122,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10129..10137,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `business_days_back` @1:10526..10544 line 313
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 132),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10548..10551,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10559..10564,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10571..10579,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `moved_on` @1:10879..10887 line 325
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 133),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10891..10894,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:10902..10904,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10913..10921,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 6 `moved_back` @1:11244..11254 line 336
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 134),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 122), declaration: (0, 126), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:11258..11261,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:11269..11271,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:11280..11288,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 125, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+=== readers
+=== runs 0
+=== places
+--- m graph `seen` @0:13..17 line 3
+--- m graph `chained` @0:86..93 line 6
+  statement 0
+    steps
+      _ = choice if [0] binds [] @0:146..184
+          [0] on:
+            Expr { kind: Local(2), ty: Scalar(Bool), at: @0:149..150, category: Value, widened: false }
+        arm true
+          steps
+            _ = call m.seen [0] (p0@0 p#0) @0:153..160
+                [0] callee:
+                  Function {
+                    module: 1,
+                    declaration: 0,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    defer_pack_members: false,
+                    contextual: [],
+                    test_candidates: None,
+                    options: None,
+                  }
+        arm false
+          steps
+            _ = choice else if [0] binds [] @0:168..184
+                [0] on:
+                  Expr { kind: Local(3), ty: Scalar(Bool), at: @0:171..172, category: Value, widened: false }
+              arm true
+                steps
+                  _ = call m.seen [0] (p0@0 q#1) @0:175..182
+                      [0] callee:
+                        Function {
+                          module: 1,
+                          declaration: 0,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          defer_pack_members: false,
+                          contextual: [],
+                          test_candidates: None,
+                          options: None,
+                        }
+--- m graph `cases` @0:247..252 line 11
+  statement 0
+    steps
+      _ = choice switch [0] binds [y#2] @0:281..379
+          [0] on:
+            Expr { kind: Local(1), ty: Scalar(I64), at: @0:288..289, category: Value, widened: false }
+        arm case [0]
+            [0] label:
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:305..306,
+                category: Value,
+                widened: false,
+              }
+          steps
+            y#2 = alias p#0 @0:324..325
+          steps
+            _ = call m.seen [0] (p0@0 y#2) @0:342..349
+                [0] callee:
+                  Function {
+                    module: 1,
+                    declaration: 0,
+                    generics: [],
+                    type_packs: [],
+                    requirements: [],
+                    defer_pack_members: false,
+                    contextual: [],
+                    test_candidates: None,
+                    options: None,
+                  }
+        arm default
+          steps
+            leave
+  statement 1
+    steps
+      _ = call m.seen [0] (p0@0 y#2) @0:384..391
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 0,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+              options: None,
+            }
+--- m graph `looped` @0:409..415 line 22
+  statement 0
+    steps
+      evaluate [0]
+          [0] statement:
+            Declare {
+              local: 2,
+              value: Some(
+                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:456..457, category: Value, widened: false },
+              ),
+            }
+  statement 1
+    steps
+      _ = each while [0] names [] @0:462..517
+          [0] while:
+            Expr { kind: Local(2), ty: Scalar(Bool), at: @0:468..472, category: Value, widened: false }
+        pass
+          hir [0]
+              [0] statement:
+                Assign {
+                  local: 2,
+                  operator: None,
+                  value: Expr {
+                    kind: Literal(Bool(false)),
+                    ty: Scalar(Bool),
+                    at: @0:490..495,
+                    category: Value,
+                    widened: false,
+                  },
+                  at: @0:483..495,
+                }
+          hir [0]
+              [0] statement:
+                Expr(
+                  Expr {
+                    kind: Call {
+                      callee: Function {
+                        module: 1,
+                        declaration: 0,
+                        generics: [],
+                        type_packs: [],
+                        requirements: [],
+                        defer_pack_members: false,
+                        contextual: [],
+                        test_candidates: None,
+                        options: None,
+                      },
+                      arguments: [
+                        Argument {
+                          parameter: Some(0),
+                          pack: None,
+                          value: Expr {
+                            kind: Local(0),
+                            ty: Scalar(F64),
+                            at: @0:509..510,
+                            category: Connection,
+                            widened: false,
+                          },
+                        },
+                      ],
+                      form: Named,
+                      text: None,
+                      braced: [],
+                      lifted: false,
+                    },
+                    ty: Unknown,
+                    at: @0:504..511,
+                    category: Connection,
+                    widened: false,
+                  },
+                )
+--- m graph `valued` @0:572..578 line 31
+  statement 0
+    steps
+      evaluate [0]
+          [0] statement:
+            Declare {
+              local: 3,
+              value: Some(
+                Expr {
+                  kind: If {
+                    condition: Expr {
+                      kind: Local(1),
+                      ty: Scalar(Bool),
+                      at: @0:633..634,
+                      category: Value,
+                      widened: false,
+                    },
+                    then: Expr {
+                      kind: Block {
+                        statements: [
+                          Expr(
+                            Expr {
+                              kind: Call {
+                                callee: Function {
+                                  module: 1,
+                                  declaration: 0,
+                                  generics: [],
+                                  type_packs: [],
+                                  requirements: [],
+                                  defer_pack_members: false,
+                                  contextual: [],
+                                  test_candidates: None,
+                                  options: None,
+                                },
+                                arguments: [
+                                  Argument {
+                                    parameter: Some(0),
+                                    pack: None,
+                                    value: Expr {
+                                      kind: Local(0),
+                                      ty: Scalar(F64),
+                                      at: @0:650..651,
+                                      category: Connection,
+                                      widened: false,
+                                    },
+                                  },
+                                ],
+                                form: Named,
+                                text: None,
+                                braced: [],
+                                lifted: false,
+                              },
+                              ty: Unknown,
+                              at: @0:645..652,
+                              category: Connection,
+                              widened: false,
+                            },
+                          ),
+                        ],
+                        value: Some(
+                          Expr {
+                            kind: Local(2),
+                            ty: Scalar(I64),
+                            at: @0:661..662,
+                            category: Value,
+                            widened: false,
+                          },
+                        ),
+                      },
+                      ty: Scalar(I64),
+                      at: @0:635..668,
+                      category: Value,
+                      widened: false,
+                    },
+                    otherwise: Some(
+                      Expr {
+                        kind: Block {
+                          statements: [],
+                          value: Some(
+                            Expr {
+                              kind: Literal(Int(0)),
+                              ty: Scalar(I64),
+                              at: @0:676..677,
+                              category: Value,
+                              widened: false,
+                            },
+                          ),
+                        },
+                        ty: Scalar(I64),
+                        at: @0:674..679,
+                        category: Value,
+                        widened: false,
+                      },
+                    ),
+                    inference: Both,
+                  },
+                  ty: Scalar(I64),
+                  at: @0:630..679,
+                  category: Value,
+                  widened: false,
+                },
+              ),
+            }
+        inside @0:630..679
+          steps
+            _ = choice if [0] binds [] @0:630..679
+                [0] on:
+                  Expr { kind: Local(1), ty: Scalar(Bool), at: @0:633..634, category: Value, widened: false }
+              arm true
+                steps
+                  _ = call m.seen [0] (p0@0 p#0) @0:645..652
+                      [0] callee:
+                        Function {
+                          module: 1,
+                          declaration: 0,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          defer_pack_members: false,
+                          contextual: [],
+                          test_candidates: None,
+                          options: None,
+                        }
+                steps
+                  evaluate [0]
+                      [0] statement:
+                        Return {
+                          value: Some(
+                            Expr { kind: Local(2), ty: Scalar(I64), at: @0:661..662, category: Value, widened: false },
+                          ),
+                          at: @0:661..662,
+                        }
+              arm false
+                steps
+                  evaluate [0]
+                      [0] statement:
+                        Return {
+                          value: Some(
+                            Expr {
+                              kind: Literal(Int(0)),
+                              ty: Scalar(I64),
+                              at: @0:676..677,
+                              category: Value,
+                              widened: false,
+                            },
+                          ),
+                          at: @0:676..677,
+                        }
+--- m graph `given` @0:703..708 line 39
+  statement 0
+    steps
+      %0: f64 = choice if [0] binds [] @0:742..783
+          [0] on:
+            Expr { kind: Local(1), ty: Scalar(Bool), at: @0:745..746, category: Value, widened: false }
+        arm true gives q#2
+          steps
+            q#2 = alias p#0 declares Let @0:757..758
+          steps
+        arm false gives %0
+          steps
+            %0: f64 = constant value [0]: f64 @0:778..781
+                [0] value:
+                  Expr {
+                    kind: Literal(Float(0.0)),
+                    ty: Scalar(F64),
+                    at: @0:778..781,
+                    category: Value,
+                    widened: false,
+                  }
+      return: f64 = alias %0 @0:742..783
+--- m graph `silent` @0:787..793 line 43
+  statement 0
+    steps
+      %0: f64 = choice if [0] binds [] @0:828..838
+          [0] on:
+            Expr { kind: Local(1), ty: Scalar(Bool), at: @0:831..832, category: Value, widened: false }
+        arm true gives p#0
+          steps
+        arm false gives %0
+          steps
+            %0: f64 = silent f64 @0:828..838
+      return: f64? = view %0 as f64? @0:828..838
+--- m graph `continued` @0:887..896 line 46
+  statement 0
+    steps ends
+      _ = choice if [0] binds [] @0:954..984
+          [0] on:
+            Expr { kind: Local(0), ty: Scalar(Bool), at: @0:957..958, category: Value, widened: false }
+        arm true
+          steps ends
+            return: f64 = selection if [0] inputs [p#2, q#3] configured [] stores [] @0:961..982
+                [0] key:
+                  Expr { kind: Local(1), ty: Scalar(Bool), at: @0:964..969, category: Connection, widened: false }
+              branch true declares [] sources []
+                body inputs [p#2, q#3] configured [] stores [] built gives [return: f64]
+                  hir [0]
+                      [0] statement:
+                        Return {
+                          value: Some(
+                            Expr {
+                              kind: Local(2),
+                              ty: Scalar(F64),
+                              at: @0:979..980,
+                              category: Connection,
+                              widened: false,
+                            },
+                          ),
+                          at: @0:972..980,
+                        }
+              branch false declares [] sources []
+                body inputs [p#2, q#3] configured [] stores [] built gives [return: f64]
+                  hir [0]
+                      [0] statement:
+                        Return {
+                          value: Some(
+                            Expr {
+                              kind: Local(3),
+                              ty: Scalar(F64),
+                              at: @0:996..997,
+                              category: Connection,
+                              widened: false,
+                            },
+                          ),
+                          at: @0:989..997,
+                        }
+        arm false
+          steps
+            return: f64 = alias q#3 @0:989..997

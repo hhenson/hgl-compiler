@@ -307,6 +307,14 @@ pub const WIRE_WIDEN: Reason = Reason {
     issue: None,
 };
 
+/// CTRL-5: a wiring-time `if` whose value is a connection returns.
+pub const CHOICE_RETURN: Reason = Reason {
+    name: "CHOICE_RETURN",
+    text: "a `return` in an `if` whose value is used here",
+    rule: Some("CTRL-5"),
+    issue: None,
+};
+
 /// CTRL-10: a block that gives a connection.
 pub const WIRE_BLOCK: Reason = Reason {
     name: "WIRE_BLOCK",
@@ -443,6 +451,7 @@ pub const WIRE: &[&Reason] = &[
     &REDUCTION_CAPTURE,
     &WIRE_CONNECTION,
     &WIRE_WIDEN,
+    &CHOICE_RETURN,
     &WIRE_BLOCK,
     &COMPOSED_LIST_SIZE,
     &COMPOSED_SOURCE_SIZE,

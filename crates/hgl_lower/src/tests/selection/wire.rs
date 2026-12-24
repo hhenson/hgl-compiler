@@ -133,7 +133,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 ",
     )]);
     let at = At::new(&program, "choose", 1);
-    let steps = at.lower(1).statement.steps;
+    let steps = at.lower(1).steps;
     let [
         Step::Selection(first),
         Step::Selection(second),
@@ -149,7 +149,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 }
 
 fn last(at: &At, index: usize) -> Wire {
-    let Some(Step::Wire(wire)) = at.lower(index).statement.steps.pop() else {
+    let Some(Step::Wire(wire)) = at.lower(index).steps.pop() else {
         panic!("expected a wire")
     };
     wire

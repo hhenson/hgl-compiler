@@ -11,7 +11,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
-use super::{Over, classify};
+use super::{Over, positions};
 use crate::graphs::{always_returns, nested_return, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
@@ -245,7 +245,7 @@ impl Written<'_> {
             };
             return item.then(self.run(body)).repeated(count);
         }
-        // The writer goes on past a direct `return` (`Walked::ends` is
+        // The writer goes on past a direct `return` (`Statement::ends` is
         // false), so what follows one is written and counted too.
         Affine {
             fixed: self.within(statement),
@@ -337,8 +337,8 @@ impl Expansion<'_> {
             } = &statement
                 && let [item] = names.as_slice()
                 && temporal_return(body)
-                && let Ok(over) = classify(names, sequence, *at)
-                && self.passes(*item, over, body, &mut expanded)
+                && let Ok(over) = positions(names, sequence, *at)
+                && self.passes(*item, (over, sequence), body, &mut expanded)
             {
                 continue;
             }
@@ -359,20 +359,27 @@ impl Expansion<'_> {
         *statements = expanded;
     }
 
-    fn passes(&mut self, item: LocalId, over: Over, body: &[Stmt], out: &mut Vec<Stmt>) -> bool {
+    /// Expands the passes of a loop over `sequence`, whose children are `over`
+    /// where it is a connection. False for one whose passes are not known.
+    fn passes(
+        &mut self,
+        item: LocalId,
+        (over, sequence): (Option<Over>, &Expr),
+        body: &[Stmt],
+        out: &mut Vec<Stmt>,
+    ) -> bool {
         let at = self.locals[item].at;
-        let values: Box<dyn Iterator<Item = Expr>> = match over {
-            Over::Values(_) | Over::Children { .. } => return false,
-            Over::Range { lower, upper } => {
+        let values: Box<dyn Iterator<Item = Expr>> = match (over, &sequence.kind) {
+            (None, ExprKind::Range { lower, upper }) => {
                 let (Some(start), Some(end)) = (
-                    self.program.range_bound(&lower, &self.known),
-                    self.program.range_bound(&upper, &self.known),
+                    self.program.range_bound(lower, &self.known),
+                    self.program.range_bound(upper, &self.known),
                 ) else {
                     return false;
                 };
                 Box::new((start..end).map(move |index| integer(index, at)))
             }
-            Over::Positions { list, count } => {
+            (Some(Over::Positions { list, count }), _) => {
                 let element = self.locals[item].ty.clone();
                 if let ExprKind::Sequence(entries) = list.kind {
                     // FN-19: fitted packs supply separate ports in argument order.
@@ -395,6 +402,7 @@ impl Expansion<'_> {
                     }))
                 }
             }
+            _ => return false,
         };
         // Each copy can put another selection on the continuation's call stack.
         // Charge the complete range before allocating or visiting its first pass.

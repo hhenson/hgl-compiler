@@ -1,21 +1,28 @@
 //! One statement of a graph, as the steps it is (FN-3, CTRL-1). Part of
-//! lowering: it asks `selection` and `wire` in turn, and says what a
-//! statement is that wires nothing.
+//! lowering: it asks `selection`, `wire` and `choice` in turn, and says what
+//! a statement is that wires nothing.
 //!
 //! ```text
-//! graph statement --[lower]--> Walked { Statement { steps }, ends } --> (target prints)
+//! graph statement --[lower]--> Statement { steps, ends } --> (target prints)
 //! ```
 //!
-//! A target's walk asks [`lower`] once for each statement and prints the
-//! steps. What is left to the walk is [`Step::Hir`]: an `if`, a `switch`, a
-//! `while` or a block over ordinary values. The next moves of #1657 take
-//! those, and then the walk.
+//! A target's walk asks [`lower`] once for each statement of a graph's body
+//! and prints the steps. What an arm or a block holds is lowered with it.
+//! A selection's children and a loop's passes are still statements of the
+//! typed tree ([`Step::Hir`]), which the walk asks for as it reaches them.
+//! The next moves of #1657 take those, and then the walk.
 
-use hgl_analyser::hir::{Expr, ExprKind, Local, Stmt};
+use std::borrow::Cow;
+
+use hgl_analyser::hir::{
+    BinaryOperator, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_block_nodes_if,
+};
 use hgl_diagnostics::Location;
 
+use crate::choice;
+use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
-use crate::selection::{self, Site, Step};
+use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
 use crate::wire::{self, Unwritten};
 
 /// One statement of a graph as it is written. Its temps are its own.
@@ -27,6 +34,10 @@ pub struct Statement {
     /// ([`Step::Evaluate`], [`Step::Reserve`], [`Step::Leave`],
     /// [`Step::Refused`] and [`Step::Hir`]) stands alone.
     pub steps: Vec<Step>,
+    /// True where the statements after it are in its branches or its arms and
+    /// are not written again (CTRL-5, CTRL-14). A [`Step::Choice`] or a
+    /// [`Step::Block`] is then the statement rewritten with them in it.
+    pub ends: bool,
 }
 
 /// `let k = n + 1`, `i = i + 1`, `xs[0] = 2`, `put(global_state, "a", n)`,
@@ -35,33 +46,50 @@ pub struct Statement {
 #[derive(Debug, Clone)]
 pub struct Evaluate {
     /// The statement: value code stays in the analysed form. It gives and
-    /// takes no connection. An `if`, a block or a loop inside its value may
-    /// still hold statements that wire, which the walk writes (#1657).
+    /// takes no connection outside `inside`.
     pub statement: Stmt,
+    /// What of it wires.
+    pub inside: Vec<Inside>,
 }
 
-/// A statement, and what the target's walk does after it. It goes with
-/// the walk (#1657).
+/// Value code at a place of a graph, evaluated where it stands (EXPR-2).
 #[derive(Debug, Clone)]
-pub struct Walked {
-    /// The statement.
-    pub statement: Statement,
-    /// True where the statements after it are in its branches and are not
-    /// written again (CTRL-5, CTRL-14). A [`Step::Hir`] is then the
-    /// statement rewritten with them in it.
-    pub ends: bool,
+pub struct Ordinary {
+    /// The value, in the analysed form.
+    pub value: Expr,
+    /// What of it wires.
+    pub inside: Vec<Inside>,
+}
+
+/// An `if` or a block of value code whose statements wire. A target that
+/// reaches it there writes these statements, the last of which on each path
+/// is the `return` that gives its value. Nearly every program has none.
+#[derive(Debug, Clone)]
+pub struct Inside {
+    /// Where the `if` or the block is, which names it within its
+    /// [`Evaluate`] or [`Ordinary`]: a continuation can copy a statement.
+    pub at: Location,
+    /// Its statements.
+    pub body: Vec<Statement>,
 }
 
 /// Lowers `statement`, which `rest` follows in its run. `in_value` is true
 /// inside an ordinary expression, whose `return` gives that expression's
 /// value and not the graph's.
-pub fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Walked {
+pub fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
+    let lowered = one(site, statement, rest, in_value);
+    crate::check::debug_statement(&lowered, site);
+    lowered
+}
+
+fn one(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
     let (steps, ends) = match selection::statement(site, statement, rest) {
-        Some((step, ends)) => (vec![step], ends),
+        Some(Selected::Step(step, ends)) => (vec![step], ends),
+        Some(Selected::Again(statement)) => (one(site, &statement, &[], in_value).steps, true),
         None => {
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
-                Ok(None) => vec![unwired(statement, site.locals)],
+                Ok(None) => vec![unwired(site, statement, in_value)],
                 Err(error) => vec![Step::Refused {
                     error,
                     first: Vec::new(),
@@ -70,29 +98,194 @@ pub fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Wa
             (steps, false)
         }
     };
-    let walked = Walked {
-        statement: Statement {
-            at: statement_at(statement, site.locals),
-            steps,
-        },
+    Statement {
+        at: statement_at(statement, site.locals),
+        steps,
         ends,
-    };
-    crate::check::debug_statement(&walked, site);
-    walked
+    }
 }
 
-/// A statement that neither selects nor wires.
-fn unwired(statement: &Stmt, locals: &[Local]) -> Step {
+/// Lowers `statements`, a run in the graph `site` is in, each with what the
+/// ones before it bind. Gives them, and what is bound at their end.
+pub(crate) fn run(
+    site: &Site,
+    statements: &[Stmt],
+    in_value: bool,
+) -> (Vec<Statement>, Vec<LocalId>) {
+    let mut bound = site.bound.to_vec();
+    let mut lowered = Vec::with_capacity(statements.len());
+    for (index, statement) in statements.iter().enumerate() {
+        let here = Site {
+            bound: &bound,
+            ..*site
+        };
+        let next = one(&here, statement, &statements[index + 1..], in_value);
+        let ends = next.ends;
+        lowered.push(next);
+        if ends {
+            break;
+        }
+        bind_statement(site.program, &mut bound, statement);
+    }
+    (lowered, bound)
+}
+
+/// `value`, value code at `site`.
+pub(crate) fn ordinary(site: &Site, value: &Expr) -> Ordinary {
+    let mut finder = Finder::new(site);
+    finder.nodes(&[], Some(value));
+    Ordinary {
+        value: value.clone(),
+        inside: finder.found,
+    }
+}
+
+/// `statement`, value code at `site`.
+fn evaluate(site: &Site, statement: &Stmt) -> Evaluate {
+    let mut finder = Finder::new(site);
+    finder.nodes(std::slice::from_ref(statement), None);
+    Evaluate {
+        statement: statement.clone(),
+        inside: finder.found,
+    }
+}
+
+/// Finds the outermost `if`s and blocks of value code whose statements wire,
+/// in the order they are evaluated, with what is bound at each.
+struct Finder<'a, 'p> {
+    site: &'a Site<'p>,
+    bound: Cow<'a, [LocalId]>,
+    found: Vec<Inside>,
+}
+
+impl<'a, 'p> Finder<'a, 'p> {
+    fn new(site: &'a Site<'p>) -> Self {
+        Self {
+            site,
+            bound: Cow::Borrowed(site.bound),
+            found: Vec::new(),
+        }
+    }
+
+    fn nodes(&mut self, statements: &[Stmt], value: Option<&Expr>) {
+        walk_block_nodes_if(statements, value, &mut |node| match node {
+            Node::Expression(value) => self.descends(value),
+            Node::Statement(_) => true,
+        });
+    }
+
+    /// Looks at `value` itself; true where what it holds is looked at next.
+    fn descends(&mut self, value: &Expr) -> bool {
+        match &value.kind {
+            // EXPR-6: what the right operand binds is bound only where it is
+            // evaluated.
+            ExprKind::Binary {
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                left,
+                right,
+                ..
+            } => {
+                self.nodes(&[], Some(left));
+                let bound = self.bound.clone();
+                self.nodes(&[], Some(right));
+                if !always_evaluates_right(*operator, left) {
+                    self.bound = bound;
+                }
+                false
+            }
+            // CTRL-10: value code writes an `if` of values alone as one value.
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } if plain(then) && otherwise.as_deref().is_none_or(plain) => {
+                self.nodes(&[], Some(condition));
+                let bound = self.bound.clone();
+                for arm in std::iter::once(&**then).chain(otherwise.as_deref()) {
+                    self.bound.clone_from(&bound);
+                    self.nodes(&[], Some(arm));
+                }
+                self.bound = bound;
+                bind_expression(&mut self.bound, value);
+                false
+            }
+            ExprKind::Block { statements, .. } if statements.is_empty() => true,
+            ExprKind::If { .. } | ExprKind::Block { .. } => {
+                // The target refuses one that returns from the graph.
+                if let Some(statements) = value_statements(value)
+                    && !returning(Some(value))
+                {
+                    let site = Site {
+                        bound: &self.bound,
+                        ..*self.site
+                    };
+                    let (body, _) = run(&site, &statements, true);
+                    if body.iter().any(|statement| wires(&site, statement)) {
+                        self.found.push(Inside { at: value.at, body });
+                    }
+                }
+                bind_expression(&mut self.bound, value);
+                false
+            }
+            // EXPR-17: an entry is evaluated in each pass, with its names.
+            ExprKind::ListComprehension {
+                names,
+                sequence,
+                entry,
+                ..
+            } => {
+                self.nodes(&[], Some(sequence));
+                let mut bound = self.bound.to_vec();
+                bound.extend(names);
+                let site = Site {
+                    bound: &bound,
+                    unrolled: true,
+                    ..*self.site
+                };
+                let mut pass = Finder::new(&site);
+                pass.nodes(&[], Some(entry));
+                let found = pass.found;
+                self.found.extend(found);
+                false
+            }
+            _ => true,
+        }
+    }
+}
+
+/// True where writing `statement`, one inside value code at `site`, wires
+/// something or reports what a graph cannot hold: it is more than the value
+/// code it is written as.
+fn wires(site: &Site, statement: &Statement) -> bool {
+    let any = |body: &[Statement]| body.iter().any(|statement| wires(site, statement));
+    statement.steps.iter().any(|step| match step {
+        Step::Evaluate(evaluate) => !evaluate.inside.is_empty(),
+        Step::Leave => false,
+        Step::Choice(choice) => {
+            !choice.on.inside.is_empty() || choice.arms.iter().any(|arm| any(&arm.body))
+        }
+        Step::Block(block) => any(&block.body),
+        Step::Each(each) => each.wires(site, any),
+        _ => true,
+    })
+}
+
+/// A statement that neither selects nor wires. One that holds statements
+/// (CTRL-1, CTRL-10 to CTRL-12) has them lowered.
+fn unwired(site: &Site, statement: &Stmt, in_value: bool) -> Step {
+    if let Some(step) = choice::statement(site, statement, in_value) {
+        return step;
+    }
     match statement {
         // FN-7, CTRL-5.
         Stmt::Return { value: None, .. } => Step::Leave,
-        // CTRL-1, CTRL-10 to CTRL-12: these hold statements.
-        Stmt::Switch { .. }
-        | Stmt::While { .. }
-        | Stmt::Expr(Expr {
-            kind: ExprKind::If { .. } | ExprKind::Block { .. },
-            ..
-        }) => Step::Hir(statement.clone()),
+        // CTRL-12.
+        Stmt::While {
+            condition: Some(condition),
+            body,
+            at,
+        } => Step::Each(crate::each::repeated(site, condition, body, *at)),
         // FN-3: a connection that nothing takes, or that value code would.
         Stmt::Expr(value)
         | Stmt::Return {
@@ -103,13 +296,13 @@ fn unwired(statement: &Stmt, locals: &[Local]) -> Step {
         | Stmt::AssignPlace { .. }
         | Stmt::Expr(_)
         | Stmt::Inject { .. }
-        | Stmt::Return { .. } => Step::Evaluate(Evaluate {
-            statement: statement.clone(),
-        }),
-        // A loop is `each`'s and an adaptor's outputs are its plan's
+        | Stmt::Return { .. } => Step::Evaluate(evaluate(site, statement)),
+        // A loop is `each`'s, a `switch` `choice`'s, and an adaptor's outputs are its plan's
         // (`services`). The analyser leaves no other of these in a graph
         // but a statement it could not read.
         Stmt::For { .. }
+        | Stmt::While { .. }
+        | Stmt::Switch { .. }
         | Stmt::Hook { .. }
         | Stmt::Assert { .. }
         | Stmt::AssertRaises { .. }
@@ -117,7 +310,10 @@ fn unwired(statement: &Stmt, locals: &[Local]) -> Step {
         | Stmt::Bind(_)
         | Stmt::Output { .. }
         | Stmt::ChannelStatus { .. }
-        | Stmt::Unread { .. } => refused(statement_at(statement, locals), &reasons::WIRE_STATEMENT),
+        | Stmt::Unread { .. } => refused(
+            statement_at(statement, site.locals),
+            &reasons::WIRE_STATEMENT,
+        ),
     }
 }
 

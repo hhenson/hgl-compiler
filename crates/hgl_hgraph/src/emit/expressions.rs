@@ -24,15 +24,14 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, IfInference, Raise, Stmt, Tenor,
-    UnaryOperator, Value,
+    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Raise, Tenor, UnaryOperator, Value,
 };
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::graphs::{plain, value_statements};
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
-use super::control::AlternativeBindings;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -134,14 +133,9 @@ impl Emitter<'_> {
                     return "0".to_string();
                 }
                 let symbol = operator.symbol();
-                let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
                 let left = self.expression(scope, left);
                 scope.conditional += 1;
-                let right = if evaluates_right {
-                    self.expression(scope, right)
-                } else {
-                    self.with_scoped_bindings(|emitter| emitter.expression(scope, right))
-                };
+                let right = self.expression(scope, right);
                 scope.conditional -= 1;
                 format!("({left} {symbol} {right})")
             }
@@ -359,13 +353,11 @@ impl Emitter<'_> {
                     return "0".to_string();
                 }
                 scope.conditional += 1;
-                let mut bindings = AlternativeBindings::default();
-                let then = bindings.arm(self, || true, |emitter| emitter.expression(scope, then));
-                let other = otherwise.as_deref().map(|expr| {
-                    bindings.arm(self, || true, |emitter| emitter.expression(scope, expr))
-                });
-                bindings.finish(self, other.is_none());
-                let otherwise = other.unwrap_or_default();
+                let then = self.expression(scope, then);
+                let otherwise = otherwise
+                    .as_deref()
+                    .map(|expr| self.expression(scope, expr))
+                    .unwrap_or_default();
                 scope.conditional -= 1;
                 format!("({condition} ? {ty}({then}) : {ty}({otherwise}))")
             }
@@ -563,7 +555,7 @@ impl Emitter<'_> {
     /// function, or need what a `?` writes before them, is not written
     /// yet.
     fn evaluated(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        let Some(statements) = returning(value) else {
+        let Some(statements) = value_statements(value) else {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         if hgl_lower::graphs::returning(Some(value)) {
@@ -576,9 +568,11 @@ impl Emitter<'_> {
         let before = std::mem::take(&mut scope.before);
         let outer_result = scope.result.replace(value.ty.clone());
         scope.conditional += 1;
-        let outer = std::mem::replace(&mut scope.value_lambda, true);
-        self.statements(scope, &statements, 1, &mut text);
-        scope.value_lambda = outer;
+        // CTRL-10: lowering gives the statements of one that wires.
+        match self.wired_inside(value.at) {
+            Some(body) => self.body(scope, &body, 1, &mut text),
+            None => self.statements(scope, &statements, 1, &mut text),
+        }
         scope.conditional -= 1;
         scope.result = outer_result;
         scope.before = before;
@@ -1164,61 +1158,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + of_cycle - 719_468
 }
 
-/// The statements that give what `value`, a block or an `if`, gives,
-/// as a function's do: each value a branch ends with is the function's
-/// `return`. `None` where a branch has no value to give.
-fn returning(value: &Expr) -> Option<Vec<Stmt>> {
-    match &value.kind {
-        ExprKind::Block {
-            statements,
-            value: Some(last),
-        } => {
-            let mut all = statements.clone();
-            all.extend(returning(last)?);
-            Some(all)
-        }
-        ExprKind::If {
-            condition,
-            then,
-            otherwise: Some(otherwise),
-            ..
-        } => {
-            let branch = |branch: &Expr| -> Option<Box<Expr>> {
-                Some(Box::new(Expr {
-                    kind: ExprKind::Block {
-                        statements: returning(branch)?,
-                        value: None,
-                    },
-                    ty: branch.ty.clone(),
-                    at: branch.at,
-                    category: branch.category,
-                    widened: false,
-                }))
-            };
-            Some(vec![Stmt::Expr(Expr {
-                kind: ExprKind::If {
-                    condition: condition.clone(),
-                    then: branch(then)?,
-                    otherwise: Some(branch(otherwise)?),
-                    inference: IfInference::None,
-                },
-                ty: value.ty.clone(),
-                at: value.at,
-                category: value.category,
-                widened: false,
-            })])
-        }
-        ExprKind::Block { value: None, .. }
-        | ExprKind::If {
-            otherwise: None, ..
-        } => None,
-        _ => Some(vec![Stmt::Return {
-            value: Some(value.clone()),
-            at: value.at,
-        }]),
-    }
-}
-
 /// True for `null`, written as itself.
 fn is_null(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Literal(Value::Null))
@@ -1236,22 +1175,6 @@ pub(super) fn null_only(value: &Expr) -> bool {
             then, otherwise, ..
         } => null_only(then) && otherwise.as_deref().is_none_or(null_only),
         _ => is_null(value),
-    }
-}
-
-/// True where `branch`, a branch of an `if`, is a value alone: a block
-/// with no statement, or an expression.
-fn plain(branch: &Expr) -> bool {
-    match &branch.kind {
-        ExprKind::Block {
-            statements,
-            value: Some(value),
-        } => statements.is_empty() && plain(value),
-        ExprKind::Block { value: None, .. } => false,
-        ExprKind::If {
-            then, otherwise, ..
-        } => plain(then) && otherwise.as_deref().is_some_and(plain),
-        _ => true,
     }
 }
 

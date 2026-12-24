@@ -277,7 +277,7 @@ analyser: done
 
 lowering: partial
 
-- In a graph, a block with no statements gives its tail as a connection, and one with statements is left to the graph walk (`Operand::Hir`). A block with neither is reported defensively (`WIRE_BLOCK`).
+- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

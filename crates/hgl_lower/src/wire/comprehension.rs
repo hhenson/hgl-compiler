@@ -41,7 +41,7 @@ impl Builder<'_, '_> {
             return self.refused(value, Unwritten::new(value.at, reason));
         };
         let over = if sequence.category == ValueCategory::Value {
-            crate::each::ordinary(names, sequence)
+            crate::each::ordinary(&self.here(), names, sequence)
         } else if let (ValueCategory::Connection, [_], Some((_, Some(count)))) =
             (sequence.category, names, extent(&sequence.ty))
         {
@@ -56,6 +56,7 @@ impl Builder<'_, '_> {
             );
         };
 
+        let before = self.bound.to_vec();
         // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
         // alternative in the tail can also capture a binding of this pass.
         selection::bind_expression(&mut self.bound, sequence);
@@ -89,6 +90,7 @@ impl Builder<'_, '_> {
             at: value.at,
             over,
             names: names.to_vec(),
+            bound: before,
             pass: body.steps,
             rebound,
             entry: Some(Entry {

@@ -190,9 +190,7 @@ impl Builder<'_, '_> {
     fn binding(&mut self, value: &Expr, port: Option<&Type>) -> Result<Operand, Unwritten> {
         match port {
             Some(ty) => self.connection(value, ty),
-            None => Ok(Operand::Value {
-                value: Box::new(value.clone()),
-            }),
+            None => Ok(self.ordinary(value)),
         }
     }
 
