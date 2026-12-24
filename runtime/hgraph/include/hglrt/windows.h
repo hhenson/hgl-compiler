@@ -84,6 +84,15 @@ struct window_read {
         return window_has_arrival(viewed(window));
     }
 
+    /// TIME-7: a value left the window in the cycle and none arrived, for a
+    /// reader that held the window before.
+    template <class E>
+    static bool only_departures(const E& window) {
+        const auto& view = viewed(window);
+        return view.modified() && !window_sampled(view) && !view.delta_value().has_value() &&
+               view.data_view().has_removed_value(view.evaluation_time());
+    }
+
     /// END-9: "`all_valid(x)` where it holds at least its minimum: of a
     /// tick count, that many values; of a duration, values whose arrival
     /// times span at least the minimum ... A minimum of zero is held by the
