@@ -18,6 +18,22 @@ use crate::types::{
 /// its declaration there, and its signature.
 pub(super) type Candidate<'a> = (usize, usize, &'a Signature);
 
+/// What a call in a generic body comes to where a generic parameter of
+/// the body bears on its candidate ([`super::Typer::select_per_instance`]).
+pub(super) enum Settled {
+    /// None does: the call is read as any other.
+    Elsewhere,
+    /// The one candidate selected takes all the body admits (GEN-7b). It
+    /// checks the body, though a narrower one may win in an instance.
+    Provisional,
+    /// The body's `requires` authorises it, and each instance selects
+    /// its candidate: what it gives in the body.
+    Deferred(Type),
+    /// Nothing the body's `requires` states settles it, or a member it
+    /// admits has no candidate: the report, at the declaration.
+    Rejected(hgl_diagnostics::Diagnostic),
+}
+
 /// Candidate selection and cached pair probes for one typing read.
 /// The caller supplies the lexical context of a pair probe.
 pub(super) struct Selector<'a, P> {
