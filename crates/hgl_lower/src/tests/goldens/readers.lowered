@@ -424,10 +424,10 @@
 === runs 0
 === graphs 1
 --- m graph `node_error` @0:248..258 line 9
-  graph inputs [main#0, other#1] configured [] stores [] gives [return: error]
+  graph inputs [main#0, other#1] configured [] stores [] built gives [return: error]
     steps
       %0: Unknown = capture m.unread call @0:299..327 inputs [connection main#0: i64 @0:315..319, connection other#1: i64? @0:321..326] @0:299..327
-        child inputs [in#0, in#1] configured [] stores [] gives [return: i64]
+        child inputs [in#0, in#1] configured [] stores [] built gives [return: i64]
           steps
             return: i64 = call m.unread [0] variant 0 (p0@0 in#0, p1@1 in#1 reads [NullRead(Reader) i64? @0:321..326 -> i64 @0:321..326]) @0:299..327
                 [0] callee:

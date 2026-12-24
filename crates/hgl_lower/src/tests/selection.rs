@@ -431,7 +431,7 @@ fn a_switch_that_assigns_a_var_gives_it() {
             matches!(branch.sources.as_slice(), [Operand::Local { local }] if *local == at.local("selected"))
         );
         assert!(branch.declares.is_empty());
-        assert!(!branch.built.on_activation());
+        assert!(!branch.body.built.on_activation());
     }
 }
 
@@ -641,7 +641,7 @@ fn a_branch_that_composes_a_fallible_value_says_so() {
     let fallible: Vec<bool> = selection
         .branches
         .iter()
-        .map(|branch| branch.built.fallible.is_some())
+        .map(|branch| branch.body.built.fallible.is_some())
         .collect();
     assert_eq!(fallible, [true, false]);
 }
@@ -690,11 +690,11 @@ fn temporal(open: bool, choice: i64) -> i64 {
         let at = At::new(&program, name, 0);
         let (selection, _) = selection(at.lower(0));
         assert_eq!(
-            selection.branches[0].built.on_activation(),
+            selection.branches[0].body.built.on_activation(),
             deferred,
             "{name}"
         );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
     }
 }
 
@@ -774,11 +774,11 @@ fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
         let at = At::new(&program, name, 0);
         let (selection, _) = selection(at.lower(0));
         assert_eq!(
-            selection.branches[0].built.on_activation(),
+            selection.branches[0].body.built.on_activation(),
             deferred,
             "{name}"
         );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
     }
 }
 
@@ -856,11 +856,11 @@ fn plain_defaults(open: bool, n: i64) -> i64 {
         let at = At::new(&program, name, 0);
         let (selection, _) = selection(at.lower(0));
         assert_eq!(
-            selection.branches[0].built.on_activation(),
+            selection.branches[0].body.built.on_activation(),
             deferred,
             "{name}"
         );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
     }
 }
 
@@ -1343,9 +1343,9 @@ fn store_reached_through_a_specialization_waits_for_activation() {
     let at = At::new(&program, "store_and_node", 0);
     let (selection, _) = selection(at.lower(0));
     assert!(selection.captures.stores.is_empty());
-    let built = &selection.branches[0].built;
+    let built = &selection.branches[0].body.built;
     assert!(built.live_store && built.on_activation());
-    assert!(!selection.branches[1].built.on_activation());
+    assert!(!selection.branches[1].body.built.on_activation());
 }
 
 /// FN-9, FN-17, ERR-5: the anonymous graph body, the fallible named
@@ -1360,7 +1360,7 @@ fn activation_follows_callbacks_and_preserves_store_aliases() {
     ] {
         let at = At::new(&program, name, index);
         let (selection, _) = selection(at.lower(index));
-        let built = &selection.branches[0].built;
+        let built = &selection.branches[0].body.built;
         assert!(built.on_activation(), "{name}");
         assert_eq!(built.live_store, store, "{name}");
         if name == "choose_bad" {
@@ -1370,7 +1370,7 @@ fn activation_follows_callbacks_and_preserves_store_aliases() {
             assert_eq!(selection.captures.stores, at.locals(&["first", "second"]));
             assert!(selection.captures.configured.is_empty());
         }
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
     }
 }
 

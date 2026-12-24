@@ -407,7 +407,7 @@
 === runs 0
 === graphs 5
 --- m graph `visit` @0:77..82 line 4
-  graph inputs [offset#0, slot#1, member#2] configured [amount#3] stores [] gives [return: i64]
+  graph inputs [offset#0, slot#1, member#2] configured [amount#3] stores [] built live_store fallible @0:176..211 gives [return: i64]
     steps
       evaluate [0]
           [0] statement:
@@ -631,7 +631,7 @@
               ],
             }
 --- m graph `chosen` @0:251..257 line 9
-  graph inputs [items#0, extra#1, selected#2] configured [] stores [] gives [return: dict<i64, i64>]
+  graph inputs [items#0, extra#1, selected#2] configured [] stores [] built gives [return: dict<i64, i64>]
     steps
       %0: dict<i64, i64> = keyed_map keys @0 selected#2: set<i64> @0:348..356 inputs [whole @4 extra#1: i64 @0:412..417: i64 @0:371..376, key: i64 @0:371..376, split @2 items#0: dict<i64, i64> @0:386..391: i64 @0:371..376, config @3 value [0]: i64 @0:401..402: i64 @0:401..402] @0:338..418
           [0] value:
@@ -642,7 +642,7 @@
               category: Value,
               widened: false,
             }
-        child inputs [in#0, in#1, in#2] configured [in#3] stores [] gives [return: i64]
+        child inputs [in#0, in#1, in#2] configured [in#3] stores [] built live_store fallible @0:371..376 gives [return: i64]
           steps
             return: i64 = call m.visit [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2, p3@3 in#3 const i64 @0:126..132) @0:371..376
                 [0] callee:
@@ -659,7 +659,7 @@
                   }
       return: dict<i64, i64> = alias %0 @0:338..418
 --- m graph `folded` @0:533..539 line 14
-  graph inputs [items#0, scale#1] configured [bias#2] stores [] gives [return: i64]
+  graph inputs [items#0, scale#1] configured [bias#2] stores [] built gives [return: i64]
     steps
       %0: i64 = constant value [0]: i64 @0:683..684
           [0] value:
@@ -671,7 +671,7 @@
               widened: false,
             }
       %1: list<i64> = keyed_map positional inputs [split @1 items#0: list<i64> @0:706..711: i64 @0:697..704] @0:693..712
-        child inputs [in#0] configured [] stores [] gives [return: i64]
+        child inputs [in#0] configured [] stores [] built gives [return: i64]
           steps
             return: i64 = lifted m.add_one [0] (p0@0 in#0) admits [i64] body [1] result i64 @0:697..704
                 [0] callee:
@@ -738,7 +738,7 @@
       %2: i64 = reduction list @4 %1: list<i64> @0:693..712 seed @3 %0: i64 @0:683..684 member i64 captures [scale#1: i64 @0:608..664, value [0]: i64 @0:608..664] @0:601..713
           [0] value:
             Expr { kind: Local(2), ty: Scalar(I64), at: @0:608..664, category: Value, widened: false }
-        child inputs [in#0, in#1, in#2] configured [in#3] stores [] gives [return: i64]
+        child inputs [in#0, in#1, in#2] configured [in#3] stores [] built gives [return: i64]
           steps
             return: i64 = call anonymous [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2, p3@3 in#3 const i64 @0:576..580) @0:608..664
                 [0] callee:
@@ -933,7 +933,7 @@
                       },
                     },
                   )
-              graph inputs [acc#0, member#1, scale#2] configured [bias#3] stores [] gives [return: i64]
+              graph inputs [acc#0, member#1, scale#2] configured [bias#3] stores [] built gives [return: i64]
                 steps
                   %0: i64 = lifted core.mul_ [0] (p0@0 member#1, p1@1 scale#2) admits [i64, i64] body [1] result i64 @0:643..657
                       [0] callee:
@@ -1161,15 +1161,15 @@
                         }
       return: i64 = alias %2 @0:601..713
 --- m graph `keep` @0:768..772 line 19
-  graph inputs [acc#0, member#1] configured [] stores [] gives [return: i64?]
+  graph inputs [acc#0, member#1] configured [] stores [] built gives [return: i64?]
     steps
       return: i64? = alias acc#0 @0:809..812
 --- m graph `widened` @0:816..823 line 20
-  graph inputs [items#0, seed#1] configured [] stores [] gives [return: i64?]
+  graph inputs [items#0, seed#1] configured [] stores [] built gives [return: i64?]
     steps
       %0: i64? = view seed#1 as i64? @0:909..913
       %1: i64? = reduction list @1 items#0: list<i64?> @0:902..907 seed @2 %0: i64? @0:909..913 member i64? captures [] @0:865..914
-        child inputs [in#0, in#1] configured [] stores [] gives [return: i64?]
+        child inputs [in#0, in#1] configured [] stores [] built gives [return: i64?]
           steps
             return: i64? = call m.keep [0] (p0@0 in#0, p1@1 in#1) @0:896..900
                 [0] callee:

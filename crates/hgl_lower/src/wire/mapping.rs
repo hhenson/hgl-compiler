@@ -10,6 +10,7 @@ use hgl_diagnostics::Location;
 
 use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
 use crate::calls::{self, KeyedMapInput, KeyedMapProblem, keyed_map_call, ordered_list_reduction};
+use crate::graphs::callback_built;
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
@@ -421,6 +422,7 @@ impl Builder<'_, '_> {
                     configured,
                     stores: vec![],
                 }),
+                built: callback_built(site.program, site.instances, &call),
                 body: vec![Statement {
                     at: call.at,
                     steps: child.steps,

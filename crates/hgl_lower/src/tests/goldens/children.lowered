@@ -407,7 +407,7 @@
 === runs 0
 === graphs 14
 --- m graph `parts` @0:151..156 line 14
-  graph inputs [line#0, pair#1] configured [] stores [] gives [return: list<i64, 3>]
+  graph inputs [line#0, pair#1] configured [] stores [] built gives [return: list<i64, 3>]
     steps
       %0: m::Point = child line#0: m::Line by member 0: m::Point @0:212..222
       %1: i64 = child %0: m::Point by member 1: i64 @0:212..224
@@ -423,7 +423,7 @@
       %3: i64 = child pair#1: tuple<i64, i64> by member 1: i64 @0:229..236
       return: list<i64, 3> = made list<i64, 3> entries [%1, %2, %3] @0:211..237
 --- m graph `move_y` @0:241..247 line 15
-  graph inputs [line#0, y#1] configured [] stores [] gives [return: m::Line]
+  graph inputs [line#0, y#1] configured [] stores [] built gives [return: m::Line]
     steps
       moved#2 = alias line#0 declares Var @0:286..291
     steps
@@ -431,7 +431,7 @@
     steps
       return: m::Line = alias moved#2 @0:325..337
 --- m graph `move_start` @0:407..417 line 21
-  graph inputs [drawing#0, x#1] configured [] stores [] gives [return: m::Drawing]
+  graph inputs [drawing#0, x#1] configured [] stores [] built gives [return: m::Drawing]
     steps
       current#2 = alias drawing#0 declares Var @0:465..472
     steps
@@ -452,15 +452,15 @@
     steps
       return: m::Drawing = alias current#2 @0:529..543
 --- m graph `items` @0:549..554 line 26
-  graph inputs [xs#0] configured [] stores [] gives [return: list<i64, 2>]
+  graph inputs [xs#0] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       return: list<i64, 2> = alias xs#0 @0:592..594
 --- m graph `position` @0:598..606 line 27
-  graph inputs [i#0] configured [] stores [] gives [return: i64]
+  graph inputs [i#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = alias i#0 @0:625..626
 --- m graph `live` @0:630..634 line 28
-  graph inputs [xs#0, i#1] configured [] stores [] gives [return: i64]
+  graph inputs [xs#0, i#1] configured [] stores [] built gives [return: i64]
     steps
       %0: list<i64, 2> = call m.items [0] (p0@0 xs#0) @0:671..680
           [0] callee:
@@ -490,7 +490,7 @@
             }
       return: i64 = child %0: list<i64, 2> by followed position %1 @0:681..692 sequenced @0:671..693
 --- m graph `fixed` @0:697..702 line 29
-  graph inputs [xs#0] configured [] stores [] gives [return: i64]
+  graph inputs [xs#0] configured [] stores [] built fallible @0:734..736 gives [return: i64]
     steps
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:731..737
           [0] index:
@@ -531,7 +531,7 @@
               widened: false,
             }
 --- m graph `direct` @0:741..747 line 30
-  graph inputs [xs#0] configured [] stores [] gives [return: i64]
+  graph inputs [xs#0] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = child xs#0: list<i64> by at [0] @0:773..778
           [0] index:
@@ -543,7 +543,7 @@
               widened: false,
             }
 --- m graph `last` @0:805..809 line 32
-  graph inputs [xs#0] configured [] stores [] gives [return: i64]
+  graph inputs [xs#0] configured [] stores [] built fallible @0:838..844 gives [return: i64]
     steps
       %0: i64 = constant value [0]: i64 @0:838..844
           [0] value:
@@ -556,14 +556,14 @@
             }
       return: i64 = child xs#0: list<i64> by followed offset i64 %0 @0:838..844 @0:835..845
 --- m graph `unknown` @0:849..856 line 33
-  graph inputs [xs#0] configured [i#1] stores [] gives [return: i64]
+  graph inputs [xs#0] configured [i#1] stores [] built gives [return: i64]
     steps
       %0: i64 = constant value [0]: i64 @0:899..900
           [0] value:
             Expr { kind: Local(1), ty: Scalar(I64), at: @0:899..900, category: Value, widened: false }
       return: i64 = child xs#0: list<i64> by followed offset i64 %0 @0:899..900 @0:896..901
 --- m graph `entry` @0:905..910 line 34
-  graph inputs [book#0] configured [] stores [] gives [return: i64]
+  graph inputs [book#0] configured [] stores [] built gives [return: i64]
     steps
       %0: str = constant value [0]: str @0:948..951
           [0] value:
@@ -576,35 +576,35 @@
             }
       return: i64 = child book#0: dict<str, i64> by followed key %0 @0:948..951 @0:943..952
 --- m graph `current` @0:956..963 line 35
-  graph inputs [book#0, key#1] configured [] stores [] gives [return: i64]
+  graph inputs [book#0, key#1] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = child book#0: dict<str, i64> by followed key key#1 @0:1011..1014 @0:1006..1015
 --- m graph `bind` @0:1089..1093 line 38
-  graph inputs [flag#0, a#1, b#2] configured [] stores [] gives [return: list<i64, 2>]
+  graph inputs [flag#0, a#1, b#2] configured [] stores [] built gives [return: list<i64, 2>]
     steps
       reserve x#3
     steps
       %0: i64, x#3 = selection if flag#0: bool @0:1170..1174 inputs [a#1, b#2] configured [] stores [] @0:1167..1219
-        branch true declares [x#3] sources [a#1, x#3] built
-          body inputs [a#1, b#2] configured [] stores [] gives [%0: i64, x#3]
+        branch true declares [x#3] sources [a#1, x#3]
+          body inputs [a#1, b#2] configured [] stores [] built gives [%0: i64, x#3]
             steps
               x#3 = alias a#1 @0:1177..1182
             steps
-        branch false declares [x#3] sources [b#2, x#3] built
-          body inputs [a#1, b#2] configured [] stores [] gives [%0: i64, x#3]
+        branch false declares [x#3] sources [b#2, x#3]
+          body inputs [a#1, b#2] configured [] stores [] built gives [%0: i64, x#3]
             steps
               x#3 = alias b#2 @0:1202..1207
             steps
       %1: i64 = selection if flag#0: bool @0:1224..1228 inputs [b#2, x#3] configured [] stores [] @0:1221..1245
-        branch true declares [] sources [x#3] built
-          body inputs [b#2, x#3] configured [] stores [] gives [%1: i64]
+        branch true declares [] sources [x#3]
+          body inputs [b#2, x#3] configured [] stores [] built gives [%1: i64]
             steps
-        branch false declares [] sources [b#2] built
-          body inputs [b#2, x#3] configured [] stores [] gives [%1: i64]
+        branch false declares [] sources [b#2]
+          body inputs [b#2, x#3] configured [] stores [] built gives [%1: i64]
             steps
       return: list<i64, 2> = made list<i64, 2> entries [%0, %1] sequenced @0:1166..1246
 --- m graph `shift` @0:1325..1330 line 46
-  graph inputs [pair#0, other#1, flag#2, by#3] configured [] stores [] gives [return: tuple<i64, m::Line>]
+  graph inputs [pair#0, other#1, flag#2, by#3] configured [] stores [] built gives [return: tuple<i64, m::Line>]
     steps
       next#4 = alias pair#0 declares Var @0:1431..1435
     steps
@@ -612,13 +612,13 @@
       %1: m::Point = child %0: m::Line by member 0: m::Point saved @0:1447..1460
       %2: i64 = child %1: m::Point by member 1: i64 saved @0:1447..1462
       %3: i64, next#4 = selection if flag#2: bool @0:1469..1473 inputs [other#1, by#3, next#4] configured [] stores [] @0:1466..1513
-        branch true declares [] sources [by#3, next#4] built
-          body inputs [other#1, by#3, next#4] configured [] stores [] gives [%3: i64, next#4]
+        branch true declares [] sources [by#3, next#4]
+          body inputs [other#1, by#3, next#4] configured [] stores [] built gives [%3: i64, next#4]
             steps
               next#4 = alias other#1 @0:1476..1488
             steps
-        branch false declares [] sources [by#3, next#4] built
-          body inputs [other#1, by#3, next#4] configured [] stores [] gives [%3: i64, next#4]
+        branch false declares [] sources [by#3, next#4]
+          body inputs [other#1, by#3, next#4] configured [] stores [] built gives [%3: i64, next#4]
             steps
       %4: i64 = lifted core.add_ [0] (p0@0 %2, p1@1 %3) admits [i64, i64] body [1] result i64 sequenced @0:1447..1513
           [0] callee:

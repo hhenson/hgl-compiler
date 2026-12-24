@@ -696,6 +696,27 @@ fn composed_graph<'a>(
     Some((Some(identity), body))
 }
 
+/// FN-9, UNIT-7: the parent has already evaluated the supplied arguments.
+/// Only defaults and the selected graph body run while building this child.
+pub(crate) fn callback_built(
+    program: &Program,
+    instances: &Instances,
+    call: &Expr,
+) -> crate::selection::Built {
+    let body = composed_graph(program, instances, call).map(|(_, body)| body);
+    let live_store = body.is_some_and(|body| {
+        composes_store(program, instances, &body.locals, &body.statements, &[])
+    });
+    let fallible = default_may_fail(program, call)
+        || body.is_some_and(|body| {
+            computed_while_built(program, instances, &body.statements, &[]).is_some()
+        });
+    crate::selection::Built {
+        live_store,
+        fallible: fallible.then_some(call.at),
+    }
+}
+
 /// FN-9, CRUN-7: follow graph composition through lowered specializations
 /// and anonymous bodies. Node bodies run later in their hooks.
 fn composes_store_in(

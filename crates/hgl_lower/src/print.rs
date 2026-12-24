@@ -914,10 +914,9 @@ impl<'a> Printer<'a> {
             .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
-            "branch {key} declares [{}] sources [{}] {}",
+            "branch {key} declares [{}] sources [{}]",
             declares.join(", "),
-            sources.join(", "),
-            built(&branch.built)
+            sources.join(", ")
         );
         self.flush(out, indent, line);
         self.graph_at(out, indent + INDENT, "body", &branch.body, Names::Locals);
@@ -969,9 +968,10 @@ impl<'a> Printer<'a> {
     fn graph_at(&self, out: &mut String, indent: usize, label: &str, graph: &Graph, names: Names) {
         let _ = writeln!(
             out,
-            "{}{label} {} gives [{}]",
+            "{}{label} {} {} gives [{}]",
             pad(indent),
             self.captures(&graph.captures, names),
+            built(&graph.built),
             self.outputs(&graph.gives)
         );
         self.statements(out, indent + INDENT, &graph.body);
