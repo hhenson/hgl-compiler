@@ -3,6 +3,7 @@
 //! (GEN-2, GEN-5, GEN-6). Part of the typing pass ([`super`]): a symbol
 //! and a call of an operator by its name both select here.
 
+use super::modes::Modes;
 use crate::program_tables::InstanceTagTest;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
@@ -69,9 +70,10 @@ use super::operators::{
     unreadable,
 };
 use super::read_results::Event;
-use super::requirement_solver::AdmissionFrame;
+use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::holds;
-use super::requirements::{Condition, passes_value_on};
+use super::requirements::{Condition, Unvalued, passes_value_on};
+pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -140,10 +142,15 @@ struct FunctionTrial<'a> {
     request: Option<Requested>,
 }
 
+/// The candidates, by module and declaration, that have the form of the
+/// operands and whose own condition does not hold.
+pub(super) type Refused = RefCell<HashSet<(usize, usize)>>;
+
 #[derive(Clone, Copy, Default)]
 struct AdmissionOptions<'a> {
     // Distinct declarations that passed admission, before any ranking.
     admitted: Option<&'a RefCell<HashSet<(usize, usize)>>>,
+    refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
@@ -212,14 +219,15 @@ impl<'a> Typer<'a> {
 
     /// Test a named requirement with every supplied result or nullable
     /// operand whole. Required calls cannot materialize implicit reads
-    /// (GEN-16, ERR-15).
+    /// (GEN-16, ERR-15). `refused` is given each candidate that has the
+    /// form of the operands and whose own condition does not hold.
     pub(super) fn admitted_for_requirement(
         &mut self,
         operator: OperatorRef,
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        frame: Option<AdmissionFrame>,
+        (frame, refused): (Option<AdmissionFrame>, &Refused),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -227,6 +235,7 @@ impl<'a> Typer<'a> {
             given,
             wanted,
             AdmissionOptions {
+                refused: Some(refused),
                 requirement_probe: true,
                 frame,
                 ..AdmissionOptions::default()
@@ -776,7 +785,9 @@ impl<'a> Typer<'a> {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
+                    equal: &|_, _, _| None,
                     type_of: &|written| (written == name).then(|| ty.clone()),
+                    declared: &|_| None,
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
@@ -790,7 +801,7 @@ impl<'a> Typer<'a> {
                         .then(|| super::requirements::category_holds(program, ty, category))
                         .flatten()
                     },
-                    unvalued: &std::cell::Cell::new(false),
+                    unvalued: &std::cell::Cell::new(None),
                 };
                 holds(condition, &partial) == Some(false)
             };
@@ -1149,10 +1160,16 @@ impl<'a> Typer<'a> {
                     )
                 });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                // GEN-7b: the operator's own condition is every candidate's.
+                if (public_holds == Some(false) || matches!(admits, Admits::No | Admits::Guarded))
+                    && let Some(refused) = options.refused
+                {
+                    refused.borrow_mut().insert((module, declaration));
+                }
                 if public_holds == Some(false) {
                     continue;
                 }
-                if !matches!(admits, Admits::Yes | Admits::Unknown) {
+                if !matches!(admits, Admits::Yes | Admits::Unknown(_)) {
                     let trial = CandidateTrial {
                         operator,
                         public,
@@ -1274,8 +1291,12 @@ impl<'a> Typer<'a> {
                     default,
                     nullable_result_fallback,
                     selecting: None,
+                    unjudged: match admits {
+                        Admits::Unknown(unjudged) => unjudged,
+                        _ => None,
+                    },
                 };
-                if admits == Admits::Unknown {
+                if matches!(admits, Admits::Unknown(_)) {
                     if possible_reads
                         .as_ref()
                         .is_none_or(|(fewest, _)| reads.len() < *fewest)
@@ -1905,7 +1926,7 @@ impl<'a> Typer<'a> {
 
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
     fn rank_admitted(
-        &self,
+        &mut self,
         operator: OperatorRef,
         given: &[Given],
         widening: bool,
@@ -1943,23 +1964,24 @@ impl<'a> Typer<'a> {
                 public,
             )
         };
-        let (mut selected, untold) = selection::rank(
+        let (mut selected, pending) = selection::rank(
             admitted.known,
             admitted.possible,
-            admitted.untold,
             generic_operand,
             exact,
             structurally_outranks,
         );
+        let untold = admitted.untold || !pending.is_empty();
+        let unjudged = pending.iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
             Self::prefer_widened(&mut selected, given);
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.modes.graph || self.modes.value_code) && selected.len() > 1 {
+        if (self.modes.graph() || self.modes.value_code()) && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
-                    self.modes.graph,
+                    self.modes.graph(),
                     given.iter().map(|given| self.category(&given.value)),
                 )
             });
@@ -1989,6 +2011,9 @@ impl<'a> Typer<'a> {
                 position += 1;
                 !outranked[position - 1]
             });
+        }
+        if let Some(unjudged) = unjudged {
+            self.solver.note_unjudged(unjudged);
         }
         if let [chosen] = &selected[..] {
             self.leave_default(chosen, true);
@@ -2226,8 +2251,8 @@ impl<'a> Typer<'a> {
         // GEN-5: in a test's or an application's value code "a temporal
         // candidate it selects rejects" (TST-3, UNIT-14), the code
         // proposed as `call.role`.
-        if self.modes.value_code
-            && !self.modes.graph
+        if self.modes.value_code()
+            && !self.modes.graph()
             && matches!(
                 program.modules[module].declarations[declaration]
                     .kind
@@ -2473,7 +2498,7 @@ impl<'a> Typer<'a> {
         // Not while an enclosing call's candidates are ranked: the
         // selected reading checks it, a kept lambda's replay included
         // (GEN-5, FN-17).
-        if !self.modes.defer_parts {
+        if !self.modes.defer_parts() {
             self.check_structural(
                 (module, declaration),
                 (&generics, &type_packs),
@@ -2519,7 +2544,7 @@ impl<'a> Typer<'a> {
         }
         let deferred = selecting.is_some();
         let kind = if let Some(selecting) = selecting {
-            if self.modes.graph {
+            if self.modes.graph() {
                 self.constants_of(&kind);
             }
             let braced = selecting
@@ -2542,7 +2567,7 @@ impl<'a> Typer<'a> {
             }
             // GEN-5 and FN-6: a value-only operator keeps its call's
             // phase even when GEN-7 defers candidate selection.
-            let value_only = self.modes.graph
+            let value_only = self.modes.graph()
                 && self
                     .value_candidates(operator)
                     .iter()
@@ -2920,6 +2945,64 @@ impl<'a> Typer<'a> {
             let ty = option_type(name)?;
             typer.borrow().read_value(node.view(), Some(&ty)).ok()
         };
+        // GEN-3: a condition not told is no admission either way. What the
+        // call leaves open, an option given at run time or a type of the
+        // caller's, is for the caller to settle. Where it leaves nothing
+        // open the condition is one this compiler cannot judge, which is
+        // not taken to hold: the call says so where that candidate could be
+        // the one it takes ([`selection::rank`]). A requirement the
+        // condition names can be what is not judged.
+        let earlier = typer.borrow_mut().solver.replace_unjudged(None);
+        let misdeclared = typer.borrow().solver.misdeclared();
+        let verdict = |held: Option<bool>, unvalued: Option<Unvalued>| {
+            // ERR-9: the operator the condition names is reported where
+            // it is declared.
+            let reported = typer.borrow().solver.misdeclared() > misdeclared;
+            let below = typer.borrow_mut().solver.replace_unjudged(earlier);
+            match held {
+                Some(true) => Admits::Yes,
+                Some(false) if option_guard || quantified => Admits::Guarded,
+                Some(false) => Admits::No,
+                None => {
+                    // One rejected where it is written is not reported again
+                    // at a call (ERR-9).
+                    if super::requirements::rejected_where_written(
+                        typer.borrow().results.diagnostics,
+                        &condition,
+                    ) {
+                        return Admits::Unknown(below);
+                    }
+                    let constant = unvalued == Some(Unvalued::Constant);
+                    let known = || {
+                        // A pack's own argument says nothing of it: the
+                        // types it takes are in `type_packs`.
+                        let one = signature.generics.iter().zip(generics);
+                        one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+                            .all(|(_, given)| {
+                                super::requirements::all_known(std::slice::from_ref(given))
+                            })
+                            && type_packs.iter().all(|pack| {
+                                pack.types
+                                    .iter()
+                                    .all(|ty| whole(ty) && !names_parameter(ty))
+                            })
+                            && condition_option_names(program, &condition, &signature.parameters)
+                                .iter()
+                                .all(|name| {
+                                    value_of(name).is_some_and(|value| {
+                                        super::requirements::resolved_default_constant(&value)
+                                    })
+                                })
+                    };
+                    let own =
+                        (constant || below.is_none() && !reported && known()).then_some(Unjudged {
+                            candidate: (module, declaration),
+                            constant,
+                        });
+                    Admits::Unknown(own.or(below))
+                }
+            }
+        };
         if quantified {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.
@@ -2929,7 +3012,7 @@ impl<'a> Typer<'a> {
                     options.push((name, ty, value));
                 }
             }
-            let held = typer
+            let (held, unvalued) = typer
                 .borrow_mut()
                 .requires_told_with_options(
                     (module, declaration),
@@ -2937,23 +3020,28 @@ impl<'a> Typer<'a> {
                     &laws,
                     &options,
                 )
-                .and_then(|(_, held, _)| held);
-            return match held {
-                Some(true) => Admits::Yes,
-                Some(false) if option_guard || quantified => Admits::Guarded,
-                Some(false) => Admits::No,
-                None => Admits::Unknown,
-            };
+                .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
+            return verdict(held, unvalued);
         }
-        // A candidate's condition not told is no admission either way
-        // (`Admits::Unknown`), whatever it is not told for.
-        let unvalued = std::cell::Cell::new(false);
+        let unvalued = std::cell::Cell::new(None);
         let condition_of: Condition = Condition {
             program,
             value_of: &value_of,
             constant: &constant,
+            equal: &|left, right, keys| {
+                super::constants::equal_operands(
+                    (left, right),
+                    &signature.generics,
+                    &[map.as_slice(), keys].concat(),
+                    (program, &typer.borrow().constants),
+                )
+            },
             type_of: &type_of,
-            annotation: &written,
+            declared: &|name| {
+                let ty = program.specialize_type(&option_type(name)?, &map);
+                (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            },
+            annotation: &supplied,
             callable: &callable,
             category: &|node, category| {
                 let ty = node
@@ -2966,12 +3054,7 @@ impl<'a> Typer<'a> {
         };
         let held = holds(&condition, &condition_of);
         typer.borrow_mut().condition_read(before, held);
-        match held {
-            Some(true) => Admits::Yes,
-            Some(false) if option_guard || quantified => Admits::Guarded,
-            Some(false) => Admits::No,
-            None => Admits::Unknown,
-        }
+        verdict(held, unvalued.get())
     }
 
     /// The GEN-18 answers and the option values a candidate's `condition`
@@ -3467,14 +3550,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         let read = self.source_constant(node, expected)?;
-        if self.env.instance().is_empty() && self.flow.bound.is_empty() {
+        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return Ok(read);
         }
         Ok(read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
-                .chain(&self.flow.bound)
+                .chain(self.flow.bound())
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -3487,7 +3570,7 @@ impl<'a> Typer<'a> {
     /// its locals and written type arguments see the same bindings.
     /// Those bindings can settle a query inside a tuple position's type.
     pub(super) fn membership_type(&self, ty: Type) -> Type {
-        if !self.modes.trying_member {
+        if !self.modes.trying_member() {
             return ty;
         }
         let map: Vec<_> = self
@@ -3624,8 +3707,8 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let admits_without_membership =
-            memberships.is_empty() && !untold && (provisional.is_some() || !uses_member);
-        if admits_without_membership && (!generic_operands || provisional.is_none()) {
+            memberships.is_empty() && (provisional.is_some() || !untold && !uses_member);
+        if admits_without_membership && (provisional.is_none() || !generic_operands && !untold) {
             return Settled::Elsewhere;
         }
         let program = self.env.program;
@@ -3645,7 +3728,7 @@ impl<'a> Typer<'a> {
             place: wanted.place.cloned(),
             among: wanted.among.clone(),
             explicit_result: wanted.explicit_result,
-            graph: self.modes.graph,
+            graph: self.modes.graph(),
             scope: None,
             result: None,
             result_read: None,
@@ -3658,7 +3741,7 @@ impl<'a> Typer<'a> {
                 record.result = chosen.taken.result.clone();
                 chosen.selecting = Some(Box::new(record));
             }
-            return Settled::Elsewhere;
+            return Settled::Provisional;
         }
         // The report where nothing the `requires` states settles it.
         let operator_name =
@@ -3704,89 +3787,93 @@ impl<'a> Typer<'a> {
             return Settled::Rejected(proof_limit(self));
         }
         // Each combination of members, as an instance would have it.
-        let was_trying = std::mem::replace(&mut self.modes.trying_member, true);
-        let bound = self.flow.bound.clone();
+        let bound = self.flow.bound().to_vec();
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
         let mut tried = 0;
-        for combination in &ordinary_trials {
-            let bindings: Vec<_> = bound
-                .iter()
-                .chain(combination)
-                .map(|(at, arg)| (*at, arg))
-                .collect();
-            let projected = domains.with_trial_keys(&bindings);
-            let domains = projected.as_ref().unwrap_or(&domains);
-            let Some(member_choices) =
-                self.stated_member_choices(&evidence_types, &bindings, &relevant, &values, domains)
-            else {
-                continue;
-            };
-            let mut member_trials = domains.member_trials(&member_choices);
-            if member_choices.is_empty() {
-                if memberships.is_empty() {
-                    failed = Some((Vec::new(), Vec::new(), unsettled(self)));
+        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+            for combination in &ordinary_trials {
+                let bindings: Vec<_> = bound
+                    .iter()
+                    .chain(combination)
+                    .map(|(at, arg)| (*at, arg))
+                    .collect();
+                let projected = domains.with_trial_keys(&bindings);
+                let domains = projected.as_ref().unwrap_or(&domains);
+                let Some(member_choices) = typer.stated_member_choices(
+                    &evidence_types,
+                    &bindings,
+                    &relevant,
+                    &values,
+                    domains,
+                ) else {
+                    continue;
+                };
+                let mut member_trials = domains.member_trials(&member_choices);
+                if member_choices.is_empty() {
+                    if memberships.is_empty() {
+                        failed = Some((Vec::new(), Vec::new(), unsettled(typer)));
+                        break;
+                    }
+                    member_trials.push(Vec::new());
+                }
+                tried += member_trials.len();
+                if tried > crate::INSTANCES {
+                    failed = Some((Vec::new(), Vec::new(), proof_limit(typer)));
                     break;
                 }
-                member_trials.push(Vec::new());
-            }
-            tried += member_trials.len();
-            if tried > crate::INSTANCES {
-                failed = Some((Vec::new(), Vec::new(), proof_limit(self)));
-                break;
-            }
-            let env = (*self.env)
-                .clone()
-                .with_arguments(combination.iter().cloned().collect());
-            let rejected = self.with_env(env, |typer| {
-                member_trials.into_iter().find_map(|members| {
-                    let mark = typer.mark();
-                    let selected = if members.is_empty() {
-                        // GEN-7, EXPR-5: a selected result is of the type
-                        // the member's instance selects for it (#734).
-                        let values = typer.trial_values(&record, combination, 0);
-                        typer.select_at_instance(&record, combination, &no_packs, values)
-                    } else {
-                        // Stated member types can use symbolic keys. They
-                        // supply just those members, without a pack's arity.
-                        let known = |pack, _: &str, key: &Constant| {
-                            members.iter().find_map(|((at, given), ty)| {
-                                (*at == pack && given.value.same(&key.value) == Some(true))
-                                    .then(|| ty.clone())
+                let env = (*typer.env)
+                    .clone()
+                    .with_arguments(combination.iter().cloned().collect());
+                let rejected = typer.with_env(env, |typer| {
+                    member_trials.into_iter().find_map(|members| {
+                        let mark = typer.mark();
+                        let selected = if members.is_empty() {
+                            // GEN-7, EXPR-5: a selected result is of the type
+                            // the member's instance selects for it (#734).
+                            let values = typer.trial_values(&record, combination, 0);
+                            typer.select_at_instance(&record, combination, &no_packs, values)
+                        } else {
+                            // Stated member types can use symbolic keys. They
+                            // supply just those members, without a pack's arity.
+                            let known = |pack, _: &str, key: &Constant| {
+                                members.iter().find_map(|((at, given), ty)| {
+                                    (*at == pack && given.value.same(&key.value) == Some(true))
+                                        .then(|| ty.clone())
+                                })
+                            };
+                            let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
+                            let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
+                            typer.select_with_types(&record, combination, None, &|ty| {
+                                placed(
+                                    substitute_with_members(ty, &bindings, &known, bound),
+                                    &declared,
+                                )
                             })
                         };
-                        let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
-                        let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
-                        typer.select_with_types(&record, combination, None, &|ty| {
-                            placed(
-                                substitute_with_members(ty, &bindings, &known, bound),
-                                &declared,
-                            )
-                        })
-                    };
-                    let outcome = match selected {
-                        // What a call is held to once its candidate is selected
-                        // (`Typer::called`): a `var` parameter's place among them.
-                        AtInstance::Selected(chosen, given) => {
-                            let start = typer.results.diagnostics.len();
-                            typer.called(operator, *chosen, given, Vec::new(), (form, name));
-                            typer.results.diagnostics.as_slice()[start..]
-                                .first()
-                                .cloned()
-                        }
-                        AtInstance::Rejected(report) => Some(report),
-                        AtInstance::Untold => Some(unsettled(typer)),
-                    };
-                    typer.take_back(mark, false);
-                    outcome.map(|report| (combination.clone(), members, report))
-                })
-            });
-            if rejected.is_some() {
-                failed = rejected;
-                break;
+                        let outcome = match selected {
+                            // What a call is held to once its candidate is selected
+                            // (`Typer::called`): a `var` parameter's place among them.
+                            AtInstance::Selected(chosen, given) => {
+                                let start = typer.results.diagnostics.len();
+                                typer.called(operator, *chosen, given, Vec::new(), (form, name));
+                                typer.results.diagnostics.as_slice()[start..]
+                                    .first()
+                                    .cloned()
+                            }
+                            AtInstance::Rejected(report) => Some(report),
+                            AtInstance::Untold => Some(unsettled(typer)),
+                        };
+                        typer.take_back(mark, false);
+                        outcome.map(|report| (combination.clone(), members, report))
+                    })
+                });
+                if rejected.is_some() {
+                    failed = rejected;
+                    break;
+                }
             }
-        }
-        self.modes.trying_member = was_trying;
+        });
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
@@ -3941,7 +4028,7 @@ impl<'a> Typer<'a> {
         values: Option<Vec<Expr>>,
         project: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
-        self.modes.graph = selecting.graph;
+        self.modes.select_in_composition(selecting.graph);
         let operator = selecting.operator;
         let program = self.env.program;
         let Some(Detail::Callable(public)) = program.modules[operator.module]
@@ -3958,7 +4045,7 @@ impl<'a> Typer<'a> {
         // GEN-5, GEN-7 D2, TYPE-18: a member can settle a query in
         // either an operand or the result requested of the candidate.
         let resolve = |ty| {
-            if self.modes.trying_member {
+            if self.modes.trying_member() {
                 program.resolve_instance_type(ty)
             } else {
                 ty
@@ -4039,7 +4126,7 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
-        let (mut selected, untold) = self.with_call_requirements(
+        let ((mut selected, untold), unjudged) = self.with_call_requirements(
             operator,
             &given,
             &wanted,
@@ -4071,12 +4158,23 @@ impl<'a> Typer<'a> {
                 });
             return AtInstance::Rejected(report);
         }
+        // GEN-7b: in a trial, one candidate known to take the call admits it,
+        // though a parameter the `requires` does not list is still open.
+        let untold = untold && !(self.modes.trying_member() && selected.len() == 1);
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold
                 && let Some(report) = self.past_requiring_since(past_requiring, selecting.name)
             {
                 return AtInstance::Rejected(report);
+            }
+            // GEN-3: so is a condition this compiler cannot judge.
+            if untold && let Some(unjudged) = unjudged {
+                return AtInstance::Rejected(super::requirements::unjudged_candidate(
+                    program,
+                    unjudged,
+                    selecting.name,
+                ));
             }
             return AtInstance::Untold;
         }
@@ -4118,14 +4216,14 @@ impl<'a> Typer<'a> {
     pub(super) fn fit_result(&mut self, value: Expr, result: &Type, place: &str) -> Expr {
         // A graph may already admit the provisional connection, while
         // a nullable result still decides how it reads the selected call.
-        if self.modes.graph && matches!(result, Type::Nullable(_)) {
+        if self.modes.graph() && matches!(result, Type::Nullable(_)) {
             self.record_result_read(&value, Some((result, place)));
         }
         // A projected field can be known nullable before its inferred
         // constructor arguments decide the payload. The graph instance
         // fits that result once the payload and category settle (EXPR-5).
-        if self.modes.graph
-            && self.modes.hook.is_none()
+        if self.modes.graph()
+            && self.modes.hook().is_none()
             && matches!(&value.ty, Type::Nullable(payload) if **payload == Type::Unknown)
             && self.category(&value) == ValueCategory::Unsettled
         {
@@ -4179,7 +4277,7 @@ impl<'a> Typer<'a> {
     /// other rejects". It points at the option in the generic body.
     pub(super) fn option_fails(&mut self, selecting: &Selecting) -> Option<Diagnostic> {
         // In composition the candidates are the temporal ones too (GEN-5).
-        self.modes.graph = selecting.graph;
+        self.modes.select_in_composition(selecting.graph);
         let operator = selecting.operator;
         let program = self.env.program;
         let own: Vec<Location> = self.env.instance().iter().map(|(at, _)| *at).collect();
@@ -4230,19 +4328,6 @@ impl<'a> Typer<'a> {
         }
         None
     }
-}
-
-/// What a call in a generic body comes to where a generic parameter of
-/// the body bears on its candidate ([`Typer::select_per_instance`]).
-pub(super) enum Settled {
-    /// None does: the call is read as any other.
-    Elsewhere,
-    /// The body's `requires` authorises it, and each instance selects
-    /// its candidate: what it gives in the body.
-    Deferred(Type),
-    /// Nothing the body's `requires` states settles it, or a member it
-    /// admits has no candidate: the report, at the declaration.
-    Rejected(hgl_diagnostics::Diagnostic),
 }
 
 /// Every combination of the members of `memberships`, one member for
@@ -4570,11 +4655,11 @@ pub(crate) fn select_in_instance(
             && !test.keeps_result_type
             && let Some(local) = test.local
             && matches!(expression.ty, Type::Result { .. })
-            && typer.flow.locals[local].ty != expression.ty
+            && typer.flow.locals()[local].ty != expression.ty
         {
             // EXPR-3 and ERR-3: a tag-only local takes the selected
             // result type from its initializer.
-            typer.flow.locals[local].ty = expression.ty.clone();
+            typer.flow.settle_type(local, expression.ty.clone());
             retagged.insert(local);
         }
     });
@@ -4583,11 +4668,11 @@ pub(crate) fn select_in_instance(
             if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
                 && retagged.contains(&local)
             {
-                expression.ty = typer.flow.locals[local].ty.clone();
+                expression.ty = typer.flow.locals()[local].ty.clone();
             }
         });
     }
-    body.locals = typer.flow.locals;
+    body.locals = typer.flow.take_locals();
     changed_results
 }
 
@@ -4944,8 +5029,9 @@ enum Admits {
     /// not declare.
     Misfit,
     /// It cannot be told: a condition of the candidate reads an option
-    /// whose value at the call is no constant this pass reads.
-    Unknown,
+    /// whose value at the call is no constant this pass reads. Where the
+    /// call leaves nothing open, what this compiler cannot judge (GEN-3).
+    Unknown(Option<Unjudged>),
 }
 
 /// What a call asks of a candidate's result (GEN-5: "the requested
@@ -5542,6 +5628,9 @@ pub(super) struct Chosen<'s> {
     pub(super) nullable_result_fallback: bool,
     /// The call to select again after its generic operand types are known (GEN-7).
     selecting: Option<Box<Selecting>>,
+    /// Set for a candidate this compiler cannot tell to admit the call,
+    /// though the call leaves nothing in its `requires` open (GEN-3).
+    unjudged: Option<Unjudged>,
 }
 
 impl Chosen<'_> {
@@ -6545,10 +6634,9 @@ mod tests {
             )
             .unwrap();
         let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
-        assert!(
-            diagnostics.is_empty(),
-            "unexpected diagnostics: {diagnostics:?}"
-        );
+        // GEN-3: the ordinary parameter rejects where the `requires`
+        // names it. It still tells which candidate a call is for.
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let module = program.module("m").unwrap();
         let index = module
             .declarations

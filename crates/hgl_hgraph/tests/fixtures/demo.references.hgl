@@ -255,3 +255,4 @@ test a_branch_given_an_empty_reference_is_silent {
         low:  [   1,    _,     _,    _, 5],
     )  ==     [   _,    1,     _,    _, _]
 }
+# eval-run: compiler, 15 tests: baseline 2026-12-06

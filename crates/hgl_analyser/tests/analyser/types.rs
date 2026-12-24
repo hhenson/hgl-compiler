@@ -1305,55 +1305,83 @@ fn a_value_functions_signature_is_of_ordinary_values() {
     );
 }
 
-// ---- A const option in a constraint ----
+// ---- A parameter in a constraint ----
 
-/// GEN-6: "A candidate states in `requires` the values of a const
-/// option it is for, by comparing the option with constants: `requires
-/// zero == .error`, `requires zero in {.ieee, .nan}` ... A temporal
-/// candidate marks the option `const` as its operator does. Every
-/// parameter of a value candidate is a value, so it writes the option
-/// with no marker."
-///
-/// The option is a value there: it is not read as a type, and nothing is
-/// reported.
+/// GEN-3: a `requires` says what must hold of "a declaration's generic
+/// parameters". An ordinary parameter marked `const` is fixed only when
+/// the graph is built (FN-1), so one that names it rejects where it is
+/// written, of a candidate as of any function: "An option that selects
+/// among candidates is a generic value parameter" (GEN-6e). The report
+/// says how to write it, and a call adds none of its own (ERR-9).
 #[test]
-fn a_const_option_compared_in_a_constraint_is_no_type() {
+fn a_const_parameter_in_a_constraint_is_rejected() {
     let checked = module(concat!(
         "export enum Zero { ieee, nan, error }\n",
         "operator ratio<L, R, O>(lhs: L, rhs: R, const zero: Zero = .ieee) -> O\n",
-        // The specification's example: temporal candidates.
         "native impl fn ratio(lhs: f64, rhs: f64, const zero: Zero) -> f64\n",
         "    requires zero in {.ieee, .nan}\n",
-        "native impl fn ratio(lhs: f64, rhs: f64, const zero: Zero) -> result<f64, error>\n",
-        "    requires zero == .error\n",
-        // Value candidates, HGL and native, keep the public modifier.
         "native impl const fn ratio(lhs: i64, rhs: i64, const zero: Zero) -> f64\n",
-        "    requires zero in {.ieee, .nan}\n",
-        "impl const fn ratio(lhs: str, rhs: str, const zero: Zero) -> str requires zero == .nan => lhs\n",
+        "    requires zero == .error\n",
         // The constant may stand on either side of `==`.
         "impl const fn ratio(lhs: bool, rhs: bool, const zero: Zero) -> bool requires .nan == zero => lhs\n",
-        // A const parameter of a function that is no candidate.
-        "fn scaled(value: f64, const mode: Zero) -> f64 requires mode == .ieee => value\n",
-        // An option of the candidate's own, which its operator does not
-        // declare: "it may declare further const options of its own".
+        // An option of the candidate's own, marked or not.
         "operator halved<T>(value: T) -> T\n",
-        "impl const fn halved(value: f64, zero: Zero = .ieee) -> f64\n",
-        "    requires zero in {.ieee, .nan} => value\n",
-        "native impl fn halved(value: i64, const zero: Zero) -> i64\n",
-        "    requires zero == .error\n",
+        "impl const fn halved(value: f64, zero: Zero = .ieee) -> f64 requires zero == .ieee => value\n",
+        // Functions that are no candidates, and a constant by its name.
+        "const Z: Zero = .ieee\n",
+        "fn scaled(value: f64, const mode: Zero) -> f64 requires mode == Z => value\n",
+        "const fn f(const y: i64) -> i64 requires y == 1 => y\n",
+        "const fn g(const y: i64) -> i64 requires y + 1 == 2 => y\n",
+        "const fn calls() -> i64 => f(1) + f(2) + g(1) + g(2)\n",
+        "fn graph(value: f64) -> f64 => scaled(value, .nan)\n",
+        // The two ways the report gives.
+        "const fn generic<const y: i64>() -> i64 requires y == 1 => y\n",
+        "const fn checked(const y: i64) -> i64 expect y == 1 raises \"numeric.out_of_range\" => y\n",
+        "const fn ways() -> i64 => generic(y: 1) + checked(1)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
-    // No type was written where the option stands.
-    assert!(!written(&checked).iter().any(|ty| ty == "_"));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:14 type/type.not_a_type UNIT-10",
+            "m.hgl:7:14 type/type.not_a_type UNIT-10",
+            "m.hgl:8:86 type/type.not_a_type UNIT-10",
+            "m.hgl:10:70 type/type.not_a_type UNIT-10",
+            "m.hgl:12:57 type/type.not_a_type UNIT-10",
+            "m.hgl:13:42 type/type.not_a_type UNIT-10",
+            "m.hgl:14:42 type/type.not_a_type GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+    let told = checked
+        .report
+        .matches("to test `y`, declare it as a generic value parameter, `<const y: ...>`, or check it in the body")
+        .count();
+    assert_eq!(told, 2, "{}", checked.report);
 }
 
-/// GEN-3: "`requires` ... cannot inspect temporal values". GEN-6 admits
-/// a const option, and no other parameter: a temporal input, a
-/// parameter of a value function that is no candidate, and a parameter
-/// its operator does not mark `const` are each still read as the type
-/// they are not. So is an option anywhere but as an operand of `==` or
-/// `in`, and one compared with a type: GEN-6 compares "the option with
-/// constants".
+/// ERR-9: a call of a candidate whose `requires` is rejected where it is
+/// written does not report the same condition again as one not judged.
+#[test]
+fn a_candidates_rejected_constraint_is_not_reported_at_its_calls() {
+    let checked = module(concat!(
+        "const F: str = format(\"{}\", 1)\n",
+        "operator near(x: i64, const w: str = \"v\") -> i64\n",
+        "impl const fn near(x: i64, const w: str = \"v\") -> i64 requires w == F => 2\n",
+        "const fn a() -> i64 => near(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:64 type/type.not_a_type UNIT-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3: "`requires` ... cannot inspect temporal values", nor any other
+/// parameter: a temporal input, a parameter of a value function, and an
+/// option, wherever it stands and whatever it is compared with, are each
+/// read as the type they are not.
 #[test]
 fn another_parameter_in_a_constraint_is_rejected() {
     let checked = module(concat!(
@@ -1401,7 +1429,7 @@ fn another_parameter_in_a_constraint_is_rejected() {
     // Each says what a constraint may name.
     let noted = checked
         .report
-        .matches("a constraint compares a `const` option with constants")
+        .matches("a `requires` reads generic parameters and constants")
         .count();
     assert_eq!(noted, checked.findings.len(), "{}", checked.report);
 }

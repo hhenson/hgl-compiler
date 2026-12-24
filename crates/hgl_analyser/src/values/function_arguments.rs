@@ -1,5 +1,6 @@
 //! Checks FN-17 templates and records the static target of a function argument.
 
+use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
@@ -68,11 +69,9 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
-        self.with_position(
-            |modes| &mut modes.defer_parts,
-            true,
-            |typer| typer.operator_function_argument(node, template, inputs),
-        )
+        self.with_position(Modes::DEFER_PARTS, true, |typer| {
+            typer.operator_function_argument(node, template, inputs)
+        })
     }
 
     /// OPS-2, GEN-5, GEN-16: the part check of a callback read while it
@@ -85,7 +84,7 @@ impl<'a> Typer<'a> {
     /// `requires` is tested first where its reading did not test it
     /// (`check_function_callback`).
     pub(super) fn check_selected_callback(&mut self, value: &Expr) {
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             return;
         }
         let ExprKind::StaticCallable(callee) = &value.kind else {
@@ -356,7 +355,7 @@ impl<'a> Typer<'a> {
         tested: bool,
         at: Location,
     ) {
-        if self.modes.defer_parts {
+        if self.modes.defer_parts() {
             return;
         }
         let packed;
@@ -562,7 +561,7 @@ impl<'a> Typer<'a> {
             && let Some(name) = node.name()
         {
             if let Some(local) = self.source_local(node)
-                && let Type::Function(actual) = &self.flow.locals[local].ty
+                && let Type::Function(actual) = &self.flow.locals()[local].ty
             {
                 if node.configuration().next().is_some() {
                     self.options_of_no_service(node, &name);
@@ -583,7 +582,7 @@ impl<'a> Typer<'a> {
                     program.modules[module].declarations[index].kind
                         == crate::program::DeclarationKind::Operator
                 }) {
-                    return self.operator_target(
+                    return self.generic_operator_target(
                         node,
                         &name,
                         OperatorRef {
@@ -796,6 +795,112 @@ impl<'a> Typer<'a> {
             options,
         };
         Some((callee, actual))
+    }
+
+    /// GEN-7b, FN-17: an operator given as a function whose type names a
+    /// generic parameter of the body. A candidate that takes every type
+    /// the body admits is selected as written. Otherwise the body's
+    /// `requires` states the call, or each type it lists selects one
+    /// candidate, and each instance reads the argument again to select
+    /// its own (GEN-7e).
+    fn generic_operator_target(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        operator: OperatorRef,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
+    ) -> Option<(Callee, FunctionType)> {
+        let reported = self.results.diagnostics.len();
+        let read = self.operator_target(node, name, operator, (template, inputs));
+        let own = self.env.generic_locations();
+        if template.named_pack.is_some() || !template.types().any(|ty| mentions(ty, &own)) {
+            return read;
+        }
+        let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
+        if read.is_none() {
+            if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
+                return read;
+            }
+            self.results.drop_diagnostics(reported);
+            if !self.states_callback(node, operator, template)
+                && !self.listed_types_select(node, name, operator, (template, inputs))
+            {
+                self.results.drop_diagnostics(reported);
+                for report in refused {
+                    self.results.diagnostics.emit(report);
+                }
+                return None;
+            }
+        }
+        self.defer_use(node, crate::program_tables::Entry::Select, node.at());
+        read.or_else(|| Some((Callee::Unread, template.clone())))
+    }
+
+    /// GEN-16: whether the body's `requires` states the call that a
+    /// function of the type `template` makes of `operator`.
+    fn states_callback(
+        &mut self,
+        node: &SourceUse,
+        operator: OperatorRef,
+        template: &FunctionType,
+    ) -> bool {
+        let operands = template
+            .ordinary_parameters()
+            .map(|input| (node.clone(), input.ty().clone()))
+            .collect();
+        template.value
+            && self.callable(
+                operator,
+                (self.env.file, operands),
+                template.result.as_ref(),
+                node,
+            ) == Some(true)
+    }
+
+    /// GEN-3, GEN-7b: whether each combination of the types and values
+    /// the body's `requires` lists selects one candidate of `operator`.
+    fn listed_types_select(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        operator: OperatorRef,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
+    ) -> bool {
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| template.types().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        let trials = domains.ordinary_trials(&memberships);
+        if trials.is_empty() || trials.len() > crate::INSTANCES {
+            return false;
+        }
+        let bound = self.flow.bound().to_vec();
+        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+            trials.iter().all(|combination| {
+                let map: Vec<_> = bound
+                    .iter()
+                    .chain(combination)
+                    .map(|(at, argument)| (*at, argument))
+                    .collect();
+                let Type::Function(listed) =
+                    substitute_within(&Type::Function(Box::new(template.clone())), &map)
+                else {
+                    return false;
+                };
+                let env = (*typer.env)
+                    .clone()
+                    .with_arguments(combination.iter().cloned().collect());
+                typer.with_env(env, |typer| {
+                    let mark = typer.mark();
+                    let read = typer.operator_target(node, name, operator, (&listed, inputs));
+                    let selects =
+                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    typer.take_back(mark, false) && selects
+                })
+            })
+        })
     }
 
     fn operator_target(
@@ -1031,7 +1136,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts {
+            if matches_template(template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -1206,7 +1311,7 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let ((selected, untold), excluded) =
+            let (((selected, untold), excluded), _) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
@@ -1238,17 +1343,14 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         read: impl FnOnce(&mut Self, Role) -> T,
     ) -> T {
-        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         let role = if template.value {
             Role::Value
         } else {
             Role::Temporal
         };
-        let result = read(self, role);
-        self.modes.graph = graph;
-        self.modes.value_code = value_code;
-        result
+        self.with_position(Modes::GRAPH, !template.value, |typer| {
+            typer.with_position(Modes::VALUE_CODE, false, |typer| read(typer, role))
+        })
     }
 
     /// Resolve the public signature of an explicit operator reference
@@ -1594,7 +1696,7 @@ impl<'a> Typer<'a> {
         let captured = function
             .captures
             .iter()
-            .map(|&local| self.flow.locals[local].category)
+            .map(|&local| self.flow.locals()[local].category)
             .fold(ValueCategory::Value, super::lifting::join_categories);
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
@@ -1683,7 +1785,7 @@ impl<'a> Typer<'a> {
         // graph's phase. A node's and a value function's callbacks
         // the phase pass has already judged.
         if template.value
-            && (self.modes.graph || self.declaration_phase() == Some(Phase::Graph))
+            && (self.modes.graph() || self.declaration_phase() == Some(Phase::Graph))
             && self.declaration_phase() != Some(Phase::Node)
             && !matches!(
                 self.env.declaration.kind,
@@ -1776,28 +1878,22 @@ impl<'a> Typer<'a> {
             result_admits_none: false,
             reference: false,
         };
-        let graph = std::mem::replace(&mut self.modes.graph, !template.value);
-        let value_code = std::mem::replace(&mut self.modes.value_code, false);
         // A value callback written in a hook reads captures under that
         // hook's admission. A temporal callback composes its own graph.
-        let hook = self.modes.hook.filter(|_| template.value);
+        let hook = self.modes.hook().filter(|_| template.value);
         // FN-4: during a role probe the template supplies the types
         // and lets the body compose. Its own parameters do not make a
         // call temporal merely because this template is temporal.
-        let definition = self.with_position(
-            |modes| &mut modes.hook,
-            hook,
-            |typer| {
+        let definition = self.with_callback_role(template, |typer, _| {
+            typer.with_position(Modes::HOOK, hook, |typer| {
                 typer.anonymous_definition(
                     node,
                     parameters,
                     (result.as_ref(), infer_result),
                     !template.value && !probing_role,
                 )
-            },
-        );
-        self.modes.value_code = value_code;
-        self.modes.graph = graph;
+            })
+        });
         // FN-17 and GEN-2: known inputs can settle the body's result, even
         // if the enclosing call still needs that type.
         let (
@@ -1820,7 +1916,7 @@ impl<'a> Typer<'a> {
             specialization: AnonymousSpecialization {
                 pack_pass_keys: self
                     .flow
-                    .pack_passes
+                    .pack_passes()
                     .iter()
                     .map(|(_, key)| key.clone())
                     .collect(),
@@ -1839,7 +1935,7 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
     ) -> (ExprKind, Type) {
         let at = Location::new(self.env.file, name.span);
-        if !self.modes.graph && !template.value {
+        if !self.modes.graph() && !template.value {
             self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
@@ -2133,7 +2229,7 @@ impl<'a> Typer<'a> {
         at: Location,
         deferred: Option<&SourceUse>,
     ) -> bool {
-        if !matches!(self.flow.locals[local].ty, Type::Function(_))
+        if !matches!(self.flow.locals()[local].ty, Type::Function(_))
             || deferred.is_some_and(|node| self.is_call_operand(node))
         {
             return false;

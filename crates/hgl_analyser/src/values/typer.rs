@@ -204,15 +204,15 @@ impl<'a> Typer<'a> {
     /// is a parameter of a capability's type; and for a local one of
     /// those has been bound to, that one.
     pub(super) fn capability(&self, local: LocalId) -> Option<LocalId> {
-        if let Some(capability) = self.flow.aliases.get(&local) {
+        if let Some(capability) = self.flow.aliases().get(&local) {
             return Some(*capability);
         }
-        let own = (matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
-            && Some(local) != self.flow.out)
+        let own = (matches!(self.flow.locals()[local].kind, LocalKind::Inject(_))
+            && Some(local) != self.flow.out())
             || self
                 .env
                 .program
-                .is_capability_type(&self.flow.locals[local].ty);
+                .is_capability_type(&self.flow.locals()[local].ty);
         own.then_some(local)
     }
 
@@ -253,8 +253,7 @@ impl<'a> Typer<'a> {
         bound: Vec<(Location, Argument)>,
         equated: Vec<(Location, Argument)>,
     ) {
-        self.flow.bound = bound;
-        self.flow.equated = equated;
+        self.flow.bind_generics(bound, equated);
     }
 
     /// Adds a local. `assigned` says whether it has a value from the
@@ -267,36 +266,26 @@ impl<'a> Typer<'a> {
         ty: Type,
         assigned: bool,
     ) -> LocalId {
-        let local = self.flow.locals.len();
-        self.flow.locals.push(Local {
+        let local = Local {
             name: name.to_string(),
             at,
             kind,
             ty,
             category: ValueCategory::Value,
-        });
-        self.flow.assigned.push(assigned);
-        self.flow.declared.insert(at, local);
-        local
+        };
+        self.flow.declare(local, assigned)
     }
 
     /// Installs the lexical scope used for operator selection in an instance.
     /// Contextual operands can read these bindings by name (EXPR-5, GEN-7).
     pub(super) fn use_instance_locals(&mut self, locals: Vec<Local>) {
-        self.flow.locals = locals;
+        self.flow.replace_locals(locals);
         self.index_instance_locals();
     }
 
     /// Rebuilds lookup tables for the concrete locals of the current graph.
     pub(super) fn index_instance_locals(&mut self) {
-        self.flow.declared = self
-            .flow
-            .locals
-            .iter()
-            .enumerate()
-            .map(|(id, local)| (local.at, id))
-            .collect();
-        self.flow.assigned = vec![true; self.flow.locals.len()];
+        self.flow.index_locals();
     }
 
     /// What a reading may change, as it stands now: see
@@ -367,7 +356,7 @@ impl<'a> Typer<'a> {
         if let Some(scope) = self.anonymous_flow.as_mut() {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
-        let local_count = mark.flow.locals.len();
+        let local_count = mark.flow.locals().len();
         // TIME-1: a child lifted into a discarded local is dropped with it,
         // and a later read of the child takes a local of its own.
         if let Some(lift) = self
@@ -377,7 +366,7 @@ impl<'a> Typer<'a> {
         {
             lift.reads.retain(|child| child.input < local_count);
         }
-        if self.flow.locals.len() > local_count {
+        if self.flow.locals().len() > local_count {
             // A later declaration can reuse the number of a discarded local.
             if let Some(known) = self
                 .anonymous_flow
@@ -480,7 +469,7 @@ impl<'a> Typer<'a> {
     /// (CTRL-12); a reading with the checks on has made them, so it clears
     /// the earlier ones. A trial's `take_back` drops what it kept.
     pub(super) fn keep_deferred_body(&mut self, at: Location, statements: &[hir::Stmt]) {
-        if !self.modes.defer_parts {
+        if !self.modes.defer_parts() {
             self.deferred_bodies.push((at, None));
         } else if !self
             .deferred_bodies(at)

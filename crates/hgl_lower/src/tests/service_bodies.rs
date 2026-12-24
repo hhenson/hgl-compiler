@@ -101,8 +101,8 @@ adaptor desk{level: i64} serves limit, scaled, doubled {
     });
 }
 
-/// SVC-9, FN-17: an anonymous function that reads `keys` captures what the
-/// graph is given.
+/// SVC-9, FN-17: an anonymous function that reads `keys` captures a binding
+/// of what the graph is given.
 #[test]
 fn a_function_in_the_body_captures_what_it_reads() {
     let program = program(&[(
@@ -125,7 +125,19 @@ adaptor desk serves scaled {
             captures.extend(function.captures.iter().copied());
         }
     });
-    assert_eq!(captures, [desk.serves[0].input.expect("keys")]);
+    let keys = desk.serves[0].input.expect("keys");
+    let bound = desk
+        .body
+        .statements
+        .iter()
+        .find_map(|statement| match statement {
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if value.kind == ExprKind::Local(keys) => Some(*local),
+            _ => None,
+        });
+    assert_eq!(captures, [bound.expect("a binding of the keys")]);
 }
 
 /// The call of the channel `wire` in `statement`: the place of each

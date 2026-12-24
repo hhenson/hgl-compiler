@@ -76,10 +76,21 @@ impl Typer<'_> {
     /// gives to each instance, which reads it with the type its selected
     /// candidate gives.
     pub(super) fn leave_result_use(&self, source: &super::SourceUse, at: Location) {
+        self.defer_use(source, crate::program_tables::Entry::ResultUse, at);
+    }
+
+    /// GEN-7e: leaves `source` to each instance, which reads the body
+    /// again with its own types.
+    pub(super) fn defer_use(
+        &self,
+        source: &super::SourceUse,
+        entry: crate::program_tables::Entry,
+        at: Location,
+    ) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (source.owner, source.used),
-            crate::obligations::Entry::ResultUse,
+            entry,
             at,
         );
     }
@@ -137,7 +148,7 @@ impl Typer<'_> {
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {
         let selections = self.results.selections();
         let selections = &selections[since..];
-        if self.flow.provisional_locals.is_empty() && selections.is_empty() {
+        if self.flow.provisional_locals().is_empty() && selections.is_empty() {
             return None;
         }
         let positions = selections.iter().map(|call| (call.at, call)).collect();
@@ -207,7 +218,7 @@ impl Typer<'_> {
         }
         let partial = match &value.kind {
             ExprKind::Local(id) | ExprKind::Narrowed(id) | ExprKind::DeferredPresent(id) => {
-                self.flow.provisional_locals.get(id)?.clone()
+                self.flow.provisional_locals().get(id)?.clone()
             }
             ExprKind::Tuple(entries) => {
                 let mut types = Vec::with_capacity(entries.len());
@@ -362,7 +373,7 @@ impl Typer<'_> {
                 let mut found = false;
                 value.walk(&mut |part| {
                     found |= selections.contains_key(&part.at) || matches!(part.kind,
-                        ExprKind::Local(id) | ExprKind::Narrowed(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
+                        ExprKind::Local(id) | ExprKind::Narrowed(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals().contains_key(&id));
                 });
                 if !found {
                     return None;

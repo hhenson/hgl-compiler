@@ -434,10 +434,14 @@ Within::Within(std::shared_ptr<Set> set) noexcept
     : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
     if (current) {
         ++current->compositions;
+        noted_before_ = std::exchange(current->in_children, {});
     }
 }
 
 Within::~Within() {
+    if (current) {
+        current->in_children = std::move(noted_before_);
+    }
     current = std::move(before_);
     current_counts = counts_before_;
 }
@@ -454,8 +458,13 @@ namespace {
 void receives_at(const CallSite& site, channels::Form form, std::optional<i64> max_burst) {
     if (const auto native = current->channels.find(site.name); native != current->channels.end()) {
         native->second.instance->receives(form, max_burst);
-    } else if (form != channels::Form::uncalled) {
-        current->instances.find(site.name)->second.link->receives(form);
+        return;
+    }
+    LinkBook& link = *current->instances.find(site.name)->second.link;
+    if (form == channels::Form::uncalled) {
+        link.uncalled();
+    } else {
+        link.receives(form);
     }
 }
 
@@ -547,6 +556,9 @@ Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
 
 void composed_later(std::initializer_list<Held> held) {
     for (const Held& call : held) {
+        if (current) {
+            note_in_child(call.name);
+        }
         if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
             site->later = true;
         }
@@ -580,10 +592,15 @@ Instance& found(std::string_view name, Kind kind, std::type_index types) {
     misused(name, "is not open in the run being composed");
 }
 
+void note_in_child(std::string_view name) {
+    current->in_children.emplace(name);
+}
+
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
     const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
     if (child) {
         instance.client_in_child = true;
+        note_in_child(name);
     }
     if (instance.closed && (!child || !instance.child_named)) {
         misused(name, "is closed, and names no child that holds this client");
@@ -612,9 +629,24 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
+Children::Children() : set_(detail::composing()) {
+    if (set_) {
+        before_ = std::exchange(set_->in_children, {});
+    }
+}
+
+Children::~Children() {
+    if (set_) {
+        set_->in_children.merge(before_);
+    }
+}
+
 void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     const auto set = detail::composing();
     for (const auto& [name, place] : names) {
+        if (set && !set->in_children.contains(name)) {
+            continue;
+        }
         const detail::CallSite* site = detail::site_of(name, place);
         if (site != nullptr && !site->composed && !site->later) {
             continue;
@@ -628,7 +660,12 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
 
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
     const auto set = detail::composing();
+    const auto held = set ? std::exchange(set->in_children, {}) : decltype(set->in_children){};
     for (const auto& [name, place] : names) {
+        const bool open = set && (set->instances.contains(name) || set->channels.contains(name));
+        if (open && !held.contains(name)) {
+            continue;
+        }
         detail::CallSites* sites = detail::sites_of(name, place);
         if (sites != nullptr && !sites->all.at(place).composed) {
             // The branch that has it is not selected, or another is the call.
@@ -659,6 +696,9 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (!set || at == set->instances.end() || child == nullptr) {
             detail::misused(name, "is not open where a child is said to hold a client of it");
+        }
+        if (at->second.link) {
+            at->second.link->called();
         }
         at->second.children.push_back(child);
         at->second.child_named = true;

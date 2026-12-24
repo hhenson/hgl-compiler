@@ -104,10 +104,6 @@ impl Emitter<'_> {
         }
         let port = printer.supply(self, scope, of);
         if first.kind == ReadKind::Present {
-            // A refined bundle already names the port.
-            if super::nullables::nullable_struct(&first.input) {
-                return Some(port);
-            }
             let Some(input) = self.temporal_schema_of(&first.input) else {
                 return Some(port);
             };

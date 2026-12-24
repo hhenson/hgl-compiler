@@ -111,6 +111,101 @@ fn the_timing_of_each_form_runs_on_the_sdk() {
     );
 }
 
+/// CTRL-15, SVC-4 to SVC-9, SVC-39, SVC-50 (hgl-compiler#2729): of several
+/// calls of a service that an ordinary value chooses between, the one composed
+/// counts alone, in a child too, which is not ranked by the others.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_call_an_ordinary_value_chooses_runs_on_the_sdk() {
+    runs(
+        "service-choice",
+        include_str!("../fixtures/demo.service_choice.hgl"),
+        14,
+    );
+}
+
+/// SVC-9, FN-17 (hgl-compiler#2698): the functions given in an adaptor's body
+/// read what its clients ask for, one inside another and in a generic one.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_function_captures_a_member_on_the_sdk() {
+    runs(
+        "demo.service_captures",
+        "module demo.service_captures
+
+subscribe scaled(key: i64) -> i64
+subscribe latest<T>(key: T) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+
+const fn sizes<T>(keys: set<T>, seen: set<T>) -> dict<T, i64> {
+    var entries: dict<T, i64> = {:}
+    var held = 0
+    for key in keys { held += 10 }
+    for key in seen { entries[key] = held }
+    return entries
+}
+fn sized<T>(keys: set<T>, seen: set<T>) -> dict<T, i64> { when { return sizes(keys, seen) } }
+fn once<T>(f: fn(set<T>) -> dict<T, i64>, keys: set<T>) -> dict<T, i64> => f(keys)
+
+adaptor plain serves scaled { scaled = sized(scaled.keys, scaled.keys) }
+adaptor direct serves scaled {
+    scaled = once(fn(seen: set<i64>) => sized(scaled.keys, seen), scaled.keys)
+}
+adaptor nested serves scaled {
+    scaled = once(fn(a: set<i64>) => once(fn(b: set<i64>) => sized(scaled.keys, b), a), scaled.keys)
+}
+adaptor open<T> serves latest<T> {
+    latest = once(fn(seen: set<T>) => sized(latest.keys, seen), latest.keys)
+}
+
+fn read(k: i64) -> i64 => scaled(k)
+fn newest(k: str) -> i64 => latest(k)
+
+# SVC-23: the keys cross a feedback, with a function and without one.
+test in_no_function {
+    bind plain
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_function {
+    bind direct
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_function_of_a_function {
+    bind nested
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_generic_adaptor {
+    bind open
+    assert eval newest(k: [\"a\"]) == [_, 10]
+}
+",
+        4,
+    );
+}
+
+/// SVC-3b item 5, SVC-11 (hgl-compiler#2698): a generic binding that nothing
+/// uses, in a module that calls no service.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_generic_binding_that_nothing_uses_runs_on_the_sdk() {
+    runs(
+        "demo.unused_binding",
+        "module demo.unused_binding
+
+feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T> serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+
+test unused {
+    bind open
+    assert eval plain(x: [1]) == [1]
+}
+",
+        1,
+    );
+}
+
 /// The chapter's `examples.services.wire` and its test `stubbed` (SVC-12).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -131,7 +226,7 @@ fn channels_run_on_the_sdk() {
     runs(
         "channels",
         include_str!("../fixtures/demo.channels.hgl"),
-        45,
+        48,
     );
 }
 
@@ -220,6 +315,19 @@ fn what_a_publish_takes_runs_on_the_sdk() {
         "demo.publish_types",
         include_str!("../fixtures/demo.publish_types.hgl"),
         12,
+    );
+}
+
+/// SVC-51 to SVC-54, CSVC-44 to CSVC-46, #2708: a struct and a list are
+/// published as they tick, a window inside either included, at once and
+/// through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_published_struct_or_list_runs_on_the_sdk() {
+    runs(
+        "demo.publish_composites",
+        include_str!("../fixtures/demo.publish_composites.hgl"),
+        6,
     );
 }
 

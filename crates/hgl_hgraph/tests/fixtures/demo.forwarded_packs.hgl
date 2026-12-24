@@ -229,3 +229,4 @@ test receiver_reflects_the_original_prefix {
     assert reflect_all(reflected_input) == 51
     assert reflect_through(reflected_input) == 51
 }
+# eval-run: compiler, 19 tests: baseline 2026-12-06

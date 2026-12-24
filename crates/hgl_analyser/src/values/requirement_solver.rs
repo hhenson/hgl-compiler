@@ -61,6 +61,16 @@ pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
 /// nested levels, so every list written out is within it.
 pub(super) const REQUIRING: usize = 128;
 
+/// A candidate whose `requires` this compiler cannot tell at a call that
+/// leaves nothing in it open (GEN-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::values) struct Unjudged {
+    /// Its module, and its position in that module's `declarations`.
+    pub(in crate::values) candidate: (usize, usize),
+    /// Whether that is for a constant this compiler does not work out.
+    pub(in crate::values) constant: bool,
+}
+
 /// Observations a speculative read can leave behind. Replay roots and repeat
 /// records are immutable and shared. Appending a record copies only handles
 /// when a checkpoint still shares the list.
@@ -71,6 +81,13 @@ struct SolverProgress {
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
     past_requiring: u32,
+    /// How many times a requirement of a type that names a generic
+    /// parameter of the body was not told only because no one candidate
+    /// takes every type the parameter stands for (GEN-7b).
+    open_types: u32,
+    /// How many requirements were not told because a declaration of the
+    /// operator they name is rejected where it is written (ERR-9).
+    misdeclared: u32,
     /// How many times a test of a requirement has come, with a
     /// negation on the way, back to a requirement still being tested
     /// in this reading (GEN-16). Each check that found one is not told,
@@ -80,6 +97,11 @@ struct SolverProgress {
     /// How many of `cycles` a replay found (`flip_check`, GEN-10,
     /// GEN-16), which no answer of a condition takes back.
     flips: u32,
+    /// The candidate for which the admission underway is not told, where
+    /// that is for this compiler and not for what the call leaves open
+    /// (GEN-3). Each call and each requirement's test takes it for its
+    /// own ([`Solver::replace_unjudged`]), so no later reading reads it.
+    unjudged: Option<Unjudged>,
     /// The requirement the whole test of requirements underway began
     /// at, with the nodes each operand is written as, kept to run the
     /// test again both ways where it meets a repeat (GEN-10, GEN-16).
@@ -536,9 +558,45 @@ impl Solver {
         self.progress.cycles
     }
 
+    /// Notes a candidate that keeps the admission underway from being told.
+    pub(in crate::values) fn note_unjudged(&mut self, unjudged: Unjudged) {
+        self.progress.unjudged = Some(unjudged);
+    }
+
+    /// The candidate noted since the last call of this, with `next` in
+    /// its place: `None` where an admission begins, and what stood there
+    /// where it ends.
+    pub(in crate::values) fn replace_unjudged(
+        &mut self,
+        next: Option<Unjudged>,
+    ) -> Option<Unjudged> {
+        std::mem::replace(&mut self.progress.unjudged, next)
+    }
+
     /// Number of tests whose recursion passed the configured bound (GEN-13).
     pub(in crate::values) fn past_requiring(&self) -> u32 {
         self.progress.past_requiring
+    }
+
+    /// Notes a requirement that no one candidate answers for every type a
+    /// parameter of the body stands for (GEN-7b).
+    pub(in crate::values) fn note_open_type(&mut self) {
+        self.progress.open_types += 1;
+    }
+
+    /// Number of requirements [`Solver::note_open_type`] has noted.
+    pub(in crate::values) fn open_types(&self) -> u32 {
+        self.progress.open_types
+    }
+
+    /// Notes a requirement of an operator with a rejected declaration.
+    pub(in crate::values) fn note_misdeclared(&mut self) {
+        self.progress.misdeclared += 1;
+    }
+
+    /// Number of requirements [`Solver::note_misdeclared`] has noted.
+    pub(in crate::values) fn misdeclared(&self) -> u32 {
+        self.progress.misdeclared
     }
 
     /// The number of candidate requirements currently under test (GEN-13).
@@ -1281,8 +1339,11 @@ mod tests {
         let mut solver = Solver {
             progress: SolverProgress {
                 past_requiring: 1,
+                open_types: 0,
+                misdeclared: 0,
                 cycles: 2,
                 flips: 1,
+                unjudged: None,
                 spec_root: Some(root.clone()),
                 flip_records: Rc::new(vec![flip.clone()]),
                 left_out: Rc::new(vec![rejected.clone()]),

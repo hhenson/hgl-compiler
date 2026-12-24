@@ -160,6 +160,7 @@ analyser: partial
 
 hgraph: partial
 
+- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: enforce `value.write_after_invalidate` at the write and compute one net change for every output shape (END-4, END-5).
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
@@ -191,8 +192,11 @@ hgraph: partial
 - A key removed and set again in one evaluation starts a new entry on either path: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
-- Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
-  leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
+- A list position dropped and given again in one evaluation starts anew in the
+  same way (TYPE-16). Left: a position removed and given an equal value ticks (#2586).
+- Otherwise a set or dictionary of sets, atomics or dictionaries (nested
+  leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
+  or a nullable) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct

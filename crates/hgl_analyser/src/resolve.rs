@@ -2400,6 +2400,7 @@ impl Resolver<'_> {
         }
         self.walk(domain, Parent::QuantifierDomain, within);
         self.field_view_form(domain);
+        self.pack_view_form(domain);
         self.frames.push(Frame::default());
         if let Some(binder) = binders.first()
             && let Some(name) = binder.name.as_ref()
@@ -2416,47 +2417,12 @@ impl Resolver<'_> {
     /// parentheses included (`field_types.form`); a name that binds no
     /// type (`type.not_a_type`).
     fn field_view_form(&mut self, call: Use) {
-        let store = self.store;
-        let body = store.owner(self.owner());
-        let Term::Apply {
-            head: Head::Callable(callee),
-            inputs,
-        } = body.term(call.term)
-        else {
+        let Some((view, subject)) = self.view_call(self.store, call) else {
             return;
         };
-        // GEN-10: the view must be written as a call with a bare callee.
-        if self.term_form(call.term) != WrittenForm::Call || self.form(*callee) != WrittenForm::Name
-        {
+        if &*view.text != FIELD_TYPES {
             return;
         }
-        let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
-            return;
-        };
-        let Some(view) = identifiers(path).next() else {
-            return;
-        };
-        if &*view.text != FIELD_TYPES || is_qualified(path) {
-            return;
-        }
-        let arguments: Vec<&Input> = inputs
-            .iter()
-            .filter(|input| !matches!(input.role, InputRole::Configuration(_)))
-            .collect();
-        // GEN-10: one ordinary argument naming the subject, never a spread.
-        let subject = match arguments.as_slice() {
-            [argument]
-                if body.origin(argument.at).form == WrittenForm::Arg
-                    && argument.role == InputRole::Positional
-                    && self.form(argument.value) == WrittenForm::Name =>
-            {
-                match body.term(argument.value.term) {
-                    Term::Ref(NameKey::Lexical(path)) => Some((argument.value, path)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
         let Some((reference, subject)) = subject else {
             self.diagnostics.emit(crate::error(
                 Category::Type,
@@ -2506,10 +2472,131 @@ impl Resolver<'_> {
         }
     }
 
+    /// GEN-10: the name of the view `call` writes, called bare, with its one
+    /// ordinary argument where that is written as a name: `S` of
+    /// `field_types(S)`, `Ts` of `types(Ts)`. Never a spread.
+    fn view_call<'s>(&self, store: &'s BodyStore, call: Use) -> Option<ViewCall<'s>> {
+        let body = store.owner(self.owner());
+        let Term::Apply {
+            head: Head::Callable(callee),
+            inputs,
+        } = body.term(call.term)
+        else {
+            return None;
+        };
+        // GEN-10: the view must be written as a call with a bare callee.
+        if self.term_form(call.term) != WrittenForm::Call || self.form(*callee) != WrittenForm::Name
+        {
+            return None;
+        }
+        let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+            return None;
+        };
+        let view = identifiers(path).next().filter(|_| !is_qualified(path))?;
+        // UNIT-10: a name the program binds is that declaration's call.
+        if crate::lookup::binding_of(&self.bindings, self.owner(), *callee).is_some() {
+            return None;
+        }
+        let arguments: Vec<&Input> = inputs
+            .iter()
+            .filter(|input| !matches!(input.role, InputRole::Configuration(_)))
+            .collect();
+        // EXPR-1: `types((Ts))` is `types(Ts)`. `field_types` takes the
+        // bare name alone.
+        let written = |value: Use| match &*view.text {
+            FIELD_TYPES => value,
+            _ => crate::body::walk::ungrouped(body, value),
+        };
+        let subject = match arguments.as_slice() {
+            [argument]
+                if body.origin(argument.at).form == WrittenForm::Arg
+                    && argument.role == InputRole::Positional
+                    && self.form(written(argument.value)) == WrittenForm::Name =>
+            {
+                let value = written(argument.value);
+                match body.term(value.term) {
+                    Term::Ref(NameKey::Lexical(path)) => Some((value, path.as_slice())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Some((view, subject))
+    }
+
+    /// Whether an argument of `call` is one the parser found missing.
+    fn has_gap(&self, call: Use) -> bool {
+        let body = self.store.owner(self.owner());
+        let Term::Apply { inputs, .. } = body.term(call.term) else {
+            return false;
+        };
+        inputs
+            .iter()
+            .any(|input| matches!(body.term(input.value.term), Term::Gap { .. }))
+    }
+
+    /// GEN-10a, GEN-17b: `types(Ts)` and `arg_keys(Ts)` are views of a type
+    /// pack. The catalogue has no code of its own for another operand: it
+    /// is reported as `arg_keys` in a body reports it (GEN-17).
+    fn pack_view_form(&mut self, call: Use) {
+        let Some((view, subject)) = self.view_call(self.store, call) else {
+            return;
+        };
+        let rule = match &*view.text {
+            "types" => "GEN-10",
+            "arg_keys" => "GEN-17",
+            _ => return,
+        };
+        let (at, message) = match subject {
+            Some((reference, path)) => {
+                let Some(name) = identifiers(path).last() else {
+                    return;
+                };
+                match crate::lookup::binding_of(&self.bindings, self.owner(), reference) {
+                    // A name nothing binds has been reported.
+                    None => return,
+                    Some(Binding::Local {
+                        at,
+                        kind: LocalKind::GenericParameter,
+                    }) if self.generic_policy(*at) == Some(Policy::GenericPack) => return,
+                    Some(_) => (
+                        self.at(name),
+                        format!(
+                            "`{}` needs a type pack, and `{}` is not one",
+                            view.text, name.text
+                        ),
+                    ),
+                }
+            }
+            // The parser has reported what the list leaves out (ERR-9).
+            None if self.has_gap(call) => return,
+            None => (
+                self.at(view),
+                format!("`{}` takes a single type pack name", view.text),
+            ),
+        };
+        self.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            message,
+            rule,
+        ));
+    }
+
     /// GEN-10, GEN-13: whether the generic parameter declared at
     /// `declared`, of the owner being walked, is declared a value, `const
     /// N: i64`, or a type pack, `...Ts`: no one type `field_types` takes.
     fn value_or_pack(&self, declared: Location) -> bool {
+        matches!(
+            self.generic_policy(declared),
+            Some(Policy::GenericPack | Policy::GenericValue)
+        )
+    }
+
+    /// How the owner being walked declares its generic parameter at
+    /// `declared`; `None` for a name a quantifier binds.
+    fn generic_policy(&self, declared: Location) -> Option<Policy> {
         self.body()
             .declaration
             .generics
@@ -2519,9 +2606,7 @@ impl Resolver<'_> {
                     .parameter_name()
                     .is_some_and(|name| name.span == declared.span)
             })
-            .is_some_and(|generic| {
-                matches!(generic.policy, Policy::GenericPack | Policy::GenericValue)
-            })
+            .map(|generic| generic.policy)
     }
 
     // ---- Binding ----
@@ -3327,6 +3412,10 @@ impl Resolver<'_> {
         );
     }
 }
+
+/// A quantifier's view: its name, and its operand with the path it is
+/// written as, where that is one bare name (GEN-10).
+type ViewCall<'s> = (&'s TokenSite, Option<(Use, &'s [TokenSite])>);
 
 /// The callee and inputs of the unqualified `arg_keys(Ps)` syntax
 /// (GEN-17). A loop's domain can group the call in parentheses.

@@ -75,7 +75,13 @@ impl Printer<'_> {
                     (key, Some(node), "list")
                 }
                 Follow::Key => {
-                    let Some(node) = emitter.selected_entry(at, parent, *key_at) else {
+                    let node = match parent {
+                        Type::Dict { key: named, .. } => {
+                            emitter.selected_entry(at, parent, (&**named, *key_at))
+                        }
+                        _ => None,
+                    };
+                    let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
                     (key, Some(node), "dictionary")

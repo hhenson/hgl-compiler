@@ -4,6 +4,7 @@
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::modes::Modes;
 use super::written::Written;
 use crate::body::{
     Term,
@@ -14,7 +15,6 @@ use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
 use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
-use super::control::joined;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
 use super::operators::{
@@ -55,7 +55,7 @@ impl<'a> Typer<'a> {
                 if config.is_some() {
                     return (ExprKind::Unread, Type::Unknown);
                 }
-                if self.modes.graph
+                if self.modes.graph()
                     && let Some(identity) = identity
                 {
                     return self.graph_logic(
@@ -153,7 +153,7 @@ impl<'a> Typer<'a> {
         }
         // A graph operand can gain its type from an instance selection.
         // Remember what the minus asks of its candidate until then (GEN-7).
-        if self.modes.graph
+        if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
@@ -208,7 +208,7 @@ impl<'a> Typer<'a> {
         let mut links = vec![node.clone()];
         loop {
             let last = links.last().expect("never empty");
-            if unread_link(last) || self.modes.graph && logical_operator(last).is_some() {
+            if unread_link(last) || self.modes.graph() && logical_operator(last).is_some() {
                 break;
             }
             match last.operand(Operand::Left) {
@@ -272,7 +272,7 @@ impl<'a> Typer<'a> {
             if config.is_some() {
                 return (ExprKind::Unread, Type::Unknown);
             }
-            if self.modes.graph {
+            if self.modes.graph() {
                 let operands = logical_operands(node, operator);
                 let identity = logical_call(operator, operands.len());
                 if let Some(identity) = self.symbol_operator(identity, operator_at) {
@@ -487,25 +487,18 @@ impl<'a> Typer<'a> {
     fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SourceUse) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
-        let before = self.flow.assigned.clone();
-        let before_returned = self.flow.returned;
+        let before = self.flow.assigned().to_vec();
+        let before_returned = self.flow.returned();
         let (when_true, when_false) = self.null_tests(&left);
-        let frame = self.flow.present.len();
-        self.flow
-            .present
-            .extend(if operator == BinaryOperator::And {
-                when_true
-            } else {
-                when_false
-            });
+        let frame = self.flow.present().len();
+        self.flow.prove(if operator == BinaryOperator::And {
+            when_true
+        } else {
+            when_false
+        });
         let right = self.read_source(right, Some(&BOOL));
-        self.flow.present.truncate(frame);
-        self.flow.assigned = joined(
-            (&self.flow.assigned, self.flow.returned),
-            (&before, before_returned),
-            self.flow.locals.len(),
-        );
-        self.flow.returned = before_returned;
+        self.flow.cut_facts(frame);
+        self.flow.join_skipped(&before, before_returned);
         let right = self.fit(right, &BOOL, &what);
         scalar_link(operator, left, right)
     }
@@ -522,7 +515,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let mark = self.mark();
         let reported = mark.results.diagnostics;
-        let probing = self.modes.probing_logic;
+        let probing = self.modes.probing_logic();
         // EXPR-6: learn the whole tree's categories without recursively
         // retrying each inner connective's scalar flow. The real read below
         // keeps the graph phase and supplies each short-circuit path's facts.
@@ -531,24 +524,24 @@ impl<'a> Typer<'a> {
                 .operations()
                 .any(|part| logical_operator(&part).is_some())
         });
-        self.modes.probing_logic = true;
-        let mut given: Vec<_> = operands
-            .into_iter()
-            .enumerate()
-            .map(|(position, node)| {
-                let value = self.read_source(&node, Some(&BOOL));
-                Given::read(position, node.clone(), value)
-            })
-            .collect();
-        self.modes.probing_logic = probing;
+        let mut given: Vec<_> = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
+            operands
+                .into_iter()
+                .enumerate()
+                .map(|(position, node)| {
+                    let value = typer.read_source(&node, Some(&BOOL));
+                    Given::read(position, node.clone(), value)
+                })
+                .collect()
+        });
         let scalar = given
             .iter()
             .all(|given| self.category(&given.value) == ValueCategory::Value);
         let scalar_flow = match form {
             Form::Binary(operator) if scalar => {
                 self.results.diagnostics.len() != reported
-                    || !self.flow.assigned.starts_with(&mark.flow.assigned)
-                    || self.flow.returned != mark.flow.returned
+                    || !self.flow.assigned().starts_with(mark.flow.assigned())
+                    || self.flow.returned() != mark.flow.returned()
                     || self.guards_refine_later_operands(operator, &given)
             }
             _ => false,
@@ -646,13 +639,13 @@ impl<'a> Typer<'a> {
                 when_false
             };
             facts.iter().any(|fact| {
-                if self.flow.present.contains(fact) {
+                if self.flow.present().contains(fact) {
                     return false;
                 }
                 let super::Fact::Present(local) = fact else {
                     return true;
                 };
-                let declaration = self.flow.locals[*local].at;
+                let declaration = self.flow.locals()[*local].at;
                 operands[position + 1..].iter().any(|operand| {
                     let source = operand.source();
                     crate::body::walk::references(source.body(), source.used).any(|used| {
@@ -859,7 +852,7 @@ impl<'a> Typer<'a> {
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
         if blocked
-            && self.modes.graph
+            && self.modes.graph()
             && !faulty
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
@@ -1215,7 +1208,7 @@ impl<'a> Typer<'a> {
                 // GEN-5, FN-17: not while an enclosing call's candidates
                 // are ranked; the selected reading checks it, a kept
                 // lambda's replay included.
-                if !self.modes.defer_parts {
+                if !self.modes.defer_parts() {
                     self.check_parts(ty, symbol.at);
                 }
             }
@@ -1713,7 +1706,7 @@ impl<'a> Typer<'a> {
         };
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
-        let (((mut selected, untold), _), excluded) =
+        let ((((mut selected, untold), _), excluded), unjudged) =
             self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
@@ -1740,6 +1733,7 @@ impl<'a> Typer<'a> {
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
+        let mut untold = untold;
         {
             let written = given
                 .iter()
@@ -1764,6 +1758,7 @@ impl<'a> Typer<'a> {
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
+                Settled::Provisional => untold = false,
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")
@@ -1793,13 +1788,14 @@ impl<'a> Typer<'a> {
         // (`REREADS`): the symbol is then not judged.
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
-            if untold {
-                self.report_past_requiring(past_requiring, symbol.at);
+            // GEN-3: so is a condition this compiler cannot judge.
+            if untold && !self.report_past_requiring(past_requiring, symbol.at) {
+                self.report_unjudged(unjudged, symbol.at);
             }
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         let nullable_place = match wanted.place {
-            Some(Type::Nullable(payload)) if self.modes.designating != Some(symbol.at) => {
+            Some(Type::Nullable(payload)) if self.modes.designating() != Some(symbol.at) => {
                 Some(payload.as_ref())
             }
             _ => None,

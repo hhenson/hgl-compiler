@@ -212,3 +212,4 @@ test the_instance_must_fit_the_destination {
     # expect-error(type, "type.mismatch")
     assert eval pair<[1, 2, 3]>([1]) == [[2, 3]]
 }
+# eval-run: compiler, 13 tests: Hgraph structural list ports from ordinary loop bindings and instance-specific extents #1634

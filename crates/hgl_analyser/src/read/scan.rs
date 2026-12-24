@@ -5,8 +5,8 @@ use hgl_source::Span;
 use std::ops::Range;
 
 use crate::body::terms::{
-    CoreName, Head, Match, NameKey, Operand, Passing, Predicate, Primitive, Role, StaticChoice,
-    Term, TypeConstructor,
+    CoreName, Head, Match, NameKey, Operand, Predicate, Primitive, Role, StaticChoice, Term,
+    TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerRole, TermId, TokenSite, Use, WrittenForm};
@@ -14,7 +14,7 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Role as BindingRole};
 use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type};
 use crate::{codes, error};
 
-use super::declarations::{Form, Kind, generic_forms, parameters};
+use super::declarations::{Form, Kind, generic_forms};
 use super::lengths::Tries;
 use super::{Around, Binder, Holds, Id, Position, Reader, type_position};
 
@@ -136,15 +136,10 @@ impl Reader<'_> {
                     // A type inside another is read with it, and the
                     // arguments of a constructor with the constructor.
                     let inside = self.inside_type(node);
-                    // A const option compared in a constraint is a
-                    // value: no type is written there. So is a constant
-                    // compared with one (UNIT-13).
-                    let category = self.holds(node) == Holds::Relation
-                        && self
-                            .parent_use(node)
-                            .is_some_and(|relation| super::has_category(body, relation.term));
+                    // A constant that a constraint compares with a
+                    // value is one too: no type is written there
+                    // (UNIT-13).
                     if !inside
-                        && (category || !self.names_an_option(node))
                         && !self.compared_constant(node)
                         && !self.constraint_pack_key(node)
                         // GEN-18: this operand names a formal function,
@@ -647,115 +642,25 @@ impl Reader<'_> {
         (type_position(self.body(), operand) || self.indexed_pack(operand))
             && !self.names_a_generic_value(operand)
             && !self.names_a_constant(operand)
-            && !self.names_an_option(operand)
+            && !self.names_a_parameter(operand)
             && !self.constraint_pack_key(operand)
     }
 
-    /// True when `node`, which the parser read as a type, names a const
-    /// option that a constraint compares with constants.
-    ///
-    /// GEN-6: "A candidate states in `requires` the values of a const
-    /// option it is for, by comparing the option with constants:
-    /// `requires zero == .error`, `requires zero in {.ieee, .nan}`." A
-    /// lone name among a constraint's operands may be a type or a
-    /// value, which the parser cannot tell, so it guesses a type. Here
-    /// the name is known: it is the option when it is a parameter
-    /// marked `const`, or a parameter of a value candidate that its
-    /// operator marks `const` or does not declare at all ("Every
-    /// parameter of a value candidate is a value, so it writes the
-    /// option with no marker").
-    ///
-    /// Any other parameter is left to be read as the type it is not,
-    /// and is reported: GEN-3, "It cannot inspect temporal values".
-    fn names_an_option(&self, node: Use) -> bool {
-        // `zero`, and neither `pc::zero` nor `zero<i64>`.
-        if !self.named_type(node) || !self.bare_named_type(node) {
-            return false;
-        }
-        // An operand of `==` or `in`; `is` compares types. What it is
-        // compared with is constants: no type, and no set that holds
-        // one. `zero == i64` compares no option.
-        // A constant of a module is a value there too (UNIT-13: "A
-        // constant is read by its name wherever an ordinary value is").
-        let value =
-            |operand: Use| !type_position(self.body(), operand) || self.names_a_constant(operand);
-        let compared = self.holds(node) == Holds::Relation
-            && self.parent_use(node).is_some_and(|relation| {
-                matches!(
-                    self.predicate(relation),
-                    Some(Predicate::Equal | Predicate::Membership)
-                ) && self
-                    .relation_operands(relation)
-                    .into_iter()
-                    .filter(|operand| operand.term != node.term)
-                    .all(|operand| match self.form(operand) {
-                        // GEN-6: a written set of options compares each member.
-                        WrittenForm::ConstraintSet => {
-                            self.set_members(operand).into_iter().all(value)
-                        }
-                        _ => value(operand),
-                    })
-            });
-        if !compared {
-            return false;
-        }
-        let Some(name) = self.name_of(node) else {
-            return false;
-        };
-        let Some(Binding::Local {
-            at,
-            kind: LocalKind::Parameter,
-        }) = self.binding(node)
-        else {
-            return false;
-        };
-        // The declaration the constraint belongs to, and the parameter
-        // of it the name is bound to.
-        let body = self.body();
-        if !matches!(
-            body.declaration.role,
-            OwnerRole::Function | OwnerRole::NativeFunction | OwnerRole::Operator
-        ) {
-            return false;
-        }
-        let Some((parameter, configuration)) = parameters(body).find(|(parameter, _)| {
-            parameter
-                .parameter_name()
-                .is_some_and(|declared| declared.span.start == at.span.start)
-        }) else {
-            return false;
-        };
-        // FN-18: a configuration parameter, including a `const` one,
-        // is only read by the body. Requirements read generic values.
-        if configuration {
-            return false;
-        }
-        if parameter.passing == Passing::Const {
-            return true;
-        }
-        // A value candidate. GEN-6: "Every parameter of a value
-        // candidate is a value, so it writes the option with no
-        // marker." Of a parameter its operator declares, the mark is
-        // the operator's. One the operator does not declare is the
-        // candidate's own option: a candidate "may declare further
-        // const options of its own".
-        let Some(operator) = self.option_owner else {
-            return false;
-        };
-        let Some((_, operator)) = self.body_of((operator.module, operator.declaration)) else {
-            return false;
-        };
-        let declared = parameters(operator).find(|(parameter, _)| {
-            parameter
-                .parameter_name()
-                .is_some_and(|declared| *declared.text == *name.text)
-        });
-        match declared {
-            Some((parameter, configuration)) => {
-                !configuration && parameter.passing == Passing::Const
-            }
-            None => true,
-        }
+    /// True when `operand` names a parameter of the function, which a
+    /// `requires` does not read, one marked `const` included: GEN-3 is of
+    /// "a declaration's generic parameters", and a `const` parameter is
+    /// "fixed when the graph is built" (FN-1). It is read as the type it
+    /// is not, and is reported.
+    fn names_a_parameter(&self, operand: Use) -> bool {
+        self.named_type(operand)
+            && self.bare_named_type(operand)
+            && matches!(
+                self.binding(operand),
+                Some(Binding::Local {
+                    kind: LocalKind::Parameter,
+                    ..
+                })
+            )
     }
 
     /// True when `node`, which the parser read as a type, names a
@@ -782,14 +687,14 @@ impl Reader<'_> {
     /// True when `node`, which the parser read as a type, names a
     /// constant of a module that a constraint compares with a value: an
     /// operand of `==`, or of `in` or a member of its set, whose other
-    /// side is a generic value parameter, a const option, a literal or
-    /// another constant. UNIT-13: "A constant is read by its name
-    /// wherever an ordinary value is." GEN-3: a `requires` may use
-    /// "equalities, the membership of a constant in a set of
-    /// constants". `N == C` and `N in {C, 5}` so compare `N` with the
-    /// constant's value, which is read where the condition is told
-    /// (`crate::constant`). Beside a type, `T == C`, it is left to be
-    /// read as the type it is not, and is reported.
+    /// side is a generic value parameter, a parameter, a pack key a
+    /// quantifier binds (GEN-17a), a literal or another constant. UNIT-13:
+    /// "A constant is read by its name wherever an ordinary value is."
+    /// GEN-3: a `requires` may use "equalities, the membership of a
+    /// constant in a set of constants". `N == C` and `N in {C, 5}` so
+    /// compare `N` with the constant's value, which is read where the
+    /// condition is told (`crate::constant`). Beside a type, `T == C`, it
+    /// is left to be read as the type it is not, and is reported.
     fn compared_constant(&self, node: Use) -> bool {
         if !self.names_a_constant(node) {
             return false;
@@ -813,7 +718,8 @@ impl Reader<'_> {
             && others.iter().all(|other| {
                 !type_position(self.body(), *other)
                     || self.names_a_generic_value(*other)
-                    || self.names_an_option(*other)
+                    || self.names_a_parameter(*other)
+                    || self.constraint_pack_key(*other)
                     || self.names_a_constant(*other)
             })
     }

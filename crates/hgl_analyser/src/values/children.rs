@@ -19,6 +19,7 @@
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
 
+use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
     Term,
@@ -114,7 +115,8 @@ impl Typer<'_> {
     /// input at all, and a `state`'s or a `cache`'s initializer none
     /// either, which is reported where the input is named.
     pub(super) fn reads_children(&self) -> bool {
-        matches!(self.modes.hook, Some(Hook::When | Hook::Stop)) && self.modes.initializer.is_none()
+        matches!(self.modes.hook(), Some(Hook::When | Hook::Stop))
+            && self.modes.initializer().is_none()
     }
 
     /// The child of a temporal input of the node that `value` is: an
@@ -160,7 +162,7 @@ impl Typer<'_> {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
             ExprKind::Local(local) | ExprKind::Narrowed(local)
-                if self.is_temporal_input(*local) && collection(&self.flow.locals[*local].ty) =>
+                if self.is_temporal_input(*local) && collection(&self.flow.locals()[*local].ty) =>
             {
                 Some((
                     ChildOrigin {
@@ -176,7 +178,7 @@ impl Typer<'_> {
             }
             ExprKind::BoundChild(local) => self
                 .flow
-                .bound_children
+                .bound_children()
                 .get(local)
                 .map(|origin| (origin.clone(), value.at)),
             ExprKind::Field { base, member }
@@ -309,7 +311,7 @@ impl Typer<'_> {
     /// typed as (TYPE-9, TYPE-11).
     fn child_type(&self, value: &Expr) -> Option<Type> {
         match &value.kind {
-            ExprKind::BoundChild(local) => match &self.flow.locals[*local].ty {
+            ExprKind::BoundChild(local) => match &self.flow.locals()[*local].ty {
                 Type::Endpoint(payload) => Some(payload.as_ref().clone()),
                 _ => None,
             },
@@ -367,7 +369,7 @@ impl Typer<'_> {
         }
         let declared = match &endpoint.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                Some(self.flow.locals[*local].ty.omission_removed().clone())
+                Some(self.flow.locals()[*local].ty.omission_removed().clone())
             }
             _ => self.child_type(endpoint),
         };
@@ -393,9 +395,9 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
+                (self.is_temporal_input(*local) || Some(*local) == self.flow.out())
                     && matches!(
-                        self.flow.locals[*local].ty.omission_removed(),
+                        self.flow.locals()[*local].ty.omission_removed(),
                         Type::RollingWindow { .. }
                     )
             }
@@ -421,8 +423,8 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
-                    && can_be_partial(self.flow.locals[*local].ty.omission_removed())
+                (self.is_temporal_input(*local) || Some(*local) == self.flow.out())
+                    && can_be_partial(self.flow.locals()[*local].ty.omission_removed())
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => self
                 .packed_read_type(value)
@@ -438,7 +440,7 @@ impl Typer<'_> {
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
-            ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local) == self.flow.out,
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local) == self.flow.out(),
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
             _ => false,
         }
@@ -524,9 +526,9 @@ impl Typer<'_> {
         // is not read.
         let named = self
             .steps_of(&value)
-            .is_some_and(|(_, at)| self.modes.naming == Some(at));
+            .is_some_and(|(_, at)| self.modes.naming() == Some(at));
         if named
-            || (self.modes.binding_child == Some(value.at) && self.child_origin(&value).is_some())
+            || (self.modes.binding_child() == Some(value.at) && self.child_origin(&value).is_some())
         {
             return value;
         }
@@ -551,7 +553,7 @@ impl Typer<'_> {
         // atomic child of `out` is read as its payload too.
         // The place an assignment names is not read, and a window there is
         // the window, which takes an arrival.
-        let read = self.modes.naming != Some(value.at);
+        let read = self.modes.naming() != Some(value.at);
         if (read || is_atomic_field(&value.ty)) && self.rooted_at_out(&value) {
             let ty = if read {
                 held_type(self.env.program, &value.ty)
@@ -640,18 +642,16 @@ impl Typer<'_> {
             return Some(known.input);
         }
         let mut name = format!("child_{}", lift.reads.len());
-        while self.flow.locals.iter().any(|local| local.name == name) {
+        while self.flow.locals().iter().any(|local| local.name == name) {
             name.push('_');
         }
-        let input = self.flow.locals.len();
-        self.flow.locals.push(Local {
+        let input = self.flow.declare_unnamed(Local {
             name,
             at: read.at,
             kind: LocalKind::Parameter,
             ty: read.ty.clone(),
             category: ValueCategory::Value,
         });
-        self.flow.assigned.push(true);
         self.anonymous_flow
             .as_mut()?
             .lift
@@ -681,7 +681,7 @@ impl Typer<'_> {
             |base| format!("`all_valid({})`", base.text()),
         );
         if whole {
-            if self.flow.present.contains(&Fact::AllValid(path.clone())) {
+            if self.flow.present().contains(&Fact::AllValid(path.clone())) {
                 return;
             }
             self.results.diagnostics.emit(
@@ -701,12 +701,15 @@ impl Typer<'_> {
                 )),
             );
             // One report for one child on a path.
-            self.flow.present.push(Fact::ChildValid(path.clone()));
-            self.flow.present.push(Fact::AllValid(path));
+            self.flow
+                .prove([Fact::ChildValid(path.clone()), Fact::AllValid(path)]);
             return;
         }
-        let admitted = self.flow.present.contains(&Fact::ChildValid(path.clone()))
-            || self.flow.present.contains(&Fact::AllValid(path.parent()));
+        let admitted = self
+            .flow
+            .present()
+            .contains(&Fact::ChildValid(path.clone()))
+            || self.flow.present().contains(&Fact::AllValid(path.parent()));
         if admitted {
             return;
         }
@@ -715,7 +718,7 @@ impl Typer<'_> {
         if self.env.inputs.pack_inputs.is_none()
             && path.entry.is_some()
             && path.steps.len() == 1
-            && self.flow.present.contains(&Fact::DeferredPackGuard {
+            && self.flow.present().contains(&Fact::DeferredPackGuard {
                 pack: path.input,
                 all_valid: true,
             })
@@ -749,7 +752,7 @@ impl Typer<'_> {
             )),
         );
         // One report for one child on a path.
-        self.flow.present.push(Fact::ChildValid(path));
+        self.flow.prove([Fact::ChildValid(path)]);
     }
 
     /// The child an endpoint operation, or an `endpoint<T>` parameter,
@@ -785,17 +788,15 @@ impl Typer<'_> {
         }
         let local = self.local_use(root)?;
         let projection = named.projection().is_some();
-        if !self.flow.bound_children.contains_key(&local)
+        if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
         {
             return None;
         }
         let naming = Some(root.at());
-        let child = self.with_position(
-            |modes| &mut modes.naming,
-            naming,
-            |typer| typer.expression_use(named, None),
-        );
+        let child = self.with_position(Modes::NAMING, naming, |typer| {
+            typer.expression_use(named, None)
+        });
         let has_child = self.child_of(&child).is_some()
             || (borrow_pack_entry
                 && matches!(
@@ -941,12 +942,12 @@ impl Typer<'_> {
     /// `start` (TIME-5: `start` "gives none to an endpoint operation":
     /// it runs before any input has a value).
     pub(super) fn child_in_start(&mut self, at: Location, child: &Expr) {
-        if self.modes.hook == Some(Hook::Start)
+        if self.modes.hook() == Some(Hook::Start)
             && let Some(input) = self
                 .input_of(child)
                 .or_else(|| self.deferred_pack_selection(child).map(|entry| entry.pack))
         {
-            let name = self.flow.locals[input].name.clone();
+            let name = self.flow.locals()[input].name.clone();
             self.input_lifecycle(at, &name);
         }
     }

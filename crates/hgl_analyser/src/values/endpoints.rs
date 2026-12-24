@@ -5,6 +5,7 @@
 //! named as an endpoint is read in [`super::children`].
 
 use super::SourceUse;
+use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -91,7 +92,7 @@ impl<'a> Typer<'a> {
             "an anonymous function"
         } else if self.env.testing() {
             "a test"
-        } else if self.modes.graph {
+        } else if self.modes.graph() {
             "a graph"
         } else if matches!(
             self.env.declaration.kind,
@@ -190,7 +191,7 @@ impl<'a> Typer<'a> {
         // (`inject.no_scheduler`), and so do `start` and `stop`
         // (`scheduled.lifecycle`)."
         if operation == EndpointOperation::Scheduled
-            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
+            && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook()
         {
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.at();
@@ -275,13 +276,13 @@ if only.sequence() && only.view().entries().next().is_none());
             )
         };
         // TIME-5: `start` "gives none to an endpoint operation".
-        if self.modes.hook == Some(Hook::Start)
+        if self.modes.hook() == Some(Hook::Start)
             && let Some(inputs) = &inputs
         {
             let given: Vec<String> = inputs
                 .iter()
-                .filter(|input| Some(**input) != self.flow.out)
-                .map(|input| self.flow.locals[*input].name.clone())
+                .filter(|input| Some(**input) != self.flow.out())
+                .map(|input| self.flow.locals()[*input].name.clone())
                 .collect();
             for input in given {
                 self.input_lifecycle(at, &input);
@@ -289,7 +290,7 @@ if only.sequence() && only.view().entries().next().is_none());
         }
         // TIME-5: every input is passive in stop; neither operation
         // may change its subscription there.
-        if self.modes.hook == Some(Hook::Stop)
+        if self.modes.hook() == Some(Hook::Stop)
             && matches!(
                 operation,
                 EndpointOperation::Activate | EndpointOperation::Passivate
@@ -300,7 +301,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 self.results.diagnostics.emit(activity_in_stop(
                     operation,
                     at,
-                    &self.flow.locals[input].name,
+                    &self.flow.locals()[input].name,
                 ));
             }
         }
@@ -314,7 +315,7 @@ if only.sequence() && only.view().entries().next().is_none());
             && let Some(inputs) = &inputs
         {
             for (input, given) in inputs.iter().zip(&arguments) {
-                let ty = &self.flow.locals[*input].ty;
+                let ty = &self.flow.locals()[*input].ty;
                 if !all_valid_shape(ty) {
                     self.results
                         .diagnostics
@@ -323,10 +324,10 @@ if only.sequence() && only.view().entries().next().is_none());
             }
         }
         let writes = operation == EndpointOperation::Invalidate;
-        if let (Some(inputs), Some(out)) = (&inputs, self.flow.out)
+        if let (Some(inputs), Some(out)) = (&inputs, self.flow.out())
             && inputs.contains(&out)
         {
-            match self.modes.hook {
+            match self.modes.hook() {
                 Some(Hook::Start) => self.out_lifecycle(
                     at,
                     "`out` is neither read nor written in `start`".to_string(),
@@ -348,7 +349,7 @@ if only.sequence() && only.view().entries().next().is_none());
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
-                let of = input.map(|input| self.flow.locals[input].ty.clone());
+                let of = input.map(|input| self.flow.locals()[input].ty.clone());
                 // TYPE-16: "`signal`: None". An input that may be left
                 // out is its shape under a `?`.
                 let none = of
@@ -381,7 +382,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a type with children.
                     if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.modes.hook != Some(Hook::Start)
+                        && self.modes.hook() != Some(Hook::Start)
                     {
                         self.delta_read(input, at);
                     }
@@ -404,7 +405,7 @@ if only.sequence() && only.view().entries().next().is_none());
         argument: &SourceUse,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        self.modes.hook?;
+        self.modes.hook()?;
         let argument = endpoint_argument(argument);
         self.pack_endpoint_base(&argument)?;
         self.modes.take_eval();
@@ -430,11 +431,9 @@ if only.sequence() && only.view().entries().next().is_none());
         for argument in arguments {
             let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
                 let naming = Some(base.at());
-                let mut input = self.with_position(
-                    |modes| &mut modes.naming,
-                    naming,
-                    |typer| typer.expression(argument, None),
-                );
+                let mut input = self.with_position(Modes::NAMING, naming, |typer| {
+                    typer.expression(argument, None)
+                });
                 input.ty = match &input.kind {
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
@@ -460,7 +459,7 @@ if only.sequence() && only.view().entries().next().is_none());
             } else if let Some(local) = self.endpoint_named(operation, argument) {
                 Expr {
                     kind: ExprKind::EndpointOf(local),
-                    ty: self.flow.locals[local].ty.clone(),
+                    ty: self.flow.locals()[local].ty.clone(),
                     at: argument.at(),
                     category: ValueCategory::Unsettled,
                     widened: false,
@@ -469,12 +468,12 @@ if only.sequence() && only.view().entries().next().is_none());
                 continue;
             };
             let written = argument.text().to_string();
-            if self.modes.hook == Some(Hook::Start)
-                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.flow.out)
+            if self.modes.hook() == Some(Hook::Start)
+                && !matches!(&input.kind, ExprKind::EndpointOf(local) if Some(*local) == self.flow.out())
             {
                 self.input_lifecycle(at, &written);
             }
-            if self.modes.hook == Some(Hook::Stop)
+            if self.modes.hook() == Some(Hook::Stop)
                 && matches!(
                     operation,
                     EndpointOperation::Activate | EndpointOperation::Passivate
@@ -592,7 +591,7 @@ if only.sequence() && only.view().entries().next().is_none());
         // written (EXPR-5). What is not known has been reported.
         let other: Vec<String> = inputs
             .iter()
-            .map(|input| &self.flow.locals[*input])
+            .map(|input| &self.flow.locals()[*input])
             .filter(|input| whole(held) && whole(&input.ty) && input.ty != *held)
             .map(|input| format!("`{}` holds `{}`", input.name, input.ty))
             .collect();
@@ -667,7 +666,7 @@ if only.sequence() && only.view().entries().next().is_none());
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
-        if self.modes.hook.is_some()
+        if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {
             if let Some(child) = found {
@@ -696,8 +695,8 @@ if only.sequence() && only.view().entries().next().is_none());
             .then(|| self.source_local(&named))
             .flatten()
             .filter(|&local| {
-                self.modes.hook.is_some()
-                    && (self.is_temporal_input(local) || Some(local) == self.flow.out)
+                self.modes.hook().is_some()
+                    && (self.is_temporal_input(local) || Some(local) == self.flow.out())
             });
         let Some(local) = local else {
             self.results.diagnostics.emit(
@@ -710,7 +709,7 @@ if only.sequence() && only.view().entries().next().is_none());
                         .to_string(),
                     "TIME-9",
                 )
-                .with_note(if self.modes.hook.is_some() {
+                .with_note(if self.modes.hook().is_some() {
                     "a state, a `const` parameter and an expression have no endpoint"
                 } else {
                     "an endpoint is given in a node's hook: a graph and a value function have \
@@ -727,7 +726,7 @@ if only.sequence() && only.view().entries().next().is_none());
         };
         Expr {
             kind: ExprKind::EndpointOf(local),
-            ty: Type::Endpoint(Box::new(self.flow.locals[local].ty.clone())),
+            ty: Type::Endpoint(Box::new(self.flow.locals()[local].ty.clone())),
             at,
             category: ValueCategory::Unsettled,
             widened: false,
@@ -744,7 +743,7 @@ if only.sequence() && only.view().entries().next().is_none());
         let at = entry.at;
         // TIME-9: only a hook borrows an input's endpoint; a node's
         // `expect` condition is no hook (FN-20), and borrows none.
-        if let Some(input) = input.filter(|_| self.modes.hook.is_some()) {
+        if let Some(input) = input.filter(|_| self.modes.hook().is_some()) {
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
             let entry = Expr {
@@ -795,9 +794,9 @@ if only.sequence() && only.view().entries().next().is_none());
         match local {
             Some(local)
                 if if output_only {
-                    Some(local) == self.flow.out
+                    Some(local) == self.flow.out()
                 } else {
-                    self.is_temporal_input(local) || (!input_only && Some(local) == self.flow.out)
+                    self.is_temporal_input(local) || (!input_only && Some(local) == self.flow.out())
                 } =>
             {
                 Some(local)
@@ -827,16 +826,13 @@ if only.sequence() && only.view().entries().next().is_none());
                 // Read for what it reports itself. The argument is
                 // rejected already, so what it reads of an input is not
                 // judged as well (ERR-9).
-                let frame = self.flow.present.len();
+                let frame = self.flow.present().len();
                 let inputs = self.temporal_inputs();
+                self.flow.prove(inputs.iter().copied().map(Fact::Valid));
                 self.flow
-                    .present
-                    .extend(inputs.iter().copied().map(Fact::Valid));
-                self.flow
-                    .present
-                    .extend(inputs.into_iter().map(children::all_valid_fact));
+                    .prove(inputs.into_iter().map(children::all_valid_fact));
                 self.expression(node, Some(&Type::Unknown));
-                self.flow.present.truncate(frame);
+                self.flow.cut_facts(frame);
                 None
             }
         }
@@ -877,7 +873,7 @@ impl Typer<'_> {
                 ExprKind::Endpoint {
                     inputs: Some(inputs),
                     ..
-                } => inputs.first().map(|&input| &self.flow.locals[input].ty),
+                } => inputs.first().map(|&input| &self.flow.locals()[input].ty),
                 ExprKind::ChildEndpoint { child, .. } => Some(&child.ty),
                 // `removed_value`, of any window.
                 _ => {

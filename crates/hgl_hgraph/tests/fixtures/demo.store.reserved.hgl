@@ -766,3 +766,4 @@ test entry_replaced_accepts_an_early_stop { eval entry_replaced(1, 0) }
 test entry_replaced_checks_the_reached_key {
     assert raises("store.reserved_key") { eval entry_replaced(1, 1) }
 }
+# eval-run: compiler, 63 tests: baseline 2026-12-06

@@ -482,7 +482,9 @@ struct whole<S> {
 };
 
 /// A struct or a tuple published as a part of another form, as `publish`
-/// publishes one (TIME-7).
+/// publishes one (TIME-7). Its delta is the endpoint's: a tuple's position
+/// that is a window has its arrival there (TYPE-11), and not the delta of the
+/// samples that the tuple's value holds.
 template <class S>
     requires detail::bundle<S>
 struct publisher<S> {
@@ -812,6 +814,25 @@ hgraph::Port<Field> atomic_field(hgraph::Wiring& wiring, const hgraph::Port<hgra
     return hgraph::wire<AtomicField<S, I, Field>>(wiring, whole);
 }
 
+/// The node of `whole_parts`: publishes each whole value it is given through
+/// the form `Form`, part by part (TYPE-9, TIME-7).
+template <class T, class Form>
+struct WholeParts {
+    static constexpr auto name = "hgl.whole_parts";
+
+    static void eval(hgraph::In<"whole", hgraph::TS<T>> whole, hgraph::Out<Form> out) {
+        publisher<Form>::whole(out, checked_value(whole), std::source_location::current());
+    }
+};
+
+/// The connection of the form `Form`, a struct's, a tuple's or a list's, of
+/// what `whole` holds whole: a key that has parts, which hgraph gives a mapped
+/// child on one endpoint (MAP-9).
+template <class Form, class T>
+hgraph::Port<Form> whole_parts(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<T>>& whole) {
+    return hgraph::wire<WholeParts<T, Form>>(wiring, whole);
+}
+
 } // namespace hglrt
 
 namespace hglrt {
@@ -833,6 +854,12 @@ struct delta_of<atomic_trace<S>> {
     using type = S;
 };
 
+/// An `atomic<W?>`'s delta is an optional of the whole W (TYPE-16).
+template <class W>
+struct delta_of<atomic_trace<std::optional<W>>> {
+    using type = nullable_delta<W, W>;
+};
+
 } // namespace hglrt
 
 namespace hglrt::testing {
@@ -841,6 +868,14 @@ namespace hglrt::testing {
 template <class S>
 struct whole_publication<atomic_trace<S>> {
     static S delta(const atomic_trace<S>& value) { return value.value; }
+};
+
+/// Of an `atomic<W?>`, the delta that holds the W or the null.
+template <class W>
+struct whole_publication<atomic_trace<std::optional<W>>> {
+    static nullable_delta<W, W> delta(const atomic_trace<std::optional<W>>& value) {
+        return nullable_delta<W, W>::of(value.value);
+    }
 };
 
 /// The recording of an eval of an atomic struct `S` as a recording of `S`,
@@ -852,18 +887,33 @@ template <class S>
 Recording<S> as_struct_recording(const Recording<atomic_trace<S>>& atomic) {
     Recording<S> out{atomic.start, {}, Held<S>{}};
     detail::Publisher<S> publish;
-    for (const auto& [at, value] : atomic.entries) {
+    for (const auto& [at, change] : atomic.entries) {
+        // An `atomic<W?>`'s delta holds the optional it published.
+        const S& value = [&]() -> const S& {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(change)>, S>) {
+                return change;
+            } else {
+                return change.value;
+            }
+        }();
         out.entries.emplace_back(at, publish(Cell<S>{Whole<S>{value}}));
         out.held->emplace_back(at, value);
     }
     return out;
 }
 
-/// Whether the trace type `Trace` is of an atomic struct's trace.
-template <class Trace>
-inline constexpr bool atomic_traced = false;
+namespace detail {
+template <class T>
+inline constexpr bool atomic_trace_type = false;
 template <class S>
-inline constexpr bool atomic_traced<Recording<atomic_trace<S>>> = true;
+inline constexpr bool atomic_trace_type<atomic_trace<S>> = true;
+} // namespace detail
+
+/// Whether `Trace`, a recording or a trace written out, is of an atomic: its
+/// cells are of `atomic_trace`.
+template <class Trace>
+inline constexpr bool atomic_traced =
+    detail::atomic_trace_type<typename detail::trace_of<Trace>::type>;
 
 /// Where an eval of an atomic struct, which a `let` may hold, and a trace of
 /// the struct's whole values first differ (TST-4): the recording is read as

@@ -204,3 +204,4 @@ test ordinary_values_are_unchanged {
     let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
     assert t.cells == ("C", 1.0, 7)
 }
+# eval-run: compiler, 12 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)

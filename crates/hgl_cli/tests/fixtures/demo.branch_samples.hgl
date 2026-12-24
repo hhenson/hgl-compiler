@@ -396,3 +396,4 @@ test a_part_of_an_inner_result_takes_the_other_routes {
     assert eval bids([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], [{"a": 1}])
         == [{"a": 7}, {"a": 7}, _, {"a": 1}]
 }
+# eval-run: compiler, 16 tests: the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276

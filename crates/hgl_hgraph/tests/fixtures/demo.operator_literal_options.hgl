@@ -273,3 +273,4 @@ test a_written_generic_keeps_a_typed_result_request {
 }
 operator same2<U, T>(flag: U, value: T) -> T
 impl const fn same2(flag: bool, value: f64) -> f64 => value + 0.5
+# eval-run: compiler, 21 tests: baseline 2026-12-06

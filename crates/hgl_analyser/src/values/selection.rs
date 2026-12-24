@@ -18,6 +18,22 @@ use crate::types::{
 /// its declaration there, and its signature.
 pub(super) type Candidate<'a> = (usize, usize, &'a Signature);
 
+/// What a call in a generic body comes to where a generic parameter of
+/// the body bears on its candidate ([`super::Typer::select_per_instance`]).
+pub(super) enum Settled {
+    /// None does: the call is read as any other.
+    Elsewhere,
+    /// The one candidate selected takes all the body admits (GEN-7b). It
+    /// checks the body, though a narrower one may win in an instance.
+    Provisional,
+    /// The body's `requires` authorises it, and each instance selects
+    /// its candidate: what it gives in the body.
+    Deferred(Type),
+    /// Nothing the body's `requires` states settles it, or a member it
+    /// admits has no candidate: the report, at the declaration.
+    Rejected(hgl_diagnostics::Diagnostic),
+}
+
 /// Candidate selection and cached pair probes for one typing read.
 /// The caller supplies the lexical context of a pair probe.
 pub(super) struct Selector<'a, P> {
@@ -203,16 +219,15 @@ impl<'a, P> Selector<'a, P> {
 }
 
 /// Rank admitted readings by payload count, exactness and specificity,
-/// and tell whether a pending candidate could change the selection
+/// and give the pending candidates that could change the selection
 /// (ERR-15, GEN-5, GEN-7, GEN-12).
 pub(super) fn rank<C>(
     known: Vec<(Vec<usize>, C)>,
     possible: Vec<(usize, C)>,
-    mut untold: bool,
     generic_operand: bool,
     exact: impl Fn(&C, &C) -> Specific,
     structurally_outranks: impl Fn(&C, &C) -> bool,
-) -> (Vec<C>, bool) {
+) -> (Vec<C>, Vec<C>) {
     // ERR-15: rank only candidates taking the fewest result payloads.
     let fewest = known.iter().map(|(reads, _)| reads.len()).min();
     let mut selected = known
@@ -233,13 +248,18 @@ pub(super) fn rank<C>(
         Specific::Same => structurally_outranks(left, right),
         Specific::Less | Specific::Neither => generic_operand && structurally_outranks(left, right),
     };
-    untold |= possible.iter().any(|(reads, unknown)| {
-        fewest.is_none_or(|fewest| {
-            *reads < fewest
-                || *reads == fewest && !selected.iter().any(|admitted| settles(admitted, unknown))
+    let pending = possible
+        .into_iter()
+        .filter(|(reads, unknown)| {
+            fewest.is_none_or(|fewest| {
+                *reads < fewest
+                    || *reads == fewest
+                        && !selected.iter().any(|admitted| settles(admitted, unknown))
+            })
         })
-    });
-    (selected, untold)
+        .map(|(_, unknown)| unknown)
+        .collect();
+    (selected, pending)
 }
 
 /// How specific one type of a candidate's signature is beside another's
@@ -803,32 +823,30 @@ mod tests {
             std::cmp::Ordering::Less => Specific::Less,
             std::cmp::Ordering::Equal => Specific::Same,
         };
-        let (selected, untold) = rank(
+        let (selected, pending) = rank(
             vec![(vec![0], 3), (vec![], 1), (vec![], 2)],
             vec![(1, 4)],
-            false,
             false,
             exact,
             |left, right| left < right,
         );
         assert_eq!(selected, [2]);
-        assert!(!untold);
+        assert!(pending.is_empty());
     }
 
     // GEN-7 keeps a structural match in a generic body when exactness depends on the instance.
     #[test]
     fn pending_admission_can_change_the_selected_candidate() {
         for generic_operand in [false, true] {
-            let (selected, untold) = rank(
+            let (selected, pending) = rank(
                 vec![(vec![], 1)],
                 vec![(0, 2)],
-                false,
                 generic_operand,
                 |_, _| Specific::Neither,
                 |left, right| left < right,
             );
             assert_eq!(selected, [1]);
-            assert_eq!(untold, !generic_operand);
+            assert_eq!(pending.is_empty(), generic_operand);
         }
     }
 

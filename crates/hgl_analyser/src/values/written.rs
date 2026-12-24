@@ -46,7 +46,7 @@ impl<'a> Typer<'a> {
         &self,
         call: Written<'b>,
     ) -> impl Iterator<Item = (Option<&'b TokenSite>, Written<'b>)> + use<'b> {
-        let callable = self.modes.callable;
+        let callable = self.modes.callable();
         call.arguments()
             .filter(move |(_, value)| callable != Some(value.site()))
     }
@@ -333,7 +333,7 @@ impl Typer<'_> {
         else {
             return None;
         };
-        self.flow.declared.get(at).copied().filter(|&local| {
+        self.flow.declared().get(at).copied().filter(|&local| {
             !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
         })
     }

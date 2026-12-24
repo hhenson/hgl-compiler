@@ -540,3 +540,4 @@ test switched_outputs_keep_separate_histories {
     assert eval second([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
         [[6], [6, 7], [8]]
 }
+# eval-run: compiler, 37 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177

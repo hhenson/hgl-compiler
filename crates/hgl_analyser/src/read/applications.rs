@@ -539,9 +539,8 @@ impl Reader<'_> {
                 self.generic(name, *at, list.is_some() && !in_named_pack, position)
             }
             Binding::Local { at, kind } => {
-                // A parameter among a constraint's operands that is no
-                // const option (see `names_an_option`): the report says
-                // what a constraint may name.
+                // A parameter among a constraint's operands: the report
+                // says what a constraint may name.
                 let in_constraint = *kind == LocalKind::Parameter
                     && matches!(self.holds(node), Holds::Relation | Holds::Set);
                 self.not_a_type(name, kind.describe(), *at, in_constraint);
@@ -617,7 +616,7 @@ impl Reader<'_> {
 
     /// Reports a name that stands where a type does and is none.
     /// `in_constraint` is true for a parameter among a constraint's
-    /// operands, where a const option may stand and this one is none.
+    /// operands, where one is not read (GEN-3).
     fn not_a_type(
         &mut self,
         name: &TokenSite,
@@ -634,12 +633,7 @@ impl Reader<'_> {
         )
         .with_related(declared, "declared here");
         if in_constraint {
-            // GEN-3: "It cannot inspect temporal values". GEN-6: a
-            // candidate compares "a const option" with constants.
-            report = report.with_note(
-                "a constraint compares a `const` option with constants with `==` or `in`, \
-                 and reads no other parameter (GEN-3, GEN-6)",
-            );
+            report = report.with_note(super::parameter_note(self.body(), declared));
         }
         self.diagnostics.emit(report);
     }

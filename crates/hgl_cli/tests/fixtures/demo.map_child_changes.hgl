@@ -272,3 +272,4 @@ test old_changes_in_the_cycle_of_a_switch {
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{2: 9}]) == [0, 1]
 }
+# eval-run: compiler, 20 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508

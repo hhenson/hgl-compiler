@@ -15,7 +15,7 @@ use hgl_lexer::literal::decode_string;
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
 use super::lifting::captured_output;
-use super::modes::CapturePlace;
+use super::modes::{CapturePlace, Modes};
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
 use crate::program::Binding;
@@ -256,7 +256,7 @@ impl<'a> Typer<'a> {
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
         };
-        self.flow.present.contains(&fact)
+        self.flow.present().contains(&fact)
     }
 
     /// `binding.value` or `binding.error` (ERR-3): "`binding.value` is
@@ -298,7 +298,8 @@ impl<'a> Typer<'a> {
             let message = match binding {
                 Some(local) => format!(
                     "`.{}` is read where `{}` is {tag}, and nothing here proves it one",
-                    name, self.flow.locals[local].name
+                    name,
+                    self.flow.locals()[local].name
                 ),
                 _ => format!(
                     "`.{}` is read of a binding a guard has proved {tag}, and this is no \
@@ -527,16 +528,16 @@ impl<'a> Typer<'a> {
     fn capture(&mut self, application: Written<'a>) -> (ExprKind, Type) {
         // The primary location is the call: `capture` to its `)`.
         let at = application.at();
-        if !self.modes.graph {
+        if !self.modes.graph() {
             // TST-3: a test's statements outside an `eval` or a `run`
             // are value code.
             let place = if self.env.testing() {
                 "a test, outside an `eval` or a `run`"
-            } else if self.modes.value_code {
+            } else if self.modes.value_code() {
                 "an application's statement"
-            } else if self.modes.hook.is_some() {
+            } else if self.modes.hook().is_some() {
                 "a hook"
-            } else if self.modes.generating {
+            } else if self.modes.generating() {
                 "a source"
             } else {
                 "a value function"
@@ -581,7 +582,7 @@ impl<'a> Typer<'a> {
         let local = self.local_use(callable);
         // FN-17: a function parameter is called by its name, as a
         // declared function is, and the boundary covers what it is given.
-        let parameter = local.and_then(|index| match &self.flow.locals[index].ty {
+        let parameter = local.and_then(|index| match &self.flow.locals()[index].ty {
             Type::Function(template) => Some((index, template.clone())),
             _ => None,
         });
@@ -607,28 +608,22 @@ impl<'a> Typer<'a> {
                     "ERR-7",
                 ));
             }
-            return self.with_position(
-                |modes| &mut modes.callable,
-                Some(callable.site()),
-                |typer| typer.unread_call(&application.retain()),
-            );
+            return self.with_position(Modes::CALLABLE, Some(callable.site()), |typer| {
+                typer.unread_call(&application.retain())
+            });
         }
         // The call it names, read as that call is: from the same application,
         // less the name.
-        let (kind, ty) = self.with_position(
-            |modes| &mut modes.callable,
-            Some(callable.site()),
-            |typer| {
-                let name = super::required(callable.name());
-                let list = application.retain();
-                match parameter {
-                    Some((index, template)) => {
-                        typer.call_function_parameter(name, &list, index, &template)
-                    }
-                    None => typer.call_named(name, &list, super::required(declared), None, None),
+        let (kind, ty) = self.with_position(Modes::CALLABLE, Some(callable.site()), |typer| {
+            let name = super::required(callable.name());
+            let list = application.retain();
+            match parameter {
+                Some((index, template)) => {
+                    typer.call_function_parameter(name, &list, index, &template)
                 }
-            },
-        );
+                None => typer.call_named(name, &list, super::required(declared), None, None),
+            }
+        });
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -710,9 +705,9 @@ impl<'a> Typer<'a> {
         match &value.kind {
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
-            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
+            | ExprKind::DeferredPresent(local) => self.flow.captures().get(local).cloned(),
             ExprKind::Capture(call) => {
-                Some(captured_output(self.env.program, &self.flow.locals, call))
+                Some(captured_output(self.env.program, self.flow.locals(), call))
             }
             _ => None,
         }

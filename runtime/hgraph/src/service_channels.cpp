@@ -11,6 +11,11 @@ void LinkBook::receives(Form form) {
     form_ = form_ == Form::uncalled || form_ == form ? form : Form::plain;
 }
 
+void LinkBook::uncalled() noexcept {
+    called_ = false;
+    form_ = Form::uncalled;
+}
+
 std::uint64_t LinkBook::live(Wake take, datetime now) {
     live_ = Live{++calls_, take, now};
     beside_.at(now);

@@ -65,7 +65,7 @@ impl<'a> Typer<'a> {
     /// checked again when an omitted argument gives it a concrete type.
     pub(super) fn defaults(mut self) -> Vec<Option<DefaultExpr>> {
         self.leave_formals_out();
-        self.modes.default = true;
+        self.modes.enter_defaults();
         let signature = self.env.signature;
         signature
             .parameters
@@ -416,7 +416,9 @@ pub(crate) fn reread_parameter_default(
         ..super::Env::new(program, owner, declared, &signature, found)
     };
     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-    typer.modes.lexical_default_dependencies = lexical;
+    if lexical {
+        typer.modes.enter_lexical_defaults();
+    }
     typer.defaults().pop().flatten()
 }
 
@@ -499,7 +501,7 @@ pub(super) fn check_default_names(
             continue;
         }
         let mut typer = Typer::bare(program, module, declaration, signature, found, diagnostics);
-        typer.modes.lexical_default_dependencies = true;
+        typer.modes.enter_lexical_defaults();
         typer.results.audit_default_names();
         let mark = typer.mark();
         let before = typer.results.diagnostics.len();

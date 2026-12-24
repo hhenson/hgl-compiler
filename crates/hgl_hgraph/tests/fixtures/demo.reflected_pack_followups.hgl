@@ -174,3 +174,31 @@ test correlated_member_instances {
     assert joint(two_inputs, 4, 5) == 1
     assert joint(two_reals, 4.0, 5.0) == 2
 }
+
+# FN-17a, GEN-6j: an anonymous function has the kind of the candidate that
+# takes it, whatever kind the operator declares.
+operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
+
+const fn next(n: i64) -> i64 => applied(fn(x: i64) => x + 1, n)
+const fn below(n: i64) -> i64 => applied(fn(x: i64) {
+    var sum = 0
+    for i in 0..<x { sum += i }
+    return sum
+}, n)
+const fn nested(n: i64) -> i64 => applied(fn(x: i64) => applied(fn(y: i64) => y + x, 1), n)
+
+operator kinds<R, ...Ps>(f: fn(...{Ps}) -> R, n: i64) -> i64
+impl const fn kinds<R, ...Ps>(f: const fn(...{Ps}) -> R, n: i64) -> i64 => n + 1
+impl fn kinds<R, ...Ps>(f: fn(...{Ps}) -> R, n: i64) -> i64 => n + 100
+
+test anonymous_takes_the_candidates_kind {
+    assert next(1) == 2
+    assert below(4) == 6
+    assert nested(5) == 6
+}
+
+test anonymous_leaves_the_kind_to_the_call {
+    assert kinds(fn(x: i64) => x, 1) == 2
+}

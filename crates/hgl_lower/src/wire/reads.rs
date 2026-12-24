@@ -160,11 +160,10 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
-                // TYPE-14, TYPE-15: a nullable scalar or tuple is compared
-                // whole; the target says whether it writes the payload.
-                if !input.is_connection()
-                    || !matches!(&input.ty, Type::Nullable(inner) if matches!(**inner, Type::Scalar(_) | Type::Tuple(_)))
-                {
+                // TYPE-14, TYPE-15: a nullable is held whole, so any is
+                // compared with null, and one of a scalar or a tuple with
+                // another; the target says whether it writes the payload.
+                if !input.is_connection() || !compared(&input.ty, other.is_some()) {
                     return None;
                 }
                 return Some(Ok(self.read_step(
@@ -239,6 +238,20 @@ impl Builder<'_, '_> {
         self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false)
     }
 }
+/// True where a connection of `ty` is compared by one reader: a nullable with
+/// null, and, where it has `another` connection beside it, one of a scalar or
+/// a tuple (OPS-2).
+fn compared(ty: &Type, another: bool) -> bool {
+    let Type::Nullable(payload) = ty else {
+        return false;
+    };
+    match **payload {
+        Type::Scalar(_) | Type::Tuple(_) => true,
+        Type::Error | Type::Result { .. } | Type::Named { .. } => !another,
+        _ => false,
+    }
+}
+
 /// The operand compared with null and whether the test is for equality.
 pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
     let ExprKind::Binary {

@@ -2228,7 +2228,7 @@ impl Typer<'_> {
         pattern: &Type,
         generics: &[GenericParameter],
     ) -> Vec<Location> {
-        if !self.modes.graph || self.modes.hook.is_some() || whole(&value.ty) {
+        if !self.modes.graph() || self.modes.hook().is_some() || whole(&value.ty) {
             return Vec::new();
         }
         // EXPR-9: a list whose parts have all settled only waits to be
@@ -3115,7 +3115,7 @@ impl Typer<'_> {
         }
         if types.iter().all(whole) {
             PackValues::Whole(types)
-        } else if unsettled && self.modes.graph {
+        } else if unsettled && self.modes.graph() {
             PackValues::Pending
         } else {
             PackValues::Open

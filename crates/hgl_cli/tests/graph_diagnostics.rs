@@ -416,10 +416,10 @@ fn check_input(place: &str, expected: &[&str]) {
 #[test]
 fn capture_wires_ordinary_inputs_before_checking_the_child_port() {
     check_input(
-        "12:71",
+        "12:76",
         &[
-            "a constant connection of `list<set<i64>>`",
-            "a temporal value of `list<set<i64>>`",
+            "a constant connection of `list<set<set<i64>>>`",
+            "a temporal value of `list<set<set<i64>>>`",
         ],
     );
 }
@@ -456,9 +456,9 @@ fn unsupported_projections_identify_the_result_read() {
         ],
     );
     check_input(
-        "31:33",
+        "31:38",
         &[
-            "a temporal value of `list<set<i64>>`",
+            "a temporal value of `list<set<set<i64>>>`",
             "a call's result connection taken as its T",
         ],
     );

@@ -137,3 +137,4 @@ test temporal_candidate {
 
     assert eval graph(value: [1, _, 3]) == [2, _, 4]
 }
+# eval-run: compiler, 10 tests: baseline 2026-12-06

@@ -4,6 +4,7 @@
 //! TST-17, RUN-1, UNIT-14). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::modes::Modes;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Literal, Operand, Primitive},
@@ -128,11 +129,10 @@ impl<'a> Typer<'a> {
             .declaration
             .source_root(self.env.program, Slot::Body)
             .filter(SourceUse::block)?;
-        self.modes.graph = false;
-        self.modes.value_code = true;
+        self.modes.enter_value_code();
         let statements = self.read_statements(body.statements());
         Some(Body {
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             statements,
         })
     }
@@ -162,14 +162,12 @@ impl<'a> Typer<'a> {
     ) -> Option<Body> {
         // UNIT-14: "Those statements ... are value code", whose operators
         // select among all candidates (GEN-5).
-        self.modes.value_code = true;
-        let statements = self.with_position(
-            |modes| &mut modes.hook,
-            Some(Hook::Start),
-            |typer| typer.store_statements(written, stand_ins),
-        );
+        self.modes.enter_value_code();
+        let statements = self.with_position(Modes::HOOK, Some(Hook::Start), |typer| {
+            typer.store_statements(written, stand_ins)
+        });
         Some(Body {
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             statements,
         })
     }
@@ -289,7 +287,7 @@ impl<'a> Typer<'a> {
             argument.value.walk(&mut |part| {
                 if let ExprKind::Local(local) | ExprKind::Narrowed(local) = &part.kind
                     && matches!(
-                        self.flow.locals[*local].kind,
+                        self.flow.locals()[*local].kind,
                         LocalKind::Inject(injected) if injected != Injectable::RunConfig
                     )
                 {
@@ -326,7 +324,7 @@ impl<'a> Typer<'a> {
                 matches!(
                     &argument.value.kind,
                     ExprKind::Local(local) | ExprKind::Narrowed(local)
-                        if self.flow.locals[*local].kind
+                        if self.flow.locals()[*local].kind
                             == LocalKind::Inject(Injectable::GlobalState)
                 )
             });
@@ -415,7 +413,7 @@ impl<'a> Typer<'a> {
             } => true,
             _ if node.is_name() => self
                 .source_local(node)
-                .is_some_and(|local| matches!(self.flow.locals[local].ty, Type::Trace { .. })),
+                .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
             _ => false,
         }
     }
@@ -646,14 +644,11 @@ impl<'a> Typer<'a> {
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
         // and eval choose the temporal definition if one exists" (FN-4).
-        let composing = std::mem::replace(&mut self.modes.graph, true);
-        // Starting a new target call consumes any pending eval, as the
-        // target calls themselves do when they begin reading arguments.
-        self.modes.take_eval();
-        let (kind, ty) = self.with_position(
-            |modes| &mut modes.evaluating,
-            true,
-            |typer| {
+        let (kind, ty) = self.with_position(Modes::GRAPH, true, |typer| {
+            // Starting a new target call consumes any pending eval, as the
+            // target calls themselves do when they begin reading arguments.
+            typer.modes.take_eval();
+            typer.with_position(Modes::EVALUATING, true, |typer| {
                 typer.call_function(
                     &called.name,
                     &called.arguments,
@@ -661,9 +656,8 @@ impl<'a> Typer<'a> {
                     None,
                     called.generics,
                 )
-            },
-        );
-        self.modes.graph = composing;
+            })
+        });
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -770,7 +764,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         self.flow
-            .locals
+            .locals()
             .iter()
             .position(|local| local.kind == LocalKind::Inject(Injectable::RunConfig))
     }
@@ -860,8 +854,7 @@ impl<'a> Typer<'a> {
     /// given is read as value code is: a `const` parameter takes a
     /// value, and a temporal call there is `call.role`.
     pub(super) fn run_statement(mut self, store: Option<&Body>) -> Option<Run> {
-        self.modes.graph = false;
-        self.modes.value_code = true;
+        self.modes.enter_value_code();
         // RUN-6: the resolver exposes the application's injection to
         // the entry arguments. Give the same declaration its typed local.
         if let Some(configuration) = store.and_then(|body| {
@@ -980,7 +973,7 @@ impl<'a> Typer<'a> {
         };
         Some(Run {
             real_time,
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             call,
             at,
         })

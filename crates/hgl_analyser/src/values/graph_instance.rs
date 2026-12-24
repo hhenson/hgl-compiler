@@ -281,9 +281,9 @@ impl GraphDestinations {
         };
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.sources = self.sources.clone();
-        typer.modes.graph = true;
+        typer.modes.enter_graph();
         record_with(program, body, true, Some(&mut typer), Some(place_required));
-        typer.flow.locals.clone_from(&body.locals);
+        typer.flow.replace_locals(body.locals.clone());
         let rejected = self.reject_changing_sequences(&mut typer, &body.statements);
         if !self.expressions.is_empty()
             || !self.list_assignments.is_empty()
@@ -341,12 +341,12 @@ impl GraphDestinations {
                 value: Some(value),
             }) => (
                 value,
-                typer.flow.locals[*local].ty.clone(),
+                typer.flow.locals()[*local].ty.clone(),
                 "the type written for it",
                 false,
             ),
             NodeMut::Statement(Stmt::Assign { local, value, .. }) => {
-                let expected = typer.flow.locals[*local].ty.clone();
+                let expected = typer.flow.locals()[*local].ty.clone();
                 if self.list_assignments.contains(&value.at)
                     && let Type::List { element, size } = &expected
                     && matches!(&value.ty, Type::List { size: given, .. } if given == size)
@@ -1284,9 +1284,9 @@ fn check_control(
                     typer.retract_unproven_reads(place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
-                        ExprKind::Local(local) | ExprKind::Narrowed(local) if Some(local) == typer.flow.out
+                        ExprKind::Local(local) | ExprKind::Narrowed(local) if Some(local) == typer.flow.out()
                             || matches!(
-                                typer.flow.locals[local].kind,
+                                typer.flow.locals()[local].kind,
                                 LocalKind::Var | LocalKind::State | LocalKind::Cache
                             )
                     );
@@ -1380,7 +1380,7 @@ impl Regions {
         given: (ValueCategory, Location),
         inside: bool,
     ) {
-        let binding = &typer.flow.locals[local];
+        let binding = &typer.flow.locals()[local];
         if let Some(report) = assignment_category(binding, given, inside, self.outside(local, at)) {
             typer.results.diagnostics.emit(report);
         }

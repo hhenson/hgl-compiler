@@ -1,5 +1,6 @@
 //! Compile-time matching of a dependent argument pack (FN-8, GEN-17).
 
+use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use std::collections::HashMap;
@@ -428,17 +429,9 @@ impl Typer<'_> {
                 result_shapes: &result_shapes,
                 law_inputs: &law_inputs,
             };
-            let mut callback = self.with_position(
-                |modes| &mut modes.defer_parts,
-                true,
-                |typer| {
-                    typer.function_argument_with_inputs(
-                        &assigned[position].value,
-                        &template,
-                        &inputs,
-                    )
-                },
-            );
+            let mut callback = self.with_position(Modes::DEFER_PARTS, true, |typer| {
+                typer.function_argument_with_inputs(&assigned[position].value, &template, &inputs)
+            });
             // Whether the callback's part check waits for the shared
             // packs: not where its reading was taken back, nor where its
             // reflected pack's count rejects it below, wherever that is
@@ -523,7 +516,8 @@ impl Typer<'_> {
             }
             if defer {
                 deferred.push(position);
-            } else if self.modes.defer_parts && matches!(callback.kind, ExprKind::StaticCallable(_))
+            } else if self.modes.defer_parts()
+                && matches!(callback.kind, ExprKind::StaticCallable(_))
             {
                 // FN-17, CTRL-12: this reading, kept while part checks
                 // wait, keeps no callback its count rejected, so that a

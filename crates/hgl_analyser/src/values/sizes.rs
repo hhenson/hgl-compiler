@@ -15,6 +15,7 @@
 //! are read.
 
 use super::Written;
+use super::modes::Modes;
 use super::operands::Read;
 use super::typer::absent_type_argument;
 use crate::body::{
@@ -165,7 +166,7 @@ impl<'a> Typer<'a> {
     pub(super) fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
         let written = self.env.written_of(owner, used)?;
         self.check_written_type(owner, used);
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
             self.check_written_size_expressions_at(owner, used);
         }
         if !crate::constant::type_has_deferred_query(written) {
@@ -191,7 +192,7 @@ impl<'a> Typer<'a> {
         if !call.arguments.is_empty() {
             self.retain_read(Read::Generics, written.at(), written);
         }
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
             // GEN-8, ERR-9: the entries pair with the arguments in order.
             let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
             for (_, argument) in &call.arguments {
@@ -429,13 +430,14 @@ impl<'a> Typer<'a> {
         }
         let evaluate = |this: &mut Self, place: Option<&Type>| {
             let mark = this.mark();
-            let was_graph = this.modes.graph;
-            if in_header {
-                this.modes.graph = false;
-            }
-            let expr = this.expression_use(size, place);
-            let is_connection = was_graph && this.category(&expr) == ValueCategory::Connection;
-            this.modes.graph = was_graph;
+            let was_graph = this.modes.graph();
+            let (expr, is_connection) =
+                this.with_position(Modes::GRAPH, was_graph && !in_header, |this| {
+                    let expr = this.expression_use(size, place);
+                    let is_connection =
+                        was_graph && this.category(&expr) == ValueCategory::Connection;
+                    (expr, is_connection)
+                });
             let has_lambda = !in_header
                 && was_graph
                 && walk::reached(size.body(), [size.used])

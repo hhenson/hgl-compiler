@@ -76,3 +76,4 @@ test a_constant_is_an_operators_argument {
     assert eval candidate() == [101]
     assert eval generic_candidate() == [9]
 }
+# eval-run: compiler, 6 tests: Constant node of TS<S> for an ordinary struct wired into an atomic connection #2374

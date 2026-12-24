@@ -84,8 +84,6 @@ pub(super) struct RunServices {
 #[derive(Default)]
 pub(super) struct Holds {
     names: Vec<String>,
-    /// Those of `names` that are each one of several calls.
-    sites: Vec<String>,
 }
 
 impl Holds {
@@ -124,11 +122,12 @@ impl Holds {
     }
 
     /// What the composer of a child built while the run is under way is
-    /// given after the child: which of several calls it holds.
+    /// given after the child: what it may hold, as nothing says before
+    /// which an ordinary value in it chooses (CTRL-15).
     pub(super) fn later(&self) -> String {
-        match self.sites.is_empty() {
-            true => String::new(),
-            false => format!(", {{{}}}", self.sites.join(", ")),
+        match self.any() {
+            true => format!(", {{{}}}", self.list()),
+            false => String::new(),
         }
     }
 }
@@ -301,7 +300,9 @@ impl<'a> Emitter<'a> {
                     instance.interface,
                     (&instance.generics, &instance.type_packs),
                 )?;
-                let (entry, _) = self.selected_entry(at, &output, at)?;
+                // SVC-42: a key with parts is given as an atomic.
+                let key = super::keyed::key_connection(program, &output)?;
+                let (entry, _) = self.selected_entry(at, &output, (&key, at))?;
                 ("Subscribe", format!("{}, {entry}", written.called))
             }
         };
@@ -328,26 +329,18 @@ impl<'a> Emitter<'a> {
             .map(|number| self.service_name(number))
             .collect();
         // SVC-40: an adaptor's graph is given the name of what it calls.
-        let mut several = Vec::new();
         for (place, (call, name)) in sites.channels.iter().zip(&self.called).enumerate() {
             let within = std::iter::successors(call.child, |&child| sites.children[child].parent);
             if !within.into_iter().any(made) {
                 continue;
             }
             match super::channels::site(sites, place) {
-                Some(site) => {
-                    let held = format!("{{{name}, {site}}}");
-                    names.push(held.clone());
-                    several.push(held);
-                }
+                Some(site) => names.push(format!("{{{name}, {site}}}")),
                 None => names.push(name.clone()),
             }
         }
         self.piece.services |= !names.is_empty();
-        Holds {
-            names,
-            sites: several,
-        }
+        Holds { names }
     }
 
     /// Writes with `write` what composes `sites`.
@@ -379,6 +372,11 @@ impl<'a> Emitter<'a> {
             }
             return Some(RunServices::default());
         };
+        // SVC-3b item 5: a generic binding that nothing uses makes no graph,
+        // and a run with none has no services to compose.
+        if plan.graphs.is_empty() {
+            return Some(RunServices::default());
+        }
         let program = self.program;
         let services = self.services;
         let mut run = RunServices::default();

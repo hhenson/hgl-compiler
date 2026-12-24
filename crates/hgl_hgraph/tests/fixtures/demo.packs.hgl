@@ -109,3 +109,4 @@ test direct_eval_packs {
     assert eval value_homogeneous([1, 8], [_, 5]) == [_, 11]
     assert eval packed_child([[3, 4]], [1], [2]) == [3]
 }
+# eval-run: compiler, 5 tests: baseline 2026-12-06

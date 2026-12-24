@@ -285,7 +285,7 @@ impl<'a> Typer<'a> {
                 if !reopened.is_empty() || read.generics.iter().any(is_pack) {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
-                    pending.width = self.modes.graph
+                    pending.width = self.modes.graph()
                         && !type_packs
                             .iter()
                             .any(|pack| pack.bounds_judged || pack.types.iter().all(whole));
@@ -394,7 +394,7 @@ impl<'a> Typer<'a> {
         };
         // TYPE-9: outside a graph what is made is an ordinary value, so a
         // `Box<atomic<Order>>(...)` is a `Box<Order>`.
-        let ty = if self.modes.graph {
+        let ty = if self.modes.graph() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
@@ -438,7 +438,7 @@ impl<'a> Typer<'a> {
         fields: &mut [hir::Argument],
         contextual: &mut Vec<hir::ContextualArgument>,
     ) {
-        if !self.modes.graph {
+        if !self.modes.graph() {
             return;
         }
         for report in &self.results.diagnostics.as_slice()[from..] {
@@ -1227,9 +1227,9 @@ impl<'a> Typer<'a> {
                     // block or `if` may instead yield an atomic connection
                     // matching `slot.ty`; try that reading first when
                     // rereading is permitted.
-                    if self.modes.graph
+                    if self.modes.graph()
                         && !self.env.testing()
-                        && self.modes.hook.is_none()
+                        && self.modes.hook().is_none()
                         // EXPR-1: ignore grouping only when choosing the trial.
                         && (node.ungrouped().block() || node.conditional())
                         && self.may_reread()

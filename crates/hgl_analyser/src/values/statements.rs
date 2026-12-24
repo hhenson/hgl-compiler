@@ -18,7 +18,7 @@ use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open
 use super::graph_instance::GraphReturnCheck;
 use super::held::ordinary_place;
 use super::lifting::{captured_binding, captured_output};
-use super::modes::CapturePlace;
+use super::modes::{CapturePlace, Modes};
 use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,
@@ -142,25 +142,31 @@ impl<'a> Typer<'a> {
     /// conditional and a loop in composition are for a later part
     /// (CTRL-1 to CTRL-8), and are not read.
     pub(super) fn graph(&mut self) -> (Option<Body>, Option<GraphReturnCheck>) {
-        self.modes.graph = true;
+        self.modes.enter_graph();
         for (local, parameter) in self.env.signature.parameters.iter().enumerate() {
-            self.flow.locals[local].category =
-                if parameter.constant || matches!(parameter.ty, Type::Function(_)) {
-                    ValueCategory::Value
-                } else {
-                    ValueCategory::Connection
-                };
+            let category = if parameter.constant || matches!(parameter.ty, Type::Function(_)) {
+                ValueCategory::Value
+            } else {
+                ValueCategory::Connection
+            };
+            self.flow.settle_category(local, category);
         }
-        let body = self.function_body();
+        let mut body = self.function_body();
+        if let (Some(body), true) = (&mut body, self.serving().is_some()) {
+            let program = self.env.program;
+            super::member_captures::bind_captured(body, &|body, composition| {
+                super::record(program, body, composition);
+            });
+        }
         // CTRL-14: retain the source flow result for a graph where the
         // continuation would be needed if a return becomes temporal.
         let check_return = body
             .as_ref()
             .filter(|_| {
                 self.env.signature.result.as_ref().is_some_and(required)
-                    && !self.flow.returned
-                    && !self.flow.unsure
-                    && !self.flow.must_return
+                    && !self.flow.returned()
+                    && !self.flow.unsure()
+                    && !self.flow.must_return()
             })
             .map(|body| {
                 self.returning_statement(body.statements.last())
@@ -185,7 +191,7 @@ impl<'a> Typer<'a> {
         let name = format!("`{}`", self.env.declaration.name);
         let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
-            locals: std::mem::take(&mut self.flow.locals),
+            locals: self.flow.take_locals(),
             statements,
         })
     }
@@ -221,9 +227,9 @@ impl<'a> Typer<'a> {
         // its end with none rejects."
         if let Some(result) = result
             && required(result)
-            && !self.flow.returned
-            && !self.flow.unsure
-            && (self.env.anonymous.is_some() || !self.modes.graph || self.flow.must_return)
+            && !self.flow.returned()
+            && !self.flow.unsure()
+            && (self.env.anonymous.is_some() || !self.modes.graph() || self.flow.must_return())
         {
             self.results
                 .diagnostics
@@ -309,14 +315,14 @@ impl<'a> Typer<'a> {
             && let Stmt::Expr(value) = std::mem::replace(end, Stmt::Unread { at })
         {
             *end = null_return(value, &given.ty);
-            self.flow.returned = true;
+            self.flow.record_return();
         }
         // A result known in part was checked as the body was read.
         if open(result) && required(&given.ty) {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
-            if !self.flow.returned && !self.flow.unsure {
+            if !self.flow.returned() && !self.flow.unsure() {
                 self.results
                     .diagnostics
                     .emit(missing_return(at, name, &given.ty));
@@ -349,7 +355,7 @@ impl<'a> Typer<'a> {
         let last = match outcome {
             Outcome::Value(_) => {
                 let value = self.fit_return(value, result);
-                self.flow.returned = true;
+                self.flow.record_return();
                 Stmt::Return {
                     value: Some(value),
                     at,
@@ -358,7 +364,7 @@ impl<'a> Typer<'a> {
             // A null written there is one of the `return`s that settle
             // the result ([`Typer::given_result`]).
             Outcome::Null if value_use == ValueUse::Inferred && null_alone(&value) => {
-                self.flow.returned = true;
+                self.flow.record_return();
                 Stmt::Return {
                     value: Some(value),
                     at,
@@ -369,7 +375,7 @@ impl<'a> Typer<'a> {
             // of a result written `T?`, and is what the function then
             // returns.
             Outcome::Null if matches!(result, Type::Nullable(_)) => {
-                self.flow.returned = true;
+                self.flow.record_return();
                 null_return(value, result)
             }
             // Every path through it has returned, or it has no value
@@ -439,7 +445,7 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Capability),
                 ..
-            } if self.modes.graph && !self.env.testing() => {
+            } if self.modes.graph() && !self.env.testing() => {
                 let mut bound = self.inject(node);
                 if bound.is_empty() {
                     self.unread(node)
@@ -457,7 +463,7 @@ impl<'a> Typer<'a> {
                 let mut bound = self.inject(node);
                 match bound.iter().position(|statement| {
                     matches!(statement, Stmt::Inject { local, .. }
-                        if self.flow.locals[*local].kind
+                        if self.flow.locals()[*local].kind
                             == LocalKind::Inject(Injectable::RunConfig))
                 }) {
                     Some(position) => bound.swap_remove(position),
@@ -484,10 +490,10 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Yield),
                 ..
-            } if self.modes.generating && self.env.anonymous.is_none() => {
+            } if self.modes.generating() && self.env.anonymous.is_none() => {
                 // SOURCE-4: "A valued return and yield inside a value
                 // expression reject."
-                if self.modes.valued > 0 {
+                if self.modes.valued() > 0 {
                     self.results.diagnostics.emit(error(
                         Category::Phase,
                         codes::YIELD_IN_VALUE,
@@ -504,7 +510,9 @@ impl<'a> Typer<'a> {
             // source ... A valued return ... reject[s]": a source writes
             // its output with `yield` (SOURCE-1). The value is read for
             // what it reports itself.
-            Term::Leave { value, .. } if self.modes.generating && self.env.anonymous.is_none() => {
+            Term::Leave { value, .. }
+                if self.modes.generating() && self.env.anonymous.is_none() =>
+            {
                 let value = value
                     .and_then(|v| node.child(v))
                     .map(|value| self.expression(&value, Some(&Type::Unknown)));
@@ -518,7 +526,7 @@ impl<'a> Typer<'a> {
                         "SOURCE-4",
                     ));
                 }
-                self.flow.returned = true;
+                self.flow.record_return();
                 Stmt::Return {
                     value,
                     at: node.at(),
@@ -535,7 +543,7 @@ impl<'a> Typer<'a> {
                 // the evaluation and publishes nothing itself".
                 if let (None, Some(result)) = (&value, self.result_type())
                     && !open(result)
-                    && (self.env.anonymous.is_some() || self.modes.hook.is_none())
+                    && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {
                     let report = bare_return(at, result);
                     self.results.diagnostics.emit(report);
@@ -558,7 +566,7 @@ impl<'a> Typer<'a> {
                 // TIME-7: "a `return` with a value stands in neither
                 // `start` nor `stop`."
                 if let (Some(value), Some(hook @ (Hook::Start | Hook::Stop))) =
-                    (&value, self.modes.hook)
+                    (&value, self.modes.hook())
                     && self.env.anonymous.is_none()
                 {
                     self.out_lifecycle(
@@ -572,11 +580,11 @@ impl<'a> Typer<'a> {
                 // CTRL-14: "A `return value` in a branch of a temporal
                 // `if` makes the graph's result that value while the
                 // branch is selected and the continuation's otherwise".
-                if value.is_some() && self.flow.temporal.is_some() {
-                    self.flow.must_return = true;
+                if value.is_some() && self.flow.temporal().is_some() {
+                    self.flow.record_runtime_return();
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
-                self.flow.returned = true;
+                self.flow.record_return();
                 Stmt::Return { value, at }
             }
             // A block or an `if` on a line of its own: its value, when
@@ -599,7 +607,7 @@ impl<'a> Typer<'a> {
     /// A statement this pass does not read yet.
     pub(super) fn unread(&mut self, node: &SourceUse) -> Stmt {
         self.forget();
-        self.flow.unsure = true;
+        self.flow.record_unread();
         Stmt::Unread { at: node.at() }
     }
 
@@ -611,14 +619,14 @@ impl<'a> Typer<'a> {
         if let Some(result) = &result
             && self.env.anonymous.is_none()
             && self.env.signature.reference
-            && self.modes.hook.is_some()
+            && self.modes.hook().is_some()
         {
             return self.designation(node, result);
         }
         // TIME-7: "A runtime return publishes to its result."
         if let Some(result) = &result
             && self.env.anonymous.is_none()
-            && (self.modes.hook.is_some() || self.modes.generating)
+            && (self.modes.hook().is_some() || self.modes.generating())
         {
             return self.published(node, result, "the function's result").0;
         }
@@ -640,12 +648,12 @@ impl<'a> Typer<'a> {
     fn local_annotation(&mut self, node: &SourceUse, written: Option<Use>) -> Option<Type> {
         let part = node.child(written?)?;
         let ty = self.written_type_at(part.owner, part.used)?;
-        if self.modes.graph && self.reject_connection_list_size(part.view()) {
+        if self.modes.graph() && self.reject_connection_list_size(part.view()) {
             return Some(Type::Unknown);
         }
         let ty = self.project_pack_pass_type(&ty, part.at());
         // TYPE-9: outside a graph a local holds an ordinary value.
-        Some(if self.modes.graph {
+        Some(if self.modes.graph() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
@@ -684,35 +692,25 @@ impl<'a> Typer<'a> {
             let binding = if binds_child {
                 initializer
             } else {
-                self.modes.binding_child
+                self.modes.binding_child()
             };
             // FN-7: a local with no written type still takes an anonymous
             // function (#2445). One with a type takes a value of it.
             let holding_function = if annotation.is_none() {
                 Some(value.ungrouped().at())
             } else {
-                self.modes.holding_function
+                self.modes.holding_function()
             };
             let holding_capture = initializer
                 .filter(|_| binds_capture)
                 .map(CapturePlace::Call);
-            let value = self.with_position(
-                |modes| &mut modes.binding_child,
-                binding,
-                |typer| {
-                    typer.with_position(
-                        |modes| &mut modes.holding_function,
-                        holding_function,
-                        |typer| {
-                            typer.with_position(
-                                |modes| &mut modes.holding_capture,
-                                holding_capture,
-                                |typer| typer.expression(&value, annotation.as_ref()),
-                            )
-                        },
-                    )
-                },
-            );
+            let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
+                typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
+                    typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
+                        typer.expression(&value, annotation.as_ref())
+                    })
+                })
+            });
             match &annotation {
                 Some(annotation) => self.fit(value, annotation, "the type written for it"),
                 None => value,
@@ -755,38 +753,39 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .and_then(|value| self.provisional_type(value, selections_before))
         {
-            self.flow.provisional_locals.insert(local, projected);
+            self.flow.record_provisional(local, projected);
         }
         if annotation.is_none()
             && let Some(value) = value.as_ref().filter(|value| value.ty == Type::Unknown)
             && let Some(parameter) = self.untyped_parameter(value)
         {
-            self.flow.untyped_locals.insert(local, parameter);
+            self.flow.record_untyped(local, parameter);
         }
         if let Some(origin) = child {
-            self.flow.bound_children.insert(local, origin);
+            self.flow.record_child(local, origin);
         }
         // TIME-8: a local a capability is bound to is that capability.
         if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
-            self.flow.aliases.insert(local, capability);
+            self.flow.record_alias(local, capability);
         }
         if binds_capture
             && let Some(call) = value
                 .as_ref()
                 .and_then(|value| captured_binding(kind, value))
         {
-            let output = captured_output(self.env.program, &self.flow.locals, call);
-            self.flow.captures.insert(local, output);
+            let output = captured_output(self.env.program, self.flow.locals(), call);
+            self.flow.record_capture(local, output);
         }
         // EXPR-3: "Initialization fixes a binding's value/connection
         // category".
-        self.flow.locals[local].category = match &value {
-            Some(value) if self.modes.graph => self.category(value),
+        let category = match &value {
+            Some(value) if self.modes.graph() => self.category(value),
             // A `var` of a graph declared with no value: its first
             // assignment says what it is.
-            None if self.modes.graph => ValueCategory::Unsettled,
+            None if self.modes.graph() => ValueCategory::Unsettled,
             _ => ValueCategory::Value,
         };
+        self.flow.settle_category(local, category);
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
@@ -869,13 +868,13 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let at = node.at();
-        let target = self.flow.locals[local].ty.clone();
+        let target = self.flow.locals()[local].ty.clone();
         // TIME-7: "`inject out` exposes that same result for reads,
         // assignment, and admitted piecewise mutation ... `out` is read
         // in a `when` and in `stop`, and written only in a `when`".
-        let is_out = Some(local) == self.flow.out;
-        let out_of_phase = is_out && matches!(self.modes.hook, Some(Hook::Start | Hook::Stop));
-        if let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
+        let is_out = Some(local) == self.flow.out();
+        let out_of_phase = is_out && matches!(self.modes.hook(), Some(Hook::Start | Hook::Stop));
+        if let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook()
             && is_out
         {
             self.out_lifecycle(
@@ -888,7 +887,7 @@ impl<'a> Typer<'a> {
         }
         if !is_out
             && !matches!(
-                self.flow.locals[local].kind,
+                self.flow.locals()[local].kind,
                 LocalKind::Var | LocalKind::State | LocalKind::Cache
             )
         {
@@ -899,12 +898,12 @@ impl<'a> Typer<'a> {
                     place.at(),
                     format!(
                         "`{}` is {} and cannot be assigned: only a `var` can",
-                        self.flow.locals[local].name,
-                        self.flow.locals[local].kind.describe()
+                        self.flow.locals()[local].name,
+                        self.flow.locals()[local].kind.describe()
                     ),
                     "EXPR-3",
                 )
-                .with_related(self.flow.locals[local].at, "declared here"),
+                .with_related(self.flow.locals()[local].at, "declared here"),
             );
             // The value is still read, for what it reports itself.
             let value = self.expression(&value, Some(&target));
@@ -991,8 +990,8 @@ impl<'a> Typer<'a> {
                 given
             }
         };
-        self.flow.assigned[local] = true;
-        if self.modes.graph {
+        self.flow.assign(local);
+        if self.modes.graph() {
             let given = (self.category(&value), value.at);
             self.assigned_category(local, given, false);
         }
@@ -1001,7 +1000,7 @@ impl<'a> Typer<'a> {
         if operator.is_none()
             && let Some(capability) = self.capability_of(&value)
         {
-            self.flow.aliases.insert(local, capability);
+            self.flow.record_alias(local, capability);
         }
         Stmt::Assign {
             local,
@@ -1091,8 +1090,8 @@ impl<'a> Typer<'a> {
         let at = node.at();
         // TIME-7: "`out` is read in a `when` and in `stop`, and written
         // only in a `when`". In `start` reading the place reports it.
-        let is_out = Some(local) == self.flow.out;
-        if is_out && self.modes.hook == Some(Hook::Stop) {
+        let is_out = Some(local) == self.flow.out();
+        if is_out && self.modes.hook() == Some(Hook::Stop) {
             self.out_lifecycle(
                 place.at(),
                 "`out` is written only in a `when`, and this is `stop`".to_string(),
@@ -1105,7 +1104,7 @@ impl<'a> Typer<'a> {
         // of a `ref` result is an endpoint, and a read of it is
         // `ref.read`, which is not reported again here (ERR-9). `stop`
         // and `start` write no `out` at all (`out.lifecycle`).
-        if is_out && self.env.signature.reference && self.modes.hook == Some(Hook::When) {
+        if is_out && self.env.signature.reference && self.modes.hook() == Some(Hook::When) {
             self.results.diagnostics.emit(
                 error(
                     Category::Name,
@@ -1119,11 +1118,8 @@ impl<'a> Typer<'a> {
                 .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
             );
             let naming = Some(root.at());
-            let target = self.with_position(
-                |modes| &mut modes.naming,
-                naming,
-                |typer| typer.expression(place, None),
-            );
+            let target =
+                self.with_position(Modes::NAMING, naming, |typer| typer.expression(place, None));
             // The value is still read, for what it reports itself.
             let value = self.expression(value, Some(&target.ty));
             return Stmt::AssignPlace {
@@ -1135,17 +1131,15 @@ impl<'a> Typer<'a> {
         }
         let writable = is_out
             || matches!(
-                self.flow.locals[local].kind,
+                self.flow.locals()[local].kind,
                 LocalKind::Var | LocalKind::State | LocalKind::Cache
             );
         // TIME-7, TYPE-11: a window that is a part of `out` is named here,
         // and not read as the list it holds. A compound assignment reads it.
         let mut target = if is_out && operator.is_none() {
-            self.with_position(
-                |modes| &mut modes.naming,
-                Some(place.at()),
-                |typer| typer.expression(place, None),
-            )
+            self.with_position(Modes::NAMING, Some(place.at()), |typer| {
+                typer.expression(place, None)
+            })
         } else {
             self.expression(place, None)
         };
@@ -1158,12 +1152,12 @@ impl<'a> Typer<'a> {
         // as the root of a place it is the atomic it is declared, a part
         // that publishes whole (TYPE-9).
         if is_out {
-            root_as_declared(&mut target, &self.flow.locals);
+            root_as_declared(&mut target, self.flow.locals());
         }
         // TYPE-11: "A node publishes a V to a window, an arrival, and
         // nothing else", so no value a window in `out` holds is assigned.
         // `stop` writes no `out` at all, which is reported above.
-        if is_out && self.modes.hook == Some(Hook::When) && self.inside_a_window(&target) {
+        if is_out && self.modes.hook() == Some(Hook::When) && self.inside_a_window(&target) {
             self.results.diagnostics.emit(
                 error(
                     Category::Name,
@@ -1215,12 +1209,12 @@ impl<'a> Typer<'a> {
                     format!(
                         "`{}` is {} and is read-only all the way down: no field or element \
                          of it is assigned",
-                        self.flow.locals[local].name,
-                        self.flow.locals[local].kind.describe()
+                        self.flow.locals()[local].name,
+                        self.flow.locals()[local].kind.describe()
                     ),
                     "EXPR-3",
                 )
-                .with_related(self.flow.locals[local].at, "declared here")
+                .with_related(self.flow.locals()[local].at, "declared here")
                 .with_note("copy it to a `var`, and assign into that"),
             );
             // The value is still read, for what it reports itself.
@@ -1267,7 +1261,7 @@ impl<'a> Typer<'a> {
             }
         };
         // EXPR-15: in a graph this assignment rebinds the `var`.
-        if self.modes.graph {
+        if self.modes.graph() {
             // What the `var` becomes turns on the value and on every
             // index of the place: `row[index] = 3.0` with `index` a
             // connection selects the element as the graph runs.
@@ -1323,7 +1317,7 @@ impl<'a> Typer<'a> {
         let Some(local) = base.is_name().then(|| self.source_local(&base)).flatten() else {
             return false;
         };
-        let native = match &self.flow.locals[local].ty {
+        let native = match &self.flow.locals()[local].ty {
             Type::Named {
                 module,
                 declaration,
@@ -1346,12 +1340,12 @@ impl<'a> Typer<'a> {
                 format!(
                     "`{}.{}` is a property of a native type, and a property is read and \
                      not assigned",
-                    self.flow.locals[local].name,
+                    self.flow.locals()[local].name,
                     property.as_ref().map_or("", |name| name.text.as_ref())
                 ),
                 "NATIVE-6",
             )
-            .with_related(self.flow.locals[local].at, "declared here"),
+            .with_related(self.flow.locals()[local].at, "declared here"),
         );
         true
     }

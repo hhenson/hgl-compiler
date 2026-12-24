@@ -49,3 +49,4 @@ test t_windows { assert eval f_windows(v: [1, 2, 3, 4]) == [1, 3, 6, 9] }
 test t_wlist { assert eval f_wlist(v: [1, 2]) == [[1], [1, 2]] }
 test t_sent { assert eval f_sent(v: [1]) == [Sent(order: Order(quantity: 1))] }
 test t_again { assert eval f_again(v: [1]) == [Order(quantity: 1)] }
+# eval-run: compiler, 6 tests: Hgraph loop bindings over keyed children held as atomic structs or windows #2235

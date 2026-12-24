@@ -2081,6 +2081,8 @@ hgraph: partial
 - The runtime library drops the offers of a native adaptor.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - What an HGL adaptor assigns to such an instance makes no arrival.
+- An instance whose call an ordinary value leaves out, of the root graph or of a child, drops them too, whatever serves it.
+- Left: each call written in a child composed while the run is under way counts as composed (#2733).
 
 ## CSVC-40
 
@@ -2106,10 +2108,9 @@ hgraph: done
 
 ## CSVC-44
 
-hgraph: partial
+hgraph: done
 
 - Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments. A join samples each window in the argument (TYPE-11).
-- Left: as SVC-52 (#2708).
 
 ## CSVC-45
 
@@ -2157,8 +2158,8 @@ hgraph: done
 
 hgraph: partial
 
-- `not_null` of a scalar `T?` passes on each value.
-- Left: a `Quote?` (#1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
+- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
 
 ## FILT-6
 
@@ -2170,4 +2171,5 @@ analyser: partial
 hgraph: partial
 
 - Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
-- Left: `not_null` of an `atomic<T?>` for a composite T (#2562), and of a result with no T expected (#2600); of a `result<i64?, error>` where an `i64` is expected (#2157).
+- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, whose result is the `result`.
+- Left: `not_null` of a `result<i64?, error>` where an `i64` is expected (#2157).

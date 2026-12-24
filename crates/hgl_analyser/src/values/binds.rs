@@ -103,7 +103,7 @@ impl Typer<'_> {
             at: node.at(),
         };
         Some(Body {
-            locals: self.flow.locals,
+            locals: self.flow.take_locals(),
             statements: vec![Stmt::Bind(Box::new(bind))],
         })
     }

@@ -1,0 +1,2506 @@
+//! The walk of the instances a program's calls make: the calls each body
+//! makes, the `requires` of every instance they reach, and the reports at
+//! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
+
+use super::*;
+use crate::values::{self, lifting};
+
+/// A call, in a typed body, of a function or a struct with generic
+/// parameters: what it calls, what it gives those parameters, and where
+/// it is written.
+pub(in crate::values) struct Made {
+    pub(super) callee: (usize, usize),
+    pub(super) generics: Vec<Argument>,
+    pub(super) type_packs: Vec<hir::TypePackArgument>,
+    pub(super) constants: ConstArguments,
+    /// What answers each requirement the callee states at this call
+    /// (`hir::Answer`), with the call's generic arguments in place.
+    pub(super) answers: Vec<hir::Answer>,
+    /// The module whose test candidates are in scope while making this call.
+    pub(super) test_candidates: Option<crate::TestCandidateScope>,
+    /// For a call of an operation the enclosing declaration requires
+    /// (`Callee::Required`), the requirement's position: what it calls
+    /// is the candidate the instance's caller answers it with. `callee`,
+    /// `generics` and `answers` say nothing then.
+    pub(super) required: Option<usize>,
+    pub(super) at: Location,
+    /// A concrete forwarding path that exposed this call to the walk.
+    pub(super) via: Option<Rc<MakingPath>>,
+}
+
+pub(super) type ConstArguments = crate::const_inputs::ReadInputs;
+
+/// How many instances one call is followed to ([`crate::INSTANCES`]). A
+/// recursion that gives new arguments each time, `grow<N * 2>` and
+/// `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances without
+/// end; what is past this many is not told, and is reported where it is
+/// called from (`generic.instance_limit`).
+use crate::INSTANCES;
+
+/// Tells the `requires` of each instance a call makes.
+///
+/// GEN-3: "A call of a function whose `requires` does not hold with the
+/// generic arguments the call resolves is rejected." A call in a
+/// generic body that passes on a parameter of its own, `one_only<Y>(v)`
+/// in `outer<const Y: f64>`, resolves its arguments where a call gives
+/// `Y` a value: `outer<2.0>(5.0)` makes `one_only<2.0>`, whose
+/// `requires X == 1.0` does not hold. What is not told where the
+/// generic body is read is told here, for each call that gives every
+/// argument, through calls at any depth, and is reported at that call.
+/// Not told is never taken to hold: one still not told for a constant
+/// this compiler does not work out is reported too.
+///
+/// The first `read` of `diagnostics` are what reading the declarations
+/// reported.
+pub(in crate::values) fn instances_hold(
+    program: &Program,
+    mut given: Vec<Made>,
+    source: &IndependentSourceBodies,
+    store_keys: &mut crate::store_keys::KeyUses,
+    read: usize,
+    diagnostics: &mut Diagnostics,
+) {
+    let declared_reports = diagnostics.len();
+    // The generic parameters of `(module, declaration)`, by where each
+    // is declared.
+    let own = |(module, declaration): (usize, usize)| -> Vec<Location> {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => signature.generics.iter().map(|g| g.at).collect(),
+            Some(Detail::Struct(read)) => read.generics.iter().map(|g| g.at).collect(),
+            _ => Vec::new(),
+        }
+    };
+    // What each body makes that passes on a parameter of its own, by the
+    // declaration it is the body of; and what every body makes that
+    // gives every argument.
+    let mut passed: HashMap<(usize, usize), Vec<Made>> = HashMap::new();
+    let mut independent_roots: HashMap<_, HashSet<_>> = HashMap::new();
+    // The declarations whose body gives a callee a generic argument it
+    // works out from its own generic parameters.
+    let mut computing: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut configured = std::collections::HashSet::new();
+    let mut endpoint_reads = std::collections::HashSet::new();
+    let mut dependent_indices = std::collections::HashSet::new();
+    let mut dependent_patterns = std::collections::HashSet::new();
+    // The declarations whose body has a `switch` label that names a
+    // generic value parameter (CTRL-12), itself or in a constant
+    // expression of it (GEN-8): what it comes to is only an instance's
+    // (GEN-13), and two labels of one value reject there (CTRL-6).
+    // Each concrete call of one is a root to check.
+    let mut generic_value_labels = std::collections::HashSet::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        for position in 0..module.declarations.len() {
+            let mut made = Vec::new();
+            let mut forwarding = false;
+            if let Some(Some(body)) = module.bodies.get(position) {
+                // FN-4/17: reaching the graph with a concrete callback
+                // discovers the pair and consumers of its result. Its
+                // provisional source role cannot supply either root.
+                let roots = if program.callback_phase_bodies.contains(&(index, position)) {
+                    source.body((index, position)).unwrap_or(body)
+                } else {
+                    body
+                };
+                made_in(program, roots, &mut made);
+                forwarding = values::has_forwarded_calls(body);
+                if has_generic_value_label(body) {
+                    generic_value_labels.insert((index, position));
+                }
+            }
+            let body_calls = made.len();
+            let independent = source.body((index, position)).map(|body| {
+                let mut calls = Vec::new();
+                made_in(program, body, &mut calls);
+                calls
+                    .iter()
+                    .map(|call| source_call_key(program, call))
+                    .collect::<HashSet<_>>()
+            });
+            let declared = own((index, position));
+            for (slot, default) in module
+                .defaults
+                .get(position)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let Some(default) = default else { continue };
+                if !module.declarations[position].declares_default(default) {
+                    continue;
+                }
+                let checks_on_omission = match module.details.get(position) {
+                    Some(Detail::Callable(signature)) => {
+                        signature.parameters.get(slot).is_some_and(|parameter| {
+                            values::operator_defaults::follows_omitted_default(
+                                parameter, default, &declared,
+                            )
+                        })
+                    }
+                    Some(Detail::Struct(_)) => !declared.is_empty(),
+                    _ => false,
+                };
+                if checks_on_omission {
+                    // UNIT-8, TYPE-5: name resolution and dependencies have
+                    // already checked the written default. A generic-dependent
+                    // helper is made only where this default is used.
+                    let mut default_calls = Vec::new();
+                    made_by(program, &default.value, &mut default_calls);
+                    made.extend(
+                        default_calls
+                            .into_iter()
+                            .filter(|call| !default_passes_arguments(call, &declared)),
+                    );
+                } else {
+                    made_by(program, &default.value, &mut made);
+                }
+            }
+            // A struct a type written in it applies, a field's or a
+            // parameter's (GEN-3: "an application of a struct whose
+            // `requires` does not hold with its arguments").
+            // TST-1: a test's own declaration sees the test's candidates.
+            // UNIT-14: an application's sees the application's.
+            let test_only = module.declarations[position].test_only;
+            let scope = crate::TestCandidateScope::of(program, module, test_only);
+            for (at, ty) in program.owner_types(module.declarations[position].typing_owner()) {
+                applied_in(ty, at, scope, &mut made);
+            }
+            if !declared.is_empty()
+                && values::operator_defaults::selects_configuration(program, module, position)
+            {
+                configured.insert((index, position));
+            }
+            if values::node_endpoint_reads(module, position, None) {
+                endpoint_reads.insert((index, position));
+            }
+            if !declared.is_empty()
+                && module
+                    .bodies
+                    .get(position)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|body| {
+                        values::has_dependent_index(program, (index, position), body)
+                    })
+            {
+                dependent_indices.insert((index, position));
+            }
+            if !declared.is_empty()
+                && module
+                    .bodies
+                    .get(position)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|body| {
+                        crate::formatting::has_dependent_formatting(
+                            program,
+                            (index, position),
+                            body,
+                        )
+                    })
+            {
+                dependent_patterns.insert((index, position));
+            }
+            for (call_index, call) in made.into_iter().enumerate() {
+                // FN-19 and GEN-7: in a body that forwards packs, a call
+                // given an entry not yet read has a type no instance has.
+                // Each instance reads the entry, and the forwarding walk
+                // finds the call there with its type.
+                if forwarding && call_index < body_calls && reads_pending_entry(&call) {
+                    continue;
+                }
+                // ERR-9: a generic argument the body works out from its
+                // own parameters, `times<(M * 2)>`, may fail where an
+                // instance gives them: each is followed.
+                if call
+                    .generics
+                    .iter()
+                    .any(|argument| !computed(argument, &declared).is_empty())
+                {
+                    computing.insert((index, position));
+                }
+                let needs_instance = call_index < body_calls
+                    && independent
+                        .as_ref()
+                        .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
+                if call.required.is_some()
+                    || needs_instance
+                    || passes_on(&call.generics, &declared)
+                    // GEN-17: `Only<Ps[key]>` is told with the pack an
+                    // instance is given.
+                    || reflects(&call.generics, &declared)
+                    || call
+                        .type_packs
+                        .iter()
+                        .any(|pack| pack.forwarded_from.is_some())
+                {
+                    passed.entry((index, position)).or_default().push(call);
+                } else {
+                    let checks_const_inputs = call.constants.limit.is_some()
+                        || call.constants.outgrown
+                        || !call.constants.values.is_empty();
+                    // A concrete reread checks the calls whose inputs changed.
+                    // This call already has its own independent checking root.
+                    if call_index < body_calls && (independent.is_some() || checks_const_inputs) {
+                        independent_roots
+                            .entry((index, position))
+                            .or_default()
+                            .insert(source_call_key(program, &call));
+                    }
+                    given.push(call);
+                }
+            }
+        }
+        for body in module.statement_bodies() {
+            made_in(program, body, &mut given);
+        }
+        // A struct a type written in a test's statements applies, a
+        // local's `Outer<i64>?` among them, as one written in a
+        // declaration is, with the test's candidates in view (TST-1). A
+        // declaration written in the test is the declaration walk's: its
+        // `Outer<T>?` is told for each instance.
+        let scope = crate::TestCandidateScope::of(program, module, true);
+        // Its helpers have separate owners and check their own types.
+        for test in &module.tests {
+            for (at, ty) in program.owner_types(test.owner) {
+                applied_in(ty, at, scope, &mut given);
+            }
+        }
+        if let Some(run) = &module.run_body {
+            made_by(program, &run.call, &mut given);
+        }
+        for constant in module.constants.iter().flatten() {
+            made_by(program, &constant.value, &mut given);
+        }
+    }
+    // The declarations whose calls reach a `requires` with what they
+    // are given: an instance of any other makes none to tell.
+    // A body that works out a generic argument from its own parameters
+    // is followed for the instances it makes, whose evaluation may fail;
+    // every body that passes its parameters on, whose instances may never
+    // end (GEN-13: "Where the instances of one declaration never end when
+    // the program is compiled, the program rejects"); and a body with a
+    // call whose candidate each instance selects, which reaches the
+    // candidate's.
+    let mut reaching: std::collections::HashSet<(usize, usize)> = program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(index, module)| {
+            (0..module.declarations.len())
+                .filter(move |&position| {
+                    module.selects_per_instance(position)
+                        || program.has_contextual_pack((index, position))
+                })
+                .map(move |position| (index, position))
+        })
+        .chain(passed.keys().copied())
+        .chain(computing)
+        .chain(configured.iter().copied())
+        .chain(endpoint_reads.iter().copied())
+        .chain(dependent_indices.iter().copied())
+        .chain(dependent_patterns.iter().copied())
+        .chain(program.const_demands.keys().copied())
+        .chain(program.generic_field_loops.iter().copied())
+        .chain(program.generic_store_bodies.iter().copied())
+        .chain(program.generic_payload_bodies.iter().copied())
+        .chain(crate::type_values::instance_declarations(program))
+        .chain(crate::key_types::instance_declarations(program))
+        .chain(values::sizes::instance_declarations(program))
+        .chain(deferring_declarations(program))
+        .collect();
+    loop {
+        let more: Vec<(usize, usize)> = passed
+            .iter()
+            .filter(|(declared, _)| !reaching.contains(*declared))
+            .filter(|(_, calls)| {
+                calls.iter().any(|call| {
+                    // What a requirement calls is known where the body's
+                    // declaration is called: any candidate may be it.
+                    call.required.is_some()
+                        || required(program, call.callee).is_some()
+                        || reaching.contains(&call.callee)
+                })
+            })
+            .map(|(declared, _)| *declared)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reaching.extend(more);
+    }
+    let test_body = |(module, declaration): (usize, usize), test_candidates: Option<_>| {
+        test_candidates.is_some()
+            && program.modules[module]
+                .bodies
+                .get(declaration)
+                .is_some_and(Option::is_some)
+    };
+    let checks_instance = |callee, generics: &[Argument], test_candidates| {
+        reaching.contains(&callee)
+            || test_body(callee, test_candidates)
+            || generics.contains(&Argument::NoResult)
+            || generic_value_labels.contains(&callee)
+    };
+    // The instances the calls that give every argument make, each once
+    // with every call it is made from: two calls of `wrap<1>` are one
+    // instance of it.
+    let mut roots: Vec<(Made, Vec<InstanceRoot>)> = Vec::new();
+    let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
+    for mut made in given
+        .into_iter()
+        .filter(|made| checks_instance(made.callee, &made.generics, made.test_candidates))
+        // GEN-3: a call whose `requires` does not hold makes no instance,
+        // so its body is not read for it. A second report from that body
+        // would cascade from the first (ERR-9: "Do not demand cascaded
+        // diagnostics").
+        .filter(|made| {
+            made.required.is_some()
+                || !rejected_instance(
+                    program,
+                    (made.callee, made.at),
+                    (&made.generics, &made.type_packs),
+                    diagnostics,
+                )
+        })
+    {
+        // A root whose input could not be read can still check the inputs
+        // already known. Only exhaustion while following instances is a limit.
+        let key = instance_key(program, &made);
+        let from = InstanceRoot {
+            at: made.at,
+            via: made.via.take(),
+        };
+        match root_of.get(&key) {
+            Some(&root) => roots[root].1.push(from),
+            None => {
+                root_of.insert(key, roots.len());
+                roots.push((made, vec![from]));
+            }
+        }
+    }
+    if roots.is_empty() {
+        return;
+    }
+    let tables: Vec<_> = program.modules.iter().map(values::tables).collect();
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let mut rejected_calls = InstanceCallRejections::default();
+    // GEN-7 reports a rejection once at each call written outside every
+    // generic body. An instance a walk has told for one of those calls is
+    // not told again for it: a call found inside a forwarding instance
+    // starts a walk of its own that its root's walk can repeat. So each
+    // instance a walk follows carries the root's calls not yet told it.
+    let mut told = HashSet::<(InstanceKey, Location)>::new();
+    for (root, all_calls) in roots {
+        let root_key = instance_key(program, &root);
+        let untold =
+            |told: &HashSet<(InstanceKey, Location)>, key: &InstanceKey, calls: &[usize]| {
+                calls
+                    .iter()
+                    .copied()
+                    .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
+                    .collect::<Vec<_>>()
+            };
+        let root_untold = untold(&told, &root_key, &(0..all_calls.len()).collect::<Vec<_>>());
+        if root_untold.is_empty() {
+            continue;
+        }
+        // Each instance this one makes followed once, by what it is: its
+        // callee and its arguments, the root's own among them.
+        let mut seen: std::collections::HashSet<InstanceKey> =
+            std::collections::HashSet::from([root_key]);
+        let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
+        let mut parents = Vec::new();
+        // How many instances of each declaration this one has made.
+        let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut exhausted = false;
+        while let Some((made, parent, making)) = waiting.pop_front() {
+            // TIME-12: source locations shared by other instances do not erase
+            // the fixed store inputs of this making call. The guard restores
+            // the outer context on every exit from this iteration.
+            let _store_inputs = program.store_input_scope(made.callee, &made.constants.values);
+            let root_calls: Vec<InstanceRoot> =
+                making.iter().map(|&call| all_calls[call].clone()).collect();
+            let from: Vec<_> = root_calls.iter().map(|call| call.at).collect();
+            let key = instance_key(program, &made);
+            told.extend(from.iter().map(|&at| (key.clone(), at)));
+            let count = followed.entry(made.callee).or_insert(0);
+            *count += 1;
+            if *count > INSTANCES {
+                past_the_limit(&from, made.callee, program, diagnostics);
+                break;
+            }
+            let inner = passed.get(&made.callee).map_or(&[][..], Vec::as_slice);
+            let selecting = program.modules.get(made.callee.0).map_or(&[][..], |unit| {
+                unit.selecting
+                    .get(made.callee.1)
+                    .map_or(&[][..], Vec::as_slice)
+            });
+            let unit = &program.modules[made.callee.0];
+            let graph = unit.phases.get(made.callee.1) == Some(&Some(Phase::Graph));
+            let recheck_tests = test_body(made.callee, made.test_candidates);
+            let recheck_graph = graph
+                && (recheck_tests
+                    || !selecting.is_empty()
+                    || !made.answers.is_empty()
+                    || program.has_contextual_pack(made.callee));
+            // GEN-7: a required call is of its selected candidate's
+            // result in the instance, which its requirement may not say.
+            let recheck_results = selecting.iter().any(|call| call.result.is_some())
+                || inner.iter().any(|call| call.required.is_some());
+            let recheck_indices = dependent_indices.contains(&made.callee);
+            let constants = made.constants.values.as_slice();
+            let recheck_values = program.generic_field_loops.contains(&made.callee)
+                || dependent_patterns.contains(&made.callee)
+                || !constants.is_empty()
+                || program.generic_store_bodies.contains(&made.callee)
+                || crate::type_values::has_instance_query(program, made.callee)
+                || defers_to_instances(program, made.callee);
+            let recheck_resultless = made.generics.contains(&Argument::NoResult);
+            // CTRL-6: a label that names a generic value parameter
+            // (CTRL-12) comes to the value this call passes only in the
+            // instance (GEN-13); judge the labels there.
+            let recheck_labels = generic_value_labels.contains(&made.callee);
+            let declaration = &unit.declarations[made.callee.1];
+            // GEN-13a, condition 4: the body of a parameter whose kind
+            // nothing determines is judged where it is declared.
+            let undetermined = matches!(&unit.details[made.callee.1],
+                Detail::Callable(signature) if signature.generics.iter()
+                    .any(|generic| generic.kind == GenericKind::Plain));
+            if (recheck_resultless || undetermined)
+                && diagnostics.as_slice()[..declared_reports]
+                    .iter()
+                    .any(|report| {
+                        let span = declaration.extent(program);
+                        report.severity == Severity::Error
+                            && report.primary.file == declaration.at.file
+                            && (span.start..span.end).contains(&report.primary.span.start)
+                    })
+            {
+                // ERR-9: the declaration already rejects. Do not
+                // report a second reading of its instance.
+                continue;
+            }
+            // GEN-17: rechecking a reflected result's consumers needs the
+            // actual members of the pack supplied by the making call.
+            let inputs = made_inputs(&made);
+            let declared = own(made.callee);
+            let map: Vec<(Location, &Argument)> =
+                declared.iter().copied().zip(&made.generics).collect();
+            let chain = InstanceChain {
+                made: &made,
+                from: &root_calls,
+                parent,
+                parents: &parents,
+            };
+            let name_reports =
+                crate::type_values::instance_parameter_names(program, made.callee, &made.generics);
+            if !name_reports.is_empty() {
+                let paths = chain.paths(program, &root_calls);
+                for report in name_reports {
+                    // TYPE-18 requires the declared name as primary, even
+                    // when GEN-13 determines its kind at a making call.
+                    let report = line_reports::with_making_calls(report, &paths);
+                    if !diagnostics.as_slice().contains(&report) {
+                        diagnostics.emit(report);
+                    }
+                }
+                continue;
+            }
+            let enclosing_packs = match &program.modules[made.callee.0].details[made.callee.1] {
+                Detail::Callable(signature) => &signature.generics[..],
+                Detail::Struct(read) => &read.generics[..],
+                _ => &[],
+            };
+            let enclosing_packs =
+                values::dependent_packs::PackTypes::new(enclosing_packs, &made.type_packs);
+            let mut delta_reports = Diagnostics::new();
+            crate::type_values::instance_deltas(
+                program,
+                made.callee,
+                |ty| enclosing_packs.project(ty, &map).ok(),
+                &mut delta_reports,
+            );
+            if delta_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in delta_reports.as_slice() {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
+            // TYPE-10, TYPE-11: the sizes the body's types have in the instance.
+            let mut size_reports = Diagnostics::new();
+            values::sizes::instance_sizes(program, made.callee, &made.generics, &mut size_reports);
+            if size_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in size_reports.as_slice() {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                continue;
+            }
+            let mut key_reports = Diagnostics::new();
+            crate::key_types::instance_key_types(
+                program,
+                made.callee,
+                |ty| enclosing_packs.project(ty, &map).ok(),
+                made.via.is_some(),
+                &mut key_reports,
+            );
+            if key_reports.has_errors() {
+                let paths = chain.paths(program, &root_calls);
+                for report in key_reports.as_slice() {
+                    if !diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code
+                            && paths
+                                .iter()
+                                .flatten()
+                                .any(|call| existing.primary == call.at)
+                    }) {
+                        emit_instance_report(report.clone(), &paths, diagnostics);
+                    }
+                }
+                continue;
+            }
+            let recheck_endpoints = endpoint_reads.contains(&made.callee)
+                && matches!(
+                    unit.details.get(made.callee.1),
+                    Some(Detail::Callable(signature)) if values::node_endpoint_reads(
+                        unit,
+                        made.callee.1,
+                        Some(&values::candidates::in_instance(signature, &map)),
+                    )
+                );
+            let rechecked = recheck_graph
+                || recheck_endpoints
+                || recheck_results
+                || recheck_indices
+                || recheck_values
+                || recheck_tests
+                || recheck_resultless
+                || recheck_labels;
+            // TIME-12: a store operation the instance selects is read only
+            // for the type it binds its key to. Nothing else is judged.
+            let read_for_keys = !rechecked && program.leaves_store_payloads(made.callee);
+            let mut body_reports = Diagnostics::new();
+            let mut instance_calls = Vec::new();
+            let made_instance = if configured.contains(&made.callee) {
+                values::operator_defaults::check_instance(
+                    program,
+                    made.callee,
+                    (&made.generics, &made.answers),
+                    inputs,
+                    &mut instance_calls,
+                    (diagnostics, read, &|| chain.paths(program, &root_calls)),
+                    &mut body_reports,
+                )
+            } else if rechecked || read_for_keys {
+                read_instance(program, &made, &mut body_reports)
+            } else {
+                None
+            };
+            let instance = made_instance.as_deref().map(|made| &made.checked);
+            if let Some(instance) = &instance
+                && let Some(result_uses) = &instance.result_uses
+            {
+                if !result_uses.reports.is_empty() {
+                    report_instance_result_uses(
+                        program,
+                        (made.callee, &made.generics, &made.type_packs),
+                        result_uses,
+                        &chain.paths(program, &root_calls),
+                        diagnostics,
+                    );
+                }
+                if result_uses.reports.has_errors() {
+                    continue;
+                }
+            }
+            // CTRL-6: a `switch` label of the instance that repeats
+            // another's value rejects at the repeated label in the
+            // source, with the calls that made the instance noted. The
+            // generic pass reported a repeat of two labels it could
+            // judge itself, which is not reported again here. One
+            // instance made through two paths reports once: a report
+            // already emitted carries the first path's calls as
+            // related, so one is told by what it is, its code and its
+            // place.
+            if let Some(instance) = &instance
+                && !instance.label_reports.is_empty()
+            {
+                let paths = chain.paths(program, &root_calls);
+                for report in instance.label_reports.as_slice() {
+                    if diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code && existing.primary == report.primary
+                    }) {
+                        continue;
+                    }
+                    diagnostics.emit(line_reports::with_making_calls(report.clone(), &paths));
+                }
+                continue;
+            }
+            let mut replaced = HashSet::new();
+            let reread_body = instance
+                .as_ref()
+                .is_some_and(|instance| instance.reread_body);
+            if let Some(instance) = &instance
+                && let Some(Some(declared_body)) = unit.bodies.get(made.callee.1)
+            {
+                if reread_body || source.body(made.callee).is_some() {
+                    values::walk_body_calls(declared_body, &mut |call| {
+                        replaced.insert(call.at);
+                    });
+                    concrete_body_calls(
+                        program,
+                        instance,
+                        independent_roots.get(&made.callee),
+                        &mut instance_calls,
+                    );
+                } else if recheck_graph || recheck_indices {
+                    made_after_inference(program, declared_body, instance, &mut instance_calls);
+                }
+            }
+            if recheck_graph || recheck_endpoints {
+                body_reports = line_reports::tell_line_reports(
+                    unit,
+                    made.callee.1,
+                    body_reports,
+                    &|| chain.paths(program, &root_calls),
+                    diagnostics,
+                );
+            }
+            if (recheck_indices || recheck_values || recheck_tests || recheck_resultless)
+                && !recheck_graph
+                && !recheck_endpoints
+            {
+                let paths = chain.paths(program, &root_calls);
+                for report in body_reports.as_slice() {
+                    if (recheck_indices || recheck_values || recheck_tests)
+                        && diagnostics.as_slice().contains(report)
+                    {
+                        continue;
+                    }
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+                if body_reports.has_errors() {
+                    // An ill-typed value body does not make calls its
+                    // reread could only partially type (ERR-9).
+                    continue;
+                }
+            }
+            if recheck_graph && let Some(instance) = &instance {
+                let constants = lifting::instance_constants(program, &instance.body);
+                for (reports, message) in [
+                    (&constants, "this place in the generic body needs a value"),
+                    (
+                        &body_reports,
+                        "this destination in the generic graph is checked for this instance",
+                    ),
+                ] {
+                    let elsewhere = rejected_calls.graph_reports(
+                        program,
+                        &chain,
+                        selecting,
+                        reports,
+                        diagnostics,
+                    );
+                    lifting::report_instance_checks(&elsewhere, &from, diagnostics, message);
+                }
+            }
+            if recheck_endpoints {
+                lifting::report_instance_checks(
+                    &body_reports,
+                    &from,
+                    diagnostics,
+                    "this endpoint read in the generic hook is checked for this instance",
+                );
+            }
+            // TIME-12: an instance not read, or read for its keys alone and
+            // not typed, still gives the declared body's uses their types.
+            let checked = instance.filter(|_| !body_reports.has_errors());
+            let declared_uses = instance.is_none() || read_for_keys;
+            let paths = || chain.paths(program, &root_calls);
+            store_keys.in_instance(program, made.callee, (checked, declared_uses), &map, &paths);
+            if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
+                continue;
+            }
+            // What each call of the instance calls, with what it gives
+            // the callee's generic parameters and what answers the
+            // callee's requirements there, and where it is written.
+            let mut calls: Vec<Resolved> = instance_calls
+                .into_iter()
+                .map(|call| Resolved {
+                    callee: call.callee,
+                    generics: call.generics,
+                    type_packs: call.type_packs,
+                    constants: call.constants,
+                    forwarded: false,
+                    answers: call.answers,
+                    test_candidates: call.test_candidates,
+                    at: call.at,
+                    via: call.via,
+                })
+                .collect();
+            for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
+                // A call of an operation the body requires is a call of
+                // the candidate this instance's caller answers it with
+                // (GEN-16); any other has the instance's arguments and
+                // answers in place.
+                let (callee, generics, mut type_packs, answers) = match call.required {
+                    Some(position) => match made.answers.get(position) {
+                        Some(hir::Answer::Candidate {
+                            module,
+                            declaration,
+                            generics,
+                            type_packs,
+                            requirements,
+                            ..
+                        }) => (
+                            (*module, *declaration),
+                            generics.clone(),
+                            type_packs.clone(),
+                            requirements.clone(),
+                        ),
+                        _ => continue,
+                    },
+                    None => {
+                        let generics: Vec<Argument> = call
+                            .generics
+                            .iter()
+                            .map(|argument| match argument {
+                                // GEN-17: `Only<Ps[key]>` with the pack this
+                                // instance is given, `Only<i64>`.
+                                Argument::Type(ty)
+                                    if ty.any_part(
+                                        &|part| matches!(part, Type::PackMember { .. }),
+                                        &|_| false,
+                                    ) =>
+                                {
+                                    enclosing_packs.project(ty, &map).map_or_else(
+                                        |_| given_in(program, argument, &map, &declared),
+                                        |ty| Argument::Type(placed(ty, &declared)),
+                                    )
+                                }
+                                _ => given_in(program, argument, &map, &declared),
+                            })
+                            .collect();
+                        // ERR-9: "Failure during argument evaluation
+                        // precedes later admission checks."
+                        // One fault is reported once where an instance
+                        // is made, though both a type the body writes and
+                        // a construction give it (ERR-9: "Do not demand
+                        // cascaded diagnostics").
+                        // One rejected where the body is declared is not
+                        // reported again (ERR-9).
+                        let rejected_there = diagnostics
+                            .as_slice()
+                            .iter()
+                            .any(|earlier| earlier.primary == call.at);
+                        if let Some(report) = argument_fails(program, call, &map, &declared)
+                            .filter(|_| !rejected_there)
+                        {
+                            for &root in &from {
+                                let mut report = report.clone();
+                                report.primary = root;
+                                let reported = diagnostics.as_slice().iter().any(|earlier| {
+                                    earlier.code == report.code
+                                        && earlier.primary == report.primary
+                                        && earlier.message == report.message
+                                });
+                                if !reported {
+                                    diagnostics.emit(report);
+                                }
+                            }
+                            continue;
+                        }
+                        (
+                            call.callee,
+                            generics,
+                            call.type_packs.clone(),
+                            call.answers
+                                .iter()
+                                .map(|answer| {
+                                    answered_in(
+                                        program,
+                                        answer,
+                                        &map,
+                                        &declared,
+                                        &enclosing_packs,
+                                        &made.answers,
+                                    )
+                                })
+                                .collect(),
+                        )
+                    }
+                };
+                let forwarded = type_packs.iter().any(|pack| pack.forwarded_from.is_some());
+                for pack in &mut type_packs {
+                    pack.place_types(|ty| placed(substitute_within(ty, &map), &declared));
+                    enclosing_packs.place_forwarded(pack);
+                }
+                calls.push(Resolved {
+                    callee,
+                    generics,
+                    type_packs,
+                    constants: call.constants.clone(),
+                    forwarded,
+                    answers,
+                    test_candidates: call.test_candidates.or(made.test_candidates),
+                    at: call.at,
+                    via: None,
+                });
+            }
+            // GEN-5: a call whose candidate a generic parameter of the
+            // body selects is selected here, with this instance's types
+            // ([`Typer::select_at_instance`]).
+            if !reread_body && !selecting.is_empty() {
+                let (module, declaration) = made.callee;
+                let unit = &program.modules[module];
+                // GEN-13: the body is read as the instance has it, each
+                // generic value parameter of its type there.
+                let signature = match unit.details.get(declaration) {
+                    Some(Detail::Callable(signature)) => {
+                        values::candidates::in_instance(signature, &map)
+                    }
+                    _ => empty.clone(),
+                };
+                let (written, arguments) = &tables[module];
+                let sink = std::cell::RefCell::new(Vec::new());
+                let found = values::Tables {
+                    annotations: written,
+                    applications: arguments,
+                    selecting: &sink,
+                };
+                let item = &unit.declarations[declaration];
+                let instance = declared.iter().copied().zip(made.generics.iter().cloned());
+                let env = values::Env::new(program, unit, item, &signature, found)
+                    .with_test_candidates(made.test_candidates)
+                    .with_arguments(instance.collect());
+                let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+                let body_locals = unit
+                    .bodies
+                    .get(declaration)
+                    .and_then(Option::as_ref)
+                    .map_or(&[][..], |body| body.locals.as_slice());
+                let mut current_locals: Option<&[hir::Local]> = None;
+                // The last put at each place: the reading of the call
+                // that stands.
+                let standing = selecting
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, call)| {
+                        !selecting[index + 1..]
+                            .iter()
+                            .any(|later| later.at == call.at)
+                    })
+                    .map(|(_, call)| call);
+                let selection_env = Rc::clone(&typer.env);
+                let instance = selection_env.instance();
+                for call in standing {
+                    // A deferred anonymous call is read under its own
+                    // lexical locals, with the same enclosing generics.
+                    let locals = call.scope.as_deref().unwrap_or(body_locals);
+                    if !current_locals.is_some_and(|current| std::ptr::eq(current, locals)) {
+                        typer.use_instance_locals(
+                            locals
+                                .iter()
+                                .map(|local| hir::Local {
+                                    ty: placed(substitute_within(&local.ty, &map), &declared),
+                                    ..local.clone()
+                                })
+                                .collect(),
+                        );
+                        current_locals = Some(locals);
+                    }
+                    let mut rejected =
+                        |typer: &mut values::Typer, reports: Vec<hgl_diagnostics::Diagnostic>| {
+                            rejected_calls.record(
+                                program,
+                                &chain,
+                                call.name,
+                                reports,
+                                typer.results.diagnostics,
+                            );
+                        };
+                    // ERR-9: "Failure during argument evaluation precedes
+                    // later admission checks."
+                    if let Some(report) = typer.option_fails(call) {
+                        rejected(&mut typer, vec![report]);
+                        continue;
+                    }
+                    match typer.select_at_instance(call, instance, &enclosing_packs, None) {
+                        AtInstance::Selected(chosen, given) => {
+                            let (module, declaration, generics) =
+                                (chosen.module, chosen.declaration, chosen.generics.clone());
+                            let type_packs = chosen.type_packs.clone();
+                            // What the call is held to once its candidate
+                            // is selected (`Typer::called`): a `var`
+                            // parameter's place among them (FN-15).
+                            let mark = typer.results.diagnostics.len();
+                            let (kind, ty) = typer.called(
+                                call.operator,
+                                *chosen,
+                                given,
+                                Vec::new(),
+                                (call.form, call.name),
+                            );
+                            let constants = match &kind {
+                                ExprKind::Call {
+                                    callee, arguments, ..
+                                } => program.known_const_inputs(callee, arguments),
+                                _ => ConstArguments::default(),
+                            };
+                            typer.fit_selected_result(
+                                call,
+                                Expr::unsettled(kind, ty, call.at),
+                                |ty| placed(substitute_within(ty, &map), &declared),
+                            );
+                            let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();
+                            typer.results.drop_diagnostics(mark);
+                            let fails = !reports.is_empty();
+                            rejected(&mut typer, reports);
+                            if fails {
+                                continue;
+                            }
+                            let answers = typer.answers(module, declaration, &generics);
+                            calls.push(Resolved {
+                                callee: (module, declaration),
+                                generics,
+                                type_packs,
+                                constants,
+                                forwarded: false,
+                                answers,
+                                test_candidates: typer.env.test_candidates,
+                                at: call.at,
+                                via: None,
+                            });
+                        }
+                        // GEN-5: "No match rejects; tied most-specific
+                        // candidates are ambiguous."
+                        AtInstance::Rejected(report) => rejected(&mut typer, vec![report]),
+                        AtInstance::Untold => {}
+                    }
+                }
+            }
+            let mut link = None;
+            for Resolved {
+                callee,
+                generics,
+                type_packs,
+                constants,
+                forwarded,
+                answers,
+                test_candidates,
+                at,
+                via,
+            } in calls
+            {
+                // GEN-13: an argument past the bound on how long or how
+                // deep it grows makes no instance.
+                if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
+                    exhausted = true;
+                    break;
+                }
+                // Traversal budgets leave an input unread. A concrete text
+                // that outgrows its argument budget exhausts this walk.
+                if constants.outgrown {
+                    exhausted = true;
+                    break;
+                }
+                let parts = (&generics[..], &type_packs[..], &answers[..]);
+                let key = resolved_key(program, callee, parts, &constants, test_candidates);
+                // GEN-7: a call of a function or a candidate in a generic
+                // body was judged where the body is declared, under what
+                // it states. Struct applications and forwarded parameter
+                // packs are told here, where their arguments are known.
+                let applied = program.modules[callee.0].declarations[callee.1].kind
+                    == DeclarationKind::Struct;
+                if forwarded || applied && required(program, callee).is_some() {
+                    let (module, declaration) = callee;
+                    let unit = &program.modules[module];
+                    let (written, arguments) = &tables[module];
+                    let sink = std::cell::RefCell::new(Vec::new());
+                    let found = values::Tables {
+                        annotations: written,
+                        applications: arguments,
+                        selecting: &sink,
+                    };
+                    // TST-1: a struct's requires sees the making call's candidates.
+                    let item = &unit.declarations[declaration];
+                    let env = values::Env::new(program, unit, item, &empty, found)
+                        .with_test_candidates(test_candidates);
+                    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+                    let before = typer.results.diagnostics.len();
+                    for &root in &from {
+                        if forwarded {
+                            let reported = typer.results.diagnostics.len();
+                            typer.check_forwarded_packs(root, callee, &generics, &type_packs);
+                            if typer.results.diagnostics.len() == reported {
+                                typer.pack_requires_met(root, callee, &generics, &type_packs);
+                            }
+                        } else {
+                            typer.instance_met((root, at), callee, &generics);
+                        }
+                    }
+                    if forwarded && typer.results.diagnostics.len() != before {
+                        continue;
+                    }
+                }
+                let child_calls = untold(&told, &key, &making);
+                if checks_instance(callee, &generics, test_candidates)
+                    && !child_calls.is_empty()
+                    && seen.insert(key)
+                {
+                    let mut caller = *link.get_or_insert_with(|| {
+                        let index = parents.len();
+                        parents.push((
+                            MakingCall::new(
+                                program,
+                                made.callee,
+                                &made.generics,
+                                &made.type_packs,
+                                made.at,
+                            ),
+                            parent,
+                        ));
+                        index
+                    });
+                    if let Some(path) = via {
+                        // The new instance is the first call on this path.
+                        // Keep any omitted defaults between it and its body.
+                        let defaults: Vec<_> = path.calls().skip(1).collect();
+                        for default in defaults.into_iter().rev() {
+                            let index = parents.len();
+                            parents.push((default.clone(), Some(caller)));
+                            caller = index;
+                        }
+                    }
+                    waiting.push_back((
+                        Made {
+                            callee,
+                            generics,
+                            type_packs,
+                            constants,
+                            answers,
+                            test_candidates,
+                            required: None,
+                            at,
+                            via: None,
+                        },
+                        Some(caller),
+                        child_calls,
+                    ));
+                }
+            }
+            if exhausted {
+                past_the_limit(&from, made.callee, program, diagnostics);
+                break;
+            }
+        }
+    }
+    rejected_calls.emit(diagnostics);
+}
+
+/// Whether a call's generic arguments hold a type not yet known: in a
+/// forwarding body, that of a pack entry read before the entries are.
+fn reads_pending_entry(call: &Made) -> bool {
+    let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    call.generics
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if unknown(ty)))
+        || call
+            .type_packs
+            .iter()
+            .flat_map(hir::TypePackArgument::types_with_prefix)
+            .any(unknown)
+}
+
+/// One call in a chain of concrete instances, shown with the instance it makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MakingCall {
+    pub(super) at: Location,
+    pub(super) instance: String,
+}
+
+/// A non-generic making site and the concrete forwarding path it exposes.
+#[derive(Clone)]
+struct InstanceRoot {
+    at: Location,
+    via: Option<Rc<MakingPath>>,
+}
+
+/// The calls from an instance out to the call written outside every
+/// generic body, innermost first (GEN-7). The calls one instance makes
+/// share its path, so a walk keeps one call for each instance it makes.
+#[derive(Debug)]
+pub(in crate::values) struct MakingPath {
+    call: MakingCall,
+    outer: Option<Rc<MakingPath>>,
+}
+
+impl MakingPath {
+    /// `call`, made inside the instance whose path is `outer`.
+    pub(in crate::values) fn new(call: MakingCall, outer: Option<Rc<MakingPath>>) -> Rc<Self> {
+        Rc::new(Self { call, outer })
+    }
+
+    /// Each call on the path, from this one out.
+    pub(in crate::values) fn calls(&self) -> impl Iterator<Item = &MakingCall> {
+        std::iter::successors(Some(self), |path| path.outer.as_deref()).map(|path| &path.call)
+    }
+}
+
+/// A long path is let go one call at a time, and not by a call for each.
+impl Drop for MakingPath {
+    fn drop(&mut self) {
+        let mut outer = self.outer.take();
+        while let Some(path) = outer {
+            // `Rc::try_unwrap` takes the path where nothing else holds it.
+            outer = Rc::try_unwrap(path)
+                .ok()
+                .and_then(|mut path| path.outer.take());
+        }
+    }
+}
+
+impl MakingCall {
+    /// Where the call is written.
+    pub(crate) fn at(&self) -> Location {
+        self.at
+    }
+
+    pub(in crate::values) fn new(
+        program: &Program,
+        callee: (usize, usize),
+        generics: &[Argument],
+        packs: &[hir::TypePackArgument],
+        at: Location,
+    ) -> Self {
+        Self {
+            at,
+            instance: instance_name(program, callee, generics, packs),
+        }
+    }
+}
+
+/// Walk the saved parent indices from the innermost call to the root.
+fn making_path<'a>(
+    current: MakingCall,
+    mut parent: Option<usize>,
+    parent_at: impl Fn(usize) -> &'a (MakingCall, Option<usize>),
+) -> Vec<MakingCall> {
+    let mut path = vec![current];
+    while let Some(index) = parent {
+        let (caller, previous) = parent_at(index);
+        path.push(caller.clone());
+        parent = *previous;
+    }
+    path
+}
+
+/// The route to this instance, recorded as parent links in the bounded walk.
+struct InstanceChain<'a> {
+    made: &'a Made,
+    from: &'a [InstanceRoot],
+    parent: Option<usize>,
+    parents: &'a [(MakingCall, Option<usize>)],
+}
+
+impl InstanceChain<'_> {
+    /// One path per supplying call, starting at the innermost instance.
+    fn paths<'a>(
+        &self,
+        program: &Program,
+        from: impl IntoIterator<Item = &'a InstanceRoot>,
+    ) -> Vec<Vec<MakingCall>> {
+        let current = MakingCall::new(
+            program,
+            self.made.callee,
+            &self.made.generics,
+            &self.made.type_packs,
+            self.made.at,
+        );
+        let path = making_path(current, self.parent, |index| &self.parents[index]);
+        let (root, inner) = path
+            .split_last()
+            .expect("the path contains its current call");
+        from.into_iter()
+            .map(|from| {
+                let mut path = inner.to_vec();
+                match &from.via {
+                    Some(via) => path.extend(via.calls().cloned()),
+                    None => path.push(MakingCall {
+                        at: from.at,
+                        instance: root.instance.clone(),
+                    }),
+                }
+                path
+            })
+            .collect()
+    }
+}
+
+/// Report the instance's rejection once at each outer making call.
+/// Keep the failing body location and the intermediate calls beside it.
+///
+/// FN-4: an invariant rejection is also told at the call that makes the
+/// instance directly, the site that fixes the invalid binding. A
+/// forwarding caller of that same call does not repeat it there: both
+/// reads point at the same operand, and the direct read exists on its
+/// own when the caller is removed. A rejection only a caller's binding
+/// makes is still told at that call.
+pub(in crate::values) fn emit_instance_report(
+    report: Diagnostic,
+    paths: &[Vec<MakingCall>],
+    diagnostics: &mut Diagnostics,
+) {
+    // A one-call path tells the rejection at the call that makes the
+    // instance directly. Take out a repeat a forwarding caller of that
+    // call told before this read.
+    let direct: Vec<&[MakingCall]> = paths
+        .iter()
+        .filter(|path| path.len() == 1)
+        .map(Vec::as_slice)
+        .collect();
+    for path in &direct {
+        if let Some(call) = path.first() {
+            drop_forwarded_repeats(diagnostics, &report, call.at);
+        }
+    }
+    let told: Vec<Location> = direct
+        .iter()
+        .filter_map(|path| path.first().map(|call| call.at))
+        .collect();
+    // A longer path repeats the rejection at its outermost call unless
+    // the direct read of the same innermost call already told it.
+    let mut untold = Vec::new();
+    for path in paths {
+        if path.len() > 1 {
+            let Some(inner) = path.first() else {
+                continue;
+            };
+            if told.contains(&inner.at)
+                || diagnostics
+                    .as_slice()
+                    .iter()
+                    .any(|existing| told_at(existing, &report, inner.at))
+            {
+                continue;
+            }
+        }
+        untold.push(path.as_slice());
+    }
+    emit_labeled_instance_report(
+        report,
+        &untold,
+        diagnostics,
+        "the instance's body rejects here",
+    );
+}
+
+/// True when `existing` tells this rejection at `innermost`, the call
+/// that makes the instance directly.
+fn told_at(existing: &Diagnostic, report: &Diagnostic, innermost: Location) -> bool {
+    existing.code == report.code
+        && existing.message == report.message
+        && existing.primary == innermost
+        && existing.related.iter().any(|label| {
+            label.location == report.primary && label.message == "the instance's body rejects here"
+        })
+}
+
+/// Take out a repeat of this rejection told at a forwarding caller of
+/// the call that now tells it directly.
+fn drop_forwarded_repeats(diagnostics: &mut Diagnostics, report: &Diagnostic, innermost: Location) {
+    let mut index = 0;
+    while index < diagnostics.len() {
+        let existing = &diagnostics.as_slice()[index];
+        let repeat = existing.code == report.code
+            && existing.message == report.message
+            && existing.primary != innermost
+            && existing.related.iter().any(|label| {
+                label.location == innermost
+                    && label.message.starts_with("this call makes the instance")
+            })
+            && existing.related.iter().any(|label| {
+                label.location == report.primary
+                    && label.message == "the instance's body rejects here"
+            });
+        if repeat {
+            diagnostics.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Report an instance error with a label that identifies its failing source.
+pub(crate) fn emit_labeled_instance_report(
+    report: Diagnostic,
+    paths: &[&[MakingCall]],
+    diagnostics: &mut Diagnostics,
+    source: &str,
+) {
+    let mut groups = HashMap::<Location, Vec<&[MakingCall]>>::new();
+    for path in paths {
+        if let Some(outer) = path.last() {
+            groups.entry(outer.at).or_default().push(path);
+        }
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(at, _)| (at.file, at.span.start, at.span.end));
+    for (at, paths) in groups {
+        let mut here = report.clone().with_related(report.primary, source);
+        here.primary = at;
+        for call in paths.into_iter().flatten() {
+            let message = format!("this call makes the instance `{}`", call.instance);
+            if call.at == at {
+                if !here.notes.contains(&message) {
+                    here = here.with_note(message);
+                }
+            } else if !here
+                .related
+                .iter()
+                .any(|label| label.location == call.at && label.message == message)
+            {
+                here = here.with_related(call.at, message);
+            }
+        }
+        if !diagnostics.as_slice().contains(&here) {
+            diagnostics.emit(here);
+        }
+    }
+}
+
+/// Gather the paths that make each instance and give it this rejection.
+#[derive(Default)]
+struct InstanceCallRejections {
+    by_instance: HashMap<InstanceKey, Vec<usize>>,
+    reports: Vec<(Diagnostic, Vec<Vec<MakingCall>>)>,
+}
+
+impl InstanceCallRejections {
+    /// GEN-7p: report graph faults that name the making instances and
+    /// leave the other checks at their graph destinations.
+    fn graph_reports(
+        &mut self,
+        program: &Program,
+        chain: &InstanceChain,
+        selecting: &[values::candidates::Selecting],
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) -> Diagnostics {
+        let mut elsewhere = Diagnostics::new();
+        for report in reports.as_slice() {
+            if diagnostics.as_slice().contains(report) {
+                continue;
+            }
+            // GEN-7i: a bound that settles in a graph names the same
+            // instances as a bound checked by rereading a value body.
+            if report.code == Code::Catalogued(codes::LIST_INDEX) {
+                emit_instance_report(
+                    report.clone(),
+                    &chain.paths(program, chain.from),
+                    diagnostics,
+                );
+            } else if let Some(call) = selected_call_for_connection(selecting, report) {
+                self.record(program, chain, call, vec![report.clone()], diagnostics);
+            } else {
+                elsewhere.emit(report.clone());
+            }
+        }
+        elsewhere
+    }
+
+    fn record(
+        &mut self,
+        program: &Program,
+        chain: &InstanceChain,
+        call: Location,
+        reports: Vec<Diagnostic>,
+        diagnostics: &Diagnostics,
+    ) {
+        if reports.is_empty() {
+            return;
+        }
+        // A call rejected for a `requires` makes no instance to judge
+        // further (ERR-9: "Do not demand cascaded diagnostics").
+        let callers: Vec<_> = chain
+            .from
+            .iter()
+            .filter(|root| !unmet_reported(diagnostics, root.at))
+            .collect();
+        if callers.is_empty() {
+            return;
+        }
+        let made = chain.made;
+        let key = instance_key(program, made);
+        let reports_of = self.by_instance.entry(key).or_default();
+        let instance = instance_note(program, made.callee, &made.generics, &made.type_packs);
+        let paths = chain.paths(program, callers);
+        for report in reports {
+            let mut report = report.with_note(&instance);
+            if report.primary != call {
+                let within = report.primary;
+                report.primary = call;
+                report = report.with_related(within, "here, in that call");
+            }
+            if let Some(index) = reports_of
+                .iter()
+                .copied()
+                .find(|&index| self.reports[index].0 == report)
+            {
+                self.reports[index].1.extend_from_slice(&paths);
+            } else {
+                reports_of.push(self.reports.len());
+                self.reports.push((report, paths.clone()));
+            }
+        }
+    }
+
+    fn emit(self, diagnostics: &mut Diagnostics) {
+        for (report, paths) in self.reports {
+            emit_instance_report(report, &paths, diagnostics);
+        }
+    }
+}
+
+/// An argument or setting that became a connection can point at the
+/// selected call that supplies it. Other graph checks keep their own
+/// destinations.
+fn selected_call_for_connection(
+    selecting: &[values::candidates::Selecting],
+    report: &Diagnostic,
+) -> Option<Location> {
+    if report.code != Code::Catalogued(codes::CONNECTION_AS_CONSTANT)
+        || !matches!(report.rule, Some("FN-3" | "FN-15" | "EXPR-14"))
+    {
+        return None;
+    }
+    selecting
+        .iter()
+        .filter(|call| contains_location(call.at, report.primary))
+        .min_by_key(|call| call.at.span.end - call.at.span.start)
+        .map(|call| call.name)
+}
+
+/// True where the bound on a requirement's test has been reported at a
+/// span that starts where `at` does (GEN-13, ERR-9).
+pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
+/// True where a `requires.unmet` has been reported at `at` already.
+pub(super) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
+/// True where the typer rejected the call or struct application of
+/// `callee` at `at`, given `generics` and `type_packs`, because its
+/// `requires` does not hold (GEN-3). A rejected one makes no instance, so
+/// no body is read for it: a report from that body would cascade (ERR-9).
+///
+/// The decision is the one the typer recorded
+/// ([`Program::rejected_instances`]), made with every fact the call gave.
+/// Several applications written in one annotation share one location,
+/// `tuple<OnlyInt<str>, Holder<T>>`: each is told by its own callee and
+/// arguments, so only the one rejected is left out.
+pub(in crate::values) fn rejected_instance(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    diagnostics: &Diagnostics,
+) -> bool {
+    unmet_reported(diagnostics, at)
+        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
+}
+
+/// The types of each pack in `type_packs`, by the pack's generic
+/// position: what tells two calls' packs apart for
+/// [`rejected_instance`].
+pub(super) fn pack_types(type_packs: &[hir::TypePackArgument]) -> Vec<(usize, Vec<Type>)> {
+    type_packs
+        .iter()
+        .map(|pack| (pack.parameter, pack.types.clone()))
+        .collect()
+}
+
+/// The output an arrowless requirement asks of a fixed-result
+/// operator (GEN-8): a result no generic of the operator names,
+/// whatever the call says. `first<T>(value: T) -> str` asks a `str`,
+/// so an arrowless requirement of it and a call of it are one test.
+pub(super) fn fixed_result(program: &Program, operator: OperatorRef) -> Option<Type> {
+    let Detail::Callable(public) = program.modules[operator.module]
+        .details
+        .get(operator.declaration)?
+    else {
+        return None;
+    };
+    let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+    public
+        .result
+        .as_ref()
+        .filter(|result| !mentions(result, &own))
+        .cloned()
+}
+
+/// True where a `requires.cycle` has been reported at `at` already.
+pub(in crate::values) fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == Code::Catalogued(codes::REQUIRES_CYCLE)
+            && earlier.primary.file == at.file
+            && earlier.primary.span.start == at.span.start
+    })
+}
+
+/// The rejection of a test of a requirement that comes, with a negation
+/// on the way, back to a candidate whose `requires` it is already
+/// testing with the same types (GEN-16, GEN-24), at the call or the
+/// requirement that began the whole test, `at`; `repeat` is where the
+/// requirement the test comes back to is written, where it is known. The
+/// catalogue's row for `requires.cycle` is proposed.
+pub(in crate::values) fn cycle(
+    program: &Program,
+    operator: OperatorRef,
+    at: Location,
+    repeat: Option<Location>,
+) -> Diagnostic {
+    let name = &program.modules[operator.module].declarations[operator.declaration].name;
+    let report = error(
+        Category::Constraint,
+        codes::REQUIRES_CYCLE,
+        at,
+        format!(
+            "a test of the requirement `{name}` comes, with a negation on the way, back to a \
+             candidate whose `requires` it is already testing with the same types"
+        ),
+        "GEN-16",
+    );
+    match repeat {
+        Some(site) => report.with_related(site, "the requirement the test comes back to"),
+        None => report,
+    }
+}
+
+/// The rejection of a test of a requirement that comes, with no
+/// negation on the way, back to a candidate whose `requires` it is
+/// already testing with the same types, where a requirement tested on
+/// the way holds with that candidate left out and does not hold with
+/// it counted (GEN-10, GEN-16, GEN-24), at the call or the requirement
+/// that began the whole test, `at`; `repeat` is where the requirement
+/// the test comes back to is written. The catalogue's row for
+/// `requires.cycle` is proposed.
+pub(in crate::values) fn cycle_flip(
+    program: &Program,
+    operator: OperatorRef,
+    at: Location,
+    repeat: Option<Location>,
+    rule: &'static str,
+) -> Diagnostic {
+    let name = &program.modules[operator.module].declarations[operator.declaration].name;
+    let report = error(
+        Category::Constraint,
+        codes::REQUIRES_CYCLE,
+        at,
+        format!(
+            "a test of the requirement `{name}` comes back to a candidate whose `requires` it \
+             is already testing with the same types, and a requirement tested on the way holds \
+             with that candidate left out and does not hold with it counted"
+        ),
+        rule,
+    );
+    match repeat {
+        Some(site) => report.with_related(site, "the requirement the test comes back to"),
+        None => report,
+    }
+}
+
+/// What an instance a call makes is ([`InstanceKey`]): its declaration,
+/// its generic arguments, what answers its requirements, its const inputs
+/// and whose test candidates it sees. A constant argument is its value
+/// however it is written, so `turn<0>` and the `turn<((N + 1) % 2)>` that
+/// comes back to it are one instance. It is the key the instance is made
+/// by ([`Program::make_instance`]).
+fn instance_key(program: &Program, made: &Made) -> InstanceKey {
+    program.instance_key(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
+    )
+}
+
+/// The instance `made` makes, read once ([`Program::make_instance`]),
+/// with what reading its body reported put in `body_reports` (GEN-7).
+/// Each instance is made once, by its key: the walk reads the table's
+/// entry (GEN-2).
+fn read_instance(
+    program: &Program,
+    made: &Made,
+    body_reports: &mut Diagnostics,
+) -> Option<std::sync::Arc<crate::instance_set::Instance>> {
+    let instance = program.instance(program.make_instance(
+        made.callee,
+        &made.generics,
+        &made.answers,
+        made_inputs(made),
+    )?);
+    body_reports.clone_from(&instance.faults().body);
+    Some(instance)
+}
+
+/// The key of the instance a call an instance makes asks for: what it
+/// calls, its generic arguments, packs and answers, its const inputs
+/// and whose test candidates it sees.
+fn resolved_key(
+    program: &Program,
+    callee: (usize, usize),
+    (generics, type_packs, answers): (&[Argument], &[hir::TypePackArgument], &[hir::Answer]),
+    constants: &ConstArguments,
+    test_candidates: Option<crate::TestCandidateScope>,
+) -> InstanceKey {
+    let inputs = crate::InstanceInputs {
+        type_packs,
+        constants: &constants.values,
+        test_candidates,
+        ..crate::InstanceInputs::default()
+    };
+    program.instance_key(callee, generics, answers, inputs)
+}
+
+/// GEN-7: whether the admission of `declaration` left a use to each
+/// of its instances ([`Program::defer_to_instances`]): each instance
+/// reads it, and reports what it finds at the call that makes it.
+fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    !program
+        .deferred_in(program.modules[module].declarations[declaration].typing_owner())
+        .is_empty()
+}
+
+/// The declarations whose admission left a use to their instances.
+fn deferring_declarations(program: &Program) -> impl Iterator<Item = (usize, usize)> + '_ {
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| (0..unit.declarations.len()).map(move |at| (module, at)))
+        .filter(|&declaration| defers_to_instances(program, declaration))
+}
+
+/// The inputs a made call gives its instance.
+fn made_inputs(made: &Made) -> crate::InstanceInputs<'_> {
+    crate::InstanceInputs {
+        type_packs: &made.type_packs,
+        constants: &made.constants.values,
+        test_candidates: made.test_candidates,
+        ..crate::InstanceInputs::default()
+    }
+}
+
+/// A call an instance makes: what it calls, with what it gives the
+/// callee's generic parameters and what answers the callee's
+/// requirements, and where it is written ([`instances_hold`]).
+struct Resolved {
+    callee: (usize, usize),
+    generics: Vec<Argument>,
+    type_packs: Vec<hir::TypePackArgument>,
+    constants: ConstArguments,
+    forwarded: bool,
+    answers: Vec<hir::Answer>,
+    test_candidates: Option<crate::TestCandidateScope>,
+    at: Location,
+    via: Option<Rc<MakingPath>>,
+}
+
+/// The constants in `argument`, a generic argument a call in a generic
+/// body gives, that the body works out from its own generic parameters,
+/// declared at `declared`: `M * 2`, `-M`, `[M, 1]`, and one in a type,
+/// `list<i64, M + 1>`. A parameter passed on as it is, `M`, is none.
+fn computed(argument: &Argument, declared: &[Location]) -> Vec<Constant> {
+    let worked = |constant: &Constant| {
+        constant.value.names_one_of(declared)
+            && !matches!(constant.value, ConstantValue::Parameter { .. })
+    };
+    match argument {
+        Argument::Constant(constant) if worked(constant) => vec![constant.clone()],
+        Argument::Constant(_) | Argument::NoResult => Vec::new(),
+        Argument::Type(ty) => {
+            // `any_part` takes a closure that cannot change what it
+            // captures: the constants found are kept in a `RefCell`.
+            let found = std::cell::RefCell::new(Vec::new());
+            ty.any_part(&|_| false, &|constant| {
+                if worked(constant) {
+                    found.borrow_mut().push(constant.clone());
+                }
+                false
+            });
+            found.into_inner()
+        }
+    }
+}
+
+/// The rejection of `call`, a call in a generic body, where a generic
+/// argument it works out from the body's parameters, with what an
+/// instance gives them, `map`, has no value: its evaluation fails, or
+/// this compiler does not work it out. Its primary place is the call in
+/// the body; the caller puts it where the instance is made.
+///
+/// ERR-9: "Required constant failures reject where specified." GEN-8:
+/// "The value a call gives a generic value parameter is a compile-time
+/// constant ... Any other rejects": the same argument written in place,
+/// `times<(4 * 4611686018427387904)>`, is `generic.argument_constant`.
+pub(super) fn argument_fails(
+    program: &Program,
+    call: &Made,
+    map: &[(Location, &Argument)],
+    declared: &[Location],
+) -> Option<hgl_diagnostics::Diagnostic> {
+    let given = |at: Location| {
+        map.iter()
+            .find(|(own, _)| *own == at)
+            .and_then(|(_, argument)| match argument {
+                Argument::Constant(constant) => Some(constant.value.clone()),
+                Argument::Type(_) | Argument::NoResult => None,
+            })
+    };
+    let (module, declaration) = call.callee;
+    let unit = program.modules.get(module)?;
+    let parameters: &[GenericParameter] = match unit.details.get(declaration)? {
+        Detail::Callable(signature) => &signature.generics,
+        Detail::Struct(read) => &read.generics,
+        _ => return None,
+    };
+    let callee = &unit.declarations[declaration].name;
+    for (index, argument) in call.generics.iter().enumerate() {
+        for constant in computed(argument, declared) {
+            if crate::constant::worked_out(&constant.value.substituted(&given)) {
+                continue;
+            }
+            let parameter = parameters.get(index).map_or_else(
+                || "a generic parameter".to_string(),
+                |generic| format!("`{}`", generic.name),
+            );
+            let why = if crate::constant::fails_when_given(&constant.value, &given) {
+                "fails when it is evaluated for this call: an operation in it is out of its \
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
+            } else {
+                "is no compile-time constant for this call: this compiler does not work out its \
+                 value"
+            };
+            let what = match argument {
+                Argument::Constant(_) => format!(
+                    "{parameter} of `{callee}` is a generic value parameter, and what it is \
+                     given, `{}`, {why}",
+                    constant.text
+                ),
+                Argument::Type(ty) => format!(
+                    "{parameter} of `{callee}` is given `{ty}`, and `{}` in it {why}",
+                    constant.text
+                ),
+                Argument::NoResult => continue,
+            };
+            return Some(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_CONSTANT,
+                    call.at,
+                    what,
+                    "GEN-8",
+                )
+                .with_related(
+                    call.at,
+                    format!(
+                        "`{callee}` is called here, with the generic arguments this call gives \
+                         the function it calls"
+                    ),
+                ),
+            );
+        }
+    }
+    None
+}
+
+/// Reports each call in `from` whose instances go past what is followed
+/// ([`INSTANCES`], [`ARGUMENTS`]): what is past it is not told, and is
+/// not taken to hold (GEN-3). `callee` is the declaration whose instance
+/// was being followed there. One already rejected for a `requires` is
+/// not reported again (ERR-9: "Do not demand cascaded diagnostics").
+pub(in crate::values) fn past_the_limit(
+    from: &[Location],
+    (module, declaration): (usize, usize),
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) {
+    let name = &program.modules[module].declarations[declaration].name;
+    let arguments = if program.needs_const_inputs((module, declaration)) {
+        "compile-time arguments"
+    } else {
+        "generic arguments"
+    };
+    instance_limit(
+        from,
+        format!(
+            "the instances of `{name}` this call makes do not end within the \
+             {INSTANCES} this compiler follows, with {arguments} no longer than \
+             {ARGUMENTS} characters written out and types in them no deeper than \
+             {NESTING}: the `requires` and the {arguments} of those past them are \
+             not told"
+        ),
+        diagnostics,
+    );
+}
+
+/// Report the GEN-13 bound on pack shapes that keep growing along one call path.
+pub(in crate::values) fn past_pack_growth_limit(
+    at: Location,
+    (module, declaration): (usize, usize),
+    program: &Program,
+    growth: usize,
+    diagnostics: &mut Diagnostics,
+) {
+    let name = &program.modules[module].declarations[declaration].name;
+    instance_limit(
+        &[at],
+        format!(
+            "the instances of `{name}` this call makes keep adding pack entries beyond the \
+             {growth} increases this compiler follows"
+        ),
+        diagnostics,
+    );
+}
+
+pub(super) fn instance_limit(from: &[Location], message: String, diagnostics: &mut Diagnostics) {
+    for &at in from {
+        let rejected = diagnostics.as_slice().iter().any(|earlier| {
+            earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+                && earlier.primary.file == at.file
+                && earlier.primary.span.start == at.span.start
+        });
+        // GEN-13 catalogues the code, proposed, for instances past
+        // the implementation's bound.
+        let report = crate::error(
+            Category::Type,
+            codes::INSTANCE_LIMIT,
+            at,
+            message.clone(),
+            "GEN-13",
+        );
+        // GEN-13 and ERR-9: the call that makes the first of them rejects
+        // once; a second walk that meets a bound there adds nothing.
+        let limited = diagnostics.as_slice().iter().any(|earlier| {
+            earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT) && earlier.primary == at
+        });
+        if !rejected && !limited {
+            diagnostics.emit(report);
+        }
+    }
+}
+
+/// The struct applications `ty`, written at `at`, makes, at any depth,
+/// each that gives generic arguments.
+fn applied_in(
+    ty: &Type,
+    at: Location,
+    test_candidates: Option<crate::TestCandidateScope>,
+    made: &mut Vec<Made>,
+) {
+    let mut found = Vec::new();
+    struct_applications(ty, &mut found);
+    for (callee, generics) in found {
+        if !generics.is_empty() {
+            made.push(Made {
+                callee,
+                generics,
+                type_packs: Vec::new(),
+                constants: ConstArguments::default(),
+                answers: Vec::new(),
+                test_candidates,
+                required: None,
+                at,
+                via: None,
+            });
+        }
+    }
+}
+
+/// GEN-7c: the declaration identity of a directly forwarded value.
+pub(super) fn forwarded_parameter(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Constant(Constant {
+            value: ConstantValue::Parameter { at, .. },
+            ..
+        }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// GEN-7c: a trial may use the value's own type. It proves no
+/// conversions into the receiving slot (EXPR-5).
+pub(super) fn plain_forwarding(
+    program: &Program,
+    callee: (usize, usize),
+    original: &[Argument],
+    value_types: &[(usize, Type)],
+    own: &[Location],
+) -> bool {
+    let Some((parameters, _)) = required(program, callee) else {
+        return false;
+    };
+    if value_types.is_empty() {
+        return false;
+    }
+    let given: Vec<_> = parameters.iter().map(|p| p.at).zip(original).collect();
+    parameters
+        .iter()
+        .zip(original)
+        .enumerate()
+        .all(|(slot, (parameter, argument))| {
+            let Argument::Constant(constant) = argument else {
+                return true;
+            };
+            if !constant.value.names_one_of(own) {
+                return true;
+            }
+            let GenericKind::Value(mark) = &parameter.kind else {
+                return false;
+            };
+            let Some((_, actual)) = value_types.iter().find(|(index, _)| *index == slot) else {
+                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+            };
+            plain_value_type(actual)
+                && (*mark == Type::Unknown
+                    || declared_value_type(program, parameter, &given).is_some_and(|expected| {
+                        plain_value_type(&expected) && same_type(actual, &expected) == Some(true)
+                    }))
+        })
+}
+
+/// A key supplied as a value argument can constrain that argument's own trials.
+pub(in crate::values) fn passes_value_on(generics: &[Argument], parameter: Location) -> bool {
+    generics.iter().any(
+        |arg| matches!(arg, Argument::Constant(value) if value.value.names_one_of(&[parameter])),
+    )
+}
+
+/// True where a generic argument names one of `declared`, the generic
+/// parameters of the declaration the call is written in.
+pub(super) fn passes_on(generics: &[Argument], declared: &[Location]) -> bool {
+    !declared.is_empty()
+        && generics.iter().any(|argument| match argument {
+            Argument::Constant(constant) => constant.value.names_one_of(declared),
+            Argument::NoResult => false,
+            Argument::Type(ty) => ty.any_part(
+                &|part| matches!(part, Type::Parameter { at, .. } if declared.contains(at)),
+                &|constant| constant.value.names_one_of(declared),
+            ),
+        })
+}
+
+/// True where a written argument reflects a member of a named pack
+/// (GEN-17). Source requirement checking can read its stated type.
+pub(super) fn reflects(generics: &[Argument], packs: &[Location]) -> bool {
+    generics.iter().any(|argument| match argument {
+        Argument::Constant(_) | Argument::NoResult => false,
+        Argument::Type(ty) => ty.any_part(
+            &|part| matches!(part, Type::PackMember { pack, .. } if packs.contains(pack)),
+            &|_| false,
+        ),
+    })
+}
+
+/// An inferred pack can pass on a type of the enclosing generic body too.
+pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Location]) -> bool {
+    packs
+        .iter()
+        .flat_map(hir::TypePackArgument::types_with_prefix)
+        .any(|ty| mentions(ty, declared))
+}
+
+/// `argument`, a generic argument a call in a generic body gives, with
+/// what a call of that body gives its parameters, `map`, in place.
+pub(super) fn given_in(
+    program: &Program,
+    argument: &Argument,
+    map: &[(Location, &Argument)],
+    declared: &[Location],
+) -> Argument {
+    match argument {
+        Argument::Constant(constant) => Argument::Constant(Constant {
+            text: constant.text.clone(),
+            value: program.specialize_constant(&constant.value, map),
+        }),
+        Argument::Type(ty) => Argument::Type(placed(program.specialize_type(ty, map), declared)),
+        Argument::NoResult => Argument::NoResult,
+    }
+}
+
+/// The calls of generic declarations `statements` make, at any depth.
+fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
+    values::walk_body_calls(body, &mut |expression| made_at(program, expression, made));
+}
+
+/// True where a `switch` of the generic `body` has a label that names a
+/// generic value parameter (CTRL-12), itself or in a constant
+/// expression of it (GEN-8): what it comes to is only an instance's
+/// (GEN-13), where two labels of one value reject (CTRL-6).
+fn has_generic_value_label(body: &hir::Body) -> bool {
+    let mut found = false;
+    hir::walk_statement_nodes(&body.statements, &mut |node| {
+        if found {
+            return;
+        }
+        let hir::Node::Statement(hir::Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        found |= cases.iter().any(|case| {
+            let mut in_label = false;
+            case.label.walk(&mut |expression| {
+                in_label |= matches!(expression.kind, hir::ExprKind::GenericValue { .. });
+            });
+            in_label
+        });
+    });
+    found
+}
+
+/// The body as declared, read with provisional operator and pack results
+/// unknown. Calls whose arguments still resolve can be checked at their
+/// written sites, including in a generic declaration that is never made.
+pub(in crate::values) struct IndependentSourceBodies(Vec<Vec<Option<hir::Body>>>);
+
+impl IndependentSourceBodies {
+    pub(in crate::values) fn body(
+        &self,
+        (module, declaration): (usize, usize),
+    ) -> Option<&hir::Body> {
+        self.0.get(module)?.get(declaration)?.as_ref()
+    }
+}
+
+pub(in crate::values) fn independent_source_bodies(program: &Program) -> IndependentSourceBodies {
+    IndependentSourceBodies(
+        program
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(index, module)| {
+                module
+                    .bodies
+                    .iter()
+                    .zip(&module.selecting)
+                    .enumerate()
+                    .map(|(position, (body, selecting))| {
+                        let body = body.as_ref()?;
+                        let owner = module.declarations[position].typing_owner();
+                        let sites = &program.body_tree.owner(owner).sites;
+                        let mut unsettled: HashSet<_> = selecting
+                            .iter()
+                            .filter(|call| call.result.is_some())
+                            .filter_map(|call| sites.at(call.at))
+                            .collect();
+                        values::walk_body_calls(body, &mut |value| {
+                            if matches!(called_or_referenced(value), Some(Callee::DeferredPackCall))
+                            {
+                                unsettled.extend(sites.at(value.at));
+                            }
+                        });
+                        if unsettled.is_empty()
+                            && !program.callback_phase_bodies.contains(&(index, position))
+                        {
+                            return None;
+                        }
+                        values::independent_source_body(program, module, position, &unsettled)
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+fn source_call_key(program: &Program, call: &Made) -> (Location, InstanceKey) {
+    (call.at, instance_key(program, call))
+}
+
+/// GEN-7: a failure in a selected result's use points at its call and
+/// retains the ordinary diagnostic code and the concrete instance.
+pub(in crate::values) fn report_instance_result_uses(
+    program: &Program,
+    ((module, declaration), generics, packs): (
+        (usize, usize),
+        &[Argument],
+        &[hir::TypePackArgument],
+    ),
+    result_uses: &crate::instance::ResultUseChecks,
+    paths: &[Vec<MakingCall>],
+    diagnostics: &mut Diagnostics,
+) {
+    if result_uses.reports.is_empty() {
+        return;
+    }
+    let unit = &program.modules[module];
+    let instance = instance_note(program, (module, declaration), generics, packs);
+    let calls = &result_uses.changed_results;
+    for report in result_uses.reports.as_slice() {
+        let mut report = report.clone().with_note(&instance);
+        let changed = unit.bodies[declaration]
+            .as_ref()
+            .and_then(|body| changed_result_source(body, report.primary, calls));
+        if let Some(changed) = changed
+            && report.primary != changed
+        {
+            let use_at = report.primary;
+            report = report.with_related(use_at, "this use checks the selected result");
+            report.primary = changed;
+        }
+        emit_instance_report(report, paths, diagnostics);
+    }
+}
+
+/// GEN-7: identify the enclosing declaration and its concrete arguments.
+fn instance_note(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    generics: &[Argument],
+    packs: &[hir::TypePackArgument],
+) -> String {
+    format!(
+        "GEN-7: in `{}`",
+        instance_name(program, (module, declaration), generics, packs)
+    )
+}
+
+/// How a report names an instance: its declaration's name and its
+/// generic arguments, a pack's types in brackets (GEN-7).
+pub(crate) fn instance_name(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    generics: &[Argument],
+    packs: &[hir::TypePackArgument],
+) -> String {
+    let name = &program.modules[module].declarations[declaration].name;
+    let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
+    for pack in packs {
+        if let Some(argument) = arguments.get_mut(pack.parameter) {
+            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            *argument = format!("[{}]", types.join(", "));
+        }
+    }
+    if arguments.is_empty() {
+        return name.to_owned();
+    }
+    format!("{name}<{}>", arguments.join(", "))
+}
+
+/// Locate a changed call inside this use or through a local's initializer.
+fn changed_result_source(
+    body: &hir::Body,
+    use_at: Location,
+    calls: &[Location],
+) -> Option<Location> {
+    let within = |outer: Location| {
+        unique_location(
+            calls
+                .iter()
+                .copied()
+                .filter(|&call| contains_location(outer, call)),
+        )
+    };
+    if let Some(call) = within(use_at) {
+        return Some(call);
+    }
+    let mut reads = HashMap::new();
+    let mut initializers = HashMap::new();
+    hir::walk_statement_nodes(&body.statements, &mut |node| match node {
+        hir::Node::Expression(Expr {
+            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
+            at,
+            ..
+        }) if matches!(body.locals[*local].kind, LocalKind::Let | LocalKind::Var) => {
+            reads.insert(*at, *local);
+        }
+        hir::Node::Statement(hir::Stmt::Declare {
+            local: declared,
+            value: Some(value),
+        }) if matches!(body.locals[*declared].kind, LocalKind::Let | LocalKind::Var) => {
+            initializers.insert(*declared, value.at);
+        }
+        _ => {}
+    });
+    let mut at = use_at;
+    let mut seen = HashSet::new();
+    while seen.insert(at) {
+        at = *initializers.get(reads.get(&at)?)?;
+        if let Some(call) = within(at) {
+            return Some(call);
+        }
+    }
+    None
+}
+
+/// Whether `inner` lies within `outer`.
+pub(in crate::values) fn contains_location(outer: Location, inner: Location) -> bool {
+    inner.file == outer.file
+        && inner.span.start >= outer.span.start
+        && inner.span.end <= outer.span.end
+}
+
+/// The only distinct source location, if the locations identify one.
+fn unique_location(mut locations: impl Iterator<Item = Location>) -> Option<Location> {
+    let first = locations.next()?;
+    locations.all(|location| location == first).then_some(first)
+}
+
+/// A reread makes its own calls. The same final HIR is used regardless
+/// of what caused the reread (GEN-7).
+fn concrete_body_calls(
+    program: &Program,
+    instance: &crate::instance::CheckedInstance,
+    independent: Option<&HashSet<(Location, InstanceKey)>>,
+    made: &mut Vec<Made>,
+) {
+    let mut calls = Vec::new();
+    instance.walk_calls(&mut |expression| made_at(program, expression, &mut calls));
+    made.extend(calls.into_iter().filter(|call| {
+        call.required.is_none()
+            && !independent.is_some_and(|calls| calls.contains(&source_call_key(program, call)))
+            && call.type_packs.iter().all(|pack| {
+                pack.forwarded_from.is_none() && pack.types_with_prefix().all(values::fit::whole)
+            })
+            && call
+                .generics
+                .iter()
+                .enumerate()
+                .all(|(position, argument)| {
+                    resolved_default_argument(argument)
+                        || call
+                            .type_packs
+                            .iter()
+                            .any(|pack| pack.parameter == position)
+                })
+    }));
+}
+
+/// Graph settlement can finish an unresolved call without rereading
+/// the body. The source's already-resolved calls still stand there.
+fn made_after_inference(
+    program: &Program,
+    source: &hir::Body,
+    settled: &crate::instance::CheckedInstance,
+    made: &mut Vec<Made>,
+) {
+    let mut pending = HashSet::new();
+    walk_nested_calls(&source.statements, &mut |expression| {
+        if lifting::pending_function_inference(&expression.kind)
+            || matches!(
+                expression.kind,
+                ExprKind::Call {
+                    callee: Callee::DeferredOperator(_),
+                    ..
+                } | ExprKind::DeferredBinary { .. }
+                    | ExprKind::DeferredNegation { .. }
+            )
+        {
+            pending.insert(expression.at);
+        }
+    });
+    if pending.is_empty() {
+        return;
+    }
+    settled.walk_calls(&mut |expression| {
+        if pending.contains(&expression.at)
+            && let Some(callee @ (Callee::Function { .. } | Callee::Candidate { .. })) =
+                called_or_referenced(expression)
+            && callee.generics().iter().all(resolved_default_argument)
+        {
+            made_at(program, expression, made);
+        }
+    });
+}
+
+/// The calls of generic declarations `expression` makes, at any depth.
+pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    expression.walk(&mut |expression| {
+        visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
+    });
+}
+
+/// The callable reached by a call or a function reference.
+pub(in crate::values) fn called_or_referenced(expression: &Expr) -> Option<&Callee> {
+    match &expression.kind {
+        ExprKind::Call { callee, .. } => Some(callee),
+        ExprKind::StaticCallable(callee) => Some(callee),
+        _ => None,
+    }
+}
+
+/// The instance a call, function reference, or struct construction makes.
+fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    match &expression.kind {
+        ExprKind::Call {
+            callee, arguments, ..
+        } => make_call(
+            callee,
+            expression.at,
+            program.known_const_inputs(callee, arguments),
+            made,
+        ),
+        ExprKind::StaticCallable(callee) => made_callee(callee, expression.at, made),
+        ExprKind::Construct {
+            module,
+            declaration,
+            ..
+        } if let Type::Named { arguments, .. } = &expression.ty
+            && !arguments.is_empty() =>
+        {
+            made.push(Made {
+                callee: (*module, *declaration),
+                generics: arguments.clone(),
+                type_packs: Vec::new(),
+                constants: ConstArguments::default(),
+                answers: Vec::new(),
+                test_candidates: None,
+                required: None,
+                at: expression.at,
+                via: None,
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Record the instance reached by a concrete call or static reference (GEN-7).
+/// A call exposed by forwarding carries the supplying call's location.
+fn made_callee(callee: &Callee, at: Location, made: &mut Vec<Made>) {
+    make_call(callee, at, ConstArguments::default(), made);
+}
+
+fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mut Vec<Made>) {
+    match callee {
+        Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            requirements,
+            ..
+        }
+        | Callee::Candidate {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            requirements,
+            ..
+        } if !generics.is_empty()
+            || !requirements.is_empty()
+            || callee.test_candidates().is_some()
+            || constants.limit.is_some()
+            || constants.outgrown
+            || !constants.values.is_empty() =>
+        {
+            made.push(Made {
+                callee: (*module, *declaration),
+                generics: generics.clone(),
+                type_packs: type_packs.clone(),
+                constants,
+                answers: requirements.clone(),
+                test_candidates: callee.test_candidates(),
+                required: None,
+                at,
+                via: None,
+            })
+        }
+        // GEN-16: an operation the enclosing declaration requires, whose
+        // candidate a call of that declaration answers.
+        Callee::Required { requirement, .. } => made.push(Made {
+            callee: (usize::MAX, usize::MAX),
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            constants: ConstArguments::default(),
+            answers: Vec::new(),
+            test_candidates: None,
+            required: Some(*requirement),
+            at,
+            via: None,
+        }),
+        _ => {}
+    }
+}
+
+/// A deferred call resolved by forwarding carries the path from its
+/// own location to the call that supplied the pack, and the const inputs
+/// it gives in the forwarding instance (FN-1, GEN-7).
+pub(in crate::values) fn made_forwarded_callee(
+    callee: &Callee,
+    constants: ConstArguments,
+    at: Location,
+    via: Rc<MakingPath>,
+    made: &mut Vec<Made>,
+) {
+    let index = made.len();
+    make_call(callee, at, constants, made);
+    if let Some(call) = made.get_mut(index) {
+        call.via = Some(via);
+    }
+}
+
+/// `answer`, recorded at a call in a generic body, for an instance of
+/// that body: the body's generic arguments, `map`, in place, and what
+/// the instance's caller answers the body's own requirements with,
+/// `answers`, in place of each it states (`Answer::Stated`).
+fn answered_in(
+    program: &Program,
+    answer: &hir::Answer,
+    map: &[(Location, &Argument)],
+    declared: &[Location],
+    enclosing_packs: &PackTypes<'_>,
+    answers: &[hir::Answer],
+) -> hir::Answer {
+    match answer {
+        hir::Answer::Candidate {
+            operator,
+            module,
+            declaration,
+            generics,
+            type_packs,
+            requirements,
+        } => {
+            let mut type_packs = type_packs.clone();
+            for pack in &mut type_packs {
+                pack.place_types(|ty| placed(substitute_within(ty, map), declared));
+                enclosing_packs.place_forwarded(pack);
+            }
+            hir::Answer::Candidate {
+                operator: *operator,
+                module: *module,
+                declaration: *declaration,
+                generics: generics
+                    .iter()
+                    .map(|argument| given_in(program, argument, map, declared))
+                    .collect(),
+                type_packs,
+                requirements: requirements
+                    .iter()
+                    .map(|answer| {
+                        answered_in(program, answer, map, declared, enclosing_packs, answers)
+                    })
+                    .collect(),
+            }
+        }
+        hir::Answer::Stated(position) => answers
+            .get(*position)
+            .cloned()
+            .unwrap_or(hir::Answer::Unread),
+        hir::Answer::Unread => hir::Answer::Unread,
+    }
+}

@@ -65,3 +65,4 @@ test timed_trace_cells_reject_engine_time {
         2s: format("{engine_time:%S} {}", 2),
     ]) == [0s: "05 1", 2s: "07 2"]
 }
+# eval-run: compiler, 8 tests: baseline 2026-12-06

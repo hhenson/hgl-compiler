@@ -957,3 +957,4 @@ fn deferred_store_value<T>(const value: T) -> i64 {
 test a_store_argument_can_settle_to_an_ordinary_value {
     assert eval deferred_store_value(value: "s") == [5]
 }
+# eval-run: compiler, 19 tests: baseline 2026-12-06

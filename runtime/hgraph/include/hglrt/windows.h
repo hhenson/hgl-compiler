@@ -27,7 +27,9 @@
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/ts_output/apply_value.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
+#include <hgraph/types/value/value_builder.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -160,11 +162,31 @@ void window_push(const E& window, const window_value_t<E>& value) {
     window.push(value);
 }
 
+namespace detail {
+/// hgraph's value of the window form `S` that holds `samples`, oldest first:
+/// the list of them.
+template <class S>
+hgraph::Value window_samples(const schema_value_t<S>& samples) {
+    const auto* schema = hgraph::schema_descriptor<S>::ts_meta();
+    hgraph::ListBuilder built{hgraph::ValuePlanFactory::instance().type_for(schema->value_type),
+                              *schema->value_schema};
+    for (const auto& sample : samples) {
+        built.push_back(hgraph::Value{static_cast<typename S::value_type>(sample)}.view());
+    }
+    return built.build();
+}
+} // namespace detail
+
 /// TIME-7, TYPE-11: a window's change in a parent's publication is one
-/// arrival. The window endpoint retains the samples across publications.
+/// arrival. The window endpoint retains the samples across publications. A
+/// parent read whole and published again gives the samples it held.
 template <class S>
     requires detail::is_window<S>::value
 struct publisher<S> {
+    template <class O>
+    static void whole(const O& window, const schema_value_t<S>& samples, std::source_location) {
+        hgraph::apply_current_value(window.base(), detail::window_samples<S>(samples).view());
+    }
     template <class O>
     static void change(const O& window, const typename S::value_type& value, std::source_location) {
         window_push(window, value);

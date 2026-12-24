@@ -852,6 +852,9 @@ impl Family for Structs {
             emitter.unsupported(*at, "this assignment to a part of `out`");
             return true;
         }
+        if super::windows::refuses_whole(emitter, value) {
+            return true;
+        }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
         let published = emitter.temporal_publish(&ty, &view, &written, *at);

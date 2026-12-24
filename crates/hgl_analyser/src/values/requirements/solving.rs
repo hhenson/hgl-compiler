@@ -6,6 +6,7 @@ use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
+    Unjudged,
 };
 
 /// How near the end of its stack a thread may be before a requirement's
@@ -50,8 +51,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
     pub(super) options: &'a [CandidateOption],
-    /// GEN-17 evidence for a type parameter's identity.
-    pub(super) symbolic_member: bool,
+    /// GEN-7c: the parts of the condition the caller's `requires` states.
+    pub(super) stated: &'a [crate::body::Site],
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
@@ -70,7 +71,9 @@ pub(super) struct TrialFacts<'a> {
 
 impl<'a> Typer<'a> {
     /// Read a call's candidates with the call itself available to repeat
-    /// through their requirements (GEN-5, GEN-16).
+    /// through their requirements (GEN-5, GEN-16). Given beside what `read`
+    /// gives is the candidate this compiler cannot judge, where one keeps
+    /// the call from being told (GEN-3).
     pub(in crate::values) fn with_call_requirements<T>(
         &mut self,
         operator: OperatorRef,
@@ -78,15 +81,17 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         at: Location,
         read: impl FnOnce(&mut Self, Option<AdmissionFrame>) -> T,
-    ) -> T {
+    ) -> (T, Option<Unjudged>) {
         self.with_requirement_root(at, |typer| {
             let step = typer.call_step(operator, given, wanted, at);
             let frame = step.map(|step| typer.solver.push_test(step));
+            let earlier = typer.solver.replace_unjudged(None);
             let result = read(typer, frame);
+            let unjudged = typer.solver.replace_unjudged(earlier);
             if frame.is_some() {
                 typer.solver.pop_test();
             }
-            result
+            (result, unjudged)
         })
     }
 
@@ -111,7 +116,7 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         generics: &[Argument],
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_told_with_packs(callee, generics, &[], None)
     }
 
@@ -125,7 +130,7 @@ impl<'a> Typer<'a> {
         member_fault: Option<
             &std::cell::RefCell<Option<crate::values::dependent_packs::MemberFault>>,
         >,
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_told_with_laws(
             (module, declaration),
             generics,
@@ -199,7 +204,7 @@ impl<'a> Typer<'a> {
             &std::cell::RefCell<Option<crate::values::dependent_packs::MemberFault>>,
         >,
         laws: &[(crate::body::Site, Option<bool>)],
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_for_trial(
             (module, declaration),
             (generics, type_packs),
@@ -219,7 +224,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[(crate::body::Site, Option<bool>)],
         options: &[CandidateOption],
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_for_trial(
             (module, declaration),
             (generics, type_packs),
@@ -241,7 +246,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         trial: TrialFacts<'_>,
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
+    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
         let (parameters, condition) = required(program, (module, declaration))?;
         let condition = trial.part.cloned().unwrap_or(condition);
@@ -301,6 +306,15 @@ impl<'a> Typer<'a> {
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
         };
+        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+            let typer = typer.borrow();
+            equal_operands(
+                (left, right),
+                parameters,
+                given,
+                (program, &typer.constants),
+            )
+        };
         // GEN-10: the pack entries the quantifiers' names stand for on this
         // pass go with the requirement to the nullable-tie replay.
         let quantified = |call: &SourceUse,
@@ -333,18 +347,19 @@ impl<'a> Typer<'a> {
             }
             held
         };
-        let unvalued = std::cell::Cell::new(false);
+        let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
             (module, declaration),
             generics,
             &condition,
             &Told {
-                symbolic_member: trial.symbolic_member,
+                stated: trial.stated,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,
                 options: trial.options,
                 constant: &constant,
+                equal: &equal,
                 callable: &callable,
                 quantified: &quantified,
                 unvalued: &unvalued,
@@ -1228,6 +1243,24 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3: reports at `at` the candidate whose `requires` this compiler
+    /// cannot judge, for a call left untold for it; once, as a call can be
+    /// read again. True where there is one.
+    pub(in crate::values) fn report_unjudged(
+        &mut self,
+        unjudged: Option<Unjudged>,
+        at: Location,
+    ) -> bool {
+        let Some(unjudged) = unjudged else {
+            return false;
+        };
+        if !unmet_reported(self.results.diagnostics, at) {
+            let report = unjudged_candidate(self.env.program, unjudged, at);
+            self.results.diagnostics.emit(report);
+        }
+        true
+    }
+
     /// FMT-5 asks for the normal value conversion to `str` for a type
     /// that the native formatter does not directly format.
     pub(in crate::values) fn text_converter(
@@ -1438,6 +1471,7 @@ impl<'a> Typer<'a> {
             )
         });
         if unreadable(public, &candidates) {
+            self.solver.note_misdeclared();
             return None;
         }
         // GEN-16 and GEN-3: the requirement holds where a candidate takes
@@ -1470,6 +1504,10 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
+        // GEN-7, GEN-16: the types to judge a "no" by, where one names a
+        // generic parameter of the body being read. The body may state it.
+        let open: Option<Vec<Type>> = (generic && !self.states_unmet(operator, &operands, result))
+            .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -1505,15 +1543,46 @@ impl<'a> Typer<'a> {
                 .root()
                 .and_then(|site| self.call_step(operator, &given, &wanted, site))
         };
+        let earlier = self.solver.replace_unjudged(None);
         let admission = self.solver.begin_admission(key.as_ref(), step);
         let frame = admission.frame;
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
+        let refused = crate::values::candidates::Refused::default();
         let ((mut selected, untold), excluded) =
             stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                self.admitted_for_requirement(operator, &candidates, &given, &wanted, frame)
+                self.admitted_for_requirement(
+                    operator,
+                    &candidates,
+                    &given,
+                    &wanted,
+                    (frame, &refused),
+                )
             });
+        // GEN-7b, GEN-7c: no one candidate takes every type the body
+        // admits. That is a "no" only where none takes any of them: each
+        // refuses by its own condition, or has another form whatever the
+        // body's parameters stand for. Otherwise it is not told.
+        let for_some = !untold
+            && selected.len() != 1
+            && open.is_some_and(|open| {
+                let refused = refused.borrow();
+                candidates.iter().any(|&(module, declaration, signature)| {
+                    !refused.contains(&(module, declaration))
+                        && may_take(signature, &open, asked.as_ref())
+                })
+            });
+        if for_some {
+            self.solver.note_open_type();
+        }
+        let untold = untold || for_some;
         self.solver.end_admission(admission);
+        // GEN-3: a requirement not told for a condition this compiler cannot
+        // judge leaves the condition that names it so.
+        let unjudged = self.solver.replace_unjudged(earlier);
+        if untold && let Some(unjudged) = unjudged {
+            self.solver.note_unjudged(unjudged);
+        }
         let mut comparison = None;
         if let Some(reports) = self.results.reports() {
             use crate::selections::{Form, Origin, Outcome, Setting};
@@ -1606,6 +1675,52 @@ impl<'a> Typer<'a> {
         note.push_str(", the candidate being tested; it is left out");
         Some(note)
     }
+}
+
+/// GEN-3: the rejection at `at` of a call that could take the candidate
+/// `unjudged`, whose `requires` this compiler cannot judge there.
+pub(in crate::values) fn unjudged_candidate(
+    program: &Program,
+    Unjudged {
+        candidate: (module, declaration),
+        constant,
+    }: Unjudged,
+    at: Location,
+) -> Diagnostic {
+    let condition = program.modules[module].declarations[declaration]
+        .requirement(program)
+        .expect("only a candidate that states a `requires` is not judged");
+    let report = if constant { untold } else { unjudged };
+    report(program, (module, declaration), at, &condition)
+}
+
+/// GEN-7, GEN-16: whether a candidate may take operands of these types for
+/// some type each open generic parameter in them stands for. The forms
+/// alone are compared: its `requires` and a parameter it repeats are not.
+///
+/// A candidate that gives a `T?` takes nothing where the bare parameter is
+/// `asked`: it could only for a type that is itself nullable, which the body
+/// says nothing of. Core's OPS-9 asks `!nullable_operand(T) -> T` so, and a
+/// body that states `add_(T, T) -> T` adds with `{invalid: .identity}`.
+fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
+    if matches!(asked, Some(Type::Parameter { .. }))
+        && matches!(signature.result, Some(Type::Nullable(_)))
+    {
+        return false;
+    }
+    operands.iter().enumerate().all(|(position, operand)| {
+        let Some(parameter) = signature.parameters.get(position) else {
+            return signature
+                .parameters
+                .iter()
+                .any(|taken| taken.pack.is_some());
+        };
+        let taken = match &parameter.ty {
+            Type::Nullable(payload) if !matches!(operand, Type::Nullable(_)) => payload,
+            ty => ty,
+        };
+        parameter.pack.is_some() || crate::declared::same_type(taken, operand) != Some(false)
+    })
 }
 
 /// GEN-10, GEN-15, GEN-17: the sites of the constraint calls `condition`

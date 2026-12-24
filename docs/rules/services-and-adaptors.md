@@ -77,10 +77,9 @@ lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: partial
+hgraph: done
 
-- Shares one stream across clients with equal keys on an instance. A key may be an id or a tuple of ids.
-- Left: a struct as a key (#2248).
+- Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
 
 ## SVC-6
 
@@ -120,6 +119,7 @@ analyser: done
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
 - Item 8: a `publish`'s member is SVC-52's, and nothing is assigned for one.
+- A function given in the body captures a member it reads as any connection of the body (FN-17).
 
 hgraph: done
 
@@ -458,6 +458,11 @@ lowering: partial
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
 - Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
+hgraph: partial
+
+- A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
+
 ## SVC-40
 
 analyser: done
@@ -578,11 +583,10 @@ analyser: done
 - A served `publish`'s member has its parameter's name, any name, and is a read-only connection of `dict<requestor_id, T>` in the adaptor's body.
 - Item 3: any other member rejects (local `adaptor.member`), and so does an assignment to the name or to its member (local `adaptor.output`, SVC-50).
 
-hgraph: partial
+hgraph: done
 
 - Items 1, 2 and 4: the dictionary is valid and empty from the start, and an entry ticks as its client's argument does, with the argument's delta. It is one of references to the arguments. For a type with a set, a list or a dictionary in it, it is a copy of them (`Copied`), as hgraph does not tell in full what is inside such a part of an entry that joins or changes its source. A key with no value that comes or goes in the argument does so in the entry in that cycle, at any depth, with no tick (SET-1, `KeyTicks`).
 - Item 5: a join, a rejoin and an argument that changes its source sample each window, at any depth. A first arrival inside an entry that is there keeps its delta.
-- Left: a `publish` of a struct that is not atomic, or of a list, whose dictionary the target does not write (#2708).
 
 ## SVC-53
 
