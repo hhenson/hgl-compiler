@@ -20,13 +20,14 @@ const COMPARISON: u8 = 4;
 /// a token that is not one.
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
-/// multiplicative. EXPR-11 puts `<=>` with the comparisons.
+/// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
+/// `is`, whose right side is a type.
 pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
         EqEq | BangEq => 3,
-        Lt | LtEq | Gt | GtEq | Spaceship => COMPARISON,
+        Lt | LtEq | Gt | GtEq | Spaceship | KwIs => COMPARISON,
         Plus | Minus => ADDITIVE,
         Star | Slash | SlashSlash | Percent => 6,
         _ => return None,
@@ -81,6 +82,10 @@ impl Parser<'_> {
     ///
     /// ```text
     /// or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
+    /// ...
+    /// comparison_expr = additive_expr,
+    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" ), [ operator_configuration ], additive_expr
+    ///     | "is", type } ;
     /// ...
     /// multiplicative_expr = unary_expr,
     ///     { ( "*" | "/" | "//" | "%" ), [ operator_configuration ], unary_expr } ;
@@ -138,6 +143,13 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             self.bump();
+            // EXPR-34: `"is", type`. "The test is the language's own": it
+            // takes no option.
+            if operator == KwIs {
+                self.type_();
+                self.wrap(mark, IsExpr);
+                continue;
+            }
             self.operator_config();
             let operand = self.position;
             if self.binary_expr(tier + 1) {

@@ -798,8 +798,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// `x is S` in an expression (EXPR-34), which this compiler parses
+        /// and does not read yet (hgl-compiler#2779).
+        pub const EXPRESSION_IS: &str = "expression.is";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -824,6 +828,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            EXPRESSION_IS,
         ];
     }
 }

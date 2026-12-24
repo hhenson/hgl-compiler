@@ -40,7 +40,7 @@ use crate::hir::{
 use crate::program::{Binding, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 pub(super) use super::read_state::ExpressionFit;
 
@@ -350,6 +350,10 @@ impl<'a> Typer<'a> {
                 ..
             } => self.pack_key_membership(node),
             Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                ..
+            } => self.is_test(node),
+            Term::Apply {
                 head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => self.unary(node, expected),
@@ -493,6 +497,18 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-34: `x is S` is a `bool`. This pass does not read the test yet.
+    fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        self.results.diagnostics.emit(local_error(
+            Category::Type,
+            codes::local::EXPRESSION_IS,
+            node.at(),
+            "`is` in an expression is not read by this compiler yet".to_string(),
+            "EXPR-34",
+        ));
+        (ExprKind::Unread, Type::Scalar(Scalar::Bool))
     }
 
     /// What a form this pass does not read assigns is not followed, so
