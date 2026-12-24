@@ -2,7 +2,7 @@
 // (TIME-3, TIME-9), on nodes written by hand with hgraph's front end for
 // generated code alone, run in an hgraph graph in simulation; and a
 // capability lent to a source's body (SOURCE-1, TIME-8).
-#include "core_nodes.h"
+#include "timing_nodes.h"
 
 #include <hglrt/hglrt.h>
 
@@ -19,21 +19,9 @@ using hglrt::datetime;
 using hglrt::i64;
 using namespace std::chrono_literals;
 
+using hglrt_test::Commands;
+using hglrt_test::Later;
 using hglrt_test::start;
-
-/// A source of commands: 7 at the start and 0 a microsecond later.
-struct Commands {
-    static constexpr auto name = "test::commands";
-    static constexpr bool schedule_on_start = true;
-
-    static void eval(hgraph::DateTime now, hgraph::NodeScheduler scheduler,
-                     hgraph::Out<hgraph::TS<i64>> out) {
-        out.set(now == start ? i64{7} : i64{0});
-        if (now == start) {
-            scheduler.schedule(start + 1us);
-        }
-    }
-};
 
 /// Publishes each command but 0, and loses its value at a 0.
 struct Produce {
@@ -46,22 +34,6 @@ struct Produce {
         } else {
             out.set(command.value());
         }
-    }
-};
-
-/// A source that publishes 1 two microseconds after the start, and nothing
-/// before.
-struct Later {
-    static constexpr auto name = "test::later";
-    static constexpr bool schedule_on_start = true;
-
-    static void eval(hgraph::DateTime now, hgraph::NodeScheduler scheduler,
-                     hgraph::Out<hgraph::TS<i64>> out) {
-        if (now == start) {
-            scheduler.schedule(start + 2us);
-            return;
-        }
-        out.set(i64{1});
     }
 };
 
@@ -101,61 +73,6 @@ TEST_CASE("an input ticks where it publishes and where it loses its value (TIME-
     // input publishes, and the first does not tick.
     CHECK(seen ==
           std::vector<Seen>{{start, true, false}, {start + 1us, true, false}, {start + 2us, false, true}});
-}
-
-/// Publishes a dictionary for each command but 0, and loses it at a 0.
-struct ProduceDict {
-    static constexpr auto name = "test::produce_dict";
-
-    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::DateTime now,
-                     hgraph::Out<hgraph::TSD<i64, hgraph::TS<i64>>> out) {
-        if (command.value() == 0) {
-            static_cast<void>(out.base().begin_mutation(now).invalidate());
-        } else {
-            out.set(command.value(), command.value());
-        }
-    }
-};
-
-/// What a node that keeps its input's validity saw in one evaluation: its
-/// time, and whether the input ticked, by hgraph alone and by the watch.
-struct Loss {
-    datetime at;
-    bool hgraph;
-    bool watched;
-
-    friend bool operator==(const Loss&, const Loss&) = default;
-};
-
-std::vector<Loss> losses;
-
-/// Watches a dictionary for its loss, beside an input that wakes it later.
-struct WatchLoss {
-    static constexpr auto name = "test::watch_loss";
-    static inline bool held = false;
-
-    static void eval(hgraph::In<"input", hgraph::TSD<i64, hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> input,
-                     hgraph::In<"other", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
-                     hgraph::DateTime now) {
-        const hglrt::LossWatch loss{input, held};
-        losses.push_back(Loss{now, hglrt::ticked(input), hglrt::ticked(input, loss)});
-    }
-};
-
-TEST_CASE("a collection's loss is a wake, once (TIME-3, TIME-11, END-4, hgl-compiler#1708)") {
-    losses.clear();
-    WatchLoss::held = false;
-    (void)hglrt::testing::run(
-        [](hgraph::Wiring& wiring, datetime) {
-            hgraph::wire<WatchLoss>(wiring,
-                                    hgraph::wire<ProduceDict>(wiring, hgraph::wire<Commands>(wiring)),
-                                    hgraph::wire<Later>(wiring));
-        },
-        {});
-    // hgraph wakes the node for the loss and reports neither event.
-    CHECK(losses == std::vector<Loss>{{start, true, true},
-                                      {start + 1us, false, true},
-                                      {start + 2us, false, false}});
 }
 
 /// An input as `LossWatch` asks it, set by hand.

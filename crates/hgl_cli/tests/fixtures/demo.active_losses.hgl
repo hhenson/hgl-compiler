@@ -1,5 +1,5 @@
 module demo.active_losses
-# eval-run: compiler, 22 tests: the wake test the transpiler writes, over losses hgraph does not report (#1708)
+# eval-run: compiler, 24 tests: the wake test the transpiler writes, over losses hgraph does not report (#1708)
 
 # TIME-3, TIME-11, END-4: an active input that loses its value wakes the node,
 # ahead of a due alarm, whatever its type and however it lost it. A change that
@@ -215,4 +215,26 @@ test ref_change_during_resize {
         b: [[20], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 2)],
         permit: [1, _, 0],
     ) == [7, _, 8]
+}
+
+# TIME-4, TIME-11: a loss, or a value, that comes while a required input is not
+# valid runs no handler. A later alarm is no loss, and a later loss is one.
+fn past_the_gate(xs: list<i64>, gate: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 4us) }
+    when scheduled() && valid(gate) { return "alarm" }
+    when valid(gate) {
+        passivate(gate)
+        if valid(xs) { return "valid" }
+        return "loss"
+    }
+}
+fn gated(xs: list<i64>, command: i64) -> str => past_the_gate(xs, value_of(command))
+test a_loss_behind_the_gate_is_past {
+    assert eval gated(xs: [[1], _, delta<list<i64>>(removed: {0,}), _, _], command: [1, 0, _, 1, _])
+        == ["valid", _, _, _, "alarm"]
+}
+test a_value_behind_the_gate_is_lost_later {
+    assert eval gated(xs: [_, _, [1], _, delta<list<i64>>(removed: {0,})], command: [1, 0, _, 1, _])
+        == ["loss", _, _, _, "loss"]
 }

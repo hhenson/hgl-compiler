@@ -20,7 +20,7 @@ fn an_active_inputs_loss_wakes_its_node_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("executable cases: 22 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
         "{stdout}{}",
         text(&output.stderr)
     );

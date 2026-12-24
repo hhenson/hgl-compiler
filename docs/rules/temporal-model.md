@@ -326,7 +326,7 @@ hgraph: partial
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
 - A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
-  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once. Where the observer
+  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once, unless the switch lost the reader the value it had (TIME-3, END-4). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
   removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
@@ -393,6 +393,8 @@ hgraph: done
   what woke it keeps whether each active input was valid as its last
   evaluation ended, by a failure too, so it sees every other loss: a
   collection's, a removed key's, a designation's (`hglrt::LossWatch`, #1708).
+  Such a node asks its required inputs' validity in `eval`, so a value lost or
+  given while another input holds it back is known there (TIME-4).
 
 ## TIME-12
 
