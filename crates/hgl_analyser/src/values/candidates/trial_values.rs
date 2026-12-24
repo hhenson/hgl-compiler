@@ -18,7 +18,7 @@ impl Typer<'_> {
     /// A membership trial so judges `n1(items, n1(items, 1))` under
     /// `V in {i64, f64}` with the `f64` the inner call gives for `f64`
     /// (hgl-compiler#734). `depth` bounds the nesting it follows.
-    pub(super) fn trial_values(
+    pub(in crate::values) fn trial_values(
         &mut self,
         selecting: &Selecting,
         combination: &[(Location, Argument)],

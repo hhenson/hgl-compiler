@@ -39,7 +39,7 @@ pub(in crate::values) fn unreadable(
 /// The note on a call in a generic body that no candidate is known to
 /// admit: whether one does depends on a generic parameter of the body,
 /// which its `requires` does not settle (GEN-7).
-pub(super) const UNSETTLED: &str = "which candidate admits this depends on a generic parameter of \
+pub(in crate::values) const UNSETTLED: &str = "which candidate admits this depends on a generic parameter of \
      the declaration it is written in, which its `requires` does not settle: a generic body \
      is checked under its stated requirements (GEN-7), so state the operation it calls, \
      `requires name(T) -> R`, the parameter's value, `requires M == .value`, or the types or \

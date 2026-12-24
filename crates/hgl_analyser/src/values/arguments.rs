@@ -1,13 +1,12 @@
 //! A call's arguments, each given to a parameter of a function or to a
-//! field of a struct, and the construction of a struct (EXPR-2, TYPE-3,
-//! TYPE-5); the arguments of a call once checked, and one given to an
-//! endpoint. Part of the typing pass ([`super`]).
+//! field of a struct (EXPR-2, TYPE-3, TYPE-5); the arguments of a call
+//! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
 use super::operands::ungrouped;
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::{Site, TokenSite};
-use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value, ValueCategory};
-use crate::program::{DeclarationKind, Program};
+use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
+use crate::program::Program;
 use crate::values::SourceUse;
 use std::collections::HashSet;
 
@@ -15,392 +14,17 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, placed, whole};
-use super::held::{holds_trace, ordinary_place, publications};
-use super::inference::{
-    Inferred, Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
-};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::held::{holds_trace, publications};
+use super::inference::{has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs};
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
-use crate::declared::is_optional;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
-use crate::{RESULT_FORMS, codes, error};
+use crate::{codes, error};
 
 impl<'a> Typer<'a> {
-    /// `Name<arguments>(fields)`: the construction of a generic struct
-    /// with its arguments written.
-    pub(super) fn typed_constructor(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-    ) -> (ExprKind, Type) {
-        let (Some(name), Some(_)) = (node.name(), node.list_site()) else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        let (owner, used) = (node.owner, node.used);
-        let list = node.construction();
-        // ERR-2: `ok` and `err` each take "no generic argument", and
-        // no other result form has one to take. The form is read as it
-        // would be without them.
-        if !node.qualified() && RESULT_FORMS.contains(&name.text.as_ref()) {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_COUNT,
-                    Location::new(self.env.file, name.span),
-                    format!("`{}` takes no generic argument", name.text.as_ref()),
-                    "ERR-2",
-                )
-                .with_note("a result's types come from the `result<T, E>` its place expects"),
-            );
-            if let Some(form) = self.result_form(
-                &name,
-                self.env.program.operand_use(list.owner, list.used),
-                expected,
-                ExpressionFit::Value,
-            ) {
-                return form;
-            }
-        }
-        // The type the `read` pass gave `Name<arguments>`.
-        let written = self.written_type_at(owner, used);
-        match written.as_deref() {
-            Some(Type::Named {
-                module,
-                declaration,
-                arguments,
-                ..
-            }) if self.env.program.modules[*module].declarations[*declaration].kind
-                == DeclarationKind::Struct =>
-            {
-                self.construct(
-                    &name,
-                    &list,
-                    *module,
-                    *declaration,
-                    Some(arguments.clone()),
-                    true,
-                )
-            }
-            // GEN-8: "A call may supply its generic arguments as a
-            // generic constructor does, `count<i64>(3)`." The `read`
-            // pass kept them, the name being a function or an operator.
-            _ => {
-                let generics = self.call_arguments_at(owner, used);
-                // TIME-9: an endpoint operation written with its generic
-                // argument, `delta_value<i64>(out)`, is the form it is
-                // without one, and is held to the same rules; so is one
-                // named through an alias of core, `c::valid<i64>(a)`.
-                if let Some(operation) = self.hook_operation(name.text.as_ref())
-                    && self.language_name(node)
-                {
-                    let read = self.endpoint(operation, &name, &list);
-                    if operation == EndpointOperation::Scheduled {
-                        self.scheduled_generics(node, &name);
-                    } else {
-                        self.endpoint_generics(&name, generics, &read.0);
-                    }
-                    return read;
-                }
-                // So is `scheduled<T>()` where no hook stands: it is
-                // judged as `scheduled()` is there (`call_read`), and
-                // takes no generic argument.
-                if EndpointOperation::language_form(name.text.as_ref())
-                    == Some(EndpointOperation::Scheduled)
-                    && self.language_name(node)
-                {
-                    self.scheduled_outside_hooks(node.at());
-                    self.scheduled_generics(node, &name);
-                    return self.unread_call(&list);
-                }
-                match (generics, self.named_declarations(node)) {
-                    (Some(generics), Some(found)) => {
-                        self.call_named(&name, &list, found, expected, Some(generics))
-                    }
-                    _ => self.unread_call(&list),
-                }
-            }
-        }
-    }
-
-    /// The construction of the struct `declaration` of `module`. `given`
-    /// is its generic arguments, when they are written or expected.
-    ///
-    /// TYPE-5: "An ordinary constructor supplies complete required
-    /// data." TYPE-3: "abstract values are not constructible."
-    pub(super) fn construct(
-        &mut self,
-        name: &TokenSite,
-        list: &SourceUse,
-        module: usize,
-        declaration: usize,
-        given: Option<Vec<Argument>>,
-        settled: bool,
-    ) -> (ExprKind, Type) {
-        let program = self.env.program;
-        let declared = &program.modules[module].declarations[declaration];
-        let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-            return self.unread_call(list);
-        };
-        let before = self.results.diagnostics.len();
-        if program
-            .body_tree
-            .owner(declared.typing_owner())
-            .declaration
-            .abstract_struct
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::STRUCT_ABSTRACT,
-                    if list.view().keyed() {
-                        list.list_at()
-                    } else {
-                        Location::new(self.env.file, name.span)
-                    },
-                    format!(
-                        "`{}` is an abstract struct and is not constructed",
-                        declared.name
-                    ),
-                    "TYPE-3",
-                )
-                .with_related(declared.at, "declared here"),
-            );
-        }
-        // Arguments of the wrong number or kind have been reported
-        // where they are written (GEN-2, GEN-14): the struct made is
-        // then not known, and nothing more is reported of it (ERR-9).
-        let reported = given.as_ref().is_some_and(|given| !applies(read, given));
-        let given = given.filter(|_| !reported);
-        // With none given, a generic struct's arguments are found from
-        // the fields it is given.
-        let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments| Type::Named {
-            name: declared.name.clone(),
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-        };
-        // FN-19: a constructor receives the named entries through its
-        // ordinary field binding once the enclosing pack is known.
-        if super::pack_entries::spread_operands(list).next().is_some() {
-            let result =
-                (!inferring && !reported).then(|| structure(given.clone().unwrap_or_default()));
-            if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
-                return call;
-            }
-        }
-        // The struct's own parameters. A field's type that still names
-        // one once the arguments are in place has been given none: with
-        // no arguments given, or where a pack's place is not filled in.
-        // It is then not known. A parameter of the function being read
-        // is a type like any other.
-        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-        // Each field's type, with the generic arguments in place when
-        // they are given: a pack takes the ones its neighbours leave
-        // (GEN-10), as a read of the field has it.
-        let types: Vec<Type> = match &given {
-            Some(given) => self
-                .env
-                .program
-                .specialized_members(read, given)
-                .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
-            None => read
-                .members
-                .iter()
-                .map(|member| self.env.program.specialize_type(&member.ty, &[]))
-                .collect(),
-        };
-        let slots: Vec<Slot> = read
-            .members
-            .iter()
-            .zip(types)
-            .map(|(member, ty)| {
-                Slot {
-                    name: &member.name,
-                    configuration: false,
-                    constant: false,
-                    // TYPE-4: "A field is optional when its type is
-                    // nullable ... or an `atomic<...>` of a nullable
-                    // type", the generic arguments in place: the
-                    // `value: T` of a `Box<i64?>` is.
-                    required: !member.has_default && is_optional(&ty) != Some(true),
-                    ty: placed(ty, &own),
-                    pack: None,
-                    pack_bounds: (0, None),
-                    written_out: None,
-                    type_pack: None,
-                    listed: false,
-                }
-            })
-            .collect();
-        // With the arguments given, each field's type is known and the
-        // values are read against it.
-        let mut pending = hir::PendingFields::default();
-        let (arguments, arguments_of_type) = match given {
-            Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
-            None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
-            // GEN-2: "infers them from constructor fields".
-            None => {
-                let places = Places {
-                    slots: &slots,
-                    patterns: read.members.iter().map(|member| &member.ty).collect(),
-                    generics: &read.generics,
-                    settled,
-                    aside: &[],
-                    values: &[],
-                    written_pack: None,
-                    result_fallback: None,
-                    callable: None,
-                    defer_endpoint_child: false,
-                    // GEN-2: "a generic value parameter that nothing
-                    // says anything of takes its default".
-                    defaults: read
-                        .generics
-                        .iter()
-                        .map(|generic| self.default_constant(declared, generic))
-                        .collect(),
-                };
-                let found = vec![None; read.generics.len()];
-                let Inferred {
-                    mut arguments,
-                    mut found,
-                    defaulted,
-                    type_packs,
-                    contextual,
-                    reopened,
-                    ..
-                } = self.infer_arguments(name, list, &places, found, Takes::Fields);
-                // GEN-1c, GEN-7: the graph instance decides these.
-                for (generic, found) in read.generics.iter().zip(&mut found) {
-                    if reopened.contains(&generic.at) {
-                        *found = None;
-                    }
-                }
-                if !reopened.is_empty() || read.generics.iter().any(is_pack) {
-                    pending.contextual = contextual;
-                    self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
-                    pending.width = self.modes.graph()
-                        && !type_packs
-                            .iter()
-                            .any(|pack| pack.bounds_judged || pack.types.iter().all(whole));
-                }
-                // GEN-13: a default the construction takes is of its
-                // parameter's type as the construction resolves it: the
-                // `2` of `struct Hold<T, const fallback: T = 2>` is no
-                // `str`.
-                self.generic_values(
-                    name,
-                    declared,
-                    &read.generics,
-                    (&[], &defaulted),
-                    &mut found,
-                );
-                if self.results.diagnostics.len() == before {
-                    let inputs: Vec<_> = arguments
-                        .iter()
-                        .filter_map(|argument| {
-                            let slot = argument.parameter?;
-                            let pattern = &read.members[slot].ty;
-                            Some((slot, pattern, argument.value.ty.clone(), argument.value.at))
-                        })
-                        .collect();
-                    let at = Location::new(self.env.file, name.span);
-                    self.check_inferred_values(at, &read.generics, None, &inputs, &found);
-                }
-                // GEN-31 (proposed), GEN-2: a pack a field binds gives
-                // the struct its types, in the pack's place among its
-                // arguments: `Columns(cells: ([1], ["a"]))` is
-                // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
-                let found: Vec<Argument> = found
-                    .into_iter()
-                    .enumerate()
-                    .flat_map(|(index, found)| {
-                        match type_packs.iter().find(|pack| pack.parameter == index) {
-                            Some(pack)
-                                if matches!(
-                                    read.generics[index].kind,
-                                    GenericKind::Pack { .. }
-                                ) =>
-                            {
-                                pack.types.iter().cloned().map(Argument::Type).collect()
-                            }
-                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
-                        }
-                    })
-                    .collect();
-                (arguments, found)
-            }
-        };
-        let ty = if reported {
-            Type::Unknown
-        } else {
-            structure(arguments_of_type)
-        };
-        // GEN-3: the struct's `requires` holds with its arguments. Not
-        // where something else was reported of the construction
-        // (ERR-9).
-        if let Type::Named {
-            arguments: applied, ..
-        } = &ty
-            && self.results.diagnostics.len() == before
-        {
-            let at = if list.view().keyed() {
-                list.list_at()
-            } else {
-                Location::new(self.env.file, Span::new(name.span.start, list.span().end))
-            };
-            if inferring
-                && crate::key_types::check_struct_application(
-                    self.env.program,
-                    &ty,
-                    at,
-                    self.results.diagnostics,
-                )
-            {
-                self.results
-                    .record_inferred_key(self.env.tree().annotation_key(list.owner, list.used));
-            }
-            let checked_from = self.results.diagnostics.len();
-            self.requires_met(at, (module, declaration), applied);
-            self.defer_provisional_use(
-                (list, at),
-                ((module, declaration), applied),
-                &arguments,
-                checked_from,
-            );
-        }
-        // TST-3: a trace "is stored in no field", bare or inside a
-        // value given to one.
-        let stored: Vec<Location> = arguments
-            .iter()
-            .filter(|argument| holds_trace(&argument.value.ty))
-            .map(|argument| argument.value.at)
-            .collect();
-        for at in stored {
-            self.trace_escape(at, Takes::Fields);
-        }
-        let kind = ExprKind::Construct {
-            module,
-            declaration,
-            arguments,
-            infer_types: inferring,
-            pending,
-        };
-        // TYPE-9: outside a graph what is made is an ordinary value, so a
-        // `Box<atomic<Order>>(...)` is a `Box<Order>`.
-        let ty = if self.modes.graph() {
-            ty
-        } else {
-            ordinary_place(self.env.program, &ty).into_owned()
-        };
-        (kind, ty)
-    }
-
     /// GEN-2: finish inference for a constructor whose supplied fields
     /// included an unsettled value. As with source inference, the first
     /// eligible field in declared order decides each argument (GEN-2e).
@@ -431,7 +55,7 @@ impl<'a> Typer<'a> {
 
     /// ERR-9: a field of a pack still to settle that one of the reports since
     /// `from` is about is not judged again by the graph instance.
-    fn set_reported_aside(
+    pub(super) fn set_reported_aside(
         &self,
         from: usize,
         fields: &mut [hir::Argument],
@@ -1383,7 +1007,7 @@ fn only_pack(generics: &[GenericParameter]) -> Option<usize> {
 /// True when `given` are arguments the generic parameters of `read` can
 /// be given: as many, where there is no type pack, and each a type or a
 /// value as its parameter is (GEN-2, GEN-14).
-fn applies(read: &StructType, given: &[Argument]) -> bool {
+pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
     let generics = &read.generics;
     let packed = generics
         .iter()
