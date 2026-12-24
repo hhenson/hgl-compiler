@@ -148,6 +148,7 @@ results_writers = 1
 "imports" = 4
 "error_codes" = 4
 "resolve" = 4
+"struct_lines" = 4
 "body/selected" = 4
 # 5 Constants
 "constant" = 5
