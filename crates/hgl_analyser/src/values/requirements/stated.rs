@@ -72,7 +72,7 @@ impl Typer<'_> {
             .map(|generic| {
                 trial
                     .iter()
-                    .chain(&self.flow.bound)
+                    .chain(self.flow.bound())
                     .find(|(at, _)| *at == generic.at)
                     .map(|(_, given)| given.clone())
                     .unwrap_or_else(|| match generic.kind {
