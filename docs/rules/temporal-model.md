@@ -10,6 +10,9 @@ analyser: partial
 - A read in an anonymous function is held to the admission where the function is written (FN-14), the callee of a call among them, which is read as any expression is
 - An endpoint operation observes an invalid endpoint with no guard
 - A child of a type with children, an element, a field or an entry at any depth, is an endpoint (`ChildEndpoint`); its value or `delta_value` is read where `all_valid` of that type or `valid` of the child holds, and at a constant index, a module's constant or a field one that is not is `payload.unguarded`; at an index known when it runs the read is `CheckedChild`, checked then
+- `all_valid` of a dictionary or an unsized list admits a child at a constant key or position and does not show that it is held: that read is `CheckedChild` too (ERR-14, #2258)
+- An anonymous function that is a value function captures the endpoint of an input, or of an entry of an enclosing pack, whose child it reads as `CheckedChild` (FN-14, ERR-14, #2436)
+- `CheckedChild` records whether `all_valid` of the child's parent admits it (TIME-9, #2608). The parent is named when the program is compiled: no guard proves `rows[i]`, so a child of it is not admitted so
 - An inferred `let` holds a child endpoint. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
 - Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
@@ -29,7 +32,8 @@ hgraph: partial
   positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
-  #2065). A `CheckedChild`, a position past a growing list's end and a dictionary's own entry,
+  #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
+  parent does not admit, a position past a growing list's end and a dictionary's own entry,
   also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and

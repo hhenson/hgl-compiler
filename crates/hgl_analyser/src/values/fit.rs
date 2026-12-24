@@ -42,6 +42,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
     let ExprKind::CheckedChild {
         read,
         result: false,
+        admitted,
     } = &value.kind
     else {
         return None;
@@ -50,6 +51,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
         kind: ExprKind::CheckedChild {
             read: read.clone(),
             result: true,
+            admitted: *admitted,
         },
         ty: Type::Result {
             value: Box::new(value.ty.clone()),
@@ -332,31 +334,46 @@ impl<'a> Typer<'a> {
             },
             _ => return value,
         };
+        match self.checked_read(value, result_type, nullable) {
+            Ok(result) if nullable => self.take(result, super::forms::Taken::Nullable),
+            Ok(value) | Err(value) => value,
+        }
+    }
+
+    /// ERR-14: the checked temporal read `value` as the result it gives, of
+    /// type `result`; `nullable` where the place then takes that result as
+    /// its `T?`. `Err` gives back any other value as it is.
+    pub(super) fn checked_read(
+        &self,
+        value: Expr,
+        result: Type,
+        nullable: bool,
+    ) -> Result<Expr, Expr> {
         let at = value.at;
         let kind = match value.kind {
             ExprKind::CheckedChild {
                 read,
                 result: false,
-            } => ExprKind::CheckedChild { read, result: true },
+                admitted,
+            } => ExprKind::CheckedChild {
+                read,
+                result: true,
+                admitted,
+            },
             _ if self.window_read(&value) => ExprKind::CheckedWindow(Box::new(value)),
             _ if self.checked_whole_read(&value) => ExprKind::CheckedWhole(Box::new(value)),
             _ if reads_delta(&value) || (!nullable && reads_cycle(self.env.program, &value)) => {
                 ExprKind::CheckedDelta(Box::new(value))
             }
-            _ => return value,
+            _ => return Err(value),
         };
-        let result = Expr {
+        Ok(Expr {
             kind,
-            ty: result_type,
+            ty: result,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
-        };
-        if nullable {
-            self.take(result, super::forms::Taken::Nullable)
-        } else {
-            result
-        }
+        })
     }
 
     /// [`Self::fit`], for a function's argument or a graph's result. In

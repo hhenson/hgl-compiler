@@ -130,6 +130,7 @@ impl Typer<'_> {
             input,
             entry,
             steps,
+            ..
         } = self.child_origin(value)?;
         match steps {
             Some(steps) => Some(Child::Named(ChildPath {
@@ -172,6 +173,8 @@ impl Typer<'_> {
                         input: *local,
                         entry: None,
                         steps: Some(Vec::new()),
+                        parent: None,
+                        may_be_absent: false,
                     },
                     value.at,
                 ))
@@ -194,6 +197,8 @@ impl Typer<'_> {
                 ) && !self.reads_atomic(base) =>
             {
                 let (mut origin, at) = self.steps_of(base)?;
+                origin.parent.clone_from(&origin.steps);
+                origin.may_be_absent = false;
                 if let Some(steps) = &mut origin.steps {
                     steps.push(Step::Field(*member));
                 }
@@ -207,6 +212,9 @@ impl Typer<'_> {
             {
                 let (mut origin, at) = self.steps_of(base)?;
                 let step = self.step(&base.ty, index);
+                origin.parent.clone_from(&origin.steps);
+                origin.may_be_absent =
+                    matches!(base.ty, Type::Dict { .. } | Type::List { size: None, .. });
                 origin.steps = match (origin.steps, step) {
                     (Some(mut steps), Some(step)) => {
                         steps.push(step);
@@ -252,6 +260,8 @@ impl Typer<'_> {
                     input,
                     entry: Some(key),
                     steps: Some(Vec::new()),
+                    parent: None,
+                    may_be_absent: false,
                 },
                 root.at(),
             )
@@ -568,20 +578,16 @@ impl Typer<'_> {
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let (ty, at) = (held_type(self.env.program, &value.ty), value.at);
-                Expr {
-                    kind: ExprKind::CheckedChild {
-                        read: Box::new(value),
-                        result: false,
-                    },
-                    ty,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                }
+                let admitted = self.admitted_by_parent(&value);
+                self.checked_child(value, admitted)
             }
             Some(Child::Named(path)) => {
                 let whole = read_whole_all_valid(&value.ty);
+                // FN-14: asked before a direct call is given the child,
+                // which reads it whether or not the body does.
+                if !whole && self.may_be_absent(&path, &value) {
+                    return self.checked_child(value, true);
+                }
                 let read = Expr {
                     ty: held_type(self.env.program, &value.ty),
                     ..value
@@ -596,6 +602,53 @@ impl Typer<'_> {
                 read
             }
         }
+    }
+
+    /// The read of the child `value` that is checked when it runs (TIME-1).
+    /// `admitted` is true where `all_valid` of its parent holds (TIME-9).
+    fn checked_child(&self, value: Expr, admitted: bool) -> Expr {
+        let (ty, at) = (held_type(self.env.program, &value.ty), value.at);
+        Expr {
+            kind: ExprKind::CheckedChild {
+                read: Box::new(value),
+                result: false,
+                admitted,
+            },
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        }
+    }
+
+    /// TIME-9: true where `all_valid` of the collection the child `read` is
+    /// of holds here. It admits every child, one at an index known only
+    /// when the program runs among them. The collection itself is named
+    /// when the program is compiled: no guard proves another.
+    fn admitted_by_parent(&self, read: &Expr) -> bool {
+        self.child_origin(read).is_some_and(|origin| {
+            origin.parent.is_some_and(|steps| {
+                self.flow.present().contains(&Fact::AllValid(ChildPath {
+                    input: origin.input,
+                    entry: origin.entry,
+                    steps,
+                }))
+            })
+        })
+    }
+
+    /// ERR-14: true where `read`, the child `path`, is admitted only by
+    /// `all_valid` of a dictionary or an unsized list. That covers the
+    /// children it holds, and does not show that it holds this one: the
+    /// read is checked when it runs, as `d[k]` is.
+    fn may_be_absent(&self, path: &ChildPath, read: &Expr) -> bool {
+        self.child_origin(read)
+            .is_some_and(|origin| origin.may_be_absent)
+            && self.admitted_by_parent(read)
+            && !self
+                .flow
+                .present()
+                .contains(&Fact::ChildValid(path.clone()))
     }
 
     /// The input of a direct call's body that gives it the child `path`

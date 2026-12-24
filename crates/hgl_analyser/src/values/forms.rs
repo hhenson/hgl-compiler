@@ -20,7 +20,7 @@
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::fit::{checked_child_result, open, whole};
+use super::fit::{open, whole};
 use crate::hir::{
     Callee, ConfigurationRead, Expr, ExprKind, Hook, NULL_READ_CODE, Raise, ValueCategory,
 };
@@ -205,7 +205,7 @@ impl<'a> Typer<'a> {
     /// T is not nullable, it expects the `T?`: `checked(value) == null`
     /// tests for a failure. Where T is nullable that place expects T, and
     /// takes the T form: the comparison is of a success's value, and a
-    /// failure is raised"). A runtime-checked child offers the same
+    /// failure is raised"). A checked temporal read offers the same
     /// forms (ERR-14).
     pub(super) fn compared_with_null(
         &mut self,
@@ -217,10 +217,20 @@ impl<'a> Typer<'a> {
         }
         // A nullable child already represents the payload read. Keeping
         // it here also lets a null guard refine the original bound child.
-        let value = if matches!(value.ty, Type::Nullable(_)) {
+        let value = if matches!(value.ty, Type::Nullable(_) | Type::Result { .. })
+            || !whole(&value.ty)
+            || open(&value.ty)
+        {
             value
         } else {
-            checked_child_result(&value).unwrap_or(value)
+            // A window, a list or a dictionary read whole and a delta take
+            // their form from the place as a child does.
+            let result = Type::Result {
+                value: Box::new(value.ty.clone()),
+                error: Box::new(Type::Error),
+            };
+            self.checked_read(value, result, true)
+                .unwrap_or_else(|value| value)
         };
         match &value.ty {
             Type::Result {

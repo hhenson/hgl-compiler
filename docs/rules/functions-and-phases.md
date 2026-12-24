@@ -142,7 +142,8 @@ hgraph: partial
   in each instance (GEN-2) (#1884). A direct call in a hook is given the
   child it reads, `q.bid`, as an input of its own, where the hook has
   admitted it, and not the whole input, which `all_valid` alone admits
-  (TIME-1). A graph's direct call, and one waiting for pack inputs
+  (TIME-1). A child that its dictionary or unsized list may not hold is read
+  in the body, where a failure or a null is the read's own (#2423). A graph's direct call, and one waiting for pack inputs
   (CTRL-16), is not closed and is declined.
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 

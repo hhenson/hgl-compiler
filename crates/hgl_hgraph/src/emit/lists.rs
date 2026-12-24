@@ -34,7 +34,7 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
-use super::endpoints::optional_child;
+use super::endpoints::{checked_reader, optional_child};
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names;
@@ -718,15 +718,15 @@ impl Family for Lists {
             // ERR-14: "a child that is not valid fails the read with
             // `value.unset_read`. Where `result` is true the place expects
             // a `result<T, error>`".
-            ExprKind::CheckedChild { read, result } => {
+            ExprKind::CheckedChild {
+                read,
+                result,
+                admitted,
+            } => {
                 let endpoint = emitter.child_endpoint(scope, read)?;
                 scope.read = true;
                 scope.acted = true;
-                let native = if *result {
-                    "checked_whole_result"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, read, *admitted, *result);
                 Some(format!("::{namespace}::{native}({endpoint})"))
             }
             // ERR-14: `delta_value` of a child where its place takes a

@@ -8,7 +8,7 @@
 use crate::common;
 
 use common::{Checked, body, check};
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Stmt, walk_statements};
+use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Stmt, walk_statements};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -189,6 +189,122 @@ fn a_child_known_when_it_runs_is_checked_then() {
     assert_eq!(checked_at.ty.to_string(), "result<i64, error>");
 }
 
+/// ERR-14 (#2258): `all_valid` of a dictionary or an unsized list does not
+/// show that it holds a constant key or position, so that read is checked
+/// when it runs. Its own `valid` does, and nothing admits it unguarded.
+#[test]
+fn a_constant_child_that_may_be_absent_is_checked_when_it_runs() {
+    let checked = module(concat!(
+        "fn entry(d: dict<str, i64>) -> i64 {\n",
+        "    when all_valid(d) { return d[\"a\"] }\n",
+        "}\n",
+        "fn position(xs: list<i64>) -> result<i64, error> {\n",
+        "    when all_valid(xs) { return xs[3] }\n",
+        "}\n",
+        "fn guarded(d: dict<str, i64>) -> i64 {\n",
+        "    when valid(d[\"a\"]) { return d[\"a\"] }\n",
+        "}\n",
+        "fn unguarded(d: dict<str, i64>) -> i64? {\n",
+        "    when valid(d) { return d[\"a\"] }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:28 phase/payload.unguarded TIME-1"]
+    );
+    let kind = |name| &returned(&checked, name).kind;
+    assert!(matches!(
+        kind("entry"),
+        ExprKind::CheckedChild { result: false, .. }
+    ));
+    assert!(matches!(
+        kind("position"),
+        ExprKind::CheckedChild { result: true, .. }
+    ));
+    assert!(matches!(kind("guarded"), ExprKind::Index { .. }));
+}
+
+/// TIME-9 (#2608): `all_valid` admits every child, one at an index known when
+/// the program runs among them. A `when` alone and a guard of another child
+/// admit none, and the read says which it is.
+#[test]
+fn a_checked_child_says_whether_all_valid_admits_it() {
+    let checked = module(concat!(
+        "struct Book { tags: list<i64?, 2> }\n",
+        "fn admitted(xs: list<i64?, 2>, i: i64) -> i64? {\n",
+        "    when all_valid(xs) && valid(i) { return xs[i] }\n",
+        "}\n",
+        "fn nested(b: Book, i: i64) -> i64? {\n",
+        "    when all_valid(b.tags) && valid(i) { return b.tags[i] }\n",
+        "}\n",
+        "fn plain(xs: list<i64?, 2>, i: i64) -> i64? {\n",
+        "    when { return xs[i] }\n",
+        "}\n",
+        "fn sibling(xs: list<i64?, 2>, i: i64) -> i64? {\n",
+        "    when valid(xs[0]) && valid(i) { return xs[i] }\n",
+        "}\n",
+        "fn below(xs: list<list<i64?, 2>, 2>, i: i64) -> i64? {\n",
+        "    when all_valid(xs) && valid(i) { return xs[i][i] }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let says = |name| {
+        let ExprKind::CheckedChild { admitted, .. } = returned(&checked, name).kind else {
+            panic!("`{name}` returns a checked child");
+        };
+        admitted
+    };
+    assert!(says("admitted"));
+    assert!(says("nested"));
+    assert!(!says("plain"));
+    assert!(!says("sibling"));
+    // `all_valid(xs)` is one level deep.
+    assert!(!says("below"));
+}
+
+/// FN-14, TIME-1 (#2423): a direct call is given a child that the hook has
+/// shown to be there. One that may be absent is read in the body, checked.
+#[test]
+fn a_direct_call_is_given_only_a_child_that_is_there() {
+    let checked = module(concat!(
+        "fn entry(d: dict<str, i64>) -> i64 {\n",
+        "    when all_valid(d) { return (fn() -> i64 { return d[\"a\"] })() }\n",
+        "}\n",
+        "fn guarded(d: dict<str, i64>) -> i64 {\n",
+        "    when valid(d[\"a\"]) { return (fn() -> i64 { return d[\"a\"] })() }\n",
+        "}\n",
+        "fn fixed(xs: list<i64, 2>) -> i64 {\n",
+        "    when all_valid(xs) { return (fn() -> i64 { return xs[0] })() }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // The number of children the call is given, and whether its body checks
+    // the one it reads.
+    let call = |name| {
+        let ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            arguments,
+            ..
+        } = &returned(&checked, name).kind
+        else {
+            panic!("`{name}` returns a direct call");
+        };
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = function.body.statements.as_slice()
+        else {
+            panic!("the function in `{name}` returns a value");
+        };
+        let checks = matches!(value.kind, ExprKind::CheckedChild { .. });
+        (arguments.len(), checks)
+    };
+    assert_eq!(call("entry"), (0, true));
+    assert_eq!(call("guarded"), (1, false));
+    assert_eq!(call("fixed"), (1, false));
+}
+
 /// ERR-14: an inferred `let` takes the endpoint and its uses are read
 /// separately. The index in the initializer is evaluated once. Even
 /// when it is reassigned, every use names the local's selected child.
@@ -258,7 +374,7 @@ fn an_inferred_let_holds_a_child_until_its_use() {
     };
     for (use_, result) in [(plain, false), (fallible, true), (nullable.as_ref(), true)] {
         assert!(
-            matches!(&use_.kind, ExprKind::CheckedChild { read, result: checked }
+            matches!(&use_.kind, ExprKind::CheckedChild { read, result: checked, .. }
             if read.kind == ExprKind::BoundChild(*entry) && *checked == result)
         );
         assert!(use_.at.span.start > binding.at.span.end);
@@ -428,7 +544,7 @@ fn different_binding(parts: list<i64?, 2>) -> i64 {
                 assert_eq!(read.ty.to_string(), "i64?");
                 if name == "guarded_runtime" {
                     assert!(
-                        matches!(&read.kind, ExprKind::CheckedChild { read, result: false }
+                        matches!(&read.kind, ExprKind::CheckedChild { read, result: false, .. }
                         if read.kind == ExprKind::BoundChild(entry))
                     );
                 } else {
