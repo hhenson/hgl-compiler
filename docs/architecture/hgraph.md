@@ -866,8 +866,10 @@ the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
 touches `spec/` or a list those checks read, or with `--pins`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
-change that adds or removes a warning there fails at once; one that leaves a
-pending example stale is found at night. `--pins` and `--no-pins` compare no
+change that adds or removes a warning there fails at once. A change of the
+compiler's sources does not select the pins' checks: a pending example that
+it leaves stale, a valid example that it refuses or a stated rejection that
+it misses is found at night, unless another test sees it. `--pins` and `--no-pins` compare no
 layer table: the recipe has its own step for that.
 
 **Release bundles** runs its `hgraph-macos` job after verifying the

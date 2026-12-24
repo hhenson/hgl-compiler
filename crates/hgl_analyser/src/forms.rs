@@ -15,6 +15,8 @@
 //! written at. A rule about how something was written reads the origin's
 //! form and tokens (body-tree design, rule 3).
 
+use std::collections::HashSet;
+
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
 use hgl_source::{FileId, Span};
@@ -230,7 +232,7 @@ fn integer_range(
     // literal in parentheses under one, `-(9223372036854775808)`, is
     // under the parentheses.
     let extras = extras(body);
-    let mut under_minus = Vec::new();
+    let mut under_minus = HashSet::new();
     for reached in reached(body, roots.iter().copied()) {
         let site = body.term_site(reached.term);
         let Term::Apply {

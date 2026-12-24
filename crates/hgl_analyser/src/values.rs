@@ -55,7 +55,8 @@ use selection::Candidate;
 pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
-pub(crate) use candidates::{Selecting, select_in_instance};
+pub(crate) use candidates::Selecting;
+pub(crate) use selected_calls::select_in_instance;
 
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
@@ -68,7 +69,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
-// Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
+// Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
 mod attribute_reads;
@@ -77,8 +78,9 @@ mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // What a call gives, what it wants, and by what key (GEN-5, FN-17).
 mod call_terms;
-// A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
 mod callback_phases;
+// A call by name: of a value function, a form, or an enum's member (FN-4,
+// EXPR-2), and a struct's construction (TYPE-5).
 pub(crate) mod calls;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
@@ -155,6 +157,8 @@ mod operands;
 mod pack_entries;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
+// The call an operator gives once its candidate is known (GEN-5, GEN-7).
+mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;

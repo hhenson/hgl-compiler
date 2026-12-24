@@ -284,6 +284,10 @@ hgraph: partial
   and `hgl test --target hgraph` exits 2 with the test not run at the
   constructor, "a value made of connections". Direct graph construction is
   #1225, and the tuple of a constant and a connection in it #1327.
+- Holds a struct's field that is a `requestor_id` or a `request_id`, or a request's
+  key, the tuple of both (CSVC-6, CSVC-23), as the library's scalar, so such a
+  struct is written wherever one with a `str` field is, and an id alone is a
+  connection of one endpoint (#2832).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
   its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a

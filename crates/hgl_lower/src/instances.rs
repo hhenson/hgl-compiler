@@ -22,7 +22,7 @@
 //! instances call the selected calendar and rolling operations (TEN-5,
 //! TEN-6, TEN-7, TEN-8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_analyser::hir::{
     Answer, Argument, Body, Callee, Expectations, ExprKind, Local, PackKey, ValueCategory,
@@ -172,6 +172,27 @@ impl NativePack {
     }
 }
 
+/// The suffixes that the instances of one declaration have so far.
+#[derive(Default)]
+pub(crate) struct Suffixes(HashSet<String>);
+
+impl Suffixes {
+    /// The suffix of the next instance, whose arguments read as `plain`. Two
+    /// sets of arguments may differ only in characters that are no letter or
+    /// digit: a number then tells them apart.
+    pub(crate) fn add(&mut self, plain: &str) -> String {
+        let mut suffix = plain.to_string();
+        // How many instances there are before this one.
+        let mut number = self.0.len();
+        // `insert` is false where the set holds the suffix already.
+        while !self.0.insert(suffix.clone()) {
+            suffix = format!("{plain}_{number}");
+            number += 1;
+        }
+        suffix
+    }
+}
+
 /// The instances a target writes, by declaration, in the order they
 /// were first asked for.
 #[derive(Default)]
@@ -191,18 +212,12 @@ impl Instances {
     /// given a name of its own.
     pub fn of(program: &Program, mut made: Monomorphised) -> Instances {
         let mut instances = Instances::default();
+        let mut suffixes: HashMap<(usize, usize), Suffixes> = HashMap::new();
         for (position, made) in made.take_instances().into_iter().enumerate() {
             let declaration = made.key.declaration;
             let found = instances.declared.entry(declaration).or_default();
             let plain = plain_name(program, &made.key, &made.requirements);
-            // Two sets of arguments may differ only in characters that
-            // are no letter or digit: a number then tells them apart.
-            let mut suffix = plain.clone();
-            let mut number = found.len();
-            while found.iter().any(|instance| instance.suffix == suffix) {
-                suffix = format!("{plain}_{number}");
-                number += 1;
-            }
+            let suffix = suffixes.entry(declaration).or_default().add(&plain);
             instances.positions.push((declaration, found.len()));
             found.push(Instance {
                 id: made.id,

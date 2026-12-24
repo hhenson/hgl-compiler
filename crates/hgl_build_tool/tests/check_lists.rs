@@ -184,3 +184,18 @@ fn the_bases_file_is_the_one_where_the_change_left_it() {
     assert_eq!(table.as_deref(), Some("base\n"));
     assert_eq!(checkout::merge_base(&scratch.root, "nowhere"), None);
 }
+
+/// A run that cannot read its base stops before the checks, and is told what
+/// its tree allows (#2772).
+#[test]
+fn a_base_that_cannot_be_read_says_what_to_do() {
+    let scratch = Scratch::new();
+    let (commit, text) = checkout::base_file(&scratch.root, "main", TABLE).unwrap();
+    assert_eq!(commit, git(&scratch.root, &["rev-parse", "main"]));
+    assert_eq!(text, "base\n");
+    let absent = checkout::base_file(&scratch.root, "nowhere", TABLE).unwrap_err();
+    assert!(absent.contains("fetch the base"), "{absent}");
+    let packed = scratch.root.join("crates");
+    let packed = checkout::base_file(&packed, "nowhere", TABLE).unwrap_err();
+    assert!(packed.contains("--no-pins"), "{packed}");
+}

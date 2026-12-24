@@ -8,16 +8,23 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// What selects the checks of the lists that follow the pins: the pins and
-/// the hand-kept lists that those checks read (#2764). `tests.toml` names the
-/// same paths. The compiler's sources are left out: the checks take minutes,
-/// and most changes touch them. A change of them that leaves a pending entry
-/// of the examples stale is found at night.
+/// What selects the checks of the lists that follow the pins: the pins, the
+/// hand-kept lists that those checks read (#2764), and the test helpers that
+/// count their cases and read their annotations. `tests.toml` names the same
+/// paths.
+///
+/// The compiler's sources are left out, `hgl_runner` and `hgl_cli` among
+/// them: the checks take minutes, and most changes touch them. So what such a
+/// change does to the examples is found at night unless another test sees it:
+/// a pending entry that it leaves stale, and also a regression, a valid
+/// example that is refused or a stated rejection that is missed.
 pub(crate) const PIN_PATHS: &[&str] = &[
     "spec",
+    "crates/hgl_analyser/tests/analyser/common/mod.rs",
     "crates/hgl_analyser/tests/analyser/corpus.rs",
     "crates/hgl_analyser/tests/conformance_warnings.toml",
     "crates/hgl_cli/tests/check.rs",
+    "crates/hgl_cli/tests/common/cases.rs",
     "crates/hgl_hgraph/ci/unsupported_cases.toml",
 ];
 
@@ -44,6 +51,23 @@ pub(crate) fn merge_base(root: &Path, base: &str) -> Option<String> {
 /// The file `path` as `commit` has it.
 pub(crate) fn show(root: &Path, commit: &str, path: &str) -> Option<String> {
     git(root, &["show", &format!("{commit}:{path}")])
+}
+
+/// The commit where this change left `base`, and the file `path` as it has it.
+/// Without them nothing can be compared: the error says what to do.
+pub(crate) fn base_file(root: &Path, base: &str, path: &str) -> Result<(String, String), String> {
+    let found = merge_base(root, base).and_then(|commit| {
+        let text = show(root, &commit, path)?;
+        Some((commit, text))
+    });
+    found.ok_or_else(|| {
+        let advice = if root.join(".git").exists() {
+            "fetch the base, or name it with --base"
+        } else {
+            "this is no Git checkout, so give --pins or --no-pins, which compare nothing with it"
+        };
+        format!("{path} of the base `{base}` cannot be read: {advice}")
+    })
 }
 
 /// Whether a path of [`PIN_PATHS`] differs from `commit` in what is committed,

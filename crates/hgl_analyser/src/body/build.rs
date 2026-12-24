@@ -814,6 +814,24 @@ pub(super) fn glued_assign(annotation: &SyntaxNode) -> Option<SyntaxToken> {
     .then_some(last)
 }
 
+/// Takes, in order, every one of `nodes` not yet `taken` that `wanted`
+/// accepts, in one pass: [`Kids::take`] in a loop would start from the first
+/// for each one it takes.
+pub(super) fn take_all<T: Clone>(
+    nodes: &[T],
+    taken: &mut [bool],
+    wanted: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    for (node, taken) in nodes.iter().zip(taken) {
+        if !*taken && wanted(node) {
+            *taken = true;
+            out.push(node.clone());
+        }
+    }
+    out
+}
+
 /// The child nodes of a node, each read at most once.
 pub(super) struct Kids {
     nodes: Vec<SyntaxNode>,
@@ -843,11 +861,7 @@ impl Kids {
 
     /// Takes every child not yet read that `wanted` accepts, in order.
     pub(super) fn all(&mut self, wanted: impl Fn(&SyntaxNode) -> bool) -> Vec<SyntaxNode> {
-        let mut out = Vec::new();
-        while let Some(node) = self.take(&wanted) {
-            out.push(node);
-        }
-        out
+        take_all(&self.nodes, &mut self.taken, wanted)
     }
 
     /// Takes the first child not yet read that starts after `offset`

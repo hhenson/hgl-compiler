@@ -94,6 +94,26 @@ pub(crate) fn store(text: &str) -> Arc<BodyStore> {
     built(text).1
 }
 
+/// #1492: a node's children are asked of once each, and those not yet taken
+/// come in order. `Kids::all` is this over the child nodes.
+#[test]
+fn children_are_collected_in_one_pass() {
+    let children: Vec<usize> = (0..200).collect();
+    let mut taken = vec![false; children.len()];
+    taken[4] = true;
+    let asked = std::cell::Cell::new(0);
+    let even = build::take_all(&children, &mut taken, |child| {
+        asked.set(asked.get() + 1);
+        child % 2 == 0
+    });
+    assert_eq!(asked.get(), children.len() - 1);
+    assert_eq!(even.len(), 99);
+    assert!(even.is_sorted() && !even.contains(&4));
+    for (child, taken) in children.iter().zip(taken) {
+        assert_eq!(taken, child % 2 == 0, "{child}");
+    }
+}
+
 fn golden_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/body/goldens")
