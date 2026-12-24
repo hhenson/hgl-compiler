@@ -2139,7 +2139,10 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     assert_eq!(emitted.blocked("written_then_invalidated"), None);
-    assert!(unit.contains("arrival_.invalidate();"), "{unit}");
+    assert!(
+        unit.contains("(invalidated_.mark(), arrival_.invalidate());"),
+        "{unit}"
+    );
     assert_eq!(emitted.blocked("written_then_read"), None);
     for native in [
         "fn_valid",

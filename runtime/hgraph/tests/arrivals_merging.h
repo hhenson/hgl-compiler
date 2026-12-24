@@ -336,7 +336,8 @@ struct Random {
 
 /// Whether a delta names a value that publishes whole, a scalar's or a
 /// nullable's, which ticks on a repeat (END-2). All else ticks only where it
-/// changes what is held.
+/// changes what is held, a nullable's delta that sets no part of it among them
+/// (TIME-7).
 template <class D>
 bool names_a_value(const D& change) {
     if constexpr (requires { change.added; }) {
@@ -346,6 +347,8 @@ bool names_a_value(const D& change) {
     } else if constexpr (hglrt::detail::is_tuple<D>::value) {
         return std::apply([](const auto&... part) { return ((part.has_value() && names_a_value(*part)) || ...); },
                           change);
+    } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
+        return !change.value.has_value() || names_a_value(*change.value);
     } else if constexpr (requires { hglrt::fields<D>::members; }) {
         return std::apply(
             [&](const auto... member) {

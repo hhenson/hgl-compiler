@@ -149,7 +149,8 @@ hgraph: partial
 
 analyser: partial
 
-- Left: diagnose definite writes to invalidated places as `out.write_after_invalidate` (END-4).
+- Left: `invalidate` of a part of `out`, and `removed` in a struct's or a tuple's delta (#2024).
+- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -161,7 +162,8 @@ analyser: partial
 hgraph: partial
 
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: enforce `value.write_after_invalidate` at the write and compute one net change for every output shape (END-4, END-5).
+- Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written.
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
@@ -175,7 +177,7 @@ hgraph: partial
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
-  ticks, including after invalidation. A repeat while valid is quiet.
+  ticks, including in a cycle after an invalidation. A repeat while valid is quiet.
 - Top-level scalar dictionaries write directly. On hgraph 0.9.39 a handler
   reads its own writes, adding then removing a new key by delta on a
   valid dictionary is silent (hgraph#2009), and subscribers wake only
@@ -186,7 +188,7 @@ hgraph: partial
   through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
   `invalidate`, such as a whole dictionary read. The count is static, the most writes
   along one path through the handlers: mutually exclusive handlers add their writes where a
-  path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
+  path continues from one to the next, `invalidate(out)` counts as one, and a `return`
   ends its path, so two handlers that each only return count one. A read in `stop` changes
   neither.
 - A key removed and set again in one evaluation starts a new entry on either path: a
@@ -200,7 +202,9 @@ hgraph: partial
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
   leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
   or a nullable) with at least two potential writes stages whole
-  and delta assignments, `invalidate(out)` and the final return. Direct writes
+  and delta assignments and the final return. `invalidate(out)` drops what is
+  staged and clears the output at once; no value follows it in the evaluation,
+  and a later cycle's write is a fresh publication. Direct writes
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and
