@@ -5723,6 +5723,38 @@ fn a_bare_pack_in_a_condition_is_no_type() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-3, GEN-13: a constant compared by `!=` is held to the type of the
+/// generic value parameter where it is written, as one compared by `==` is.
+#[test]
+fn a_constant_after_not_equal_is_of_the_parameters_type() {
+    for (condition, code) in [
+        ("mode {} .nothing", "name/member.unknown"),
+        ("mode {} 1", "type/type.mismatch"),
+        ("1 {} mode", "type/type.mismatch"),
+        ("n {} \"a\"", "type/type.mismatch"),
+        ("!(n {} \"a\")", "type/type.mismatch"),
+        ("n {} 1 && mode {} .slow", ""),
+    ] {
+        for declaration in [
+            "const fn f<const mode: Mode, const n: i64>() -> i64 requires {} => 1",
+            "struct S<const mode: Mode, const n: i64> requires {} { v: i64 }",
+            "operator f<const mode: Mode, const n: i64>(v: i64) -> i64 requires {}",
+            "operator f<const mode: Mode, const n: i64>(v: i64) -> i64\n\
+             impl const fn f<const mode: Mode, const n: i64>(v: i64) -> i64 requires {} => 1",
+        ] {
+            let [equal, unequal] = ["==", "!="].map(|relation| {
+                let condition = condition.replace("{}", relation);
+                let declaration = declaration.replace("{}", &condition);
+                module(&format!("enum Mode {{ slow, fast }}\n{declaration}\n"))
+            });
+            assert_eq!(unequal.summary(), equal.summary(), "{}", unequal.report);
+            let codes: Vec<_> = unequal.findings.iter().map(|f| f.code.as_str()).collect();
+            let expected: Vec<_> = [code].into_iter().filter(|code| !code.is_empty()).collect();
+            assert_eq!(codes, expected, "{condition}\n{}", unequal.report);
+        }
+    }
+}
+
 /// GEN-10: only recovery inside the argument list changes view arity.
 #[test]
 fn pack_view_requires_one_written_entry() {
