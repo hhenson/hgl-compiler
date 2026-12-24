@@ -255,6 +255,7 @@ add_library(hglrt SHARED
     src/tenors.cpp
     src/testing.cpp
     src/text.cpp
+    src/timing.cpp
     src/value_text.cpp
     src/windows.cpp
 )

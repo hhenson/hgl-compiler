@@ -51,18 +51,28 @@ std::vector<Loss> losses;
 struct WatchLoss {
     static constexpr auto name = "test::watch_loss";
     static inline bool held = false;
+    /// The cycle it says it started in.
+    static inline datetime started{};
+    /// Whether it forgets what it held, as if it had missed the cycle the
+    /// value came in.
+    static inline bool forgets = false;
 
     static void eval(hgraph::In<"input", hgraph::TSD<i64, hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> input,
                      hgraph::In<"other", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::DateTime now) {
-        const hglrt::LossWatch loss{input, held};
+        held = held && !forgets;
+        const hglrt::LossWatch loss{input, held, started};
         losses.push_back(Loss{now, hglrt::ticked(input), hglrt::ticked(input, loss)});
     }
 };
 
-TEST_CASE("a collection's loss is a wake, once (TIME-3, TIME-11, END-4, hgl-compiler#1708)") {
+/// What `WatchLoss` sees of a dictionary published at the start and lost a
+/// microsecond later.
+std::vector<Loss> watched(datetime started, bool forgets) {
     losses.clear();
     WatchLoss::held = false;
+    WatchLoss::started = started;
+    WatchLoss::forgets = forgets;
     (void)hglrt::testing::run(
         [](hgraph::Wiring& wiring, datetime) {
             hgraph::wire<WatchLoss>(wiring,
@@ -70,10 +80,20 @@ TEST_CASE("a collection's loss is a wake, once (TIME-3, TIME-11, END-4, hgl-comp
                                     hgraph::wire<Later>(wiring));
         },
         {});
+    return losses;
+}
+
+TEST_CASE("a collection's loss is a wake, once (TIME-3, TIME-11, END-4, hgl-compiler#1708)") {
     // hgraph wakes the node for the loss and reports neither event.
-    CHECK(losses == std::vector<Loss>{{start, true, true},
-                                      {start + 1us, false, true},
-                                      {start + 2us, false, false}});
+    const std::vector<Loss> once{{start, true, true}, {start + 1us, false, true}, {start + 2us, false, false}};
+    CHECK(watched({}, false) == once);
+    // So it is for a node that missed the cycle the value came in (ERR-8).
+    CHECK(watched({}, true) == once);
+}
+
+TEST_CASE("a node that starts as its input's producer clears lost nothing (CTRL-2, END-4)") {
+    CHECK(watched(start + 1us, false) ==
+          std::vector<Loss>{{start, true, true}, {start + 1us, false, false}, {start + 2us, false, false}});
 }
 
 }  // namespace

@@ -75,20 +75,22 @@ TEST_CASE("an input ticks where it publishes and where it loses its value (TIME-
           std::vector<Seen>{{start, true, false}, {start + 1us, true, false}, {start + 2us, false, true}});
 }
 
-/// An input as `LossWatch` asks it, set by hand.
+/// An input as `LossWatch` asks it, set by hand. Its view is bound to
+/// nothing, so what it lost is for `held` to say.
 struct Held {
     bool is_valid{true};
     bool is_active{true};
 
     [[nodiscard]] bool valid() const { return is_valid; }
     [[nodiscard]] bool active() const { return is_active; }
+    [[nodiscard]] hgraph::TSInputView base() const { return {}; }
 };
 
 TEST_CASE("a watch keeps the validity an evaluation ends with, failing or not (END-5, ERR-8)") {
     Held input;
     bool held = false;
     const auto evaluate = [&](auto body) {
-        const hglrt::LossWatch loss{input, held};
+        const hglrt::LossWatch loss{input, held, start};
         const bool lost = loss.lost();
         body();
         return lost;
