@@ -2625,10 +2625,9 @@ impl<'a> Typer<'a> {
                 pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
             {
                 self.pack_member_fault(call.at, &missing);
-            } else if pending
-                && self.function_laws_met(call.at, callee, &resolved, &packs, arguments)
-            {
-                // GEN-18 checked the condition with the settled function identities.
+            } else if self.function_laws_met(call.at, callee, &resolved, &packs, arguments) {
+                // GEN-18 checked the condition with the settled function
+                // identities, of a call with no type pack too.
             } else if packs.is_empty() {
                 *defer_pack_members = !self.requires_met(call.at, callee, &resolved);
             } else {

@@ -652,3 +652,190 @@ fn a_whole_kept_nullable_reads_no_result() {
         .collect();
     assert_eq!(raised, [false, false, false, false], "{}", checked.report);
 }
+
+/// GEN-3, GEN-5 A6: a candidate's `requires` that compares a type written
+/// around its generics is judged with the call's types in place, whichever
+/// side the written type stands on.
+#[test]
+fn a_candidates_condition_on_a_composite_type_is_judged() {
+    let list = "f<T>(v: list<T>)";
+    let pair = "f<A, B>(a: A, b: B)";
+    let pack = "f<...Ts>(v: ...Ts)";
+    let is = "tuple<i64, str>";
+    for (signature, condition, met, unmet) in [
+        (list, "list<T> == list<i64>".into(), "[1]", "[\"a\"]"),
+        (list, "list<i64> == list<T>".into(), "[1]", "[\"a\"]"),
+        (list, "list<T> in {list<i64>}".into(), "[1]", "[\"a\"]"),
+        (list, "list<T> != list<str>".into(), "[1]", "[\"a\"]"),
+        (list, "T? == i64?".into(), "[1]", "[\"a\"]"),
+        (
+            list,
+            "T in {i64, str} && list<T> == list<i64>".into(),
+            "[1]",
+            "[\"a\"]",
+        ),
+        (pair, "list<A> == list<B>".into(), "1, 2", "1, \"a\""),
+        (
+            pair,
+            "dict<A, B> == dict<str, i64>".into(),
+            "\"a\", 1",
+            "1, 1",
+        ),
+        (pair, format!("tuple<A, B> == {is}"), "1, \"a\"", "\"a\", 1"),
+        (pair, "Box<A> == Box<i64>".into(), "1, 1", "\"a\", 1"),
+        (pack, format!("tuple<...Ts> == {is}"), "1, \"a\"", "1"),
+        (
+            pack,
+            format!("tuple<...Ts> in {{{is}}}"),
+            "1, \"a\"",
+            "\"a\", 1",
+        ),
+        (
+            pack,
+            format!("tuple<...Ts> != {is}"),
+            "\"a\", 1",
+            "1, \"a\"",
+        ),
+        (
+            pack,
+            format!("!(tuple<...Ts> == {is})"),
+            "\"a\", 1",
+            "1, \"a\"",
+        ),
+        (
+            pack,
+            "tuple<...list<Ts>> == tuple<list<i64>, list<str>>".into(),
+            "1, \"a\"",
+            "\"a\", 1",
+        ),
+    ] {
+        let condition: String = condition;
+        let checked = module(&format!(
+            "struct Box<T> {{ v: T }}\noperator {signature} -> str\n\
+             impl const fn {signature} -> str requires {condition} => \"y\"\n\
+             const fn met() -> str => f({met})\nconst fn unmet() -> str => f({unmet})\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:28 operator/operator.no_candidate GEN-5"],
+            "{condition}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, GEN-16: the same of a temporal candidate, and of one a function
+/// requires; and two candidates are told apart by such a condition.
+#[test]
+fn a_condition_on_a_composite_type_selects_wherever_it_is_asked() {
+    let checked = module(concat!(
+        "operator g<T>(v: T) -> str\n",
+        "impl fn g<T>(v: T) -> str requires list<T> == list<i64> => \"g\"\n",
+        "fn whole(v: i64) -> str => g(v)\n",
+        "fn text(v: str) -> str => g(v)\n",
+        // Line 6.
+        "operator k<T>(v: T) -> i64\n",
+        "impl const fn k<T>(v: T) -> i64 requires list<T> == list<i64> => 1\n",
+        "const fn asks<T>(v: T) -> i64 requires k(T) -> i64 => k(v)\n",
+        "const fn asked() -> i64 => asks(1) + asks(\"a\")\n",
+        // Line 10.
+        "operator two<...Ts>(v: ...Ts) -> str\n",
+        "impl const fn two<...Ts>(v: ...Ts) -> str requires tuple<...Ts> == tuple<i64, str> => \"is\"\n",
+        "impl const fn two<...Ts>(v: ...Ts) -> str requires tuple<...Ts> != tuple<i64, str> => \"other\"\n",
+        "const fn told() -> str => two(1, \"a\") + two(\"a\", 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:27 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:38 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-5 A6: a candidate whose `requires` this compiler cannot judge,
+/// with nothing in it left open by the call, is not taken to admit it: the
+/// call is reported, as a function's is.
+#[test]
+fn a_candidates_requires_that_cannot_be_judged_is_refused() {
+    let value = ("const w: str", "x: i64", "op{w: \"v\"}(1)");
+    for ((generics, taken, call), condition, refused) in [
+        (value, "w == F", true),
+        (value, "w != F", true),
+        (value, "w in {F}", true),
+        (value, "!(w == F)", true),
+        (value, "w == \"v\" && w == F", true),
+        // What is told settles the condition without it.
+        (value, "w in {F, \"v\"}", false),
+        (value, "w == \"v\" || w == F", false),
+    ] {
+        let checked = module(&format!(
+            "const F: str = format(\"{{}}\", 1)\n\
+             operator op<{generics}>({taken}) -> i64\n\
+             impl const fn op<{generics}>({taken}) -> i64 requires {condition} => 1\n\
+             const fn uses() -> i64 => {call}\n"
+        ));
+        let expected: &[&str] = match refused {
+            true => &["m.hgl:5:27 constraint/requires.unmet GEN-3"],
+            false => &[],
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{condition}\n{}",
+            checked.report
+        );
+        if refused {
+            assert!(checked.findings[0].message.contains("not known to hold"));
+        }
+    }
+}
+
+/// GEN-3, GEN-5, GEN-16: such a candidate is reported only where the call
+/// could take it, and through a requirement or a symbol as through a name.
+#[test]
+fn a_candidate_that_cannot_be_judged_is_reported_where_it_could_be_taken() {
+    let checked = module(concat!(
+        "const F: str = format(\"{}\", 1)\n",
+        // Line 3. The one that is not judged is the more specific.
+        "operator near<T>(x: T, const w: str = \"v\") -> i64\n",
+        "impl const fn near<T>(x: T, const w: str = \"v\") -> i64 => 1\n",
+        "impl const fn near(x: i64, const w: str = \"v\") -> i64 requires w == F => 2\n",
+        "const fn a() -> i64 => near(1)\n",
+        "const fn b() -> i64 => near(\"s\")\n",
+        // Line 8. It is the more general, and is not the one taken.
+        "operator far<T>(x: T, const w: str = \"v\") -> i64\n",
+        "impl const fn far<T>(x: T, const w: str = \"v\") -> i64 requires w == F => 1\n",
+        "impl const fn far(x: i64, const w: str = \"v\") -> i64 => 2\n",
+        "const fn c() -> i64 => far(1)\n",
+        // Line 12. A requirement names the operator.
+        "operator asks<T>(x: T) -> i64\n",
+        "impl const fn asks<T>(x: T) -> i64 requires near(T) -> i64 => 1\n",
+        "const fn d() -> i64 => asks(1)\n",
+        "const fn e() -> i64 => asks(\"s\")\n",
+        // Line 16.
+        "struct S { v: i64 }\n",
+        "impl const fn add_<const w: str = \"v\">(lhs: S, rhs: S) -> S requires w == F => lhs\n",
+        "const fn g(l: S, r: S) -> S => l + r\n",
+    ));
+    let lines: Vec<_> = checked
+        .summary()
+        .iter()
+        .map(|line| line.split_once(' ').expect("a place and a code"))
+        .map(|(at, code)| (at.split(':').nth(1).unwrap().to_string(), code.to_string()))
+        .collect();
+    let unmet = |line: &str| {
+        (
+            line.to_string(),
+            "constraint/requires.unmet GEN-3".to_string(),
+        )
+    };
+    assert_eq!(
+        lines,
+        [unmet("6"), unmet("14"), unmet("18")],
+        "{}",
+        checked.report
+    );
+}

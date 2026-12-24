@@ -2397,43 +2397,11 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         return Ok(Typed::unevaluated(None));
     }
     if equality {
-        // GEN-17: a positional key differs from a name. Ordinary `i64`
-        // and `str` values still need the same scalar type for equality.
-        if different_pack_key_kinds(&left.value, &right.value)
-            && (is_pack_key(left_node, scope) || is_pack_key(right_node, scope))
-        {
-            return Ok(Typed::scalar(
-                ConstantValue::Bool(operator == BinaryOperator::NotEqual),
-                Scalar::Bool,
-            ));
-        }
-        // TYPE-7: an implied member is of the enum its place expects:
-        // `Mode.fast == .slow` compares two of `Mode`, as core's `==`
-        // is selected for them, and `[Mode.fast] == [.slow]` two lists
-        // of them. Implied members on both sides, or one beside no
-        // enum's value or naming no member of it, are of no type `==`
-        // takes (OPS-2), and not worked out.
+        (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
+            Ok(operands) => operands,
+            Err(settled) => return Ok(*settled),
+        };
         let boolean = Some(Type::Scalar(Scalar::Bool));
-        match (implies(&left.value), implies(&right.value)) {
-            (true, true) => return Ok(Typed::unevaluated(boolean)),
-            (true, false) => match implied(left, &right, scope.program) {
-                Some(member) => left = member,
-                None => return Ok(Typed::unevaluated(boolean)),
-            },
-            (false, true) => match implied(right, &left, scope.program) {
-                Some(member) => right = member,
-                None => return Ok(Typed::unevaluated(boolean)),
-            },
-            (false, false) => {}
-        }
-        // OPS-2: "`==` and `!=` compare two values of one type", and so
-        // of two whose types are known, a generic value parameter's
-        // among them: `N == "a"` with `const N: i64` is of none.
-        if let (Some(left), Some(right)) = (&left.ty, &right.ty)
-            && !one_scalar_type(left, right)
-        {
-            return Ok(Typed::unevaluated(boolean));
-        }
         if has_deferred_type_query(&left.value) || has_deferred_type_query(&right.value) {
             return Ok(Typed::of(
                 ConstantValue::DeferredTypeQuery(at.location(scope.file)),
@@ -2507,6 +2475,69 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         parts: Vec::new(),
         failed,
     })
+}
+
+/// The operands of `==` or `!=`, each written at its node, as the values
+/// the operation compares. What it comes to instead where their kinds
+/// settle it, or where no `==` takes the two.
+fn equated(
+    operator: BinaryOperator,
+    (left_node, mut left): (At, Typed),
+    (right_node, mut right): (At, Typed),
+    scope: &Scope,
+) -> Result<(Typed, Typed), Box<Typed>> {
+    // GEN-17: a positional key differs from a name. Ordinary `i64`
+    // and `str` values still need the same scalar type for equality.
+    if different_pack_key_kinds(&left.value, &right.value)
+        && (is_pack_key(left_node, scope) || is_pack_key(right_node, scope))
+    {
+        return Err(Box::new(Typed::scalar(
+            ConstantValue::Bool(operator == BinaryOperator::NotEqual),
+            Scalar::Bool,
+        )));
+    }
+    // TYPE-7: an implied member is of the enum its place expects:
+    // `Mode.fast == .slow` compares two of `Mode`, as core's `==`
+    // is selected for them, and `[Mode.fast] == [.slow]` two lists
+    // of them. Implied members on both sides, or one beside no
+    // enum's value or naming no member of it, are of no type `==`
+    // takes (OPS-2), and not worked out.
+    let untyped = || Box::new(Typed::unevaluated(Some(Type::Scalar(Scalar::Bool))));
+    match (implies(&left.value), implies(&right.value)) {
+        (true, true) => return Err(untyped()),
+        (true, false) => left = implied(left, &right, scope.program).ok_or_else(untyped)?,
+        (false, true) => right = implied(right, &left, scope.program).ok_or_else(untyped)?,
+        (false, false) => {}
+    }
+    // OPS-2: "`==` and `!=` compare two values of one type", and so
+    // of two whose types are known, a generic value parameter's
+    // among them: `N == "a"` with `const N: i64` is of none.
+    if let (Some(left), Some(right)) = (&left.ty, &right.ty)
+        && !one_scalar_type(left, right)
+    {
+        return Err(untyped());
+    }
+    Ok((left, right))
+}
+
+/// GEN-3: whether two operands a `requires` compares are equal, by "the
+/// `==` a program evaluates", with the arguments `scope` gives the
+/// declaration's generic parameters. `None` where an operand is no
+/// compile-time constant, or one not worked out.
+pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
+    let operator = BinaryOperator::Equal;
+    let read = |used| {
+        let node = at(scope.program, used).ok()?;
+        Some((node, value(node, None, scope).ok()?))
+    };
+    let value = match equated(operator, read(left)?, read(right)?, scope) {
+        Ok((left, right)) => combined(operator, &left.value, &right.value),
+        Err(settled) => settled.value,
+    };
+    match value {
+        ConstantValue::Bool(equal) => Some(equal),
+        _ => None,
+    }
 }
 
 /// True where `left op right` of these values has no value because it
