@@ -181,7 +181,8 @@ it as it is.
 written order. When a reader takes a temporary, the printer takes its
 producer from the corresponding step slot and emits one `const auto`
 declaration. A nested selection then sees the bindings established by
-earlier operands, including ordinary choices (CTRL-11, CTRL-14). A refused
+earlier operands, including ordinary choices (CTRL-11, CTRL-14).
+`hgl_lower::references` visits a producer at the same place. A refused
 call can skip its inputs. A named call fills its parameter slots in
 written order. A child graph or comprehension pass has its own
 slots and emits its declarations inside its own body.
