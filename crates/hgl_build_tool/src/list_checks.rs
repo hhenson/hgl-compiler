@@ -7,15 +7,22 @@
 //! not follow it. The recipe runs it as an early step, and `tests.toml`
 //! runs it from the packed test programs, on a host with no Cargo.
 //!
-//! A new check of a count or a list is named in [`STATIC`] or [`PINS`].
+//! A new check of a count or a list is named in [`STATIC`] or [`PINS`]. One
+//! check compares with the change's base and so is no test: the analyser's
+//! layer table may only fall (#1957).
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::Result;
+use crate::{Result, analyser_layers};
+
+mod checkout;
+
+/// The analyser's layer table, from the workspace's root.
+const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
 
 /// The test program that holds a check.
 #[derive(Clone, Copy)]
@@ -50,6 +57,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
             "core::the_core_supplied_is_every_file_of_the_pinned_core",
+            "resolution::the_capability_names_are_the_chapters_list",
         ],
     },
     Check {
@@ -74,6 +82,7 @@ const STATIC: &[Check] = &[
         program: Program::Bin,
         tests: &[
             "file_length::tests::workspace_crates_fit_within_limit",
+            "list_checks::tests::the_release_recipe_selects_the_pins_checks_by_the_same_paths",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
@@ -178,7 +187,8 @@ const STATIC: &[Check] = &[
 
 /// The checks of the lists that follow the specification's and Core's pins.
 /// They check the pinned cases, which takes minutes, and `cargo test` runs
-/// them only with `nightly`: so a change of a pin runs them here.
+/// them only with `nightly`: so a change of what is in
+/// [`checkout::PIN_PATHS`] runs them here.
 const PINS: &[Check] = &[
     Check {
         krate: "hgl_analyser",
@@ -199,8 +209,9 @@ const PINS: &[Check] = &[
 /// Which checks to run.
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
-    /// Those of [`STATIC`], and those of [`PINS`] where a pin differs from
-    /// the base's.
+    /// Those of [`STATIC`], the layer table against the base's, and those of
+    /// [`PINS`] where a path of [`checkout::PIN_PATHS`] differs from the
+    /// base's.
     Auto,
     Static,
     Pins,
@@ -219,12 +230,42 @@ pub(crate) enum Source {
 pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result<bool> {
     // The tool is a crate two levels below the workspace's root.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A packed tree of sources is no Git checkout: it has no pin to hold the
+    // sources to.
+    if root.join(".git").exists() {
+        let unpinned = checkout::unpinned(&root)
+            .ok_or("`git submodule status` failed: whether spec/ is at its pins is unknown")?;
+        for path in &unpinned {
+            eprintln!(
+                "check-lists: {path} is not checked out at its pin, which the checks read: run \
+                 `git submodule update --init`, or `git add {path}` to pin what is checked out"
+            );
+        }
+        if !unpinned.is_empty() {
+            return Ok(false);
+        }
+    }
+    // Only a run that names neither half compares with the base.
+    let merge_base = match selection {
+        Selection::Auto => checkout::merge_base(&root, base),
+        Selection::Static | Selection::Pins => None,
+    };
     let groups: &[&[Check]] = match selection {
         Selection::Static => &[STATIC],
         Selection::Pins => &[PINS],
-        Selection::Auto if pins_changed(&root, base) => &[STATIC, PINS],
+        // Without a base to compare with, the pins' checks run.
+        Selection::Auto
+            if merge_base
+                .as_deref()
+                .is_none_or(|commit| checkout::pins_differ(&root, commit)) =>
+        {
+            &[STATIC, PINS]
+        }
         Selection::Auto => {
-            println!("check-lists: the pins under spec/ are the base's: their checks are left out");
+            println!(
+                "check-lists: the pins and what follows them are the base's: the pins' checks \
+                 are left out"
+            );
             &[STATIC]
         }
     };
@@ -235,39 +276,28 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
             Source::Built(directory) => run_built(&root, checks, directory)?,
         };
     }
+    // Last, so that what rose is at the end of the output.
+    if let Selection::Auto = selection {
+        let table = merge_base.and_then(|commit| checkout::show(&root, &commit, LAYER_TABLE));
+        passed &= layers_hold(&root, table.as_deref())?;
+    }
     Ok(passed)
 }
 
-/// Whether a pin under `spec/` differs from where this change left `base`.
-/// Where Git cannot tell, it counts as changed: the checks then run.
-fn pins_changed(root: &Path, base: &str) -> bool {
-    let git = |arguments: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(arguments)
-            .stderr(Stdio::inherit())
-            .output()
+/// Holds the analyser's layer table to the base's, `base`, as the gate's
+/// `check-analyser-layers` does. Without the base's table nothing is compared,
+/// so that fails.
+fn layers_hold(root: &Path, base: Option<&str>) -> Result<bool> {
+    let Some(base) = base else {
+        eprintln!(
+            "check-lists: the base's {LAYER_TABLE} cannot be read, so the table is not compared: \
+             fetch the base, or name it with --base"
+        );
+        return Ok(false);
     };
-    let Ok(merge_base) = git(&["merge-base", "HEAD", base]) else {
-        return true;
-    };
-    if !merge_base.status.success() {
-        return true;
-    }
-    let merge_base = String::from_utf8_lossy(&merge_base.stdout)
-        .trim()
-        .to_string();
-    // A submodule's uncommitted files are not a change of its pin.
-    let diff = [
-        "diff",
-        "--quiet",
-        "--ignore-submodules=dirty",
-        &merge_base,
-        "--",
-        "spec",
-    ];
-    !git(&diff).is_ok_and(|output| output.status.success())
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(base.as_bytes())?;
+    analyser_layers::check(&root.join(LAYER_TABLE), file.path())
 }
 
 /// Runs `checks` in one `cargo test`, which builds what they are in with the

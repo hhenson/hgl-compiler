@@ -1,6 +1,7 @@
 # The release tests of the unit `repository` of hgl-compiler (file.tester.tests.v1): the
-# steps of v2's recipe, active revision 804362, that run what was built. recipe.toml has the
-# others and makes the archives that these unpack.
+# steps of v2's recipe, active revision 804362, that run what was built; `check-lists` and
+# `check-lists-pins` are as of revision 835544. recipe.toml has the others and makes the
+# archives that these unpack.
 #
 # Each step runs in its own copy of the pack. No shell reads a command: it is programs of
 # the pack joined by `&&`, with no variable and no redirection. `with-sdk` runs a program
@@ -20,11 +21,14 @@ steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-
 
 # --- Every check of a hand-kept count or list (#2694), before the long steps ---
 # `test` runs these among all the tests; here a failure shows at once. The pins' checks run
-# the pinned cases, which `cargo test` leaves to `nightly`: a change of a pin runs them.
+# the pinned cases, which `cargo test` leaves to `nightly`: a change of a pin, of a list that
+# follows it or of the front end runs them. crates/hgl_build_tool holds the list of these
+# paths, and a test holds this step to it.
 [[step]]
 name = "check-lists"
 on = ["main", "pull-request", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
+platforms = ["linux"]
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072
@@ -36,8 +40,14 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 [[step]]
 name = "check-lists-pins"
 on = ["main", "pull-request", "workflow-dispatch"]
-paths = ["spec/**"]
+paths = [
+    "spec/**", "crates/hgl_analyser/src/**", "crates/hgl_analyser/tests/analyser/corpus.rs",
+    "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
+    "crates/hgl_hgraph/ci/unsupported_cases.toml", "crates/hgl_lexer/src/**",
+    "crates/hgl_parser/src/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
+platforms = ["linux"]
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
