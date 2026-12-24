@@ -221,6 +221,7 @@ results_writers = 1
 "values/members" = 11
 "values/results" = 11
 "values/anonymous" = 11
+"values/member_captures" = 11
 "values/endpoints" = 11
 "values/readings" = 11
 "values/collection_constants" = 11

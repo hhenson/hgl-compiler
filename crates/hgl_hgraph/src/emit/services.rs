@@ -397,6 +397,11 @@ impl<'a> Emitter<'a> {
             }
             return Some(RunServices::default());
         };
+        // SVC-3b item 5: a generic binding that nothing uses makes no graph,
+        // and a run with none has no services to compose.
+        if plan.graphs.is_empty() {
+            return Some(RunServices::default());
+        }
         let program = self.program;
         let services = self.services;
         let mut run = RunServices::default();

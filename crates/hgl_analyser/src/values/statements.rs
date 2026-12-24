@@ -151,7 +151,13 @@ impl<'a> Typer<'a> {
             };
             self.flow.settle_category(local, category);
         }
-        let body = self.function_body();
+        let mut body = self.function_body();
+        if let (Some(body), true) = (&mut body, self.serving().is_some()) {
+            let program = self.env.program;
+            super::member_captures::bind_captured(body, &|body, composition| {
+                super::record(program, body, composition);
+            });
+        }
         // CTRL-14: retain the source flow result for a graph where the
         // continuation would be needed if a return becomes temporal.
         let check_return = body
