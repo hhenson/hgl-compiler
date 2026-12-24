@@ -109,9 +109,10 @@ fn comprehension_preserves_binding_category_and_zero_extent() {
 }
 
 /// EXPR-17, CTRL-1, CTRL-10: an unsized comprehension has a named
-/// refusal. Only the two pending control forms retain connection HIR.
+/// refusal. A choice over an ordinary condition and a block with statements
+/// are steps of the run that takes what they give.
 #[test]
-fn only_the_pending_control_forms_keep_hir() {
+fn a_choice_and_a_block_are_steps_of_a_run() {
     let source = include_str!("../../fixtures/comprehension/refusals/m.hgl");
     let program = program(&[("m.hgl", source)]);
     assert!(matches!(steps(&program, "entries").as_slice(),
@@ -119,8 +120,9 @@ fn only_the_pending_control_forms_keep_hir() {
             if error.reason == &crate::reasons::UNSIZED_COMPOSED_LIST));
     let at = At::new(&program, "choose", 0);
     let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
-    assert!(matches!(run.result, Operand::Hir { .. }));
+    assert!(matches!(run.steps.as_slice(), [Step::Choice(_)]));
+    assert!(matches!(run.result, Operand::Temp { name: Temp(0) }));
     assert!(matches!(steps(&program, "wrapped").as_slice(),
-        [Step::Wire(Wire {what: Wired::Call {call}, ..})]
-            if matches!(call.inputs[0].from, Ok(Operand::Hir {..}))));
+        [Step::Block(_), Step::Wire(Wire {what: Wired::Call {call}, ..})]
+            if matches!(call.inputs[0].from, Ok(Operand::Temp { name: Temp(0) }))));
 }

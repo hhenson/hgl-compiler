@@ -1,6 +1,6 @@
-file 0 SourceFile@0..791/121 module demo.statements ModuleDecl@0..22/2
+file 0 SourceFile@0..893/121 module demo.statements ModuleDecl@0..22/2
   items=[o0, o1, o2, o3] examples=[]
-  #0 SourceFile@0..791/121 order=0
+  #0 SourceFile@0..893/121 order=0
   #1 ModuleDecl@0..22/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..22/1 order=2 name="demo"@7..11 dot="."@11..12 name="statements"@12..22
 owner o0 demo.statements.counter function file=0 FnDecl@24..274/40 name="counter"@27..34

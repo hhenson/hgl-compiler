@@ -22,11 +22,12 @@ use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Sig
 use hgl_diagnostics::Location;
 
 use crate::calls::{KeyedMapInput, keyed_map_call};
+use crate::choice::Choice;
 use crate::each::{Each, Over};
 use crate::instances::{Instance, Instances};
 use crate::nodes::{Designated, designations, is_reference};
-use crate::selection::{Branch, Output, Selection, Step};
-use crate::statement::Evaluate;
+use crate::selection::{Branch, Form, Key, Output, Selection, Step};
+use crate::statement::{Evaluate, Ordinary, Statement};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
 pub(crate) mod passes;
@@ -1405,13 +1406,14 @@ impl<'a> RefUseAnalysis<'a> {
                         .iter()
                         .map(|input| match &input.source {
                             MapSource::Split(_) if !self.split_entries || map.positional => None,
-                            MapSource::Whole(parent) | MapSource::Split(parent) => {
-                                parent.binding.from.as_ref().ok().and_then(|op| {
-                                    self.operand_node(op, scope, locals, inputs, demand)
-                                })
-                            }
+                            MapSource::Whole(parent) | MapSource::Split(parent) => parent
+                                .binding
+                                .from
+                                .as_ref()
+                                .ok()
+                                .and_then(|op| self.operand_node(op, scope, inputs, demand)),
                             MapSource::Captured(Ok(op)) => {
-                                self.operand_node(op, scope, locals, inputs, demand)
+                                self.operand_node(op, scope, inputs, demand)
                             }
                             MapSource::Key
                             | MapSource::Configured(_)
@@ -1428,18 +1430,104 @@ impl<'a> RefUseAnalysis<'a> {
                             .from
                             .as_ref()
                             .ok()
-                            .and_then(|op| self.operand_node(op, scope, locals, inputs, demand))
+                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
                     }));
                     let child_scope = demand.fresh_scope();
                     self.collect_steps(&fold.child.steps, child_scope, locals, &mapped, demand);
                 }
-                Step::Hir(stmt) | Step::Evaluate(Evaluate { statement: stmt }) => {
+                Step::Choice(choice) => self.collect_choice(choice, scope, locals, demand),
+                Step::Block(block) => {
+                    let from =
+                        self.collect_statements(&block.body, block.from.as_ref(), locals, demand);
+                    self.give(block.gives.as_ref(), from, scope, demand);
+                }
+                Step::Hir(stmt)
+                | Step::Evaluate(Evaluate {
+                    statement: stmt, ..
+                }) => {
                     self.collect_hir_stmt(stmt, locals, None, false, demand);
                 }
                 // CTRL-5: nothing after it on this path reads a binding.
                 Step::Leave => demand.bindings = Bindings::stopped(),
                 Step::Reserve(_) | Step::Refused { .. } => {}
             }
+        }
+    }
+
+    /// CTRL-1, CTRL-6, CTRL-11: one arm is composed, and what follows reads
+    /// the bindings of any that reaches its end. An arm shares the graph's
+    /// locals, and takes none of a child's inputs.
+    fn collect_choice(
+        &mut self,
+        choice: &'a Choice,
+        scope: usize,
+        locals: &[Local],
+        demand: &mut DemandGraph,
+    ) {
+        let on = &choice.on.value;
+        let (yes, no) = match choice.form {
+            Form::If => self.condition(on, locals, None, false, demand),
+            Form::Switch => {
+                self.collect_hir_expr(on, None, None, locals, None, false, demand);
+                let entry = std::mem::take(&mut demand.bindings);
+                (entry.clone(), entry)
+            }
+        };
+        let mut paths = Vec::new();
+        for arm in &choice.arms {
+            // CTRL-6: an unmatched selector fails, and binds nothing later.
+            if matches!(arm.key, Key::Unmatched) {
+                continue;
+            }
+            let entry = match arm.key {
+                Key::Condition(true) => &yes,
+                _ => &no,
+            };
+            demand.bindings.clone_from(entry);
+            let from = self.collect_statements(&arm.body, arm.gives.as_ref(), locals, demand);
+            self.give(choice.gives.as_ref(), from, scope, demand);
+            paths.push(std::mem::take(&mut demand.bindings));
+        }
+        if choice.form == Form::If && choice.arms.len() == 1 {
+            paths.push(no);
+        }
+        demand.bindings = demand.merged(paths);
+    }
+
+    /// The statements of an arm or a block, and the node of what the last
+    /// of them gives, `from`. Each has temps of its own.
+    fn collect_statements(
+        &mut self,
+        body: &'a [Statement],
+        from: Option<&'a Operand>,
+        locals: &[Local],
+        demand: &mut DemandGraph,
+    ) -> Option<DemandNode> {
+        let mut last = demand.fresh_scope();
+        for statement in body {
+            last = demand.fresh_scope();
+            self.collect_steps(&statement.steps, last, locals, &[], demand);
+        }
+        from.and_then(|from| self.operand_node(from, last, &[], demand))
+    }
+
+    /// CTRL-1, CTRL-13, FN-16, TIME-10: a use of what a choice or a block
+    /// gives is a use of what each arm gives, by either route.
+    fn give(
+        &self,
+        gives: Option<&Output>,
+        from: Option<DemandNode>,
+        scope: usize,
+        demand: &mut DemandGraph,
+    ) {
+        let Some(gives) = gives else { return };
+        if let Output::Value { name, ty } = gives {
+            demand
+                .temp_nullable
+                .insert((scope, name.0), is_nullable_type(ty));
+        }
+        if let (Some(from), Some(to)) = (from, output_target(gives, scope)) {
+            demand.both_edge(from, to);
         }
     }
 
@@ -1466,7 +1554,21 @@ impl<'a> RefUseAnalysis<'a> {
         demand: &mut DemandGraph,
     ) {
         match &each.over {
-            Over::Positions { list, .. } | Over::Values(list) => {
+            Over::While(condition) => {
+                // CTRL-15: the true exit enters the body, the false exit
+                // leaves the loop. Only a continuing body feeds another test.
+                let headers = demand.loop_headers(&each.rebound);
+                let (enter, exit) = self.condition(&condition.value, locals, None, false, demand);
+                demand.bindings = enter;
+                let pass_scope = demand.fresh_scope();
+                self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+                if !demand.bindings.stopped {
+                    demand.back_edges(&headers);
+                }
+                demand.bindings = exit;
+                return;
+            }
+            Over::Positions { list, .. } | Over::Values(Ordinary { value: list, .. }) => {
                 // CTRL-15: fixed-list iteration emits `element_port` on the
                 // sequence, so it requires the value route.
                 let proj = demand.fresh_node();
@@ -1474,28 +1576,29 @@ impl<'a> RefUseAnalysis<'a> {
                 self.collect_hir_expr(list, None, Some(proj), locals, None, false, demand);
             }
             Over::Children { list: Ok(op), .. } => {
-                if let Some(node) = self.operand_node(op, scope, locals, inputs, demand) {
+                if let Some(node) = self.operand_node(op, scope, inputs, demand) {
                     demand.seed_proj(node);
                 }
             }
             Over::Children { list: Err(_), .. } => {}
             Over::Range { lower, upper } => {
                 for bound in [lower, upper] {
-                    self.collect_hir_expr(bound, None, None, locals, None, false, demand);
+                    self.collect_hir_expr(&bound.value, None, None, locals, None, false, demand);
                 }
             }
         }
         let count = match &each.over {
-            Over::Range { lower, upper } => self.range_count(lower, upper, demand),
+            Over::Range { lower, upper } => self.range_count(&lower.value, &upper.value, demand),
             Over::Positions { count, .. } => Some(PassCount::exact(*count)),
             Over::Children { count, .. } => u64::try_from(*count).ok().map(PassCount::exact),
-            Over::Values(list) => self.pass_count(list, demand),
+            Over::Values(list) => self.pass_count(&list.value, demand),
+            Over::While(_) => None,
         };
         demand.passes(count, &each.rebound, |demand| {
             let pass_scope = demand.fresh_scope();
             self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
             if let Some(entry) = &each.entry {
-                self.operand_node(&entry.from, pass_scope, locals, inputs, demand);
+                self.operand_node(&entry.from, pass_scope, inputs, demand);
             }
         });
     }
@@ -1529,7 +1632,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let Ok(op) = &input.from else {
                         continue;
                     };
-                    let node = self.operand_node(op, scope, locals, inputs, demand);
+                    let node = self.operand_node(op, scope, inputs, demand);
                     if let Some(node) = node {
                         if self.needs_reference(&summary, input.parameter) {
                             demand.seed_ref(node);
@@ -1549,13 +1652,13 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Alias { of: Ok(op), .. } => {
-                let node = self.operand_node(op, scope, locals, inputs, demand);
+                let node = self.operand_node(op, scope, inputs, demand);
                 if let (Some(dst), Some(src)) = (target, node) {
                     demand.both_edge(src, dst);
                 }
             }
             Wired::View { of: Ok(op), ty, .. } => {
-                let node = self.operand_node(op, scope, locals, inputs, demand);
+                let node = self.operand_node(op, scope, inputs, demand);
                 let widens = is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand);
                 if let Some(src) = node {
                     if widens {
@@ -1579,7 +1682,7 @@ impl<'a> RefUseAnalysis<'a> {
                             .from
                             .as_ref()
                             .ok()
-                            .and_then(|op| self.operand_node(op, scope, locals, inputs, demand))
+                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
                     })
                     .collect();
                 let child_scope = demand.fresh_scope();
@@ -1588,13 +1691,13 @@ impl<'a> RefUseAnalysis<'a> {
             Wired::Lifted { lifted, .. } => {
                 for (_, input) in lifted.call.evaluation_order() {
                     if let Ok(op) = &input.from {
-                        self.operand_node(op, scope, locals, inputs, demand);
+                        self.operand_node(op, scope, inputs, demand);
                     }
                 }
             }
             Wired::Child { parent, of, by } => {
                 if let Ok(op) = of
-                    && let Some(node) = self.operand_node(op, scope, locals, inputs, demand)
+                    && let Some(node) = self.operand_node(op, scope, inputs, demand)
                 {
                     demand.seed_proj(node);
                     if let Some(dst) = self.split_parent_reference(parent, target) {
@@ -1602,22 +1705,22 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
                 if let wire::Selector::At(index) = by.as_ref() {
-                    self.collect_hir_expr(index, None, None, locals, None, false, demand);
+                    self.collect_hir_expr(&index.value, None, None, locals, None, false, demand);
                 }
             }
             Wired::Read { of, other, .. } => {
                 if let Ok(op) = of {
-                    self.operand_node(op, scope, locals, inputs, demand);
+                    self.operand_node(op, scope, inputs, demand);
                 }
                 if let Some(Ok(op)) = other {
-                    self.operand_node(op, scope, locals, inputs, demand);
+                    self.operand_node(op, scope, inputs, demand);
                 }
             }
             Wired::Captured { capture, .. } => {
-                self.operand_node(capture, scope, locals, inputs, demand);
+                self.operand_node(capture, scope, inputs, demand);
             }
             Wired::Constant { value, .. } => {
-                self.operand_node(value, scope, locals, inputs, demand);
+                self.operand_node(value, scope, inputs, demand);
             }
             Wired::Made { .. }
             | Wired::Alias { of: Err(_), .. }
@@ -1633,7 +1736,6 @@ impl<'a> RefUseAnalysis<'a> {
         &mut self,
         operand: &'a Operand,
         scope: usize,
-        locals: &[Local],
         inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) -> Option<DemandNode> {
@@ -1641,16 +1743,8 @@ impl<'a> RefUseAnalysis<'a> {
             Operand::Local { local, .. } => Some(demand.read(*local)),
             Operand::Temp { name, .. } => Some(DemandNode::Temp(scope, name.0)),
             Operand::Input { index, .. } => inputs.get(*index).copied().flatten(),
-            Operand::Hir { value, .. } => {
-                // CTRL-1, CTRL-13, FN-16, TIME-10: propagate reference and
-                // value-route demand into wiring-time choices so both arms
-                // preserve dual routes when passed to a `ref` or split input.
-                let node = demand.fresh_node();
-                self.collect_hir_expr(value, Some(node), Some(node), locals, None, false, demand);
-                Some(node)
-            }
             Operand::Value { value, .. } => {
-                self.collect_hir_expr(value, None, None, &[], None, false, demand);
+                self.collect_hir_expr(&value.value, None, None, &[], None, false, demand);
                 None
             }
             Operand::Default { .. } | Operand::Null { .. } => None,
@@ -2740,7 +2834,7 @@ fn operand_nullable(
             .get(&(scope, name.0))
             .copied()
             .unwrap_or(false),
-        Operand::Hir { value, .. } | Operand::Value { value, .. } => is_nullable_type(&value.ty),
+        Operand::Value { value, .. } => is_nullable_type(&value.value.ty),
         Operand::Null { .. } => true,
         Operand::Input { .. } | Operand::Default { .. } => false,
     }

@@ -272,3 +272,4 @@ test a_reduce_callback_reads_the_admitted_member {
         delta<list<i64, 2>>(removed: [1]),
     ]) == [1005, 7, 1005]
 }
+# eval-run: compiler, 19 tests: baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584; the node that reads a held or relayed result as nullable, portable cases in hgl_core#674 #2155

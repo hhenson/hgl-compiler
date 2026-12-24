@@ -239,7 +239,18 @@ hgraph: partial
   fields and a source-located diagnostic for an unsupported dictionary field.
 - Writes an atomic of a list, a set or a dictionary, `atomic<list<i64>>`, as one
   endpoint of the whole collection (`emit/wholes.rs`), which a `burst` gives
-  (SVC-16). One inside another temporal type is #1396's.
+  (SVC-16).
+- Writes an atomic of a tuple, and of a nullable composite, `atomic<Quote?>` and
+  `atomic<list<i64>?>`, as one endpoint of the whole value or a null, whose
+  delta is that optional (TYPE-16) (#2562).
+- Writes a list or a dictionary whose member is such an atomic, a `result`, an
+  `error` or a nullable of either (TYPE-13), and a list of sets and of
+  dictionaries, each member published and read through its own form (#1396,
+  #2320, #2587).
+- Writes a set's element and a dictionary's key that is an enum, a bundled struct,
+  a tuple or a growing list of supported keys, and a dictionary of enums
+  (TYPE-1) (#2248, #2320). A graph reads a key's connection whole, and a key
+  with a part that has no value yet selects no entry.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,
@@ -256,6 +267,10 @@ hgraph: partial
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
   entry's struct whole (TYPE-16), and its writes in one evaluation are one change
   (TIME-7) (#1224). A field of an atomic struct value is the struct's.
+- Writes a dictionary of structs and of lists, `dict<K, S>` and `dict<K, list<V>>`,
+  nested in a dictionary too, as hgraph's `TSD` of each entry's own form. Each entry
+  is published through that form, whole or by its delta, a window inside it by its
+  arrivals (TIME-7, TYPE-11, TYPE-16) (#2708).
 - Holds a struct's tuple field, of a concrete struct or a pack's (GEN-10), in its
   nominal bundle as hgraph's structural bundle of its positions
   (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a
@@ -281,17 +296,17 @@ hgraph: partial
   bundled list's or window's element,
   bundles with unsupported field or type argument schemas (including dictionary
   fields with composite entries and keyed fields with non-scalar keys), structural
-  set and dictionary children of structs and tuples, list parts that are
-  sets, dictionaries or atomic structs, nullable
+  set, dictionary and atomic children of tuples, a nullable list, set or
+  dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
   structs, and a nonempty tuple whose positions (at any depth) are scalars other
   than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
   such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to one, non-scalar temporal keys, dictionary values outside
-  scalars, sets, dictionaries, windows, atomic structs and tuples of supported
-  keyed forms, and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
+  a delta published to one, a key that is a set, a dictionary, a fixed list or
+  a nullable, or a tuple or list of one, and a trace of a list or a dictionary that holds an
+  atomic (TST-5, #1429). The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -474,7 +489,7 @@ hgraph: partial
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a hook; a replayed null
+  null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
@@ -498,7 +513,7 @@ hgraph: partial
   fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field), a refined read of one in a graph, and a
+  including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
   `T?` is expected. A nullable of an empty tuple or of one with a collection
@@ -579,8 +594,7 @@ hgraph: partial
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
-  nullable substituted into an `atomic<T>` field are declined, as is a temporal
-  list or dictionary of composite atomic members (#1396).
+  nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
 
 ## TYPE-17

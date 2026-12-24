@@ -8,7 +8,7 @@
 use crate::calls::{LeftOut, applied_field_default, field_default, left_out, may_fail};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
-    Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
+    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, Node, Stmt, ValueCategory,
     walk_block_nodes_if, walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type};
@@ -499,6 +499,77 @@ pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
 /// True where `value`, a branch's value, returns from the graph inside.
 pub fn returning(value: Option<&Expr>) -> bool {
     value.is_some_and(|value| may_return(&[Stmt::Expr(value.clone())]))
+}
+
+/// The statements that give what `value`, a block or an `if`, gives,
+/// as a function's do: each value a branch ends with is the function's
+/// `return`. `None` where a branch has no value to give.
+pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
+    match &value.kind {
+        ExprKind::Block {
+            statements,
+            value: Some(last),
+        } => {
+            let mut all = statements.clone();
+            all.extend(value_statements(last)?);
+            Some(all)
+        }
+        ExprKind::If {
+            condition,
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => {
+            let branch = |branch: &Expr| -> Option<Box<Expr>> {
+                Some(Box::new(Expr {
+                    kind: ExprKind::Block {
+                        statements: value_statements(branch)?,
+                        value: None,
+                    },
+                    ty: branch.ty.clone(),
+                    at: branch.at,
+                    category: branch.category,
+                    widened: false,
+                }))
+            };
+            Some(vec![Stmt::Expr(Expr {
+                kind: ExprKind::If {
+                    condition: condition.clone(),
+                    then: branch(then)?,
+                    otherwise: Some(branch(otherwise)?),
+                    inference: IfInference::None,
+                },
+                ty: value.ty.clone(),
+                at: value.at,
+                category: value.category,
+                widened: false,
+            })])
+        }
+        ExprKind::Block { value: None, .. }
+        | ExprKind::If {
+            otherwise: None, ..
+        } => None,
+        _ => Some(vec![Stmt::Return {
+            value: Some(value.clone()),
+            at: value.at,
+        }]),
+    }
+}
+
+/// True where `branch`, a branch of an `if`, is a value alone: a block
+/// with no statement, or an expression.
+pub fn plain(branch: &Expr) -> bool {
+    match &branch.kind {
+        ExprKind::Block {
+            statements,
+            value: Some(value),
+        } => statements.is_empty() && plain(value),
+        ExprKind::Block { value: None, .. } => false,
+        ExprKind::If {
+            then, otherwise, ..
+        } => plain(then) && otherwise.as_deref().is_some_and(plain),
+        _ => true,
+    }
 }
 
 /// The ordinary values of a graph that a child graph reads, `read` less

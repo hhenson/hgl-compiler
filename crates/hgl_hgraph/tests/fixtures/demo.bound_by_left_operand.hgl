@@ -1,0 +1,25 @@
+# EXPR-2: a selection that is the right operand of a comparison takes what the
+# left operand binds (#1657).
+module demo.bound_by_left_operand
+
+fn equal(flag: bool, first: i64?, other: i64?, const gate: bool = true) -> bool {
+    var current: i64?
+    return (if gate {
+        current = first
+        first
+    } else {
+        current = other
+        other
+    }) == (if flag { current } else { other })
+}
+
+fn unequal(flag: bool, first: i64?, other: i64?, const gate: bool = true) -> bool {
+    var current: i64?
+    return (if gate {
+        current = first
+        first
+    } else {
+        current = other
+        other
+    }) != (if flag { current } else { other })
+}

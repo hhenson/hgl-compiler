@@ -5,3 +5,4 @@ use demo.service_runs as runs
 bind runs::desk{at: 7}
 
 eval runs::asked(values: [1, 2])
+# eval-run: compiler, 0 tests: An emitted application of services in simulation (SVC-11, SVC-27, #1999)

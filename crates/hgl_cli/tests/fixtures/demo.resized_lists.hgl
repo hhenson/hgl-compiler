@@ -1,0 +1,220 @@
+# TIME-7, TYPE-16: a list drops a position and gives it again in one
+# evaluation. The position is a new one: nothing of what the old one held
+# shows in its value or in the delta.
+module demo.resized_lists
+
+fn sets(step: i64) -> list<set<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1], [5]] }
+        if step == 1 { out = delta<list<set<i64>>>(size_modified: 0) }
+        if step == 2 { out = [] }
+        if step > 0 {
+            out = delta<list<set<i64>>>(updated: [0: delta<set<i64>>(added: [9])], size_modified: 1)
+        }
+    }
+}
+fn set_told(xs: list<set<i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn sets_told(step: i64) -> str => set_told(sets(step), step)
+test a_set {
+    let told = "[{9,}] delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {9,}, removed: {1,})}, removed: {1,}, size_modified: 1)"
+    assert eval sets_told(step: [0, 1]) == [_, told]
+    assert eval sets_told(step: [0, 2]) == [_, told]
+}
+
+fn dicts(step: i64) -> list<dict<str, i64>> {
+    inject out
+    when {
+        if step == 0 { out = [["a": 1]] }
+        if step == 1 {
+            out = []
+            out = delta<list<dict<str, i64>>>(updated: [0: delta<dict<str, i64>>(updated: ["b": 9])], size_modified: 1)
+        }
+    }
+}
+fn dict_told(xs: list<dict<str, i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn dicts_told(step: i64) -> str => dict_told(dicts(step), step)
+test a_dictionary {
+    assert eval dicts_told(step: [0, 1]) == [
+        _,
+        "[{\"b\": 9}] delta<list<dict<str, i64>>>(updated: {0: delta<dict<str, i64>>(updated: {\"b\": 9}, removed: {\"a\",})})",
+    ]
+}
+
+fn lists(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1, 2], [5]] }
+        if step == 1 {
+            out = []
+            out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(updated: [0: 9])], size_modified: 1)
+        }
+        if step == 2 {
+            out = []
+            out = [[9]]
+        }
+    }
+}
+fn list_told(xs: list<list<i64>>, step: i64) -> str {
+    when modified(step) && step > 0 { return format("{} {}", xs, delta_value(xs)) }
+}
+fn lists_told(step: i64) -> str => list_told(lists(step), step)
+test a_list {
+    let told = "[[9]] delta<list<list<i64>>>(updated: {0: delta<list<i64>>(updated: {0: 9}, removed: {1,}, size_modified: 1)}, removed: {1,}, size_modified: 1)"
+    assert eval lists_told(step: [0, 1]) == [_, told]
+    assert eval lists_told(step: [0, 2]) == [_, told]
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+fn pairs(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { out = [Pair(a: 1, b: 2)] }
+        if step == 1 {
+            out = []
+            out = delta<list<Pair>>(updated: [0: delta<Pair>(a: 9)], size_modified: 1)
+        }
+    }
+}
+fn pair_told(xs: list<Pair>, step: i64) -> bool {
+    when modified(step) { return valid(xs[0].a) && valid(xs[0].b) }
+}
+fn pairs_told(step: i64) -> bool => pair_told(pairs(step), step)
+test a_struct { assert eval pairs_told(step: [0, 1]) == [true, false] }
+
+fn windows(step: i64) -> list<rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        if step == 9 { out = [] }
+        out = delta<list<rolling_window<i64, 3, 1>>>(updated: [0: step])
+    }
+}
+fn window_told(xs: list<rolling_window<i64, 3, 1>>) -> str { when { return format("{}", xs) } }
+fn windows_told(step: i64) -> str => window_told(windows(step))
+test a_window { assert eval windows_told(step: [1, 2, 9]) == ["[[1]]", "[[1, 2]]", "[[9]]"] }
+
+# An inner list that lost every value is not valid and still has its size
+# (TYPE-16): the position given again starts from none, whatever holds it.
+fn vacant(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1, 2]] }
+        if step == 1 { out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(removed: [0, 1])]) }
+        if step == 2 {
+            out = []
+            out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(updated: [0: 9])], size_modified: 1)
+        }
+    }
+}
+fn whole_told(xs: list<list<i64>>, step: i64) -> str {
+    when modified(step) && step == 2 { return format("{} {}", all_valid(xs[0]), xs) }
+}
+fn vacant_told(step: i64) -> str => whole_told(vacant(step), step)
+test a_list_that_lost_every_value {
+    assert eval vacant_told(step: [0, 1, 2]) == [_, _, "true [[9]]"]
+}
+
+struct Rack { rows: list<list<i64>, 1> }
+fn racks(step: i64) -> list<Rack> {
+    inject out
+    when {
+        if step == 0 {
+            out = delta<list<Rack>>(updated: [0: delta<Rack>(rows: delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 1, 1: 2])]))])
+        }
+        if step == 1 {
+            out = delta<list<Rack>>(updated: [0: delta<Rack>(rows: delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(removed: [0, 1])]))])
+        }
+        if step == 2 {
+            out = delta<list<Rack>>(size_modified: 0)
+            out = delta<list<Rack>>(updated: [0: delta<Rack>(rows: delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 9])]))])
+        }
+    }
+}
+fn rack_told(xs: list<Rack>, step: i64) -> bool {
+    when valid([]) && modified(step) && step == 2 { return all_valid(xs[0].rows[0]) }
+}
+fn racks_told(step: i64) -> bool => rack_told(racks(step), step)
+test one_in_a_fixed_list_of_a_struct { assert eval racks_told(step: [0, 1, 2]) == [_, _, true] }
+
+fn shelf(step: i64) -> dict<str, list<list<i64>, 1>> {
+    inject out
+    when {
+        if step == 0 {
+            out = delta<dict<str, list<list<i64>, 1>>>(updated: ["a": delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 1, 1: 2])])])
+        }
+        if step == 1 {
+            out = delta<dict<str, list<list<i64>, 1>>>(updated: ["a": delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(removed: [0, 1])])])
+        }
+        if step == 2 {
+            out = delta<dict<str, list<list<i64>, 1>>>(removed: ["a"])
+            out = delta<dict<str, list<list<i64>, 1>>>(updated: ["a": delta<list<list<i64>, 1>>(updated: [0: delta<list<i64>>(updated: [0: 9])])])
+        }
+    }
+}
+fn shelf_told(xs: dict<str, list<list<i64>, 1>>, step: i64) -> bool {
+    when valid([]) && modified(step) && step == 2 { return all_valid(xs["a"][0]) }
+}
+fn shelves_told(step: i64) -> bool => shelf_told(shelf(step), step)
+test one_in_an_entry_given_again { assert eval shelves_told(step: [0, 1, 2]) == [_, _, true] }
+
+# A position grown over and given nothing is not valid, though the dropped one
+# held an empty collection (TYPE-16), and `removed` names it.
+fn empty_sets(step: i64) -> list<set<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [{,}] }
+        if step == 1 {
+            out = []
+            out = delta<list<set<i64>>>(updated: [1: delta<set<i64>>(added: [5])])
+        }
+    }
+}
+fn empty_set_told(xs: list<set<i64>>, step: i64) -> str {
+    when modified(step) && step == 1 { return format("{} {}", valid(xs[0]), delta_value(xs)) }
+}
+fn empty_sets_told(step: i64) -> str => empty_set_told(empty_sets(step), step)
+fn empty_dicts(step: i64) -> list<dict<str, i64>> {
+    inject out
+    when {
+        if step == 0 { out = [{:}] }
+        if step == 1 {
+            out = []
+            out = delta<list<dict<str, i64>>>(updated: [1: delta<dict<str, i64>>(updated: ["a": 5])])
+        }
+    }
+}
+fn empty_dict_told(xs: list<dict<str, i64>>, step: i64) -> bool {
+    when modified(step) { return valid(xs[0]) }
+}
+fn empty_dicts_told(step: i64) -> bool => empty_dict_told(empty_dicts(step), step)
+fn empty_lists(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[]] }
+        if step == 1 {
+            out = []
+            out = delta<list<list<i64>>>(size_modified: 1)
+        }
+    }
+}
+fn empty_list_told(xs: list<list<i64>>, step: i64) -> bool {
+    when valid([]) && modified(step) { return valid(xs[0]) }
+}
+fn empty_lists_told(step: i64) -> bool => empty_list_told(empty_lists(step), step)
+test an_empty_one_given_nothing {
+    assert eval empty_sets_told(step: [0, 1]) == [
+        _,
+        "false delta<list<set<i64>>>(updated: {1: delta<set<i64>>(added: {5,})}, removed: {0,}, size_modified: 2)",
+    ]
+    assert eval empty_dicts_told(step: [0, 1]) == [true, false]
+    assert eval empty_lists_told(step: [0, 1]) == [true, false]
+}
+
+# eval-run: compiler, 9 tests: Hgraph keeps a dropped list position until the cycle ends and gives the same child back (#2744)

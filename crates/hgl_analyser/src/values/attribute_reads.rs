@@ -71,7 +71,7 @@ impl<'a> Typer<'a> {
         let local = self.local_use(name.ungrouped())?;
         let (over, item) = self
             .flow
-            .field_names
+            .field_names()
             .iter()
             .find(|(bound, ..)| *bound == local)
             .map(|(_, over, item)| (over.clone(), item.clone()))?;

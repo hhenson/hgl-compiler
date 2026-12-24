@@ -6037,6 +6037,114 @@ fn a_structs_requires_over_its_pack_is_not_refused_as_unjudged() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-3, GEN-18: a call with no type pack that a graph instance completes
+/// is judged with the laws of the function it gives. A law the function has
+/// not, or the body does not state, is not met.
+#[test]
+fn a_law_is_judged_where_a_graph_instance_completes_the_call() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n",
+        "impl const fn plus(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn minus(a: i64, b: i64) -> i64 => a - b\n",
+        "const fn keep<U>(value: U, f: const fn(i64, i64) -> i64) -> U requires associative(f) => value\n",
+        "fn known<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, plus)\n",
+        "    return kept\n",
+        "}\n",
+        "fn stated<T>(const input: T, f: const fn(i64, i64) -> i64) -> i64 requires associative(f) {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, f)\n",
+        "    return kept\n",
+        "}\n",
+        "fn lacks<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, minus)\n",
+        "    return kept\n",
+        "}\n",
+        "fn unstated<T>(const input: T, f: const fn(i64, i64) -> i64) -> i64 {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let kept = keep(chosen, f)\n",
+        "    return kept\n",
+        "}\n",
+        "fn holds() -> i64 => known(3) + stated(3, plus)\n",
+        "fn fails() -> i64 => lacks(3) + unstated(3, plus)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:30:22 constraint/requires.unmet GEN-3",
+            "m.hgl:30:33 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-13b: `type(N)` is the type the parameter is declared with,
+/// or else that of the value it is given, a list, a tuple or a module's
+/// constant too, by `==`, `!=` and `in`, for a function, a struct and a
+/// candidate. An empty list alone has no type, so nothing of it is known.
+#[test]
+fn a_requires_reads_the_type_of_a_list_or_a_tuple() {
+    let checked = module(concat!(
+        "const XS: list<i64> = [1, 2]\n",
+        "const fn whole<N>() -> bool requires type(N) == list<i64> => true\n",
+        "const fn other<N>() -> bool requires type(N) != i64 => true\n",
+        "const fn among<N>() -> bool requires type(N) in {list<i64>, tuple<i64, str>} => true\n",
+        "const fn typed<const N: list<i64>>() -> bool requires type(N) == list<i64> => true\n",
+        "struct W<N> requires type(N) == list<i64> { v: i64 }\n",
+        "operator pick(v: i64) -> i64\n",
+        "impl const fn pick<const m: list<i64>>(v: i64) -> i64 requires type(m) == list<i64> => 1\n",
+        "const fn a() -> bool => whole<[1, 2]>() && whole<XS>() && typed<[]>()\n",
+        "const fn b() -> bool => other<[1, 2]>() && other<(1, \"a\")>()\n",
+        "const fn c() -> bool => among<[1]>() && among<(1, \"a\")>()\n",
+        "const fn d(w: W<[1]>) -> i64 => pick(1, m: [1]) + pick(1, m: [])\n",
+        // Line 14: none of these holds.
+        "const fn e() -> bool => whole<[\"a\"]>()\n",
+        "const fn f() -> bool => other<3>()\n",
+        "const fn g() -> bool => among<[1.5]>()\n",
+        "const fn h(w: W<[\"a\"]>) -> i64 => 1\n",
+        "const fn i() -> bool => other<[]>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:25 constraint/requires.unmet GEN-3",
+            "m.hgl:15:25 constraint/requires.unmet GEN-3",
+            "m.hgl:16:25 constraint/requires.unmet GEN-3",
+            "m.hgl:17:15 constraint/requires.unmet GEN-3",
+            "m.hgl:18:25 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9: a `requires` that names an operator with a rejected candidate is
+/// not reported again where a function, a struct or a candidate has it.
+#[test]
+fn a_requires_of_a_rejected_candidate_is_reported_once() {
+    let checked = module(concat!(
+        "operator broken<T>(value: T) -> i64\n",
+        "impl const fn broken<...Ts>(a: ...Ts, b: ...Ts) -> i64 => 1\n",
+        "const fn needs<T>(v: T) -> i64 requires broken(T) -> i64 => 1\n",
+        "struct S<T> requires broken(T) -> i64 { v: T }\n",
+        "operator via<T>(v: T) -> i64\n",
+        "impl const fn via<T>(v: T) -> i64 requires broken(T) -> i64 => 1\n",
+        "const fn called(s: S<i64>) -> i64 => needs(1) + via(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:39 type/pack.duplicate FN-8"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, GEN-17, TYPE-18: a struct applied to a member or an expansion
 /// of a pack, or to the `type(...)` of a value of the declaration's own
 /// parameter, is told where those are given, not where it is written.

@@ -665,3 +665,79 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
         ],
     );
 }
+
+/// SVC-3b item 5, SVC-11: a run whose one binding is a generic one that
+/// nothing uses has no graph of it, and is written as a run with no service.
+#[test]
+fn a_run_that_uses_no_generic_binding_has_no_service() {
+    let text = written(
+        "feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T> serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+test t {
+    bind open
+    assert eval plain(x: [1]) == [1]
+}
+",
+    );
+    assert!(!text.contains("Composing"), "{text}");
+}
+
+/// SVC-9, FN-17: a function given in an adaptor's body captures each member
+/// it reads, and the instance made for it takes each as an input, however
+/// deep the function, for a generic adaptor and in a temporal child too.
+#[test]
+fn a_function_captures_the_members_it_reads() {
+    let head = "subscribe scaled(key: i64) -> i64
+subscribe latest<T>(key: T) -> i64
+fn sized<T>(keys: set<T>, seen: set<T>) -> dict<T, i64> { when { } }
+fn once<T>(f: fn(set<T>) -> dict<T, i64>, keys: set<T>) -> dict<T, i64> => f(keys)
+fn opened() -> bool { when { } }
+fn read(k: i64) -> i64 => scaled(k)
+fn newest(k: str) -> i64 => latest(k)
+feed joined() -> i64
+fn heard() -> i64 => joined()
+channel wire(send: i64) -> i64
+fn told(value: i64, status: channel_status) -> i64 { when { return value } }
+fn given(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+";
+    for (adaptor, run) in [
+        (
+            "adaptor desk serves scaled { scaled = once(fn(seen: set<i64>) => sized(scaled.keys, seen), scaled.keys) }",
+            "read([1])",
+        ),
+        (
+            "adaptor desk serves scaled { scaled = once(fn(a: set<i64>) => once(fn(b: set<i64>) => sized(scaled.keys, b), a), scaled.keys) }",
+            "read([1])",
+        ),
+        (
+            "adaptor desk serves scaled { scaled = if opened() { once(fn(seen: set<i64>) => sized(scaled.keys, seen), scaled.keys) } else { sized(scaled.keys, scaled.keys) } }",
+            "read([1])",
+        ),
+        (
+            "adaptor desk<T> serves latest<T> { latest = once(fn(seen: set<T>) => sized(latest.keys, seen), latest.keys) }",
+            "newest([\"a\"])",
+        ),
+        // SVC-17: a member of a channel it calls, once and at two places.
+        (
+            "adaptor desk serves joined { joined = given(fn(x: i64) => told(x, wire.status), wire(1)) }
+adaptor served serves wire { wire = wire.send }",
+            "heard()",
+        ),
+        (
+            "adaptor desk{near: bool = true} serves joined { joined = given(fn(x: i64) => told(x, wire.status), if near { wire(1) } else { wire(2) }) }
+adaptor served serves wire { wire = wire.send }",
+            "heard()",
+        ),
+    ] {
+        let served = match adaptor.contains("served") {
+            true => "    bind served\n",
+            false => "",
+        };
+        let text = written(&format!(
+            "{head}{adaptor}\ntest t {{\n    bind desk\n{served}    let made = eval {run}\n}}\n"
+        ));
+        assert!(text.contains("fn_capture_0_0_hgl"), "{adaptor}\n{text}");
+    }
+}

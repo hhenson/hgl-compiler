@@ -37,3 +37,4 @@ test timing {
     assert eval asked(value: [1, _, 5]) == [_, _, 2, _, 10]
     assert eval sent(value: [1]) == [_, _, 1]
 }
+# eval-run: compiler, 1 test: Lowering's plan of a run's services, and the program `timing` runs: one adaptor that serves a feed, a subscribe and a request (SVC-4, SVC-5, SVC-6, SVC-11, #1997)

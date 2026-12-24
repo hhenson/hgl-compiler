@@ -336,7 +336,7 @@ impl Emitter<'_> {
     /// expression, or a trace read as it is.
     fn held_operand(&mut self, scope: &mut Scope, value: &Operand) -> String {
         match value {
-            Operand::Value { value, .. } => self.expression(scope, value),
+            Operand::Value { value, .. } => self.expression(scope, &value.value),
             Operand::Default { value, .. } => self
                 .write_default(&DefaultValue::Declared(value))
                 .unwrap_or_else(|| "0".to_string()),
@@ -465,7 +465,7 @@ impl Emitter<'_> {
 /// it names no place.
 fn held_at(value: &Operand, otherwise: Location) -> Location {
     match value {
-        Operand::Value { value, .. } => value.at,
+        Operand::Value { value, .. } => value.value.at,
         Operand::Default { value, .. } => value.value.at,
         _ => otherwise,
     }

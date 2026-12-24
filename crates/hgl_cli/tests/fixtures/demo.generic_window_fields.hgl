@@ -58,3 +58,4 @@ test nested_duration_window {
     assert eval nested_timed(price: [1us: 1, 2us: 2, 3us: 3]) ==
         [1us: [1], 2us: [1, 2], 3us: [1, 2, 3], 4us: [2, 3], 5us: [3]]
 }
+# eval-run: compiler, 2 tests: Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504

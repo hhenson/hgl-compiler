@@ -21,12 +21,15 @@
 //!   numbers each of those once.
 //! * **A statement whole**: [`Step::Evaluate`], [`Step::Reserve`],
 //!   [`Step::Leave`] and [`Step::Refused`] are each the one step of a
-//!   statement, and no connection is in what is evaluated.
+//!   statement, and no connection is in what is evaluated outside its
+//!   [`Inside`]s, whose places differ.
+//! * **An arm gives** what its [`Choice`] does: one connection, taken in
+//!   its last statement, where the choice gives one, and none otherwise. A
+//!   [`Block`] too. A choice's keys are those of its form, and nothing
+//!   follows a statement that ends its run (CTRL-5).
 //! * **Typed tree where #1657 leaves it**: [`Step::Hir`] stands only
 //!   before the lowered steps of a selection's branch or a composition
-//!   pass, or as the one step of a statement that holds statements;
-//!   [`Operand::Hir`] is only an ordinary `if` or a block with
-//!   statements, awaiting the graph walk, that gives a connection.
+//!   pass.
 //! * **A selection's value**: one [`selection::value`] gives is `%0`,
 //!   taken once by the run around it.
 //! * **A run's plan** ([`RunPlan`], #1950): its call takes each
@@ -40,12 +43,14 @@
 
 use std::fmt;
 
-use hgl_analyser::hir::{ExprKind, Node, Stmt, walk_block_nodes_if};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};
 
+use crate::choice::{Block, Choice};
 use crate::each::{Each, Over};
+use crate::graphs::{returning, value_statements};
 use crate::runs::RunPlan;
-use crate::selection::{self, Graph, Output, Selection, Site, Step};
-use crate::statement::{Statement, Walked};
+use crate::selection::{self, Form, Graph, Key, Output, Selection, Site, Step};
+use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Reduction, Run, Selector,
     Temp, Unwritten, Wire, Wired,
@@ -99,8 +104,15 @@ pub enum Rule {
     Whole,
     /// What is evaluated is no ordinary statement, or holds a connection.
     Evaluated,
-    /// A typed-tree operand is no form #1657 still leaves to the walk.
-    HirOperand,
+    /// An arm or a block gives a connection where its step does not, or none
+    /// where it does.
+    Gives,
+    /// An arm's key is none its choice's form has, or follows the last one.
+    ArmKey,
+    /// A statement follows one that holds what follows it.
+    Ended,
+    /// Two entries of one place's value code that wire are at one location.
+    SharedInside,
     /// A run's call does not take the input its plan gives exactly once.
     Taken(usize),
     /// Two plans of one test stand at the same place (#1950).
@@ -121,7 +133,10 @@ impl fmt::Display for Violation {
             Rule::HirStep => "is a typed-tree statement where a step is drawn".to_string(),
             Rule::Whole => "is a whole statement in a run of steps".to_string(),
             Rule::Evaluated => "evaluates no ordinary statement".to_string(),
-            Rule::HirOperand => "is a typed-tree operand of no form left to the walk".to_string(),
+            Rule::Gives => "has an arm or a block that gives other than it does".to_string(),
+            Rule::ArmKey => "has an arm for a key its form has not".to_string(),
+            Rule::Ended => "is after the statement that ends its run".to_string(),
+            Rule::SharedInside => "has two places that wire at one location".to_string(),
             Rule::Taken(index) => format!("takes in#{index} other than once"),
             Rule::SharedRun => "is a run at the place of another".to_string(),
         };
@@ -140,49 +155,13 @@ pub fn run(run: &Run, scope: Scope) -> Result<(), Vec<Violation>> {
 /// gives: a run of steps, or one step that is the statement whole.
 pub fn statement(statement: &Statement, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
-    checker.path.push("statement".to_string());
-    match statement.steps.as_slice() {
-        [Step::Hir(kept)] if !walked(kept) => checker.report(0, Rule::HirStep),
-        [Step::Evaluate(evaluate)] if !ordinary(&evaluate.statement) => {
-            checker.report(0, Rule::Evaluated);
-        }
-        [Step::Reserve(local)] if *local >= scope.locals => {
-            checker.report(0, Rule::NoLocal(*local));
-        }
-        [
-            Step::Hir(_)
-            | Step::Evaluate(_)
-            | Step::Reserve(_)
-            | Step::Leave
-            | Step::Refused { .. },
-        ] => {}
-        steps => {
-            checker.path.pop();
-            checker.space("statement", steps, &[], scope, false);
-        }
-    }
+    checker.statement(statement, &[], scope);
     checker.finish()
 }
 
-/// What #1657 still leaves to the walk whole: an `if`, a `switch`, a
-/// `while` or a block over ordinary values.
-fn walked(statement: &Stmt) -> bool {
-    match statement {
-        Stmt::While { .. } => true,
-        Stmt::Switch { selector, .. } => !selector.is_connection(),
-        Stmt::Expr(value) => match &value.kind {
-            ExprKind::If { condition, .. } => !condition.is_connection(),
-            ExprKind::Block { .. } => true,
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// True for value code that gives and takes no connection (#1042). What an
-/// `if`, a block or a loop inside it holds is not looked at: its
-/// statements may wire, until lowering walks them (#1657).
-fn ordinary(statement: &Stmt) -> bool {
+/// True for a statement of value code that gives and takes no connection
+/// outside `inside`, what of it wires (#1042).
+fn evaluated(statement: &Stmt, inside: &[Inside]) -> bool {
     let form = matches!(
         statement,
         Stmt::Declare { .. }
@@ -192,18 +171,27 @@ fn ordinary(statement: &Stmt) -> bool {
             | Stmt::Inject { .. }
             | Stmt::Return { value: Some(_), .. }
     );
+    form && ordinary(std::slice::from_ref(statement), None, inside)
+}
+
+/// True where value code holds no connection outside `inside`. A list's
+/// entries are not looked at: they have names of their own.
+fn ordinary(statements: &[Stmt], value: Option<&Expr>, inside: &[Inside]) -> bool {
     let mut connection = false;
-    walk_block_nodes_if(std::slice::from_ref(statement), None, &mut |node| {
+    walk_block_nodes_if(statements, value, &mut |node| {
         let Node::Expression(value) = node else {
             return true;
         };
-        connection |= value.is_connection();
-        !matches!(
-            value.kind,
-            ExprKind::If { .. } | ExprKind::Block { .. } | ExprKind::ListComprehension { .. }
-        )
+        // One that returns from the graph, or has a path with no value, is
+        // the target's to refuse.
+        let apart = matches!(value.kind, ExprKind::If { .. } | ExprKind::Block { .. })
+            && (inside.iter().any(|entry| entry.at == value.at)
+                || returning(Some(value))
+                || value_statements(value).is_none());
+        connection |= value.is_connection() && !apart;
+        !apart && !matches!(value.kind, ExprKind::ListComprehension { .. })
     });
-    form && !connection
+    !connection
 }
 
 /// Checks a selection [`selection::value`] gives: the one step of a
@@ -328,9 +316,9 @@ pub(crate) fn debug_run(result: &Result<Run, Unwritten>, site: &Site, inputs: us
 }
 
 /// In a debug build, panics where a statement breaks a rule.
-pub(crate) fn debug_statement(value: &Walked, site: &Site) {
+pub(crate) fn debug_statement(value: &Statement, site: &Site) {
     if cfg!(debug_assertions) {
-        fail(statement(&value.statement, scope(site, 0)), || {
+        fail(statement(value, scope(site, 0)), || {
             crate::print::Printer::new(site.program)
                 .with_locals(site.locals)
                 .statement(value)
@@ -399,6 +387,128 @@ impl Checker {
             step,
             rule,
         });
+    }
+
+    /// Checks one statement, whose `tail` operands take what it gives.
+    fn statement(&mut self, statement: &Statement, tail: &[&Operand], scope: Scope) {
+        self.path.push("statement".to_string());
+        let whole = match statement.steps.as_slice() {
+            [Step::Evaluate(evaluate)] => {
+                if !evaluated(&evaluate.statement, &evaluate.inside) {
+                    self.report(0, Rule::Evaluated);
+                }
+                self.inside(&evaluate.inside, 0, scope);
+                true
+            }
+            [Step::Reserve(local)] => {
+                if *local >= scope.locals {
+                    self.report(0, Rule::NoLocal(*local));
+                }
+                true
+            }
+            [Step::Leave | Step::Refused { .. }] => true,
+            _ => false,
+        };
+        self.path.pop();
+        if !whole {
+            self.space("statement", &statement.steps, tail, scope, false);
+        }
+    }
+
+    /// Checks `body`, a run of statements, of which the last gives `from`.
+    fn body(&mut self, label: String, body: &[Statement], from: Option<&Operand>, scope: Scope) {
+        self.path.push(label);
+        for (index, statement) in body.iter().enumerate() {
+            let last = index + 1 == body.len();
+            if statement.ends && !last {
+                self.report(index + 1, Rule::Ended);
+            }
+            self.path.push(index.to_string());
+            let tail: Vec<_> = from.filter(|_| last).into_iter().collect();
+            self.statement(statement, &tail, scope);
+            self.path.pop();
+        }
+        self.path.pop();
+    }
+
+    /// Checks what of the value code of the step at `step` wires.
+    fn inside(&mut self, inside: &[Inside], step: usize, scope: Scope) {
+        for (index, entry) in inside.iter().enumerate() {
+            if inside[..index].iter().any(|other| other.at == entry.at) {
+                self.report(step, Rule::SharedInside);
+            }
+            self.body(format!("inside {index}"), &entry.body, None, scope);
+        }
+    }
+
+    /// Value code a step or an operand holds.
+    fn value(&mut self, space: &Space, value: &Ordinary) {
+        if !ordinary(&[], Some(&value.value), &value.inside) {
+            self.report(space.step, Rule::Evaluated);
+        }
+        self.path.push(format!("step {}", space.step));
+        let scope = Scope {
+            inputs: 0,
+            ..space.scope
+        };
+        self.inside(&value.inside, space.step, scope);
+        self.path.pop();
+    }
+
+    fn local(&mut self, space: &Space, local: LocalId) {
+        if local >= space.scope.locals {
+            self.report(space.step, Rule::NoLocal(local));
+        }
+    }
+
+    fn choice(&mut self, space: &mut Space, choice: &Choice) {
+        self.value(space, &choice.on);
+        for &local in &choice.binds {
+            self.local(space, local);
+        }
+        for (number, arm) in choice.arms.iter().enumerate() {
+            let last = number + 1 == choice.arms.len();
+            let known = match (choice.form, &arm.key) {
+                (Form::If, Key::Condition(value)) => *value == (number == 0) && number < 2,
+                (Form::Switch, Key::Label(_)) => true,
+                (Form::Switch, Key::Default | Key::Unmatched) => last,
+                _ => false,
+            };
+            if !known {
+                self.report(space.step, Rule::ArmKey);
+            }
+            if arm.gives.is_some() != choice.gives.is_some() {
+                self.report(space.step, Rule::Gives);
+            }
+            self.within(
+                space,
+                format!("arm {number}"),
+                &arm.body,
+                arm.gives.as_ref(),
+            );
+        }
+    }
+
+    fn block(&mut self, space: &mut Space, block: &Block) {
+        if block.from.is_some() != block.gives.is_some() {
+            self.report(space.step, Rule::Gives);
+        }
+        self.within(space, "body".to_string(), &block.body, block.from.as_ref());
+    }
+
+    /// The statements `body` of the step at `space.step`. They share its
+    /// graph's locals, and none of its inputs or temps.
+    fn within(&mut self, space: &Space, label: String, body: &[Statement], from: Option<&Operand>) {
+        if from.is_some() && body.is_empty() {
+            self.report(space.step, Rule::Gives);
+        }
+        self.path.push(format!("step {}", space.step));
+        let scope = Scope {
+            inputs: 0,
+            ..space.scope
+        };
+        self.body(label, body, from, scope);
+        self.path.pop();
     }
 
     /// Checks `steps` as one temp space whose `tail` operands take what
@@ -479,6 +589,8 @@ impl Checker {
                 self.path.pop();
             }
             Step::Each(each) => self.each(space, each),
+            Step::Choice(choice) => self.choice(space, choice),
+            Step::Block(block) => self.block(space, block),
             Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => {
                 self.report(at, Rule::Whole);
             }
@@ -496,8 +608,10 @@ impl Checker {
             }
             Wired::Child { of, by, .. } => {
                 self.result(space, of);
-                if let Selector::Followed { key, .. } = &**by {
-                    self.result(space, key);
+                match &**by {
+                    Selector::Followed { key, .. } => self.result(space, key),
+                    Selector::At(index) => self.value(space, index),
+                    Selector::Member { .. } => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {
@@ -579,8 +693,14 @@ impl Checker {
     }
 
     fn each(&mut self, space: &mut Space, each: &Each) {
-        if let Over::Children { list, .. } = &each.over {
-            self.result(space, list);
+        match &each.over {
+            Over::Children { list, .. } => self.result(space, list),
+            Over::Range { lower, upper } => {
+                self.value(space, lower);
+                self.value(space, upper);
+            }
+            Over::Values(value) | Over::While(value) => self.value(space, value),
+            Over::Positions { .. } => {}
         }
         let tail: Vec<_> = each.entry.iter().map(|entry| &entry.from).collect();
         self.path.push(format!("step {}", space.step));
@@ -656,19 +776,7 @@ impl Checker {
                 self.report(at, Rule::NoInput(*index));
             }
             Operand::Input { index } => space.inputs[*index] += 1,
-            Operand::Hir { value } => {
-                // CTRL-1, CTRL-10: only these two forms await the graph
-                // walk, and only where they give a connection (FN-3).
-                let walked = value.is_connection()
-                    && match &value.kind {
-                        ExprKind::If { condition, .. } => !condition.is_connection(),
-                        ExprKind::Block { statements, .. } => !statements.is_empty(),
-                        _ => false,
-                    };
-                if !walked {
-                    self.report(at, Rule::HirOperand);
-                }
-            }
+            Operand::Value { value } => self.value(space, value),
             _ => {}
         }
     }
@@ -685,6 +793,8 @@ fn outputs(step: &Step) -> &[Output] {
             .entry
             .as_ref()
             .map_or(&[], |entry| std::slice::from_ref(&entry.gives)),
+        Step::Choice(choice) => choice.gives.as_slice(),
+        Step::Block(block) => block.gives.as_slice(),
         Step::Evaluate(_)
         | Step::Reserve(_)
         | Step::Leave

@@ -76,7 +76,7 @@ fn list_entries_consume_their_producers_once() {
 fn replacement_saves_each_parent_before_writing_back() {
     let program = program(&[("m.hgl", CHILDREN)]);
     let at = At::new(&program, "move_start", 1);
-    let run = at.lower(1).statement.steps;
+    let run = at.lower(1).steps;
     let [Step::Wire(rhs), Step::Wire(update)] = run.as_slice() else {
         panic!("expected the RHS and one saved path")
     };
@@ -246,7 +246,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
 fn list_entries_share_definite_bindings() {
     let program = program(&[("m.hgl", CHILDREN)]);
     let at = At::new(&program, "bind", 1);
-    let run = at.lower(1).statement.steps;
+    let run = at.lower(1).steps;
     let [
         Step::Selection(first),
         Step::Selection(second),
@@ -267,7 +267,7 @@ fn list_entries_share_definite_bindings() {
 fn compound_assignment_keeps_the_left_parents_across_a_rebinding() {
     let program = program(&[("m.hgl", CHILDREN)]);
     let at = At::new(&program, "shift", 1);
-    let run = at.lower(1).statement.steps;
+    let run = at.lower(1).steps;
     let root = at.local("next");
     let [
         tuple,

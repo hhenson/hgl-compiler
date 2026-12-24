@@ -87,3 +87,4 @@ test overloads {
     assert eval a_over([1, 2]) == [102, 103]
     assert eval a_over_marked([1, 2]) == [101, 102]
 }
+# eval-run: compiler, 6 tests: the wiring of a plain output where the function type marks its result `ref`, for each kind of function given (#2381)

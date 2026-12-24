@@ -1,0 +1,93 @@
+module demo.result_forms
+
+# TYPE-13, TYPE-14: a nullable result, a list of results, and a dictionary of
+# nullable results.
+
+errors { "probe.negative" }
+
+const fn twice(value: i64) -> result<i64, error> {
+    if value < 0 { return err(error(message: "negative", code: "probe.negative")) }
+    return ok(value * 2)
+}
+const fn told(answer: result<i64, error>) -> str {
+    if is_ok(answer) { return convert<str>(answer.value) }
+    return answer.error.message
+}
+const fn maybe(answer: result<i64, error>?) -> str {
+    if answer == null { return "none" }
+    return told(answer)
+}
+
+# A nullable result is one endpoint.
+fn asked(value: i64) -> result<i64, error>? {
+    when {
+        if value == 0 { return null }
+        return twice(value)
+    }
+}
+fn tell(answer: result<i64, error>?) -> str {
+    when { return maybe(answer) }
+}
+fn heard(value: i64) -> str => tell(asked(value))
+fn missing(value: i64) -> bool => asked(value) == null
+test a_nullable_result {
+    assert eval heard(value: [1, 0, -1]) == ["2", "none", "negative"]
+    assert eval missing(value: [1, 0, -1]) == [false, true, false]
+}
+
+# A list of results.
+fn both(value: i64) -> list<result<i64, error>, 2> {
+    when { return [twice(value), twice(-value)] }
+}
+fn second(answers: list<result<i64, error>, 2>) -> str {
+    when modified(answers[1]) { return told(answers[1]) }
+}
+fn grown(value: i64) -> list<result<i64, error>> {
+    when { return [twice(value)] }
+}
+fn first(answers: list<result<i64, error>>) -> str {
+    when valid(answers[0]) { return told(answers[0]) }
+}
+fn seconds(value: i64) -> str => second(both(value))
+fn firsts(value: i64) -> str => first(grown(value))
+test a_list_of_results {
+    assert eval seconds(value: [1, -1]) == ["negative", "2"]
+    assert eval firsts(value: [1, -1]) == ["2", "negative"]
+}
+
+# A dictionary of nullable results.
+fn kept(key: str, value: i64) -> dict<str, result<i64, error>?> {
+    when {
+        if value == 0 { return delta<dict<str, result<i64, error>?>>(updated: {key: delta<result<i64, error>?>()}) }
+        return delta<dict<str, result<i64, error>?>>(updated: {key: twice(value)})
+    }
+}
+fn at_a(answers: dict<str, result<i64, error>?>) -> str {
+    when modified(answers["a"]) { return maybe(answers["a"]) }
+}
+fn held(key: str, value: i64) -> str => at_a(kept(key, value))
+test a_dictionary_of_nullable_results {
+    assert eval held(key: ["a", "b", "a", "a"], value: [1, 1, 0, -1]) == ["2", _, "none", "negative"]
+}
+
+# FILT-6.
+fn doubled(value: i64) -> result<i64, error>? {
+    when {
+        if value == 0 { return null }
+        if value < 0 { return err(error(message: "negative")) }
+        return ok(value * 2)
+    }
+}
+fn heard_text(answer: result<i64, error>) -> str {
+    when {
+        if is_ok(answer) { return convert<str>(answer.value) }
+        return answer.error.message
+    }
+}
+fn present(value: i64) -> str {
+    let kept: result<i64, error> = not_null(doubled(value))
+    return heard_text(kept)
+}
+test a_filter_of_a_nullable_result { assert eval present(value: [1, 0, -1]) == ["2", _, "negative"] }
+
+# eval-run: compiler, 4 tests: Hgraph's `TS` of a nullable result, and a result as a part of a list or a dictionary (#2600, #2320)

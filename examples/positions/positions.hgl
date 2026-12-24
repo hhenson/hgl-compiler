@@ -136,6 +136,32 @@ test the_last_fill_of_each_instrument_is_kept_whole {
     ]
 }
 
+/** The side of the market a fill is on. */
+export enum Side { buy, sell }
+
+/** Each fill's size, under its side. */
+fn sizes(fill: atomic<Fill>) -> dict<Side, i64> {
+    when {
+        if fill.quantity < 0 { return delta<dict<Side, i64>>(updated: [Side.sell: -fill.quantity]) }
+        return delta<dict<Side, i64>>(updated: [Side.buy: fill.quantity])
+    }
+}
+
+/** The quantity bought and the quantity sold, over every instrument. */
+export fn traded(fill: atomic<Fill>) -> dict<Side, i64> => map(net, sizes(fill))
+
+test each_side_of_the_market_keeps_its_own_total {
+    assert eval traded(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == [
+        delta<dict<Side, i64>>(updated: [Side.buy: 100]),
+        delta<dict<Side, i64>>(updated: [Side.buy: 150]),
+        delta<dict<Side, i64>>(updated: [Side.sell: 40]),
+    ]
+}
+
 /** Bought and sold quantities as signed changes to one position. */
 fn signed_changes(bought: i64, sold: i64) -> list<i64, 2> => [bought, -sold]
 

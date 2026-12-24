@@ -1,0 +1,73 @@
+module demo.nested_collections
+
+# TYPE-9: a list whose positions are sets or dictionaries.
+
+fn sets(rows: list<set<i64>, 1>) -> i64 { when { return 1 } }
+fn dicts(rows: list<dict<str, i64>, 1>) -> i64 { when { return 1 } }
+test a_position_is_a_collection {
+    assert eval sets([[[7]]]) == [1]
+    assert eval dicts([[["a": 7]]]) == [1]
+}
+
+const fn sum(members: set<i64>) -> i64 {
+    var total = 0
+    for member in members { total += member }
+    return total
+}
+
+# A list's position that is a set publishes by its own delta.
+fn seen(rows: list<set<i64>>) -> str {
+    when modified(rows) { return convert<str>(delta_value(rows)) }
+}
+fn second(rows: list<set<i64>, 2>) -> i64 {
+    when modified(rows[1]) { return sum(rows[1]) }
+}
+fn added(rows: list<set<i64>, 2>) -> i64 {
+    when modified(rows[1]) { return sum(delta_value(rows[1]).added) }
+}
+fn echoed(rows: list<set<i64>, 2>) -> list<set<i64>, 2> {
+    when { return delta_value(rows) }
+}
+fn whole(rows: list<set<i64>, 2>) -> i64 {
+    when all_valid(rows) {
+        var total = 0
+        for row in rows { total += sum(row) }
+        return total
+    }
+}
+fn grown(step: i64) -> list<set<i64>> {
+    when {
+        if step == 0 { return [{1,}] }
+        return delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {step,}, removed: {1,})})
+    }
+}
+fn grown_text(step: i64) -> str => seen(grown(step))
+test sets_in_a_list {
+    assert eval second(rows: [[{1,}, {2,}], delta<list<set<i64>, 2>>(updated: {1: delta<set<i64>>(added: {5,})})]) == [2, 7]
+    assert eval added(rows: [[{1,}, {2,}], delta<list<set<i64>, 2>>(updated: {1: delta<set<i64>>(added: {5,})})]) == [2, 5]
+    assert eval whole(rows: [[{1,}, {2,}], delta<list<set<i64>, 2>>(updated: {1: delta<set<i64>>(removed: {2,})})]) == [3, 1]
+    assert eval echoed(rows: [[{1,}, {2,}], delta<list<set<i64>, 2>>(updated: {1: delta<set<i64>>(added: {5,})})]) ==
+        [[{1,}, {2,}], delta<list<set<i64>, 2>>(updated: {1: delta<set<i64>>(added: {5,})})]
+    assert eval grown_text(step: [0, 9]) == [
+        "delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {1,})}, size_modified: 1)",
+        "delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {9,}, removed: {1,})})",
+    ]
+}
+
+fn booked(rows: list<dict<str, i64>, 2>) -> i64 {
+    when modified(rows[0]["a"]) { return rows[0]["a"] }
+}
+fn relayed(rows: list<dict<str, i64>, 2>) -> list<dict<str, i64>, 2> {
+    when { return delta_value(rows) }
+}
+fn keyed(rows: dict<str, list<set<i64>, 1>>) -> i64 {
+    when valid(rows["a"][0]) { return sum(rows["a"][0]) }
+}
+test dictionaries_in_a_list {
+    assert eval booked(rows: [[["a": 1], ["b": 2]], delta<list<dict<str, i64>, 2>>(updated: {0: delta<dict<str, i64>>(updated: {"a": 4})})]) == [1, 4]
+    assert eval relayed(rows: [[["a": 1], ["b": 2]], delta<list<dict<str, i64>, 2>>(updated: {0: delta<dict<str, i64>>(removed: {"a",})})]) ==
+        [[["a": 1], ["b": 2]], delta<list<dict<str, i64>, 2>>(updated: {0: delta<dict<str, i64>>(removed: {"a",})})]
+    assert eval keyed(rows: [["a": [{1, 4}]]]) == [5]
+}
+
+# eval-run: compiler, 3 tests: The set and dictionary publishers as parts of a list's (#2587)

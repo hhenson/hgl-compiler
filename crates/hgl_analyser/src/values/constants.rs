@@ -126,19 +126,14 @@ impl<'a> Typer<'a> {
 
     /// A default reads no formal argument (UNIT-7): none is in scope.
     pub(super) fn leave_formals_out(&mut self) {
-        self.flow.locals.clear();
-        self.flow.declared.clear();
-        self.flow.assigned.clear();
+        self.flow.leave_locals_out();
     }
 
     /// Keep local IDs relative to this default alone (UNIT-7).
     pub(super) fn take_default(&mut self, value: Expr) -> DefaultExpr {
-        self.flow.declared.clear();
-        self.flow.assigned.clear();
-        self.flow.returned = false;
         DefaultExpr {
             value,
-            locals: std::mem::take(&mut self.flow.locals),
+            locals: self.flow.take_default_locals(),
         }
     }
 
@@ -157,7 +152,7 @@ impl<'a> Typer<'a> {
         // lexical read has neither.
         let arguments: Vec<_> = self
             .flow
-            .field_passes
+            .field_passes()
             .iter()
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
@@ -175,7 +170,7 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         let arguments: Vec<_> = self
             .flow
-            .field_passes
+            .field_passes()
             .iter()
             .map(|(at, value)| (*at, value))
             .collect();

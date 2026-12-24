@@ -67,3 +67,4 @@ test callback_operator_uses_dependent_argument_types {
     assert packs::call_operator(packs::choose, 2.0) == 51
     assert packs::call_operator(packs::choose, item: "price") == 51
 }
+# eval-run: compiler, 12 tests: baseline 2026-12-06

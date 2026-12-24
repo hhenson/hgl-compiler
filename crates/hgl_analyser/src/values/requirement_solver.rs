@@ -85,6 +85,9 @@ struct SolverProgress {
     /// parameter of the body was not told only because no one candidate
     /// takes every type the parameter stands for (GEN-7b).
     open_types: u32,
+    /// How many requirements were not told because a declaration of the
+    /// operator they name is rejected where it is written (ERR-9).
+    misdeclared: u32,
     /// How many times a test of a requirement has come, with a
     /// negation on the way, back to a requirement still being tested
     /// in this reading (GEN-16). Each check that found one is not told,
@@ -584,6 +587,16 @@ impl Solver {
     /// Number of requirements [`Solver::note_open_type`] has noted.
     pub(in crate::values) fn open_types(&self) -> u32 {
         self.progress.open_types
+    }
+
+    /// Notes a requirement of an operator with a rejected declaration.
+    pub(in crate::values) fn note_misdeclared(&mut self) {
+        self.progress.misdeclared += 1;
+    }
+
+    /// Number of requirements [`Solver::note_misdeclared`] has noted.
+    pub(in crate::values) fn misdeclared(&self) -> u32 {
+        self.progress.misdeclared
     }
 
     /// The number of candidate requirements currently under test (GEN-13).
@@ -1327,6 +1340,7 @@ mod tests {
             progress: SolverProgress {
                 past_requiring: 1,
                 open_types: 0,
+                misdeclared: 0,
                 cycles: 2,
                 flips: 1,
                 unjudged: None,

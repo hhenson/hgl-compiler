@@ -96,6 +96,17 @@ impl Emitter<'_> {
                 read = format!("{child_name}.as<{schema}>()");
                 preserved = true;
             }
+            // MAP-9: hgraph gives the key on one endpoint. A key that has
+            // parts is taken as an atomic, and given on by its parts.
+            if matches!(input.source, MapSource::Key)
+                && let Some(whole) = super::keyed::whole_key(self.program, ty)
+            {
+                let Some(held) = self.temporal_schema(&whole, at) else {
+                    return "0".to_string();
+                };
+                parameter = format!("::hgraph::Port<{held}> {child_name}");
+                read = format!("::hglrt::whole_parts<{schema}>({WIRING}, {child_name})");
+            }
             // MAP-2, EXPR-7, EXPR-9, EXPR-15: the callback may read a part of
             // a struct, tuple or fixed list given whole. Whether that is made
             // of separate connections is known where the map is wired.

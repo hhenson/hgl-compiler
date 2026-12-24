@@ -852,6 +852,9 @@ impl Family for Structs {
             emitter.unsupported(*at, "this assignment to a part of `out`");
             return true;
         }
+        if super::windows::refuses_whole(emitter, value) {
+            return true;
+        }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
@@ -1005,7 +1008,7 @@ impl Emitter<'_> {
             }
             Form::Struct(_) | Form::Tuple(_) => {
                 // GEN-21e.3: a compound RHS may rebind the original local.
-                let port = if save_parent && !matches!(of, Ok(Operand::Temp { .. })) {
+                let port = if save_parent && !printer.holds(of) {
                     Printer::hold(self, scope, "parent", "auto", port)
                 } else {
                     port

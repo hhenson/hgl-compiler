@@ -53,7 +53,7 @@ impl Emitter<'_> {
                 self.missing(at, "this field of a run's configuration");
                 return "{}".to_string();
             };
-            let mut written = self.expression(scope, value);
+            let mut written = self.expression(scope, &value.value);
             if bounds.sequenced {
                 let held = names::temporary("bound", self.temporary());
                 steps.push_str(&format!("const auto {held} = {written}; "));

@@ -204,3 +204,4 @@ const fn pack_key_must_be_constant(key: i64, items: ...i64) -> i64 => items[key]
 
 # expect-error(type, "type.mismatch")
 const fn named_pack_is_not_a_bool<...A>(items: ...{A}) -> bool => items
+# eval-run: compiler, 9 tests: baseline 2026-12-06

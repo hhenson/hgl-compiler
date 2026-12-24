@@ -1,0 +1,188 @@
+module demo.composite_entries
+
+# TYPE-9, TIME-7, TYPE-16: a dictionary whose entries are structs or lists.
+
+struct Quote {
+    bid: i64
+    size: i64
+}
+
+const fn text(value: i64?) -> str => if value == null { "-" } else { convert<str>(value) }
+
+# ---- A struct entry: one field ticks ------------------------------------------------
+
+fn quotes(step: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        # Whole.
+        if step == 0 { out = ["a": Quote(bid: 1, size: 2)] }
+        # One field of one entry.
+        if step == 1 { out = delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 5)]) }
+        # A new entry, given in part.
+        if step == 2 { out = delta<dict<str, Quote>>(updated: ["b": delta<Quote>(bid: 7)]) }
+        # Removed and given again in one evaluation: a new entry (TIME-7).
+        if step == 3 {
+            out = delta<dict<str, Quote>>(removed: ["a"])
+            out = delta<dict<str, Quote>>(updated: ["a": delta<Quote>(bid: 9)])
+        }
+        # Whole: `b` goes, and the same value again ticks.
+        if step == 4 { out = ["a": Quote(bid: 9, size: 9)] }
+        if step == 5 { out = delta<dict<str, Quote>>(removed: ["zzz"]) }
+        if step == 6 { out = {:} }
+    }
+}
+fn told(book: dict<str, Quote>) -> str {
+    when modified(book) {
+        let change = delta_value(book)
+        var said = ""
+        for key, moved in change.updated { said += format("{}:{}/{} ", key, text(moved.bid), text(moved.size)) }
+        return format("{}{}", said, change.removed)
+    }
+}
+fn quotes_told(step: i64) -> str => told(quotes(step))
+test struct_whole_then_field {
+    assert eval quotes_told(step: [0, 1, 5]) == ["a:1/2 {,}", "a:-/5 {,}"]
+}
+test struct_new_entry { assert eval quotes_told(step: [0, 2]) == ["a:1/2 {,}", "b:7/- {,}"] }
+test struct_restored { assert eval quotes_told(step: [0, 3]) == ["a:1/2 {,}", "a:9/- {,}"] }
+test struct_whole_again {
+    assert eval quotes_told(step: [0, 2, 4, 4]) == ["a:1/2 {,}", "b:7/- {,}", "a:9/9 {\"b\",}", "a:9/9 {,}"]
+}
+test struct_empty { assert eval quotes_told(step: [6, 6, 0, 6, 6]) == ["{,}", _, "a:1/2 {,}", "{\"a\",}"] }
+test struct_removal_alone_makes_it_valid { assert eval quotes_told(step: [5, 5]) == ["{,}"] }
+
+# A read whole needs every field of every entry (TIME-1).
+fn total(book: dict<str, Quote>) -> i64 {
+    when {
+        var sum = 0
+        for key, quote in book { sum += quote.bid * quote.size }
+        return sum
+    }
+}
+fn totals(step: i64) -> i64 => total(quotes(step))
+test struct_read_whole { assert eval totals(step: [0, 1, 4]) == [2, 5, 81] }
+test struct_read_partial { assert raises("value.unset_read") { let got = eval totals(step: [0, 2]) } }
+test struct_restored_partial { assert raises("value.unset_read") { let got = eval totals(step: [0, 3]) } }
+
+# An entry, and a field of it, as endpoints.
+fn entry(book: dict<str, Quote>) -> str {
+    when {
+        if !valid(book["a"]) { return "none" }
+        let size = if valid(book["a"].size) { convert<str>(book["a"].size) } else { "unset" }
+        return format("{} {} {} {}", size, all_valid(book["a"]), modified(book["a"].size), modified(book["a"]))
+    }
+}
+fn entries(step: i64) -> str => entry(quotes(step))
+test struct_entry {
+    assert eval entries(step: [6, 0, 1, 2, 3]) ==
+        ["none", "2 true true true", "5 true true true", "5 true false false", "unset false false true"]
+}
+fn entry_whole(book: dict<str, Quote>) -> Quote { when all_valid(book["a"]) { return book["a"] } }
+fn entry_wholes(step: i64) -> Quote => entry_whole(quotes(step))
+test struct_entry_whole {
+    assert eval entry_wholes(step: [0, 1]) == [Quote(bid: 1, size: 2), Quote(bid: 1, size: 5)]
+}
+fn entry_delta(book: dict<str, Quote>) -> bool {
+    when modified(book["a"]) { return delta_value(book["a"]) == delta<Quote>(size: 5) }
+}
+fn entry_deltas(step: i64) -> bool => entry_delta(quotes(step))
+test struct_entry_delta { assert eval entry_deltas(step: [0, 1]) == [false, true] }
+
+# In a graph.
+fn child(step: i64) -> i64 => quotes(step)["a"].size
+test struct_child { assert eval child(step: [0, 2, 1]) == [2, _, 5] }
+const fn worth(quote: Quote) -> i64 => quote.bid * quote.size
+fn worths(step: i64) -> dict<str, i64> => map(worth, quotes(step))
+test struct_mapped { assert eval worths(step: [0, 1]) == [["a": 2], ["a": 5]] }
+fn as_is(book: dict<str, Quote>) -> dict<str, Quote> => book
+test struct_traced {
+    assert eval as_is(book: [["a": Quote(bid: 1, size: 2)], delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 4)])]) ==
+        [["a": Quote(bid: 1, size: 2)], delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 4)])]
+}
+fn constant_book() -> dict<str, Quote> => ["a": Quote(bid: 3, size: 4)]
+fn from_constant() -> i64 => total(constant_book())
+test struct_constant { assert eval from_constant() == [12] }
+
+# ---- A list entry ------------------------------------------------------------------
+
+fn rows(step: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = ["a": [1, 2, 3]] }
+        # A position, and one past the end, which extends the list.
+        if step == 1 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [1: 20, 3: 40])]) }
+        # Smaller by two (TYPE-16).
+        if step == 2 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(size_modified: -2)]) }
+        if step == 3 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(size_modified: 1)]) }
+        # A new entry, given in part: the positions before it hold nothing.
+        if step == 4 { out = delta<dict<str, list<i64>>>(updated: ["b": delta<list<i64>>(updated: [1: 5])]) }
+        if step == 5 {
+            out = delta<dict<str, list<i64>>>(removed: ["a"])
+            out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [0: 9])])
+        }
+        if step == 6 { out = ["a": [7]] }
+        if step == 7 { out = ["a": []] }
+        if step == 8 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [step - 9: 5])]) }
+    }
+}
+# A dictionary promises no order (CTRL-12).
+const fn places(updated: dict<i64, i64>) -> str {
+    var said = ""
+    for want in 0..<4 { for at, value in updated { if at == want { said += format("{}={},", at, value) } } }
+    return said
+}
+const fn marks(removed: set<i64>) -> str {
+    var said = ""
+    for want in 0..<4 { for at in removed { if at == want { said += format("{},", at) } } }
+    return said
+}
+fn rows_told(rows: dict<str, list<i64>>) -> str {
+    when modified(rows) {
+        let change = delta_value(rows)
+        var said = ""
+        for key, moved in change.updated {
+            said += format("{}:{} {} {} ", key, places(moved.updated), marks(moved.removed), text(moved.size_modified))
+        }
+        return format("{}{}", said, change.removed)
+    }
+}
+fn rows_seen(step: i64) -> str => rows_told(rows(step))
+test list_whole_then_parts {
+    assert eval rows_seen(step: [0, 1, 2, 3]) ==
+        ["a:0=1,1=2,2=3,  3 {,}", "a:1=20,3=40,  4 {,}", "a: 2,3, 2 {,}", "a: 1, 1 {,}"]
+}
+test list_new_entry { assert eval rows_seen(step: [0, 4]) == ["a:0=1,1=2,2=3,  3 {,}", "b:1=5,  2 {,}"] }
+test list_whole_shorter {
+    assert eval rows_seen(step: [0, 6, 6, 7, 7]) ==
+        ["a:0=1,1=2,2=3,  3 {,}", "a:0=7, 1,2, 1 {,}", "a:0=7,  - {,}", "a: 0, 0 {,}"]
+}
+test list_empty_first { assert eval rows_seen(step: [7]) == ["a:  - {,}"] }
+fn sums(rows: dict<str, list<i64>>) -> i64 {
+    when {
+        var sum = 0
+        for key, row in rows { for value in row { sum = sum * 10 + value } }
+        return sum
+    }
+}
+fn summed(step: i64) -> i64 => sums(rows(step))
+test list_read_whole { assert eval summed(step: [0, 2, 6]) == [123, 1, 7] }
+test list_restored { assert eval summed(step: [0, 5]) == [123, 9] }
+test list_hole { assert raises("value.unset_read") { let got = eval summed(step: [0, 4]) } }
+test list_position_below_zero { assert raises("value.index_out_of_range") { let got = eval summed(step: [0, 8]) } }
+fn position(rows: dict<str, list<i64>>) -> str {
+    when {
+        if valid(rows["a"][1]) { return format("{} {}", rows["a"][1], modified(rows["a"][1])) }
+        return "none"
+    }
+}
+fn positions(step: i64) -> str => position(rows(step))
+test list_position { assert eval positions(step: [0, 1, 4, 6]) == ["2 true", "20 true", "20 false", "none"] }
+fn graph_position(step: i64) -> i64 => rows(step)["a"][1]
+test list_graph_position { assert eval graph_position(step: [0, 1]) == [2, 20] }
+fn rows_as_is(rows: dict<str, list<i64>>) -> dict<str, list<i64>> => rows
+test list_traced {
+    assert eval rows_as_is(rows: [["a": [1, 2]], ["a": [1]], ["b": []]]) ==
+        [["a": [1, 2]], delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [0: 1], removed: [1], size_modified: 1)]), ["b": []]]
+}
+
+# eval-run: compiler, 27 tests: Hgraph keyed writes of a struct or a list entry through its own form's publisher, not hgraph's delta of the dictionary, and views of an entry's parts #2708

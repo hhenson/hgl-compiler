@@ -85,3 +85,4 @@ fn bound_single(values: dict<str, dict<str, dict<str, i64>>>) -> i64 {
 test bound_single_child_failure_points_to_the_read {
     assert eval bound_single(values: [["a": ["b": []]]]) == [1]
 }
+# eval-run: compiler, 5 tests: baseline 2026-12-06

@@ -536,7 +536,7 @@ impl<'a> Typer<'a> {
                 && matches!(
                     &root.kind,
                     ExprKind::Local(local) | ExprKind::Narrowed(local) if matches!(
-                        self.flow.locals[*local].kind,
+                        self.flow.locals()[*local].kind,
                         LocalKind::Var | LocalKind::State | LocalKind::Cache
                     )
                 );
@@ -555,7 +555,7 @@ impl<'a> Typer<'a> {
             }
             match &root.kind {
                 ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::DeferredPresent(local) => {
-                    let declared = &self.flow.locals[*local];
+                    let declared = &self.flow.locals()[*local];
                     if !matches!(
                         declared.kind,
                         LocalKind::Var | LocalKind::State | LocalKind::Cache
@@ -595,7 +595,7 @@ impl<'a> Typer<'a> {
                     }
                 }
                 ExprKind::PackEntry { pack, .. } => {
-                    let declared = &self.flow.locals[*pack];
+                    let declared = &self.flow.locals()[*pack];
                     reports.push(
                         error(
                             Category::Name,
@@ -841,7 +841,7 @@ impl<'a> Typer<'a> {
                             .inputs
                             .const_inputs
                             .iter()
-                            .any(|(parameter, _)| *parameter == self.flow.locals[local].at)
+                            .any(|(parameter, _)| *parameter == self.flow.locals()[local].at)
                     })
         })
     }
@@ -889,7 +889,7 @@ impl<'a> Typer<'a> {
             };
             given.push((
                 argument.value.at,
-                self.flow.locals[capability].name.clone(),
+                self.flow.locals()[capability].name.clone(),
                 format!("`{}` is written as {open}", parameter.name),
             ));
         }

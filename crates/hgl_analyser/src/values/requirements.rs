@@ -16,7 +16,9 @@ mod rejections;
 mod solving;
 mod stated;
 mod type_pass;
-pub(super) use constants::{all_known, resolved_default_argument, resolved_default_constant};
+pub(super) use constants::{
+    all_known, known_constant, resolved_default_argument, resolved_default_constant,
+};
 use constants::{compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
@@ -695,6 +697,7 @@ impl<'a> Typer<'a> {
         self.solver.clear_idle_rejections();
         let past_requiring = self.solver.past_requiring();
         let open_types = self.solver.open_types();
+        let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) =
             self.requires_told_with_laws(callee, generics, &[], None, laws)
@@ -797,6 +800,7 @@ impl<'a> Typer<'a> {
                 );
             }
             None if judgeable(program, callee, generics)
+                && self.solver.misdeclared() == misdeclared
                 && !rejected_where_written(self.results.diagnostics, &condition) =>
             {
                 self.reject(
@@ -1123,7 +1127,7 @@ impl<'a> Typer<'a> {
         if memberships.is_empty() {
             combinations.push(Vec::new());
         }
-        let bound = self.flow.bound.clone();
+        let bound = self.flow.bound().to_vec();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
@@ -2072,6 +2076,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
     ) {
         let past_requiring = self.solver.past_requiring();
+        let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
@@ -2094,6 +2099,7 @@ impl<'a> Typer<'a> {
                 Some(_) => return,
                 None if unvalued.is_some() => untold(program, callee, at, &condition),
                 None if judgeable(program, callee, generics)
+                    && self.solver.misdeclared() == misdeclared
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
                 {
                     unjudged(program, callee, at, &condition)
@@ -2225,7 +2231,7 @@ impl<'a> Typer<'a> {
             .generics
             .iter()
             .map(|generic| generic.at)
-            .chain(self.flow.field_items.iter().map(|(item, _, _)| *item))
+            .chain(self.flow.field_items().iter().map(|(item, _, _)| *item))
             .collect()
     }
 
@@ -2262,7 +2268,7 @@ impl<'a> Typer<'a> {
         // being read. They follow the others, which `answers` gives in
         // order.
         let mut index = calls.len();
-        for (item, name, over) in &self.flow.field_items {
+        for (item, name, over) in self.flow.field_items() {
             let Type::Parameter { at: subject, .. } = over else {
                 continue;
             };
@@ -3450,6 +3456,10 @@ pub(super) struct Condition<'c> {
     /// What a generic parameter of the candidate stands for at the
     /// call. `None` for a name that is no generic parameter of it.
     pub(super) type_of: &'c dyn Fn(&str) -> Option<Type>,
+    /// The type a value parameter named so is declared with, `const N:
+    /// list<i64>`, whatever value it is given (GEN-13b). `None` for one
+    /// written without a type, and for one whose type is not known.
+    pub(super) declared: &'c dyn Fn(&str) -> Option<Type>,
     /// What a type written in the condition means, the candidate's
     /// generic parameters in place. `None` for what is no type, or is
     /// not known.
@@ -3933,6 +3943,10 @@ fn requires_holds(
             constant: &constant,
             equal: &equal,
             type_of: &type_of,
+            declared: &|name| match given(name) {
+                Some((_, ty, _)) => told(ty.clone()),
+                None => declared_value_type(program, &parameters[option(name)?], &map),
+            },
             annotation: &written,
             callable: place.callable,
             category: &category,
@@ -4227,9 +4241,14 @@ fn queried_type(
     scope
         .and_then(|scope| (scope.value_type)(operand))
         .or_else(|| {
+            // GEN-13b: the type it is declared with, or else that of the
+            // value the call gives it, a list or a tuple included. A
+            // parameter of the caller has first to fit (GEN-7c).
             let name = queried_option(operand)?;
             let value = (of.value_of)(&name)?;
-            crate::constant::ordinary_type(of.program, &value)
+            let given = matches!(value, ConstantValue::Named { .. }) || known_constant(&value);
+            (given.then(|| (of.declared)(&name)).flatten())
+                .or_else(|| crate::constant::given_type(of.program, &value))
         })
 }
 

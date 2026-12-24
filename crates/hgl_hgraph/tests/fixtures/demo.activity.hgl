@@ -56,3 +56,4 @@ test activity_belongs_to_the_binding {
 test an_enum_is_a_constant_connection {
     assert eval listening(data: [1, 2]) == [1, 2]
 }
+# eval-run: compiler, 4 tests: baseline 2026-12-06

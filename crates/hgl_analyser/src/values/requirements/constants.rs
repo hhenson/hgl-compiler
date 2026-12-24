@@ -42,38 +42,43 @@ pub(in crate::values) fn resolved_default_argument(argument: &Argument) -> bool 
 /// (GEN-17) or for a `type(...)` (TYPE-18), in a type held as a constant
 /// too. A `requires` not told for these is one this compiler cannot judge.
 pub(in crate::values) fn all_known(generics: &[Argument]) -> bool {
-    fn known_type(ty: &Type) -> bool {
-        !ty.any_part(
-            &|part| {
-                matches!(
-                    part,
-                    Type::Parameter { .. }
-                        | Type::PackMember { .. }
-                        | Type::Expansion { .. }
-                        | Type::Unknown
-                )
-            },
-            &|constant| !known_constant(&constant.value),
-        )
-    }
-    fn known_constant(value: &ConstantValue) -> bool {
-        match value {
-            ConstantValue::Type(ty) => known_type(ty),
-            ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                values.iter().all(known_constant)
-            }
-            ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
-            ConstantValue::DeferredTypeQuery(_)
-            | ConstantValue::DeferredDefaultQuery(_)
-            | ConstantValue::InstanceTypeQuery { .. } => false,
-            _ => resolved_default_constant(value),
-        }
-    }
     generics.iter().all(|argument| match argument {
         Argument::Type(ty) => known_type(ty),
         Argument::Constant(constant) => known_constant(&constant.value),
         Argument::NoResult => true,
     })
+}
+
+/// Whether no part of a type waits ([`all_known`]).
+fn known_type(ty: &Type) -> bool {
+    !ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::Parameter { .. }
+                    | Type::PackMember { .. }
+                    | Type::Expansion { .. }
+                    | Type::Unknown
+            )
+        },
+        &|constant| !known_constant(&constant.value),
+    )
+}
+
+/// Whether a constant is known, and no part of a type in it waits
+/// ([`all_known`]).
+pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Type(ty) => known_type(ty),
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            values.iter().all(known_constant)
+        }
+        ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
+        ConstantValue::DeferredTypeQuery(_)
+        | ConstantValue::DeferredDefaultQuery(_)
+        | ConstantValue::InstanceTypeQuery { .. } => false,
+        _ => resolved_default_constant(value),
+    }
 }
 
 /// True where `value` is, or holds, a constant this compiler does not

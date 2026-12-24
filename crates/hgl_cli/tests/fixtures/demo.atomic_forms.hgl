@@ -1,0 +1,149 @@
+module demo.atomic_forms
+
+# TYPE-9, TYPE-16: an atomic of a nullable or of a tuple, and an atomic as a part of
+# a list or a dictionary.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# An atomic of a nullable struct publishes whole, a null among it.
+fn last(quote: atomic<Quote?>) -> i64 {
+    when {
+        if quote == null { return 0 }
+        return quote.bid
+    }
+}
+fn made(bid: i64) -> atomic<Quote?> {
+    when {
+        if bid == 0 { return null }
+        return Quote(bid: bid, ask: 2)
+    }
+}
+fn passed(quote: atomic<Quote?>) -> atomic<Quote?> {
+    when { return delta_value(quote) }
+}
+fn through(bid: i64) -> i64 => last(passed(made(bid)))
+test a_nullable_struct {
+    assert eval through(bid: [1, 0, 3]) == [1, 0, 3]
+    assert eval made(bid: [1, 0, 3]) == [Quote(bid: 1, ask: 2), null, Quote(bid: 3, ask: 2)]
+    assert eval last(quote: [Quote(bid: 4, ask: 2), null]) == [4, 0]
+}
+
+fn rows(step: i64) -> atomic<list<i64>?> {
+    when {
+        if step == 0 { return null }
+        return [step, step + 1]
+    }
+}
+fn count(row: atomic<list<i64>?>) -> i64 {
+    when {
+        if row == null { return -1 }
+        var sum = 0
+        for entry in row { sum += entry }
+        return sum
+    }
+}
+fn counted(step: i64) -> i64 => count(rows(step))
+test a_nullable_list {
+    assert eval counted(step: [1, 0, 2]) == [3, -1, 5]
+    assert eval rows(step: [1, 0]) == [[1, 2], null]
+}
+
+fn pair(a: i64) -> atomic<tuple<i64, str>?> {
+    when {
+        if a == 0 { return null }
+        return (a, "x")
+    }
+}
+fn left(row: atomic<tuple<i64, str>?>) -> i64 {
+    when {
+        if row == null { return -1 }
+        return row[0]
+    }
+}
+fn lefts(a: i64) -> i64 => left(pair(a))
+fn both(a: i64) -> atomic<tuple<i64, str>> {
+    when { return (a, "y") }
+}
+fn right(row: atomic<tuple<i64, str>>) -> str {
+    when { return row[1] }
+}
+fn rights(a: i64) -> str => right(both(a))
+test tuples {
+    assert eval lefts(a: [1, 0]) == [1, -1]
+    assert eval rights(a: [1, 1]) == ["y", "y"]
+    assert eval both(a: [1]) == [(1, "y")]
+}
+
+# TYPE-16: an atomic position's delta is the whole payload, or a null.
+fn source(step: i64) -> list<atomic<list<i64>?>> {
+    when {
+        if step == 0 { return delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]], size_modified: 1) }
+        return delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()])
+    }
+}
+fn render(values: list<atomic<list<i64>?>>) -> str {
+    when modified(values) { return convert<str>(delta_value(values)) }
+}
+fn view(step: i64) -> str => render(source(step))
+test temporal_list_of_atomic {
+    assert eval view(step: [0, 1]) == [
+        "delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>(value: [1, 2])}, size_modified: 1)",
+        "delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()})",
+    ]
+}
+
+# An atomic entry's delta is the whole payload.
+fn keyed(key: str, step: i64) -> dict<str, atomic<list<i64>>> {
+    when { return delta<dict<str, atomic<list<i64>>>>(updated: {key: [step, 5]}) }
+}
+fn told(book: dict<str, atomic<list<i64>>>) -> str {
+    when { return convert<str>(delta_value(book)) }
+}
+fn keyed_told(key: str, step: i64) -> str => told(keyed(key, step))
+fn at_a(book: dict<str, atomic<tuple<i64, str>?>>) -> i64 {
+    when modified(book["a"]) {
+        let row = book["a"]
+        if row == null { return -1 }
+        return row[0]
+    }
+}
+fn tuples_of(key: str, a: i64) -> dict<str, atomic<tuple<i64, str>?>> {
+    when {
+        if a == 0 { return delta<dict<str, atomic<tuple<i64, str>?>>>(updated: {key: delta<atomic<tuple<i64, str>?>>()}) }
+        return delta<dict<str, atomic<tuple<i64, str>?>>>(updated: {key: (a, "x")})
+    }
+}
+fn at_a_of(key: str, a: i64) -> i64 => at_a(tuples_of(key, a))
+test dictionaries {
+    assert eval keyed_told(key: ["a", "a"], step: [1, 1]) == [
+        "delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1, 5]})",
+        "delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1, 5]})",
+    ]
+    assert eval at_a_of(key: ["a", "b", "a"], a: [1, 2, 0]) == [1, _, -1]
+}
+
+fn quotes(bid: i64) -> list<atomic<Quote>, 2> {
+    when { return [Quote(bid: bid, ask: 1), Quote(bid: 2, ask: bid)] }
+}
+fn asked(rows: list<atomic<Quote>, 2>) -> i64 {
+    when modified(rows[1]) { return rows[1].ask }
+}
+fn asks(bid: i64) -> i64 => asked(quotes(bid))
+test atomic_structs_in_a_list { assert eval asks(bid: [5, 6]) == [5, 6] }
+
+fn maybe(bid: i64) -> atomic<Quote?> {
+    when {
+        if bid == 0 { return null }
+        return Quote(bid: bid, ask: 1)
+    }
+}
+fn bid_of(quote: atomic<Quote>) -> i64 {
+    when { return quote.bid }
+}
+fn kept(bid: i64) -> i64 => bid_of(not_null(maybe(bid)))
+test a_filter_of_an_atomic { assert eval kept(bid: [1, 0, 3]) == [1, _, 3] }
+
+# eval-run: compiler, 7 tests: The endpoint `TS<std::optional<V>>`, apart from a nullable struct's, and an atomic's whole delta in a list and a dictionary (#2562, #1396)
