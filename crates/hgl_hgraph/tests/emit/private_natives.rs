@@ -140,7 +140,12 @@ test providers {
         "{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
     assert!(
         diagnostics.is_empty(),

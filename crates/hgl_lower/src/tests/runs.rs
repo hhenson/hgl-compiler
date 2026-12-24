@@ -5,7 +5,7 @@
 use hgl_analyser::hir::{ExprKind, walk_statements};
 use hgl_diagnostics::{Diagnostics, Location};
 
-use super::program;
+use super::{PASSES, program};
 use crate::check::{self, Rule};
 use crate::instances::CallableLimits;
 use crate::instances::Instances;
@@ -46,7 +46,7 @@ fn evals(program: &hgl_analyser::Program, test: usize) -> Vec<Location> {
 fn each_eval_has_a_plan_where_it_is_written() {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let module = program
         .modules
         .iter()
@@ -108,7 +108,7 @@ fn test_of(program: &hgl_analyser::Program, name: &str) -> (usize, usize) {
 fn an_eval_in_a_compound_assignment_has_one_plan() {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let (module, compound) = test_of(&program, "compound");
     let places = evals(&program, compound);
     assert_eq!(places.len(), 2);
@@ -128,7 +128,7 @@ fn an_eval_in_a_compound_assignment_has_one_plan() {
 fn a_replay_with_no_instance_is_refused_in_its_plan() {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let (module, written) = test_of(&program, "written");
-    let runs = Runs::of(&program, &Instances::default(), &Readers::default());
+    let runs = Runs::of(&program, &Instances::default(), &Readers::default(), PASSES);
     let plan = runs
         .eval(module, written, evals(&program, written)[0])
         .expect("a plan")
@@ -160,7 +160,7 @@ fn a_replay_with_no_instance_is_refused_in_its_plan() {
 fn an_application_has_the_plan_of_its_run_statement() {
     let program = program(&[("runs/app/m.hgl", APPLICATION)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let (module, unit) = program
         .modules
         .iter()
@@ -215,7 +215,7 @@ fn an_applications_native_entry_is_a_held_call() {
     );
     let program = program(&[("m.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let (module, unit) = program
         .modules
         .iter()
@@ -250,7 +250,7 @@ fn an_applications_native_entry_is_a_held_call() {
 fn first_plan() -> (hgl_analyser::Program, RunPlan) {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let module = program
         .modules
         .iter()

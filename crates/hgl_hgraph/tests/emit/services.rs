@@ -612,7 +612,12 @@ fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<Str
     );
     let (_, program, mut diagnostics) = analysed(&[("market.hgl", MARKET), ("m.hgl", &live)]);
     let before = diagnostics.len();
-    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let name = |_: hgl_diagnostics::Location| String::new();
     let output = hgl_hgraph::transpile(&lowered, &name, root, &mut diagnostics);
     let told = diagnostics.as_slice()[before..].iter();

@@ -26,12 +26,13 @@ mod children;
 use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
-use hgl_lower::wire::{self, Call, Operand, Run, Wire, Wired};
+use hgl_lower::wire::{self, Call, Operand, Parts, Run, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
@@ -115,10 +116,10 @@ impl Emitter<'_> {
         let made = instances
             .iter()
             .find(|made| Some(made.suffix.as_str()) == instance);
-        let sites = self
-            .services
-            .sites(super::services::body_id(self.module, index, made));
-        self.with_sites(sites, |emitter| {
+        let id = super::services::body_id(self.module, index, made);
+        let lowered = self.graphs.body(id).expect("lowering gives each graph");
+        self.with_sites(self.services.sites(id), |emitter| {
+            let body = (body, lowered);
             emitter.graph_text(index, instance, signature, body, shown, adaptor);
         });
     }
@@ -128,7 +129,7 @@ impl Emitter<'_> {
         index: usize,
         instance: Option<&str>,
         signature: &Signature,
-        body: &Body,
+        (body, lowered): (&Body, &Lowering),
         shown: &str,
         adaptor: Option<&AdaptorBody>,
     ) {
@@ -146,7 +147,7 @@ impl Emitter<'_> {
         let Some(text) = self.guarded_definition(
             (IMPLEMENTATION, &called),
             signature,
-            body,
+            (body, lowered),
             (at, end),
             expectations,
             None,
@@ -169,7 +170,7 @@ impl Emitter<'_> {
             let Some(split) = self.guarded_definition(
                 (SPLIT_IMPLEMENTATION, &called),
                 signature,
-                body,
+                (body, lowered),
                 (at, end),
                 expectations,
                 Some(&routes),
@@ -290,7 +291,7 @@ impl Emitter<'_> {
         &mut self,
         name: &str,
         signature: &Signature,
-        body: &Body,
+        body: (&Body, &Lowering),
         at: hgl_diagnostics::Location,
         end: u32,
         split: Option<&hgl_lower::references::GraphRoutes>,
@@ -331,24 +332,21 @@ impl Emitter<'_> {
         &mut self,
         (name, called): (&str, &str),
         signature: &Signature,
-        body: &Body,
+        (body, lowered): (&Body, &Lowering),
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
         split: Option<&hgl_lower::references::GraphRoutes>,
         adaptor: Option<&AdaptorBody>,
     ) -> Option<String> {
         let program = self.program;
-        // Expansion makes nested selection calls from a flat source range.
-        const RETURNING_PASSES: usize = 128;
-        let expanded =
-            match hgl_lower::each::expand_returning_loops(program, body, RETURNING_PASSES) {
-                Ok(expanded) => expanded,
-                Err(unwritten) => {
-                    self.refuse(unwritten.at, unwritten.reason);
-                    return None;
-                }
-            };
-        let body = expanded.as_ref();
+        let lowered = match lowered {
+            Ok(lowered) => lowered,
+            Err(unwritten) => {
+                self.refuse(unwritten.at, unwritten.reason);
+                return None;
+            }
+        };
+        let body = lowered.body(body);
         let local_names = names::LocalNames::of(&body.locals);
         let mut context = Context::new(Kind::Graph, body.locals.len(), local_names.clone());
         for (local, declared) in body.locals.iter().enumerate() {
@@ -440,7 +438,7 @@ impl Emitter<'_> {
             scope.demands.clone_from(&routes.uses);
         }
         self.in_context(&mut context, |emitter| {
-            emitter.graph_body(&mut scope, &body.statements, 2, &mut statements);
+            emitter.body(&mut scope, &lowered.graph.body, 2, &mut statements);
         });
         self.called = outer;
         for line in served {
@@ -485,21 +483,6 @@ impl Emitter<'_> {
         Some(text)
     }
 
-    /// FN-3: lower the conversion at the use, including ordinary constants.
-    pub(super) fn connection(&mut self, scope: &mut Scope, value: &Expr, ty: &Type) -> String {
-        let run = self.at_site(scope, |site| wire::connection(site, value, ty));
-        self.print_run(scope, run, HeldInputs::default())
-    }
-
-    /// CTRL-15: lower a statement loop's source and print its structural port.
-    pub(super) fn wiring_projection_parent(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        match self.at_site(scope, |site| wire::value(site, value)) {
-            Ok(run) => Printer::run(self, scope, run.steps, HeldInputs::default())
-                .projection_parent(self, scope, &Ok(run.result)),
-            Err(error) => self.unwritten_wire(&error),
-        }
-    }
-
     /// TYPE-14: hgraph widens a scalar port, not a struct's or a tuple's
     /// bundle (`Port::as` of a `TS` alone).
     pub(super) fn struct_widening(&mut self, inner: &Type, expected: &Type, at: Location) -> bool {
@@ -529,12 +512,9 @@ impl Emitter<'_> {
         held: HeldInputs,
     ) -> String {
         match run {
-            Ok(run) => {
-                let mut printer = Printer::run(self, scope, run.steps, held);
-                printer
-                    .operand(self, scope, &run.result)
-                    .unwrap_or_else(|| "0".into())
-            }
+            Ok(run) => Printer::run(&run.steps, held)
+                .operand(self, scope, &run.result)
+                .unwrap_or_else(|| "0".into()),
             Err(error) => self.unwritten_wire(&error),
         }
     }
@@ -614,12 +594,12 @@ impl Emitter<'_> {
     pub(super) fn wire_statement(
         &mut self,
         scope: &mut Scope,
-        steps: Vec<Step>,
+        steps: &[Step],
         wire: &Wire,
         depth: usize,
         text: &mut String,
     ) {
-        let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
+        let mut printer = Printer::run(steps, HeldInputs::default());
         let demand = match wire.gives {
             Some(Output::Returned(_)) => self.returned_demand(),
             _ => scope.demands.for_wire(wire),
@@ -717,10 +697,10 @@ impl Emitter<'_> {
             (Some((Step::Wire(wire), steps)), Operand::Temp { name, .. })
                 if name.0 as usize == steps.len() =>
             {
-                Printer::run(self, scope, steps.to_vec(), HeldInputs::default())
+                Printer::run(steps, HeldInputs::default())
                     .wire_with_demand(self, scope, wire, demand)
             }
-            _ => Printer::run(self, scope, steps.to_vec(), HeldInputs::default())
+            _ => Printer::run(steps, HeldInputs::default())
                 .operand_with_demand(self, scope, from, demand),
         };
         let ports = ports.unwrap_or_else(|| Ports::single("0".into()));
@@ -793,7 +773,7 @@ enum Called<'a> {
     /// A wiring function that is written elsewhere.
     Named(String),
     /// An anonymous function, written once the arguments are known (FN-17).
-    Unwritten(&'a AnonymousFunction),
+    Unwritten(&'a AnonymousFunction, &'a Lowering),
 }
 
 /// The two routes of a single evaluated connection (EXPR-2, EXPR-7, FN-16).
@@ -817,13 +797,12 @@ impl Ports {
 }
 
 /// EXPR-2: visit operands in written order, including ordinary operands
-/// between producers. Each step stays in its slot until its only reader
+/// between producers. Each step is printed when its only reader
 /// asks for it, so a refused call also skips its operands' diagnostics.
 pub(super) struct Printer<'a> {
-    steps: Vec<Option<Step>>,
-    /// For each step, whether its text stands where its reader is, under no
-    /// name of its own: a choice composed there (CTRL-1).
-    inline: Vec<bool>,
+    steps: &'a [Step],
+    /// For each step, whether its reader has taken it.
+    taken: Vec<bool>,
     // GEN-21e.3: the left operand of a compound assignment supplies
     // both the leaf and the original parents for writeback in this run.
     pub(super) saved: wire::SavedParents<String>,
@@ -831,35 +810,36 @@ pub(super) struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    pub(super) fn run(
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        steps: Vec<Step>,
-        held: HeldInputs<'a>,
-    ) -> Self {
-        let inline = steps
-            .iter()
-            .map(|step| matches!(step, Step::Choice(_) | Step::Block(_)))
-            .collect();
-        let mut steps: Vec<_> = steps.into_iter().map(Some).collect();
-        // EXPR-17: keep the leading statements' slots in the numbering
-        // of a comprehension pass even after writing them.
-        if matches!(steps.first(), Some(Some(Step::Hir(_)))) {
-            let statements: Vec<_> = steps
-                .iter_mut()
-                .take_while(|slot| matches!(slot, Some(Step::Hir(_))))
-                .filter_map(Option::take)
-                .collect();
-            let mut body = String::new();
-            emitter.write_steps(scope, &statements, 0, &mut body);
-            scope.before.push(body);
-        }
+    pub(super) fn run(steps: &'a [Step], held: HeldInputs<'a>) -> Self {
         Self {
             steps,
-            inline,
+            taken: vec![false; steps.len()],
             saved: wire::SavedParents::default(),
             held,
         }
+    }
+
+    /// FN-19: the parts of `from` where it is a list assembled in this run
+    /// (EXPR-9), for a reader that takes them one by one and not the list.
+    pub(super) fn entries(
+        &mut self,
+        from: &Result<Operand, wire::Unwritten>,
+    ) -> Option<&'a [Result<Operand, wire::Unwritten>]> {
+        let Ok(Operand::Temp { name, .. }) = from else {
+            return None;
+        };
+        let Step::Wire(Wire {
+            what: Wired::Made { parts, .. },
+            ..
+        }) = &self.steps[name.0 as usize]
+        else {
+            return None;
+        };
+        let Parts::Entries(entries) = &**parts else {
+            return None;
+        };
+        self.taken[name.0 as usize] = true;
+        Some(entries)
     }
 
     /// CTRL-4, CTRL-11, CTRL-14: rendering a producer can both use and
@@ -872,24 +852,23 @@ impl<'a> Printer<'a> {
         slot: usize,
         demand: Demand,
     ) -> Option<Ports> {
-        let step = self.steps[slot].take().expect("a temp has one reader");
-        let mut ports = match step {
-            Step::Wire(wire) => self.wire_with_demand(emitter, scope, &wire, demand)?,
-            Step::Selection(selection) => Ports::single(emitter.selection(scope, selection)?),
+        let taken = std::mem::replace(&mut self.taken[slot], true);
+        assert!(!taken, "a temp has one reader");
+        let mut ports = match &self.steps[slot] {
+            Step::Wire(wire) => self.wire_with_demand(emitter, scope, wire, demand)?,
+            Step::Selection(selection) => Ports::single(emitter.selection(scope, self, selection)?),
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
-            Step::Choice(choice) => return emitter.composed_if(scope, &choice, demand),
+            Step::Choice(choice) => return emitter.composed_if(scope, choice, demand),
             Step::Block(block) => {
                 return Some(Ports::single(
                     emitter.missing_reason(block.at, &lowering::WIRE_BLOCK),
                 ));
             }
-            Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, *map)),
-            Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, *fold)),
-            Step::Evaluate(_)
-            | Step::Reserve(_)
-            | Step::Leave
-            | Step::Refused { .. }
-            | Step::Hir(_) => unreachable!("a statement gives no temp"),
+            Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
+            Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, fold)),
+            Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => {
+                unreachable!("a statement gives no temp")
+            }
         };
         ports.reference = ports
             .reference
@@ -901,9 +880,11 @@ impl<'a> Printer<'a> {
     }
 
     /// EXPR-2: whether `from` is a producer already held under a name, which
-    /// a later operand cannot change.
+    /// a later operand cannot change. A choice composed where its reader is
+    /// has no name of its own (CTRL-1).
     pub(super) fn holds(&self, from: &Result<Operand, wire::Unwritten>) -> bool {
-        matches!(from, Ok(Operand::Temp { name, .. }) if !self.inline[name.0 as usize])
+        matches!(from, Ok(Operand::Temp { name, .. })
+            if !matches!(self.steps[name.0 as usize], Step::Choice(_) | Step::Block(_)))
     }
 
     // EXPR-2: snapshot the designation before later operands can rebind it.
@@ -982,24 +963,11 @@ impl<'a> Printer<'a> {
         value.map(Ports::single)
     }
 
-    /// EXPR-17: each pass has its own run and result.
-    pub(super) fn entry(
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        pass: Vec<Step>,
-        from: &Operand,
-    ) -> String {
-        Self::run(emitter, scope, pass, HeldInputs::default())
-            .operand(emitter, scope, from)
-            .unwrap_or_else(|| "0".into())
-    }
-
     /// MAP-1, RED-5: begin a separate run with only the child's inputs.
     pub(super) fn callback(
         emitter: &mut Emitter,
         scope: &mut Scope,
-        steps: Vec<Step>,
-        call: &Wire,
+        (steps, call): (&[Step], &Wire),
         given: &[(usize, String)],
         references: &[(usize, String)],
     ) -> (String, String) {
@@ -1011,7 +979,7 @@ impl<'a> Printer<'a> {
         let mut body = String::new();
         let mut result = String::new();
         emitter.with_statement_prelude(scope, 2, &mut body, |emitter, scope, _| {
-            result = Printer::run(emitter, scope, steps, held)
+            result = Printer::run(steps, held)
                 .wire(emitter, scope, call)
                 .unwrap_or_else(|| "0".into());
         });
@@ -1108,7 +1076,10 @@ impl<'a> Printer<'a> {
                     ResultForm::Whole
                 };
                 let called = match &call.callee {
-                    Callee::Anonymous(function) => Called::Unwritten(function),
+                    Callee::Anonymous(function) => {
+                        let graph = call.graph.as_deref();
+                        Called::Unwritten(function, graph.expect("the call holds its graph"))
+                    }
                     _ => Called::Named(emitter.called(at, call, form)?),
                 };
                 return self.arguments(
@@ -1335,8 +1306,9 @@ impl<'a> Printer<'a> {
             // FN-16, EXPR-7: the arguments decide which form of an anonymous
             // function its one call needs. Writing only that one keeps the
             // text of nested callbacks linear.
-            Called::Unwritten(function) => {
-                emitter.anonymous_helper(function, &anonymous_signature(function), used_split)?
+            Called::Unwritten(function, graph) => {
+                let signature = anonymous_signature(function);
+                emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?
             }
         };
         let call_text = format!("{called}({})", written.join(", "));

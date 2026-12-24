@@ -2,7 +2,6 @@
 //! The selected HGL callable becomes the graph of one guarded fold step.
 
 use hgl_analyser::Type;
-use hgl_lower::selection::Step;
 use hgl_lower::wire::Reduction;
 
 use super::Emitter;
@@ -18,7 +17,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        mut reduction: Reduction,
+        reduction: &Reduction,
     ) -> String {
         // FN-14, FN-16, TIME-10: a captured connection that reaches a
         // reference input is captured as `REF<S>`, with a value port beside
@@ -27,11 +26,9 @@ impl Emitter<'_> {
             self.program,
             self.instances,
             scope.body,
-            &reduction,
+            reduction,
         );
-        let Some(Step::Wire(combiner)) = reduction.child.steps.pop() else {
-            unreachable!("RED-5 ends in a call")
-        };
+        let (steps, combiner) = reduction.child.call();
         let accumulator = &reduction.seed.binding.ty;
         let Some(accumulator_schema) = self.temporal_schema(accumulator, combiner.at) else {
             return "0".to_string();
@@ -79,14 +76,7 @@ impl Emitter<'_> {
             given.push((position, read));
         }
         capture_types.extend(designation_types);
-        let (before, call) = Printer::callback(
-            self,
-            scope,
-            reduction.child.steps,
-            &combiner,
-            &given,
-            &references,
-        );
+        let (before, call) = Printer::callback(self, scope, (steps, combiner), &given, &references);
         // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
         // own, and hgraph 0.9.36 checked a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner

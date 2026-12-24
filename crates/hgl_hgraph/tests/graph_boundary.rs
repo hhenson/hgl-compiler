@@ -6,7 +6,10 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 /// Exact counts on main 9b7672a6 and after each move. Lower the current
 /// count with the change that removes a read, even when it reaches zero.
 /// The rows of `tests.rs` and `apps.rs`, a run's plan (#1950), start at
-/// main e955749b.
+/// main e955749b. Those of `control.rs` and `each.rs` start at main 4811b571,
+/// before the walk moved (#1657): the one read left names a local that a
+/// child takes as configuration. `keyed.rs` is the node family's, held at its
+/// count until that moves.
 const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("graphs/children.rs", 0, 0),
@@ -19,6 +22,9 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("nullables.rs", 8, 1),
     ("tests.rs", 12, 9),
     ("apps.rs", 1, 0),
+    ("control.rs", 4, 1),
+    ("each.rs", 1, 0),
+    ("keyed.rs", 84, 84),
 ];
 
 fn reads(stream: TokenStream) -> usize {

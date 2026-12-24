@@ -6,7 +6,7 @@ use hgl_analyser::hir::{Callee, Expr, ExprKind, ServiceMember, Stmt, walk_statem
 use hgl_analyser::{Detail, Program, Type};
 use hgl_diagnostics::Diagnostics;
 
-use super::{body, declaration, program};
+use super::{PASSES, body, declaration, program};
 use crate::instances::CallableLimits;
 use crate::services::{AdaptorBody, BodyId, Received};
 
@@ -24,7 +24,7 @@ fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
     };
     // One that no run binds, or whose channel nothing serves, has its sites
     // all the same.
-    let lowered = crate::lower(program, limits, &mut Diagnostics::new());
+    let lowered = crate::lower(program, limits, PASSES, &mut Diagnostics::new());
     AdaptorBody::of(
         program,
         (at, index),

@@ -11,7 +11,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
-use super::{Over, positions};
+use super::positions;
 use crate::graphs::{always_returns, nested_return, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
@@ -21,7 +21,7 @@ use crate::selection::{Unwritten, continuation_arms};
 /// arm that continues. A graph without such loops stays borrowed. The target
 /// supplies a budget for the passes its nested selection writer can print,
 /// a pass counting once for each continuation that writes it (#1503).
-pub fn expand_returning_loops<'a>(
+pub(crate) fn expand_returning_loops<'a>(
     program: &Program,
     body: &'a Body,
     pass_budget: usize,
@@ -337,8 +337,8 @@ impl Expansion<'_> {
             } = &statement
                 && let [item] = names.as_slice()
                 && temporal_return(body)
-                && let Ok(over) = positions(&[], names, sequence, *at)
-                && self.passes(*item, (over, sequence), body, &mut expanded)
+                && let Ok(count) = positions(names, sequence, *at)
+                && self.passes(*item, (count, sequence), body, &mut expanded)
             {
                 continue;
             }
@@ -359,17 +359,17 @@ impl Expansion<'_> {
         *statements = expanded;
     }
 
-    /// Expands the passes of a loop over `sequence`, whose children are `over`
+    /// Expands the passes of a loop over `sequence`, which has `children`
     /// where it is a connection. False for one whose passes are not known.
     fn passes(
         &mut self,
         item: LocalId,
-        (over, sequence): (Option<Over>, &Expr),
+        (children, sequence): (Option<u64>, &Expr),
         body: &[Stmt],
         out: &mut Vec<Stmt>,
     ) -> bool {
         let at = self.locals[item].at;
-        let values: Box<dyn Iterator<Item = Expr>> = match (over, &sequence.kind) {
+        let values: Box<dyn Iterator<Item = Expr>> = match (children, &sequence.kind) {
             (None, ExprKind::Range { lower, upper }) => {
                 let (Some(start), Some(end)) = (
                     self.program.range_bound(lower, &self.known),
@@ -379,17 +379,17 @@ impl Expansion<'_> {
                 };
                 Box::new((start..end).map(move |index| integer(index, at)))
             }
-            (Some(Over::Positions { list, count, .. }), _) => {
+            (Some(count), _) => {
                 let element = self.locals[item].ty.clone();
-                if let ExprKind::Sequence(entries) = list.kind {
+                if let ExprKind::Sequence(entries) = &sequence.kind {
                     // FN-19: fitted packs supply separate ports in argument order.
                     let held: Vec<_> = entries
-                        .into_iter()
-                        .map(|entry| self.hold(entry, out))
+                        .iter()
+                        .map(|entry| self.hold(entry.clone(), out))
                         .collect();
                     Box::new(held.into_iter())
                 } else {
-                    let source = self.hold(list, out);
+                    let source = self.hold(sequence.clone(), out);
                     Box::new((0..count).map(move |index| Expr {
                         kind: ExprKind::Index {
                             base: Box::new(source.clone()),

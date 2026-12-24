@@ -3,7 +3,6 @@
 
 use hgl_analyser::Type;
 use hgl_diagnostics::Location;
-use hgl_lower::selection::Step;
 use hgl_lower::services::ChildKind;
 use hgl_lower::wire::{KeyedMap, MapSource};
 
@@ -21,22 +20,19 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        mut map: KeyedMap,
+        map: &KeyedMap,
     ) -> String {
         let split_refs = hgl_lower::references::map_split_references(
             self.program,
             self.instances,
             scope.body,
-            &map,
+            map,
         );
         // MAP-2, FN-14, FN-16, TIME-10: an argument given whole or a captured
         // connection that reaches a reference input crosses as `REF<S>`, with
         // a value port beside it where the callback also projects it.
         let routes =
-            hgl_lower::references::map_references(self.program, self.instances, scope.body, &map);
-        let Some(Step::Wire(callback)) = map.child.steps.pop() else {
-            unreachable!("MAP-1 ends in a call")
-        };
+            hgl_lower::references::map_references(self.program, self.instances, scope.body, map);
         let name = names::temporary("keyed_map", self.temporary());
         let mut parents = Vec::new();
         let mut runtime_parameters = Vec::new();
@@ -184,13 +180,13 @@ impl Emitter<'_> {
             input_ports.push(port);
             runtime_parameters.push(parameter);
         }
-        let (before, call) =
-            Printer::callback(self, scope, map.child.steps, &callback, &given, &references);
+        let callback = map.child.call();
+        let (before, call) = Printer::callback(self, scope, callback, &given, &references);
         let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
             return "0".to_string();
         };
         let ty = map.child.gives[0].ty(&[]);
-        let Some(child_result) = self.temporal_schema(ty, callback.at) else {
+        let Some(child_result) = self.temporal_schema(ty, callback.1.at) else {
             return "0".to_string();
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.

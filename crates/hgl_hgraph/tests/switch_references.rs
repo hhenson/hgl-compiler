@@ -41,7 +41,12 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         "program rejected:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
     let output = transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,
@@ -1590,6 +1595,32 @@ fn a_made_connection_is_designated_for_a_ref_reader() {
     for name in ["total", "first", "nested_left", "pick"] {
         let call = wired(name);
         assert!(!call.contains("designated"), "{name}: {call}");
+    }
+}
+
+// EXPR-2, FN-16, TIME-10 (#1657): an argument keeps the designation of what is
+// bound where it is written, not of what a later argument binds.
+#[test]
+fn an_argument_is_routed_before_a_later_one_rebinds_it() {
+    let cpp = emit_modules(&[(
+        "demo.argument_order.hgl",
+        include_str!("fixtures/demo.argument_order.hgl"),
+    )]);
+    for name in ["on_each_arm", "on_one_arm"] {
+        let inputs = switch_inputs_of(&cpp, name);
+        assert!(inputs.contains(", q_hgl.erased(), "), "{name}: {inputs}");
+        assert!(
+            inputs.contains("z_hgl.as<::hgraph::REF<"),
+            "{name}: {inputs}"
+        );
+    }
+    // By value, `q, v, z`; and as a reference what the reader takes whole: `z`
+    // of an argument, and `q` where the part's value binds the root before it
+    // is read (GEN-21e.2).
+    for (name, reference) in [("projected", "z"), ("replaced", "q")] {
+        let body = namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+        let taken = format!("(wiring_, b_hgl, q_hgl, v_hgl, z_hgl, {reference}_hgl, n_hgl)");
+        assert!(body.contains(&taken), "{name}: {body}");
     }
 }
 

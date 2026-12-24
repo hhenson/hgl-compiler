@@ -53,8 +53,9 @@ pub struct Runs {
 
 impl Runs {
     /// The runs of `program`, each lowered with `instances` and
-    /// `readers` (GEN-2, ERR-12).
-    pub fn of(program: &Program, instances: &Instances, readers: &Readers) -> Runs {
+    /// `readers` (GEN-2, ERR-12), and an anonymous graph it calls with at
+    /// most `passes` passes (CTRL-5).
+    pub fn of(program: &Program, instances: &Instances, readers: &Readers, passes: usize) -> Runs {
         let mut runs = Runs::default();
         for (module, unit) in program.modules.iter().enumerate() {
             for (test, body) in unit.test_bodies.iter().enumerate() {
@@ -72,6 +73,7 @@ impl Runs {
                     readers,
                     unrolled: false,
                     result: None,
+                    passes,
                 };
                 let mut found = Vec::new();
                 // RUN-3: an eval stands only among a test's statements;
@@ -107,6 +109,7 @@ impl Runs {
                     readers,
                     unrolled: false,
                     result: None,
+                    passes,
                 };
                 let plan = vec![(run.at, application(&site, run))];
                 crate::check::debug_runs(&plan, &site);

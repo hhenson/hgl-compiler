@@ -761,12 +761,15 @@ fn a_condition_on_a_composite_type_selects_wherever_it_is_asked() {
 #[test]
 fn a_candidates_requires_that_cannot_be_judged_is_refused() {
     let value = ("const w: str", "x: i64", "op{w: \"v\"}(1)");
+    let pack = ("...Ps", "named: ...{Ps}", "op(b: 1)");
     for ((generics, taken, call), condition, refused) in [
         (value, "w == F", true),
         (value, "w != F", true),
         (value, "w in {F}", true),
         (value, "!(w == F)", true),
         (value, "w == \"v\" && w == F", true),
+        (pack, "any k in arg_keys(Ps) { k == F }", true),
+        (pack, "any k in arg_keys(Ps) { k in {F} }", true),
         // What is told settles the condition without it.
         (value, "w in {F, \"v\"}", false),
         (value, "w == \"v\" || w == F", false),
@@ -800,15 +803,15 @@ fn a_candidate_that_cannot_be_judged_is_reported_where_it_could_be_taken() {
     let checked = module(concat!(
         "const F: str = format(\"{}\", 1)\n",
         // Line 3. The one that is not judged is the more specific.
-        "operator near<T>(x: T, const w: str = \"v\") -> i64\n",
-        "impl const fn near<T>(x: T, const w: str = \"v\") -> i64 => 1\n",
-        "impl const fn near(x: i64, const w: str = \"v\") -> i64 requires w == F => 2\n",
+        "operator near<T, const w: str = \"v\">(x: T) -> i64\n",
+        "impl const fn near<T, const w: str = \"v\">(x: T) -> i64 => 1\n",
+        "impl const fn near<const w: str = \"v\">(x: i64) -> i64 requires w == F => 2\n",
         "const fn a() -> i64 => near(1)\n",
         "const fn b() -> i64 => near(\"s\")\n",
         // Line 8. It is the more general, and is not the one taken.
-        "operator far<T>(x: T, const w: str = \"v\") -> i64\n",
-        "impl const fn far<T>(x: T, const w: str = \"v\") -> i64 requires w == F => 1\n",
-        "impl const fn far(x: i64, const w: str = \"v\") -> i64 => 2\n",
+        "operator far<T, const w: str = \"v\">(x: T) -> i64\n",
+        "impl const fn far<T, const w: str = \"v\">(x: T) -> i64 requires w == F => 1\n",
+        "impl const fn far<const w: str = \"v\">(x: i64) -> i64 => 2\n",
         "const fn c() -> i64 => far(1)\n",
         // Line 12. A requirement names the operator.
         "operator asks<T>(x: T) -> i64\n",

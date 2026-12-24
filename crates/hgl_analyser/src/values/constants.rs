@@ -460,7 +460,7 @@ impl<'a> Typer<'a> {
             return ty.clone();
         }
         let resolved = self.resolve_deferred_in_type_inner(at, ty);
-        self.check_resolved_struct_applications(at, &resolved);
+        self.check_struct_applications(at, &resolved);
         resolved
     }
 

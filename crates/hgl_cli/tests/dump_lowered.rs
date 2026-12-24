@@ -34,6 +34,7 @@ fn the_dump_is_deterministic_and_names_each_instance() {
     assert!(i64_at < str_at, "{dump}");
     assert!(dump.contains(" `twice` @"), "{dump}");
     assert!(dump.contains("\n=== readers\n"), "{dump}");
+    assert!(dump.contains("\n=== graphs "), "{dump}");
 }
 
 /// A program with errors is not lowered: the dump is empty and the

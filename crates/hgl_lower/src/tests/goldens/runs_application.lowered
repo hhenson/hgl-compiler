@@ -585,9 +585,9 @@ run @0:644..676 sequenced simulation
             options: None,
           }
   record i64 core.record`i64`
-=== places
+=== graphs 1
 --- m graph `counted` @0:291..298 line 12
-  statement 0
+  graph inputs [] configured [upto#0, step#1] stores [] built fallible @0:367..386 gives [return: i64]
     steps
       return: i64 = call m.ticks [0] (p0@0 value [1] const list<i64> @0:76..82) @0:361..387
           [0] callee:

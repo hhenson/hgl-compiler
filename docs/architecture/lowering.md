@@ -21,10 +21,11 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `services` | One numbering of the program's service instances, what each body calls of them (`Sites`: clients, graphs composed, temporal children with all each reaches, channel calls, an adaptor's reads and assignments), and for each run that binds or reaches one a `ServicePlan`: its bindings in evaluation order, one graph for each and for each use of a generic one, what serves each instance, and each channel call with its instance. A call holds an instance's number, which no run changes; a channel call with no `path` gets it from its graph. The module drives the monomorphisation pass, since which adaptors are instantiated depends on what the instances made call. A run that fails admission is reported and has no plan (`codes::local`). `admit` does this alone, for `hgl check`. For a target, `AdaptorBody` is an adaptor as a graph: a parameter for the name of each instance it serves, for its `keys` or `requests` or what is sent on a channel, for the name and the wake of each channel it calls with the status and the error it reads of it, and a local for each output. `services::beside` moves the argument of a channel call out of its temporal child where it is made outside (SVC-25); `Services::called` is the instance of a call in a `wire` run, and `types` and `name` say what it carries and is called | SVC-3 to SVC-6, SVC-11 to SVC-13, SVC-16, SVC-28, SVC-35, SVC-40, RUN-2 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
-| `each` | Classifies composition loops, a `while` among them. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-12, CTRL-15 |
-| `statement` | Says what one statement of a graph is, for a target's walk: the one entry, `statement::lower` (#1657). It asks `selection`, then `wire`, then `choice`. A statement that wires nothing is one step: `Evaluate` for value code, `Reserve` for a connection given later, `Leave` for a bare `return`, `Refused` for one not expressed. Value code stays the typed tree (`Ordinary`), and an `if` or a block in it whose statements wire is lowered beside it (`Inside`). `Statement::ends` says that the statements after it are in it. `Step::Hir` leaves the statements of a selection's child and of a loop's pass to the walk | FN-3, FN-7, FN-9, CTRL-1, CTRL-5, CTRL-14, EXPR-2 |
+| `each` | Lowers composition loops, a `while` among them, to an `Each`: what it iterates, an operand where that is a connection, and the statements of one pass. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-12, CTRL-15 |
+| `body` | Lowers each graph's body whole, for a target to print (#1657): a declaration's, an instance's and an adaptor's in `Lowered::graphs`, and an anonymous function's on its one `Call`. A `GraphBody` holds the `Graph`, whose captures are its parameters, and the typed body where the passes of a loop that returns are written out in it. A graph past the target's budget of passes is a refusal, which the target reports where it writes the graph | FN-3, FN-17, CTRL-5, CTRL-15, SVC-10 |
+| `statement` | Says what each statement of a graph's body is, in turn, with what those before it bind (`statement::run`). It asks `selection`, then `wire`, then `choice`. A statement that wires nothing is one step: `Evaluate` for value code, `Reserve` for a connection given later, `Leave` for a bare `return`, `Refused` for one not expressed. Value code stays the typed tree (`Ordinary`), and an `if` or a block in it whose statements wire is lowered beside it (`Inside`). What a statement holds, a selection's child and a loop's pass among it, is lowered with it. `Statement::ends` says that the statements after it are in it | FN-3, FN-7, FN-9, CTRL-1, CTRL-5, CTRL-14, EXPR-2 |
 | `choice` | Lowers what a graph composes in place: an `if` or a `switch` over an ordinary value to a `Choice` of arms, and a block to a `Block`, each with its statements lowered and, where it gives a connection, what it gives. An arm shares the graph's locals. It finds the locals a `switch`'s cases bind that outlive it | CTRL-1, CTRL-6, CTRL-10, CTRL-11, CTRL-13, CTRL-15, UNIT-12 |
-| `selection` | Lowers runtime `if` and `switch` to `Step::Selection`. Each child graph carries its captures, ordered steps, outputs and composition timing. Lowering follows named specializations and anonymous graph bodies for store access and fallible work. | CTRL-2 to CTRL-7, CTRL-13 to CTRL-15, FN-9, ERR-5 |
+| `selection` | Lowers runtime `if` and `switch` to `Step::Selection`. Its key is an operand of its statement. Each child graph carries its captures, statements, outputs and composition timing, and gives each output from its last statement, one that never ticks where the source writes none. Lowering follows named specializations and anonymous graph bodies for store access and fallible work. | CTRL-2 to CTRL-7, CTRL-13 to CTRL-15, FN-9, ERR-5 |
 | `wire` | Orders graph calls, calls of services (a `Call` of the interface, whose `path` is set aside and whose `timeout` is an input), lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
@@ -121,44 +122,43 @@ what lowering gives without a target (#1949, #1942 stage 1).
   signature, then each reader variant, then the plan of each eval's run
   by module and test and of each application's run statement by module
   (`=== runs`). `print::Printer` writes a `Run`,
-  a statement, a `Selection` and the steps inside them, one line per
-  step. A temp is `%n`, a local is `name#n` and a held input is `in#n`.
+  a statement and the steps inside them, one line per step. A temp is
+  `%n`, a local is `name#n` and a held input is `in#n`.
   A value of the typed tree is `[k]` on the line, and its text follows
   the line as `hgl_analyser::dump_payload` lays it out. Nothing printed
   is an address or a hash order.
 - `check` checks what #1042 says holds of these values, in each temp
-  space (a run, a child graph, a pass). A temp's number is its writer's
+  space (a run, a statement of a graph, a child or a pass). A temp's number is its writer's
   position, and one later step or the run's result takes it. A local,
   temp or held input an operand names exists. A child's inputs are
   those its parent gives: a capture's inputs, a map's callback slots, or
   a reduction's accumulator, member and captures. The child's boundary
-  numbers each of them once. A selection `selection::value` gives is
-  `%0`, which the run around it takes. A run's plan gives inputs its
+  numbers each of them once, and the child is one statement that ends in
+  its call. A run's plan gives inputs its
   call takes exactly once, and no two plans of a test stand at one
-  place. `Step::Hir` stands only before
-  the lowered steps of a selection's branch or a composition pass (#1657).
+  place.
   `Evaluate`, `Reserve`, `Leave` and `Refused` are each the one step of a
   statement, and value code holds no connection outside its `Inside`s,
   whose places differ. An arm, or a block, gives a connection where its
-  step does, taken in its last statement. A choice's keys are those of
-  its form, and nothing follows a statement that ends its run. In a debug
-  build `wire::value`, `wire::connection`, `wire::held_call`,
-  `wire::lifted`, `statement::lower`, `selection::value` and
-  `runs::Runs::of` check what they give, and panic on a broken rule. So `cargo test
-  --workspace` checks every run that its fixtures and goldens lower. A
-  release build checks nothing. `tests/check.rs` breaks each rule of a
-  run once, and `tests/runs.rs` each rule of a run's plan.
+  step does, taken in its last statement, and a branch a source for each
+  output its statements do not return. A choice's keys are those of its
+  form, and nothing follows a statement that ends its run. In a debug
+  build `wire::held_call`, `wire::lifted`, `body::GraphBody::of` and
+  `runs::Runs::of` check what they give, and
+  panic on a broken rule. So `cargo test --workspace` checks every run
+  that its fixtures and goldens lower. A release build checks nothing.
+  `tests/check.rs` breaks each rule of a run once, and `tests/runs.rs`
+  each rule of a run's plan.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
 program, lowered under the default target's limits. It prints nothing
-where analysis or lowering reports an error, and no graph body. Until #1657 gives an entry for a whole `Graph`, lowering answers
-for one place at a time, so the goldens print each place.
+where analysis or lowering reports an error. Then it prints
+`print::graphs`: the body of each graph, by module, declaration and
+suffix (`=== graphs`). An anonymous function's follows its call.
 
 Each fixture under `crates/hgl_lower/src/tests/fixtures/` has a golden
 in `crates/hgl_lower/src/tests/goldens/`. A golden holds the fixture's
-`Lowered`, then each statement of each graph of module `m`, lowered
-where it stands by `statement::lower`. The walk binds what each
-statement binds on every path (`selection::bind_statement`). Renew them with
+`Lowered`, then the body of each graph of module `m`. Renew them with
 
 ```sh
 HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden

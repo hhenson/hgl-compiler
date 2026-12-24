@@ -68,6 +68,11 @@ pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     growth: 64,
 };
 
+/// CTRL-5: the passes of loops that return that one graph may hold. Each is
+/// a selection in the one before it, so a flat range in the source makes
+/// calls as deep as it is long.
+pub const RETURNING_PASSES: usize = 128;
+
 /// The codes of this target's own diagnostics. They are local to the
 /// compiler: the specification catalogues what source is rejected, and
 /// what a target can write is not the language's to say.

@@ -1666,8 +1666,8 @@ run @0:1908..1947 simulation
             locals: [],
           }
   record i64 core.record`i64`
-=== places
+=== graphs 1
 --- m graph `listed` @0:255..261 line 10
-  statement 0
+  graph inputs [value#0] configured [] stores [] built gives [return: list<i64>]
     steps
       return: list<i64> = alias value#0 @0:296..301

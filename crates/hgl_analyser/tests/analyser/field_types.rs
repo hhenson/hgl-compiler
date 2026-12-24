@@ -304,8 +304,8 @@ fn the_view_of_a_struct_named_directly() {
 fn an_option_beside_the_view_keeps_its_value() {
     assert_eq!(
         example(concat!(
-            "operator pick<T>(value: T, const mode: i64 = 1) -> i64\n",
-            "impl const fn pick<S>(value: S, const mode: i64 = 1) -> i64\n",
+            "operator pick<T, const mode: i64 = 1>(value: T) -> i64\n",
+            "impl const fn pick<S, const mode: i64 = 1>(value: S) -> i64\n",
             "    requires mode == 1 && each F in field_types(S) { F == i64 } => 1\n",
             "const fn wrong() -> i64 => pick(Row(x: 1), mode: 2)\n",
             "const fn given() -> i64 => pick(Row(x: 1), mode: 1)\n",

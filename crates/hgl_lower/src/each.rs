@@ -10,10 +10,10 @@ use crate::reasons;
 use crate::selection::{Output, Site, Step, Unwritten, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
 use crate::types::fixed_list_size;
-use crate::wire::{self, Operand};
+use crate::wire::{self, Builder, Operand};
 
 mod returns;
-pub use returns::expand_returning_loops;
+pub(crate) use returns::expand_returning_loops;
 
 /// A graph loop composed one pass at a time (CTRL-15, EXPR-17).
 #[derive(Debug, Clone)]
@@ -24,12 +24,9 @@ pub struct Each {
     pub over: Over,
     /// The locals bound in each pass, in source order.
     pub names: Vec<LocalId>,
-    /// The pass body shares the enclosing graph's locals (CTRL-7).
-    pub pass: Vec<Step>,
-    /// The locals with a value once what the loop iterates, or its condition,
-    /// is evaluated (EXPR-2), which the target lowers its passes at until
-    /// lowering does (#1657).
-    pub bound: Vec<LocalId>,
+    /// The statements of one pass, which share the enclosing graph's locals
+    /// (CTRL-7). A comprehension's last one is where its entry is taken.
+    pub pass: Vec<Statement>,
     /// CTRL-15: outer bindings the next pass can read after a write.
     pub(crate) rebound: Vec<LocalId>,
     /// EXPR-17: only a comprehension collects the pass results.
@@ -39,7 +36,7 @@ pub struct Each {
 /// EXPR-17: each pass contributes one connection to the resulting list.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    /// The entry in the pass's own temporary space.
+    /// The entry, taken in the last statement of the pass.
     pub from: Operand,
     /// The list in the enclosing run.
     pub gives: Output,
@@ -52,11 +49,10 @@ pub struct Entry {
 pub enum Over {
     /// Children of a fixed-list connection, in position order.
     Positions {
-        /// The list connection or fitted pack.
-        list: Expr,
-        /// The locals with a value where the loop stands, which the target
-        /// lowers the list at until lowering does (#1657).
-        bound: Vec<LocalId>,
+        /// The list connection, or its own refusal. A fitted pack is a
+        /// [`Parts::Entries`](crate::wire::Parts::Entries) in the loop's own
+        /// statement, whose parts supply the passes one by one (FN-19).
+        list: Result<Operand, wire::Unwritten>,
         /// The fixed number of children (TYPE-4).
         count: u64,
     },
@@ -80,106 +76,103 @@ pub enum Over {
     While(Ordinary),
 }
 
-/// Lowers a graph's `for` to its passes. CTRL-7, CTRL-15: one over a
-/// connection whose members change has rejected in the analyser.
+/// Lowers a graph's `for`, `names`, what it iterates and its body, to its
+/// passes, after the producers of what it iterates. `in_value` is
+/// [`statement::lower`]'s. CTRL-7, CTRL-15: one over a connection whose
+/// members change was rejected in the analyser.
 pub(crate) fn lower(
     site: &Site,
-    names: &[LocalId],
-    sequence: &Expr,
-    body: &[Stmt],
+    (names, sequence, body): (&[LocalId], &Expr, &[Stmt]),
+    in_value: bool,
     at: Location,
-) -> Result<Each, Unwritten> {
-    Ok(Each {
+) -> Result<Vec<Step>, Unwritten> {
+    let mut builder = Builder::new(site);
+    let count = positions(names, sequence, at)?;
+    let over = match count {
+        // CTRL-15: the children are taken from the structural port.
+        Some(count) => Over::Positions {
+            list: builder.port(sequence),
+            count,
+        },
+        None => ordinary(site, names, sequence),
+    };
+    // EXPR-2: what the loop iterates is evaluated before its passes.
+    let bound = [bound_after(site, sequence).as_slice(), names].concat();
+    // Each child of a fixed list is a connection, whatever its type.
+    let is_connection =
+        |local| (count.is_some() && names.contains(&local)) || (site.is_connection)(local);
+    let pass = Site {
+        bound: &bound,
+        is_connection: &is_connection,
+        unrolled: true,
+        ..*site
+    };
+    let (pass, _) = statement::run(&pass, body, in_value);
+    builder.steps.push(Step::Each(Each {
         at,
-        over: classify(site, names, sequence, at)?,
+        over,
         names: names.to_vec(),
-        bound: bound_after(site, sequence),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, None),
-        pass: body.iter().cloned().map(Step::Hir).collect(),
-    })
+        pass,
+    }));
+    Ok(builder.steps)
 }
 
-/// CTRL-12: `while condition { body }`, a loop over no names.
-pub(crate) fn repeated(site: &Site, condition: &Expr, body: &[Stmt], at: Location) -> Each {
+/// CTRL-12: `while condition { body }`, a loop over no names. `in_value` is
+/// [`statement::lower`]'s.
+pub(crate) fn repeated(
+    site: &Site,
+    condition: &Expr,
+    body: &[Stmt],
+    in_value: bool,
+    at: Location,
+) -> Each {
+    let bound = bound_after(site, condition);
+    let pass = Site {
+        bound: &bound,
+        ..*site
+    };
     Each {
         at,
         over: Over::While(statement::ordinary(site, condition)),
         names: Vec::new(),
-        bound: bound_after(site, condition),
         entry: None,
         rebound: crate::graphs::assigned_outside(body, Some(condition)),
-        pass: body.iter().cloned().map(Step::Hir).collect(),
+        pass: statement::run(&pass, body, in_value).0,
     }
 }
 
 impl Each {
-    /// Whether a loop inside value code at `site` wires: in what it iterates,
-    /// or in a pass, whose statements `any` tests once lowered.
-    pub(crate) fn wires(&self, site: &Site, any: impl Fn(&[Statement]) -> bool) -> bool {
+    /// Whether a loop inside value code wires: in what it iterates, or in a
+    /// pass, whose statements `any` tests.
+    pub(crate) fn wires(&self, any: impl Fn(&[Statement]) -> bool) -> bool {
         let over = match &self.over {
             Over::Positions { .. } | Over::Children { .. } => return true,
             Over::Range { lower, upper } => lower.inside.is_empty() && upper.inside.is_empty(),
             Over::Values(value) | Over::While(value) => value.inside.is_empty(),
         };
-        let pass: Vec<Stmt> = self
-            .pass
-            .iter()
-            .filter_map(|step| match step {
-                Step::Hir(statement) => Some(statement.clone()),
-                _ => None,
-            })
-            .collect();
-        let bound = [self.bound.as_slice(), &self.names].concat();
-        let site = Site {
-            bound: &bound,
-            ..*site
-        };
-        !over || pass.len() < self.pass.len() || any(&statement::run(&site, &pass, true).0)
+        !over || any(&self.pass)
     }
 }
 
-/// What a loop over a connection iterates: `None` over an ordinary value.
-/// CTRL-15: only a fixed list has a known number of children. `bound` is what
-/// has a value where the loop stands.
-fn positions(
-    bound: &[LocalId],
-    names: &[LocalId],
-    sequence: &Expr,
-    at: Location,
-) -> Result<Option<Over>, Unwritten> {
-    Ok(if sequence.is_connection() {
-        let size = match (&sequence.ty, names) {
-            (Type::List { size, .. }, [_]) => fixed_list_size(size.as_ref()),
-            _ => None,
-        };
-        let Some(ConstantValue::Int(count)) = size.map(|size| &size.value) else {
-            return Err(Unwritten {
-                at,
-                reason: &reasons::LOOP_SIZE,
-            });
-        };
-        Some(Over::Positions {
-            list: sequence.clone(),
-            bound: bound.to_vec(),
-            count: u64::try_from(*count).unwrap_or(0),
-        })
-    } else {
-        None
-    })
-}
-
-/// Classify the pass bindings before deciding how to lower the body.
-fn classify(
-    site: &Site,
-    names: &[LocalId],
-    sequence: &Expr,
-    at: Location,
-) -> Result<Over, Unwritten> {
-    Ok(match positions(site.bound, names, sequence, at)? {
-        Some(over) => over,
-        None => ordinary(site, names, sequence),
-    })
+/// How many children a loop over a connection takes: `None` over an ordinary
+/// value. CTRL-15: only a fixed list has a known number of children.
+fn positions(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<u64>, Unwritten> {
+    if !sequence.is_connection() {
+        return Ok(None);
+    }
+    let size = match (&sequence.ty, names) {
+        (Type::List { size, .. }, [_]) => fixed_list_size(size.as_ref()),
+        _ => None,
+    };
+    match size.map(|size| &size.value) {
+        Some(ConstantValue::Int(count)) => Ok(Some(u64::try_from(*count).unwrap_or(0))),
+        _ => Err(Unwritten {
+            at,
+            reason: &reasons::LOOP_SIZE,
+        }),
+    }
 }
 
 /// CTRL-12, EXPR-17: an ordinary iterable supplies the same bindings in

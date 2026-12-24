@@ -582,7 +582,7 @@ impl<'a> Typer<'a> {
                     program.modules[module].declarations[index].kind
                         == crate::program::DeclarationKind::Operator
                 }) {
-                    return self.operator_target(
+                    return self.generic_operator_target(
                         node,
                         &name,
                         OperatorRef {
@@ -795,6 +795,112 @@ impl<'a> Typer<'a> {
             options,
         };
         Some((callee, actual))
+    }
+
+    /// GEN-7b, FN-17: an operator given as a function whose type names a
+    /// generic parameter of the body. A candidate that takes every type
+    /// the body admits is selected as written. Otherwise the body's
+    /// `requires` states the call, or each type it lists selects one
+    /// candidate, and each instance reads the argument again to select
+    /// its own (GEN-7e).
+    fn generic_operator_target(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        operator: OperatorRef,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
+    ) -> Option<(Callee, FunctionType)> {
+        let reported = self.results.diagnostics.len();
+        let read = self.operator_target(node, name, operator, (template, inputs));
+        let own = self.env.generic_locations();
+        if template.named_pack.is_some() || !template.types().any(|ty| mentions(ty, &own)) {
+            return read;
+        }
+        let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
+        if read.is_none() {
+            if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
+                return read;
+            }
+            self.results.drop_diagnostics(reported);
+            if !self.states_callback(node, operator, template)
+                && !self.listed_types_select(node, name, operator, (template, inputs))
+            {
+                self.results.drop_diagnostics(reported);
+                for report in refused {
+                    self.results.diagnostics.emit(report);
+                }
+                return None;
+            }
+        }
+        self.defer_use(node, crate::program_tables::Entry::Select, node.at());
+        read.or_else(|| Some((Callee::Unread, template.clone())))
+    }
+
+    /// GEN-16: whether the body's `requires` states the call that a
+    /// function of the type `template` makes of `operator`.
+    fn states_callback(
+        &mut self,
+        node: &SourceUse,
+        operator: OperatorRef,
+        template: &FunctionType,
+    ) -> bool {
+        let operands = template
+            .ordinary_parameters()
+            .map(|input| (node.clone(), input.ty().clone()))
+            .collect();
+        template.value
+            && self.callable(
+                operator,
+                (self.env.file, operands),
+                template.result.as_ref(),
+                node,
+            ) == Some(true)
+    }
+
+    /// GEN-3, GEN-7b: whether each combination of the types and values
+    /// the body's `requires` lists selects one candidate of `operator`.
+    fn listed_types_select(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        operator: OperatorRef,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
+    ) -> bool {
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| template.types().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        let trials = domains.ordinary_trials(&memberships);
+        if trials.is_empty() || trials.len() > crate::INSTANCES {
+            return false;
+        }
+        let bound = self.flow.bound().to_vec();
+        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+            trials.iter().all(|combination| {
+                let map: Vec<_> = bound
+                    .iter()
+                    .chain(combination)
+                    .map(|(at, argument)| (*at, argument))
+                    .collect();
+                let Type::Function(listed) =
+                    substitute_within(&Type::Function(Box::new(template.clone())), &map)
+                else {
+                    return false;
+                };
+                let env = (*typer.env)
+                    .clone()
+                    .with_arguments(combination.iter().cloned().collect());
+                typer.with_env(env, |typer| {
+                    let mark = typer.mark();
+                    let read = typer.operator_target(node, name, operator, (&listed, inputs));
+                    let selects =
+                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    typer.take_back(mark, false) && selects
+                })
+            })
+        })
     }
 
     fn operator_target(

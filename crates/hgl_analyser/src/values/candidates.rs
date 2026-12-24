@@ -73,6 +73,7 @@ use super::read_results::Event;
 use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::holds;
 use super::requirements::{Condition, Unvalued, passes_value_on};
+pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -141,10 +142,15 @@ struct FunctionTrial<'a> {
     request: Option<Requested>,
 }
 
+/// The candidates, by module and declaration, that have the form of the
+/// operands and whose own condition does not hold.
+pub(super) type Refused = RefCell<HashSet<(usize, usize)>>;
+
 #[derive(Clone, Copy, Default)]
 struct AdmissionOptions<'a> {
     // Distinct declarations that passed admission, before any ranking.
     admitted: Option<&'a RefCell<HashSet<(usize, usize)>>>,
+    refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
@@ -213,14 +219,15 @@ impl<'a> Typer<'a> {
 
     /// Test a named requirement with every supplied result or nullable
     /// operand whole. Required calls cannot materialize implicit reads
-    /// (GEN-16, ERR-15).
+    /// (GEN-16, ERR-15). `refused` is given each candidate that has the
+    /// form of the operands and whose own condition does not hold.
     pub(super) fn admitted_for_requirement(
         &mut self,
         operator: OperatorRef,
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        frame: Option<AdmissionFrame>,
+        (frame, refused): (Option<AdmissionFrame>, &Refused),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -228,6 +235,7 @@ impl<'a> Typer<'a> {
             given,
             wanted,
             AdmissionOptions {
+                refused: Some(refused),
                 requirement_probe: true,
                 frame,
                 ..AdmissionOptions::default()
@@ -1078,6 +1086,11 @@ impl<'a> Typer<'a> {
                         typer.public_types_refuse(operator, public, (&taken, places), wanted, given)
                     });
                     if refuses {
+                        // GEN-7b, GEN-16: the operator's own condition
+                        // refuses this candidate for every type.
+                        if let Some(refused) = options.refused {
+                            refused.borrow_mut().insert((module, declaration));
+                        }
                         continue;
                     }
                 }
@@ -1152,6 +1165,12 @@ impl<'a> Typer<'a> {
                     )
                 });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                // GEN-7b: the operator's own condition is every candidate's.
+                if (public_holds == Some(false) || matches!(admits, Admits::No | Admits::Guarded))
+                    && let Some(refused) = options.refused
+                {
+                    refused.borrow_mut().insert((module, declaration));
+                }
                 if public_holds == Some(false) {
                     continue;
                 }
@@ -1384,7 +1403,7 @@ impl<'a> Typer<'a> {
 
     /// True when `part` of the `requires` of `callee` is false whatever
     /// its quantifiers come to, each being left untold (GEN-15).
-    fn condition_refuses(
+    pub(super) fn condition_refuses(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
@@ -2950,6 +2969,14 @@ impl<'a> Typer<'a> {
                 Some(false) if option_guard || quantified => Admits::Guarded,
                 Some(false) => Admits::No,
                 None => {
+                    // One rejected where it is written is not reported again
+                    // at a call (ERR-9).
+                    if super::requirements::rejected_where_written(
+                        typer.borrow().results.diagnostics,
+                        &condition,
+                    ) {
+                        return Admits::Unknown(below);
+                    }
                     let constant = unvalued == Some(Unvalued::Constant);
                     let known = || {
                         // A pack's own argument says nothing of it: the
@@ -3685,8 +3712,8 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let admits_without_membership =
-            memberships.is_empty() && !untold && (provisional.is_some() || !uses_member);
-        if admits_without_membership && (!generic_operands || provisional.is_none()) {
+            memberships.is_empty() && (provisional.is_some() || !untold && !uses_member);
+        if admits_without_membership && (provisional.is_none() || !generic_operands && !untold) {
             return Settled::Elsewhere;
         }
         let program = self.env.program;
@@ -3719,7 +3746,7 @@ impl<'a> Typer<'a> {
                 record.result = chosen.taken.result.clone();
                 chosen.selecting = Some(Box::new(record));
             }
-            return Settled::Elsewhere;
+            return Settled::Provisional;
         }
         // The report where nothing the `requires` states settles it.
         let operator_name =
@@ -4136,6 +4163,9 @@ impl<'a> Typer<'a> {
                 });
             return AtInstance::Rejected(report);
         }
+        // GEN-7b: in a trial, one candidate known to take the call admits it,
+        // though a parameter the `requires` does not list is still open.
+        let untold = untold && !(self.modes.trying_member() && selected.len() == 1);
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold
@@ -4303,19 +4333,6 @@ impl<'a> Typer<'a> {
         }
         None
     }
-}
-
-/// What a call in a generic body comes to where a generic parameter of
-/// the body bears on its candidate ([`Typer::select_per_instance`]).
-pub(super) enum Settled {
-    /// None does: the call is read as any other.
-    Elsewhere,
-    /// The body's `requires` authorises it, and each instance selects
-    /// its candidate: what it gives in the body.
-    Deferred(Type),
-    /// Nothing the body's `requires` states settles it, or a member it
-    /// admits has no candidate: the report, at the declaration.
-    Rejected(hgl_diagnostics::Diagnostic),
 }
 
 /// Every combination of the members of `memberships`, one member for
@@ -6622,10 +6639,9 @@ mod tests {
             )
             .unwrap();
         let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
-        assert!(
-            diagnostics.is_empty(),
-            "unexpected diagnostics: {diagnostics:?}"
-        );
+        // GEN-3: the ordinary parameter rejects where the `requires`
+        // names it. It still tells which candidate a call is for.
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let module = program.module("m").unwrap();
         let index = module
             .declarations

@@ -51,6 +51,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
     pub(super) options: &'a [CandidateOption],
+    /// GEN-7c: the parts of the condition the caller's `requires` states.
+    pub(super) stated: &'a [crate::body::Site],
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
@@ -352,6 +354,7 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
+                stated: trial.stated,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,
                 options: trial.options,
@@ -1501,6 +1504,10 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
+        // GEN-7, GEN-16: the types to judge a "no" by, where one names a
+        // generic parameter of the body being read. The body may state it.
+        let open: Option<Vec<Type>> = (generic && !self.states_unmet(operator, &operands, result))
+            .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -1541,10 +1548,43 @@ impl<'a> Typer<'a> {
         let frame = admission.frame;
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
+        let refused = crate::values::candidates::Refused::default();
         let ((mut selected, untold), excluded) =
             stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                self.admitted_for_requirement(operator, &candidates, &given, &wanted, frame)
+                self.admitted_for_requirement(
+                    operator,
+                    &candidates,
+                    &given,
+                    &wanted,
+                    (frame, &refused),
+                )
             });
+        // GEN-7b, GEN-7c: no one candidate takes every type the body
+        // admits. That is a "no" only where none takes any of them: each
+        // refuses by its own condition, or has another form whatever the
+        // body's parameters stand for. Otherwise it is not told.
+        let for_some = !untold
+            && selected.len() != 1
+            && open.is_some_and(|open| {
+                let refused = refused.borrow();
+                candidates.iter().any(|&(module, declaration, signature)| {
+                    !refused.contains(&(module, declaration))
+                        && may_take(signature, &open, asked.as_ref())
+                })
+            });
+        if for_some {
+            self.solver.note_open_type();
+        }
+        // GEN-7b: one candidate known to take every type the body admits
+        // meets the requirement, though a narrower one is not told. Each
+        // instance selects between them. FMT-5's conversion is a call, and a
+        // `!` asks that no candidate takes any: neither is settled so.
+        let provisional =
+            untold && generic && testing_requirement && !negated && selected.len() == 1;
+        if provisional {
+            self.solver.note_provisional();
+        }
+        let untold = (untold || for_some) && !provisional;
         self.solver.end_admission(admission);
         // GEN-3: a requirement not told for a condition this compiler cannot
         // judge leaves the condition that names it so.
@@ -1603,8 +1643,9 @@ impl<'a> Typer<'a> {
         };
         // The answer stands for this call's other candidates that ask
         // the same requirement; it is not read elsewhere. One that met a
-        // cycle is told for none of them (GEN-16e).
-        if self.solver.cycles() == cycles_before {
+        // cycle is told for none of them (GEN-16e). A provisional one is
+        // noted by each test that rests on it.
+        if self.solver.cycles() == cycles_before && !provisional {
             self.solver.cache_answer(key, &answered);
         }
         Some(answered)
@@ -1661,6 +1702,37 @@ pub(in crate::values) fn unjudged_candidate(
         .expect("only a candidate that states a `requires` is not judged");
     let report = if constant { untold } else { unjudged };
     report(program, (module, declaration), at, &condition)
+}
+
+/// GEN-7, GEN-16: whether a candidate may take operands of these types for
+/// some type each open generic parameter in them stands for. The forms
+/// alone are compared: its `requires` and a parameter it repeats are not.
+///
+/// A candidate that gives a `T?` takes nothing where the type `asked` is no
+/// `?`: a `list<T>` is never one, and a bare parameter only for a type that is
+/// itself nullable, which the body says nothing of. Core's OPS-9 asks
+/// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
+/// adds with `{invalid: .identity}`.
+fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
+    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
+    if asked.is_some_and(|asked| !nullable(asked))
+        && matches!(signature.result, Some(Type::Nullable(_)))
+    {
+        return false;
+    }
+    operands.iter().enumerate().all(|(position, operand)| {
+        let Some(parameter) = signature.parameters.get(position) else {
+            return signature
+                .parameters
+                .iter()
+                .any(|taken| taken.pack.is_some());
+        };
+        let taken = match &parameter.ty {
+            Type::Nullable(payload) if !matches!(operand, Type::Nullable(_)) => payload,
+            ty => ty,
+        };
+        parameter.pack.is_some() || crate::declared::same_type(taken, operand) != Some(false)
+    })
 }
 
 /// GEN-10, GEN-15, GEN-17: the sites of the constraint calls `condition`

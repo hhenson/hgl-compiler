@@ -55,6 +55,10 @@ impl TargetDriver for Hgraph {
         hgl_hgraph::CALLABLE_LIMITS
     }
 
+    fn returning_passes(&self) -> usize {
+        hgl_hgraph::RETURNING_PASSES
+    }
+
     fn emit(
         &self,
         program: &Program,
@@ -64,7 +68,12 @@ impl TargetDriver for Hgraph {
         out: &Path,
     ) -> ExitCode {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
-        let lowered = hgl_lower::lower(program, self.callable_limits(), &mut diagnostics);
+        let lowered = hgl_lower::lower(
+            program,
+            self.callable_limits(),
+            self.returning_passes(),
+            &mut diagnostics,
+        );
         let root = |at: Location| providers::root(trees, at);
         let files = hgl_hgraph::transpile(&lowered, &file_name, &root, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
@@ -424,7 +433,12 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     // transpiled, before the native build starts.
     let root = |at: Location| providers::root(&trees, at);
     let output = {
-        let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut unwritten,
+        );
         hgl_hgraph::transpile(&lowered, &file_name, &root, &mut unwritten)
     };
     let providers = Providers::new(&output, &sources, &trees);

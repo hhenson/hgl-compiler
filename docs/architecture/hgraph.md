@@ -181,7 +181,8 @@ it as it is.
 written order. When a reader takes a temporary, the printer takes its
 producer from the corresponding step slot and emits one `const auto`
 declaration. A nested selection then sees the bindings established by
-earlier operands, including ordinary choices (CTRL-11, CTRL-14). A refused
+earlier operands, including ordinary choices (CTRL-11, CTRL-14).
+`hgl_lower::references` visits a producer at the same place. A refused
 call can skip its inputs. A named call fills its parameter slots in
 written order. A child graph or comprehension pass has its own
 slots and emits its declarations inside its own body.
@@ -249,17 +250,17 @@ nothing, so a family implements only its own:
 
 Graph connections go through `hgl_lower::wire`. A composed comprehension
 is an `Each` step (EXPR-17). Its source belongs to the enclosing run.
-Its pass has its own temporaries, and `Entry::from` names the connection
-collected on each pass. `Entry::gives` names the list in the enclosing
-run. A choice over an ordinary condition is a `Choice` step, composed
+Its pass is statements with temporaries of their own, and `Entry::from`
+names the connection the last one gives on each pass. `Entry::gives` names
+the list in the enclosing run. A choice over an ordinary condition is a `Choice` step, composed
 where its one reader is and held under no name. A `Block` step that gives
 a connection is refused.
 
-`control` prints a graph's statements. `Emitter::graph_body` asks
-`hgl_lower::statement::lower` once for each statement of a graph's body, a
-selection's child or a loop's pass. The arms of a choice and the statements
-of a block come lowered. Value code goes through `Emitter::ordinary`, and
-an `if` or a block in it that wires is found in its `inside`.
+`control` prints a graph's statements. `Emitter::guarded_definition` takes
+the graph's `GraphBody` of `Lowered::graphs`, or of the call of an anonymous
+function, and lowers nothing. All that a statement holds comes lowered: the arms of a choice, the
+statements of a block, a selection's children and a loop's passes. Value
+code goes through `Emitter::ordinary`, and an `if` or a block in it that wires is found in its `inside`.
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,
@@ -835,10 +836,18 @@ a train:
 cargo run -p hgl_build_tool -- check-lists
 ```
 
+It first fails where a submodule under `spec/` is not checked out at its pin.
+It also compares `crates/hgl_analyser/layers.toml` with the one where the
+change left `origin/main`: its totals may only fall.
+
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
-`nightly`. They run where `spec/` differs from `origin/main`, or with
-`--pins`.
+`nightly`. They run where what was committed, staged or edited since then
+touches `spec/` or a list those checks read, or with `--pins`. The analyser's
+two checks of Core's conformance packs take seconds and run every time, so a
+change that adds or removes a warning there fails at once; one that leaves a
+pending example stale is found at night. `--pins` and `--no-pins` compare no
+layer table: the recipe has its own step for that.
 
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes

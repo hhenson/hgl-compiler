@@ -503,13 +503,27 @@
 --- body m::once `function_0___1__2________options_None_true`
   client of #3 timeout @0:678..680 @0:369..377
   reaches #3
-=== places
---- m graph `once` @0:293..297 line 10
-  statement 0
+=== graphs 7
+--- m graph of `function_0___1__2________options_None_true` `once` @0:293..297 line 10
+  graph inputs [value#0] configured [fn_capture_0_0#1, f#2] stores [] built gives [return: core::response<i64, i64>]
     steps
-      return: core::response<i64, i64> = alias unwritten(WIRE_NATIVE @0:369..377) @0:369..377
+      return: core::response<i64, i64> = call m.doubled [0] (p0@1 value [1] const duration @0:231..238, p1@0 value#0) @0:369..377
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 2,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+              options: None,
+            }
+          [1] value:
+            Expr { kind: Local(1), ty: Scalar(Duration), at: @0:678..680, category: Value, widened: false }
 --- m graph `read` @0:382..386 line 12
-  statement 0
+  graph inputs [] configured [] stores [] built gives [return: i64]
     steps
       return: i64 = call m.limit [0] () @0:399..406
           [0] callee:
@@ -525,7 +539,7 @@
               options: None,
             }
 --- m graph `at` @0:410..412 line 13
-  statement 0
+  graph inputs [key#0] configured [] stores [] built gives [return: i64]
     steps
       %0: i64 = lifted core.add_ [0] (p0@0 key#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:451..458
           [0] callee:
@@ -631,7 +645,7 @@
               widened: false,
             }
 --- m graph `given` @0:463..468 line 14
-  statement 0
+  graph inputs [value#0] configured [] stores [] built gives [return: core::response<i64, i64>]
     steps
       return: core::response<i64, i64> = call m.doubled [0] (p0@1 value [1] const duration @0:231..238, p1@2 value#0) path [2] @0:506..544
           [0] callee:
@@ -663,7 +677,7 @@
               widened: false,
             }
 --- m graph `declared` @0:548..556 line 15
-  statement 0
+  graph inputs [value#0] configured [] stores [] built gives [return: core::response<i64, i64>]
     steps
       return: core::response<i64, i64> = call m.doubled [0] (p0 default p0 [1] const duration @0:231..238, p1@0 value#0) @0:594..608
           [0] callee:
@@ -690,7 +704,7 @@
               locals: [],
             }
 --- m graph `handed` @0:612..618 line 16
-  statement 0
+  graph inputs [value#0] configured [] stores [] built gives [return: core::response<i64, i64>]
     steps
       return: core::response<i64, i64> = call m.once [0] instance `function_0___1__2________options_None_true` (p0@2 value#0, p1@1 value [1] const duration @0:678..680) @0:656..689
           [0] callee:
@@ -714,12 +728,42 @@
               widened: false,
             }
 --- m graph `desk` @0:699..703 line 18
-  statement 0
+  graph inputs [scaled_keys#2, doubled_requests#4] configured [limit_instance#0, scaled_instance#1, doubled_instance#3] stores [] built gives [_]
     steps
-      unwritten(WIRE_STATEMENT @0:740..749)
-  statement 1
+      limit#5 = constant value [0]: i64 declares Let @0:748..749
+          [0] value:
+            Expr {
+              kind: Literal(Int(1)),
+              ty: Scalar(I64),
+              at: @0:748..749,
+              category: Value,
+              widened: false,
+            }
     steps
-      unwritten(WIRE_STATEMENT @0:754..782)
-  statement 2
+      scaled#6 = call m.silent [0] (p0@0 scaled_keys#2) declares Let @0:763..782
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 10,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+              options: None,
+            }
     steps
-      unwritten(WIRE_STATEMENT @0:787..820)
+      doubled#7 = call m.quiet [0] (p0@0 doubled_requests#4) declares Let @0:797..820
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 11,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+              options: None,
+            }

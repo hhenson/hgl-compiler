@@ -930,10 +930,10 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
 /// under the default target's limits (FN-17), and prints
-/// [`hgl_lower::print::lowered`] to standard output, the diagnostics to
-/// standard error, and exits as `check` does. A program with errors is
-/// not lowered, and one lowering rejects (GEN-7) prints nothing. Graph
-/// bodies are not printed until lowering gives a whole graph (#1657).
+/// [`hgl_lower::print::lowered`] and [`hgl_lower::print::graphs`] to
+/// standard output, the diagnostics to standard error, and exits as
+/// `check` does. A program with errors is not lowered, and one lowering
+/// rejects (GEN-7) prints nothing.
 fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
     let Parsed {
         sources,
@@ -950,10 +950,12 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
         hgl_analyser::analyse(&parsed, &mut diagnostics)
     };
     if !diagnostics.has_errors() {
-        let limits = Target::default().driver().callable_limits();
-        let lowered = hgl_lower::lower(&program, limits, &mut diagnostics);
+        let target = Target::default().driver();
+        let (limits, passes) = (target.callable_limits(), target.returning_passes());
+        let lowered = hgl_lower::lower(&program, limits, passes, &mut diagnostics);
         if !diagnostics.has_errors() {
             print!("{}", hgl_lower::print::lowered(&lowered));
+            print!("{}", hgl_lower::print::graphs(&lowered, None));
         }
     }
     report(&sources, diagnostics)
@@ -982,8 +984,9 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
 /// its declaration. Then any report the pass gave.
 fn concrete_instances(program: &Program) -> String {
     let mut reports = Diagnostics::new();
-    let limits = Target::default().driver().callable_limits();
-    let lowered = hgl_lower::lower(program, limits, &mut reports);
+    let target = Target::default().driver();
+    let (limits, passes) = (target.callable_limits(), target.returning_passes());
+    let lowered = hgl_lower::lower(program, limits, passes, &mut reports);
     let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {

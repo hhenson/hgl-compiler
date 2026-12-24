@@ -81,6 +81,14 @@ struct SolverProgress {
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
     past_requiring: u32,
+    /// How many times a requirement of a type that names a generic
+    /// parameter of the body was not told only because no one candidate
+    /// takes every type the parameter stands for (GEN-7b).
+    open_types: u32,
+    /// How many times a requirement was held on the one candidate known to
+    /// take every type the body admits, where a narrower one is not told
+    /// (GEN-7b).
+    provisional: u32,
     /// How many requirements were not told because a declaration of the
     /// operator they name is rejected where it is written (ERR-9).
     misdeclared: u32,
@@ -572,6 +580,28 @@ impl Solver {
     /// Number of tests whose recursion passed the configured bound (GEN-13).
     pub(in crate::values) fn past_requiring(&self) -> u32 {
         self.progress.past_requiring
+    }
+
+    /// Notes a requirement that no one candidate answers for every type a
+    /// parameter of the body stands for (GEN-7b).
+    pub(in crate::values) fn note_open_type(&mut self) {
+        self.progress.open_types += 1;
+    }
+
+    /// Number of requirements [`Solver::note_open_type`] has noted.
+    pub(in crate::values) fn open_types(&self) -> u32 {
+        self.progress.open_types
+    }
+
+    /// Notes a requirement held on the one candidate known to take every
+    /// type the body admits (GEN-7b).
+    pub(in crate::values) fn note_provisional(&mut self) {
+        self.progress.provisional += 1;
+    }
+
+    /// Number of requirements [`Solver::note_provisional`] has noted.
+    pub(in crate::values) fn provisional(&self) -> u32 {
+        self.progress.provisional
     }
 
     /// Notes a requirement of an operator with a rejected declaration.
@@ -1324,6 +1354,8 @@ mod tests {
         let mut solver = Solver {
             progress: SolverProgress {
                 past_requiring: 1,
+                open_types: 0,
+                provisional: 0,
                 misdeclared: 0,
                 cycles: 2,
                 flips: 1,

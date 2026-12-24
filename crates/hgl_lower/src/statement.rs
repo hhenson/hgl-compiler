@@ -6,11 +6,10 @@
 //! graph statement --[lower]--> Statement { steps, ends } --> (target prints)
 //! ```
 //!
-//! A target's walk asks [`lower`] once for each statement of a graph's body
-//! and prints the steps. What an arm or a block holds is lowered with it.
-//! A selection's children and a loop's passes are still statements of the
-//! typed tree ([`Step::Hir`]), which the walk asks for as it reaches them.
-//! The next moves of #1657 take those, and then the walk.
+//! [`run`] is the walk: each statement of a graph's body
+//! ([`GraphBody`](crate::body::GraphBody)), or of what one holds, with what
+//! those before it bind. All that a statement holds is lowered with it: an
+//! arm, a block, a selection's children and a loop's passes.
 
 use std::borrow::Cow;
 
@@ -23,7 +22,7 @@ use crate::choice;
 use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
 use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
-use crate::wire::{self, Unwritten};
+use crate::wire::{self, Operand, Temp, Unwritten, Wired};
 
 /// One statement of a graph as it is written. Its temps are its own.
 #[derive(Debug, Clone)]
@@ -31,13 +30,42 @@ pub struct Statement {
     /// Where it is: a declaration at the name it declares.
     pub at: Location,
     /// What it does, in order. A step that is a statement whole
-    /// ([`Step::Evaluate`], [`Step::Reserve`], [`Step::Leave`],
-    /// [`Step::Refused`] and [`Step::Hir`]) stands alone.
+    /// ([`Step::Evaluate`], [`Step::Reserve`], [`Step::Leave`] and
+    /// [`Step::Refused`]) stands alone.
     pub steps: Vec<Step>,
     /// True where the statements after it are in its branches or its arms and
     /// are not written again (CTRL-5, CTRL-14). A [`Step::Choice`] or a
     /// [`Step::Block`] is then the statement rewritten with them in it.
     pub ends: bool,
+}
+
+impl Statement {
+    /// CTRL-3, CTRL-13: true where `from`, an operand taken in it, is a
+    /// connection that never ticks, which the source does not write.
+    pub fn silent(&self, from: &Operand) -> bool {
+        self.gives(from, |what| matches!(what, Wired::Silent { .. }))
+    }
+
+    /// FN-3: true where `from`, an operand taken in it, is an ordinary value
+    /// as a constant.
+    pub fn constant(&self, from: &Operand) -> bool {
+        self.gives(from, |what| matches!(what, Wired::Constant { .. }))
+    }
+
+    /// Whether `test` holds of the wire `from` names, or of what that views.
+    fn gives<'a>(&'a self, mut from: &'a Operand, test: impl Fn(&Wired) -> bool) -> bool {
+        while let Operand::Temp {
+            name: Temp(name), ..
+        } = from
+            && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
+        {
+            match &wire.what {
+                Wired::View { of: Ok(of), .. } => from = of,
+                what => return test(what),
+            }
+        }
+        false
+    }
 }
 
 /// `let k = n + 1`, `i = i + 1`, `xs[0] = 2`, `put(global_state, "a", n)`,
@@ -76,16 +104,10 @@ pub struct Inside {
 /// Lowers `statement`, which `rest` follows in its run. `in_value` is true
 /// inside an ordinary expression, whose `return` gives that expression's
 /// value and not the graph's.
-pub fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    let lowered = one(site, statement, rest, in_value);
-    crate::check::debug_statement(&lowered, site);
-    lowered
-}
-
-fn one(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    let (steps, ends) = match selection::statement(site, statement, rest) {
-        Some(Selected::Step(step, ends)) => (vec![step], ends),
-        Some(Selected::Again(statement)) => (one(site, &statement, &[], in_value).steps, true),
+pub(crate) fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
+    let (steps, ends) = match selection::statement(site, statement, rest, in_value) {
+        Some(Selected::Steps(steps, ends)) => (steps, ends),
+        Some(Selected::Again(statement)) => (lower(site, &statement, &[], in_value).steps, true),
         None => {
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
@@ -119,7 +141,7 @@ pub(crate) fn run(
             bound: &bound,
             ..*site
         };
-        let next = one(&here, statement, &statements[index + 1..], in_value);
+        let next = lower(&here, statement, &statements[index + 1..], in_value);
         let ends = next.ends;
         lowered.push(next);
         if ends {
@@ -224,7 +246,7 @@ impl<'a, 'p> Finder<'a, 'p> {
                         ..*self.site
                     };
                     let (body, _) = run(&site, &statements, true);
-                    if body.iter().any(|statement| wires(&site, statement)) {
+                    if body.iter().any(wires) {
                         self.found.push(Inside { at: value.at, body });
                     }
                 }
@@ -260,11 +282,11 @@ impl<'a, 'p> Finder<'a, 'p> {
     }
 }
 
-/// True where writing `statement`, one inside value code at `site`, wires
+/// True where writing `statement`, one inside value code, wires
 /// something or reports what a graph cannot hold: it is more than the value
 /// code it is written as.
-fn wires(site: &Site, statement: &Statement) -> bool {
-    let any = |body: &[Statement]| body.iter().any(|statement| wires(site, statement));
+fn wires(statement: &Statement) -> bool {
+    let any = |body: &[Statement]| body.iter().any(wires);
     statement.steps.iter().any(|step| match step {
         Step::Evaluate(evaluate) => !evaluate.inside.is_empty(),
         Step::Leave => false,
@@ -272,7 +294,7 @@ fn wires(site: &Site, statement: &Statement) -> bool {
             !choice.on.inside.is_empty() || choice.arms.iter().any(|arm| any(&arm.body))
         }
         Step::Block(block) => any(&block.body),
-        Step::Each(each) => each.wires(site, any),
+        Step::Each(each) => each.wires(any),
         _ => true,
     })
 }
@@ -291,12 +313,17 @@ fn unwired(site: &Site, statement: &Stmt, in_value: bool) -> Step {
             condition: Some(condition),
             body,
             at,
-        } => Step::Each(crate::each::repeated(site, condition, body, *at)),
+        } => Step::Each(crate::each::repeated(site, condition, body, in_value, *at)),
         // FN-3: a connection that nothing takes, or that value code would.
         Stmt::Expr(value)
         | Stmt::Return {
             value: Some(value), ..
         } if value.is_connection() => refused(value.at, &reasons::CONNECTION_HERE),
+        // GEN-21c: a place in a connection of a `T?`, which `wire` rebinds no
+        // part of.
+        Stmt::AssignPlace { place, at, .. } if place.is_connection() => {
+            refused(*at, &reasons::PLACE_ASSIGNMENT)
+        }
         Stmt::Declare { .. }
         | Stmt::Assign { .. }
         | Stmt::AssignPlace { .. }

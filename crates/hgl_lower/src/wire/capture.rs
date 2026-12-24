@@ -7,6 +7,7 @@ use crate::calls::may_fail;
 use crate::graphs::{composes_store, computed_while_built};
 use crate::reasons;
 use crate::selection::{Built, Captures, Graph, Output, Step, bind_expression};
+use crate::statement::Statement;
 use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_analyser::{DeclarationKind, Detail, Phase, Role, Type};
 use hgl_diagnostics::Location;
@@ -238,7 +239,11 @@ impl Builder<'_, '_> {
         let child = Graph {
             captures: Rc::new(captures),
             built,
-            steps: child.steps,
+            body: vec![Statement {
+                at: call.at,
+                steps: child.steps,
+                ends: false,
+            }],
             gives,
         };
         let capture = Box::new(Capture {
