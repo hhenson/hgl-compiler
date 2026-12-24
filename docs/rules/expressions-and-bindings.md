@@ -178,6 +178,7 @@ analyser: done
 
 hgraph: partial
 
+- Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Left: a trace or constant connection of `tuple<>` ([#1173](https://github.com/hhenson/hgl-compiler/issues/1173)).
 
@@ -200,11 +201,12 @@ analyser: partial
 - A dictionary key or set member already known to repeat when its source is checked reports at the later occurrence, with the first as a related location (`dict.duplicate_key`, `set.duplicate_member`, UNIT-13).
 - In a trace, timed pairs have explicit publications. `_` is admitted in a dense
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
-- A connection of `signal` or `signal?` as an entry of a list of which no element type is expected, `[tick, tick]`, rejects at each such entry with `signal.position` (TYPE-12), and the entries are not judged against one another; where a `list<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
+- A connection of `signal` or `signal?` as an entry of a list of which no element type is expected, `[tick, tick]`, rejects at each such entry with `signal.position` (TYPE-12), and the entries are not judged against one another; where a `list<...>` is expected it is `type.mismatch` (EXPR-5). So does one as a key or a value in braces, `{tick: 1}` (#1584). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
 lowering: done
 
-- A fixed list literal of connections wires each entry in order to its own list position.
+- A list literal of connections wires each entry in order to its own list position, one with no size in its type too.
+- A dictionary written with ordinary keys and a value that is a connection keeps each key beside the connection it holds (`Parts::Keyed`). A set with an entry that is a connection, and a dictionary with such a key, are EXPR-33's calls.
 
 hgraph: done
 
@@ -213,6 +215,7 @@ hgraph: done
 - A set retains a member once if two value-dependent entries turn out to be equal.
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
+- Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid. The dictionary has every key from when the graph starts (#1584).
 
 ## EXPR-10
 
@@ -271,7 +274,7 @@ analyser: done
 
 lowering: partial
 
-- A declaration introduces storage and an assignment reuses it; assigning a field or a constant position keeps every other member of the previous connection (`hgl_lower::wire`, `wire::children`).
+- A declaration introduces storage and an assignment reuses it; assigning a field, a constant position or an element of a fixed list at an ordinary index keeps every other member of the previous connection (`hgl_lower::wire`, `wire::children`).
 - Left: an assignment to another part of a connection is reported (`WIRE_PLACE`).
 
 hgraph: partial
@@ -281,7 +284,10 @@ hgraph: partial
   children and the assigned one (`hglrt::replaced_field`); a compound assignment
   reads the place first, and an earlier `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
-- Left: a list's or a dictionary's element, an atomic struct's field, and a
+- An element of a fixed list is replaced in the same way, at an index evaluated
+  once, before the value assigned (GEN-21e); one outside the list fails as the
+  graph is built, `value.index_out_of_range` (`hglrt::replaced_element`, #1577).
+- Left: an unsized list's or a dictionary's element, an atomic struct's field, and a
   place whose index is a connection are reported as not written.
 
 ## EXPR-16
@@ -324,14 +330,14 @@ analyser: partial
 
 lowering: partial
 
+- Where the count is known only when building the graph, the step's entry has none, and gives the connected `list<T>` (#1327).
 - Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
-- Left: the connected `list<T>` a loop gives over a count known only when building the graph. It is not written yet, with the text of a `list<T>` written out of connections (EXPR-9, `#1327`).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial
 
 - Builds growing and fixed ordinary lists (`emit/lists.rs`).
-- Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
+- Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built, and the connected one, whose elements are the connections the passes give (`hglrt::made_list`, EXPR-9). With no pass it is the constant empty list.
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
@@ -455,10 +461,15 @@ analyser: planned
 
 ## EXPR-33
 
-analyser: planned
+analyser: done
 
-- Lowers a set or dictionary literal with a connection entry or key to a call of core's `make_set_` or `make_dict_` (#1597).
+- A set written with an entry that is a connection, in braces or in brackets where a set is expected, and a dictionary with a key that is one select among the candidates of core's `make_set_` and `make_dict_`, with the type the place expects requested (GEN-5). One a program adds (GEN-4a) makes the literal its call, in each instance of a generic graph too (GEN-7). Core's leaves it the literal.
+- EXPR-9's checks are of the literal and come first: `type.mismatch`, `set.duplicate_member`, `dict.duplicate_key`, `signal.position`.
 
-hgraph: planned
+lowering: done
 
-- Emits lifted set and dictionary construction through `make_set_` and `make_dict_` (#1597).
+- Where core's candidate is selected, the literal is a lifted value function whose parameters are its parts, a key and a value each its own (`wire::written`, FN-6, FN-11): a pair waits as they would, not as their tuple.
+
+hgraph: done
+
+- Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).

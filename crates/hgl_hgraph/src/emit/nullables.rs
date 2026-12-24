@@ -35,6 +35,7 @@ use super::Emitter;
 use super::activity::enumeration;
 use super::composites::changes_whole;
 use super::forms::Family;
+use super::graphs::WIRING;
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::Role;
@@ -433,6 +434,16 @@ impl Family for Nullables {
             "fn_delta_value"
         };
         Some(format!("::{}::{native}({view})", runtime::NAMESPACE))
+    }
+
+    // FN-3: a value or a null wired as a constant, one publication when the
+    // graph starts. A null is a value, and so valid (TYPE-15).
+    fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
+        let written = payload(emitter, ty)?;
+        Some(format!(
+            "::{}::constant<::std::optional<{written}>, ::hgraph::TS<::hgraph::Optional<{written}>>>({WIRING}, {value})",
+            runtime::NAMESPACE
+        ))
     }
 
     // TST-5: a cell is "written as a `return` is": a nullable publishes

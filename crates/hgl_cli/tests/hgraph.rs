@@ -95,6 +95,8 @@ mod list_indices;
 mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
+#[path = "hgraph/made_of_connections.rs"]
+mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
 #[path = "hgraph/nullable_default.rs"]

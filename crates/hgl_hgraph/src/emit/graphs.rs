@@ -23,6 +23,8 @@
 
 mod children;
 
+pub(super) use children::Slot;
+
 use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
@@ -805,7 +807,7 @@ pub(super) struct Printer<'a> {
     taken: Vec<bool>,
     // GEN-21e.3: the left operand of a compound assignment supplies
     // both the leaf and the original parents for writeback in this run.
-    pub(super) saved: wire::SavedParents<String>,
+    pub(super) saved: wire::SavedParents<String, Slot>,
     held: HeldInputs<'a>,
 }
 
@@ -829,7 +831,7 @@ impl<'a> Printer<'a> {
             return None;
         };
         let Step::Wire(Wire {
-            what: Wired::Made { parts, .. },
+            what: Wired::Made { ty, parts, .. },
             ..
         }) = &self.steps[name.0 as usize]
         else {
@@ -838,6 +840,10 @@ impl<'a> Printer<'a> {
         let Parts::Entries(entries) = &**parts else {
             return None;
         };
+        // TYPE-10: the parts of a growing list are its node's.
+        if !super::lists::fixed_list(ty) {
+            return None;
+        }
         self.taken[name.0 as usize] = true;
         Some(entries)
     }

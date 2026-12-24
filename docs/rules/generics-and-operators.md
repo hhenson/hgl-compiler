@@ -463,12 +463,13 @@ lowering: partial
 
 hgraph: partial
 
-- For graph assignments to fields and tuple positions, the generated C++
+- For graph assignments to fields, tuple positions and elements of a fixed list
+  at an ordinary index, each index evaluated once before the right operand, the generated C++
   saves each parent once and writes back innermost first (GEN-21e.2–3, Core IDX-7).
   Plain assignment reads the parents after the right operand. Compound
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
-- Left: writes through list and dictionary indices or atomic fields, live indices into
+- Left: writes through growing-list, dictionary and live indices or atomic fields, live indices into
   growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only).
 
 ## GEN-22
