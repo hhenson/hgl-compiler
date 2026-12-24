@@ -83,6 +83,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `let n: i64 = lots(300)`, `let p: i64? = lots(250)` | A `result` in value code: a failure is raised for `T`, `null` for `T?` | [ERR-15][err] |
 | `get(prices, "b", 0)` | The entry or `0`; without the `0`, a `result` | [IDX-4][idx] |
 | `prices["b"]` | The entry; in value code, a missing one raises `value.missing_key` | [IDX-4][idx] |
+| `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple or a list may be a key too; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
 
 ## Time
 

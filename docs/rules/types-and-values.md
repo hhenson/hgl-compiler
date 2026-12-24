@@ -489,7 +489,7 @@ hgraph: partial
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a hook; a replayed null
+  null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
@@ -513,7 +513,7 @@ hgraph: partial
   fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field), a refined read of one in a graph, and a
+  including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
   `T?` is expected. A nullable of an empty tuple or of one with a collection

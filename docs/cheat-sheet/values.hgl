@@ -98,3 +98,20 @@ test value_code {
     assert found == null
     assert raises("value.missing_key") { let price = prices["b"] }
 }
+
+enum Side { buy, sell }
+struct Level {
+    side: Side
+    price: i64
+}
+
+fn bought(book: dict<Side, i64>) -> i64 => book[Side.buy]
+const fn at_ten(book: dict<Level, i64>) -> i64 => book[Level(side: Side.buy, price: 10)]
+fn resting(book: dict<Level, i64>) -> i64 {
+    when { return at_ten(book) }
+}
+
+test keys_with_parts {
+    assert eval bought(book: [[Side.buy: 1, Side.sell: 2]]) == [1]
+    assert eval resting(book: [[Level(side: Side.buy, price: 10): 7]]) == [7]
+}

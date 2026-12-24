@@ -192,6 +192,8 @@ hgraph: partial
 - A key removed and set again in one evaluation starts a new entry on either path: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
+- A list position dropped and given again in one evaluation starts anew in the
+  same way (TYPE-16). Left: a position removed and given an equal value ticks (#2586).
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
   leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
   or a nullable) with at least two potential writes stages whole

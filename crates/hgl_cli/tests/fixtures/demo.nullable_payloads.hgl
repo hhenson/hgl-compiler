@@ -1,0 +1,36 @@
+# ERR-12, TYPE-14: a connection of a nullable struct refined in a graph is a
+# connection of the struct: a field of it, or the struct as an argument.
+module demo.nullable_payloads
+
+struct Venue { fee: i64 }
+struct Quote {
+    bid: i64
+    ask: i64
+    venue: Venue
+}
+const fn quote(bid: i64, ask: i64) -> Quote => Quote(bid: bid, ask: ask, venue: Venue(fee: 1))
+
+fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
+fn fee(q: Quote?) -> i64 => if q != null { q.venue.fee } else { 0 }
+test a_field {
+    assert eval bid(q: [quote(3, 4), null, quote(5, 5)]) == [3, 0, 5]
+    assert eval fee(q: [quote(3, 4), null]) == [1, 0]
+}
+
+fn total(q: Quote) -> i64 {
+    when all_valid(q) && all_valid(q.venue) { return q.bid + q.ask + q.venue.fee }
+}
+fn given(q: Quote?) -> i64 => if q != null { total(q) } else { 0 }
+test an_argument {
+    assert eval given(q: [quote(3, 4), null, quote(5, 5)]) == [8, 0, 11]
+}
+
+fn early(q: Quote?) -> i64 {
+    if q == null { return -1 }
+    return q.ask
+}
+test after_an_early_return {
+    assert eval early(q: [null, quote(3, 4), null]) == [-1, 4, -1]
+}
+
+# eval-run: compiler, 3 tests: The payload port that hgraph's `TS` of an optional struct is projected to (#2309, #2744)
