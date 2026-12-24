@@ -105,3 +105,5 @@ integration_test offers_of_deltas {
     bind channels::rest
     assert texts(run{length: 30s} channels::listened()) == ["1 high, 2 low; 7 high; a; 4 low; 3 high, 4 low; 5 high"]
 }
+
+# eval-run: compiler, 0 tests: Emitted conversions, at any depth, of what crosses between a call and a native provider, and its offers of deltas (SVC-30, TYPE-16, CSVC-20, #2483)
