@@ -5,13 +5,14 @@
 //! words, what each selection is; a transpiler prints it.
 //!
 //! ```text
-//! graph statement --[statement]--> Step      --> (target prints)
-//! `if` value      --[value]------> Selection --> (target prints)
+//! graph statement --[statement]----> steps ending in a Selection --> (target prints)
+//! `if` value      --[named_value]--> the same, in its run        --> (target prints)
 //! ```
 //!
 //! A [`Selection`] names its key, what each branch's child takes of the
 //! graph around it (the connections whole and the ordinary values as its
-//! configuration, CTRL-7), what each child composes, what the graph does
+//! configuration, CTRL-7), what each child composes, whole, statement by
+//! statement as any other run of the graph (`statement`), what the graph does
 //! with what the selection gives, and where a child composes an ordinary
 //! value that may fail (ERR-5, FN-9). What a target cannot write of it,
 //! a capability a child reads, say, is the target's to report.
@@ -23,8 +24,8 @@ use crate::{
     choice::{Block, Choice},
     instances::Instances,
     reasons::{self, Reason},
-    statement::Evaluate,
-    wire::{self, KeyedMap, Reduction, Temp, Wire, readers::Readers},
+    statement::{self, Evaluate, Statement},
+    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, Wired, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
@@ -161,13 +162,34 @@ pub struct Graph {
     pub captures: Rc<Captures>,
     /// Work whose timing matters when building this graph.
     pub built: Built,
-    /// Wiring in source order.
-    pub steps: Vec<Step>,
+    /// Its statements, in source order. A selection's branch that gives
+    /// something has a last one of its own, in which [`Branch::sources`] are
+    /// taken. The graph of a map, a reduction or a capture is one call
+    /// ([`Graph::call`]).
+    pub body: Vec<Statement>,
     /// Connections the graph gives (CTRL-4).
     pub gives: Vec<Output>,
 }
 
-/// A step in a graph. A child body retains its HIR until the walk visits it.
+impl Graph {
+    /// The one call a child of a map, a reduction or a capture is, and the
+    /// producers before it, whose temps it takes (MAP-1, RED-5, ERR-7).
+    ///
+    /// # Panics
+    ///
+    /// Where the graph is a selection's branch.
+    pub fn call(&self) -> (&[Step], &Wire) {
+        let [Statement { steps, .. }] = self.body.as_slice() else {
+            unreachable!("a called child is one statement")
+        };
+        let Some((Step::Wire(call), producers)) = steps.split_last() else {
+            unreachable!("a called child ends in its call")
+        };
+        (producers, call)
+    }
+}
+
+/// A step in a graph.
 #[derive(Debug, Clone)]
 pub enum Step {
     /// One connection made or named (FN-3).
@@ -198,9 +220,6 @@ pub enum Step {
         /// Ordinary values evaluated before it: a `switch`'s labels (CTRL-6).
         first: Vec<Expr>,
     },
-    /// A statement of a selection's child or a loop's pass, which the
-    /// target's walk asks for as it reaches it (#1657).
-    Hir(Stmt),
 }
 
 impl Step {
@@ -215,11 +234,9 @@ impl Step {
             Self::Each(each) => std::slice::from_ref(&each.entry.as_ref()?.gives),
             Self::Choice(choice) => choice.gives.as_slice(),
             Self::Block(block) => block.gives.as_slice(),
-            Self::Evaluate(_)
-            | Self::Reserve(_)
-            | Self::Leave
-            | Self::Refused { .. }
-            | Self::Hir(_) => return None,
+            Self::Evaluate(_) | Self::Reserve(_) | Self::Leave | Self::Refused { .. } => {
+                return None;
+            }
         };
         outputs.iter().find_map(|output| match output {
             Output::Value { name, .. } => Some(*name),
@@ -234,15 +251,17 @@ impl Step {
 pub struct Selection {
     /// The HGL construct this step implements.
     pub form: Form,
-    /// The connection selecting a child.
-    pub key: Expr,
+    /// The connection selecting a child, or its refusal, which stands as a
+    /// step before this one.
+    pub key: Operand,
+    /// The key's type, that of the labels (CTRL-6).
+    pub key_ty: Type,
+    /// Where the key is written.
+    pub key_at: Location,
     /// Evaluating the key assigns an outer binding before the child captures it.
     pub key_assigns: bool,
     /// The source location of the selection.
     pub at: Location,
-    /// The locals with a value where it stands, which the target lowers its
-    /// key at until lowering does (#1657).
-    pub bound: Vec<LocalId>,
     /// Connections, configuration and store aliases shared by its children.
     pub captures: Rc<Captures>,
     /// Connections the selection gives the enclosing graph.
@@ -261,10 +280,11 @@ pub struct Branch {
     /// Outer variables needing storage inside the child: first bindings, and
     /// ordinary variables carried by value into a returning continuation (CTRL-5).
     pub declares: Vec<usize>,
-    /// Sources for the ordered outputs after the steps. A missing expression
-    /// supplies a silent connection (CTRL-3). Returning and unmatched arms
-    /// terminate in their steps or failure and have no sources here.
-    pub sources: Vec<Option<Expr>>,
+    /// Sources for the ordered outputs, taken in the last statement of the
+    /// body. One the source does not write is a silent connection there
+    /// ([`Statement::silent`], CTRL-3). Returning and unmatched arms
+    /// terminate in their statements or failure and have no sources here.
+    pub sources: Vec<Operand>,
 }
 
 /// A form lowering does not express yet, and where.
@@ -286,17 +306,23 @@ struct Pending {
 
 /// What [`statement`] says a statement is.
 pub(crate) enum Selected {
-    /// One step, and whether the statements after it are in it (CTRL-5).
-    Step(Step, bool),
+    /// Its steps, and whether the statements after it are in them (CTRL-5).
+    Steps(Vec<Step>, bool),
     /// The statement rewritten with the statements after it in its arms
     /// (CTRL-5, CTRL-14), which stands for them all.
-    Again(Stmt),
+    Again(Box<Stmt>),
 }
 
 /// What `statement`, a statement of a graph followed by `rest`, is where it
 /// selects at runtime, is a loop, or holds a return that does. `None` for
 /// any other.
-pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<Selected> {
+/// `in_value` is [`statement::lower`]'s.
+pub(crate) fn statement(
+    site: &Site,
+    statement: &Stmt,
+    rest: &[Stmt],
+    in_value: bool,
+) -> Option<Selected> {
     match statement {
         Stmt::For {
             names,
@@ -304,11 +330,9 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
             body,
             at,
         } => {
-            let step = match crate::each::lower(site, names, sequence, body, *at) {
-                Ok(each) => Step::Each(each),
-                Err(unwritten) => refused(unwritten, Vec::new()),
-            };
-            Some(Selected::Step(step, false))
+            let steps = crate::each::lower(site, (names, sequence, body), in_value, *at)
+                .unwrap_or_else(|unwritten| refused(unwritten, Vec::new()));
+            Some(Selected::Steps(steps, false))
         }
         // An `if` over a connection that stands as a statement.
         Stmt::Expr(Expr {
@@ -336,10 +360,10 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 .any(|(_, statements)| may_return(statements))
             {
                 let lowered = returned(site, (condition, Form::If), branches, rest, *at);
-                return Some(Selected::Step(selected(lowered, Vec::new()), true));
+                return Some(Selected::Steps(selected(lowered, Vec::new()), true));
             }
             let lowered = assigned(site, (condition, Form::If), branches, *at);
-            Some(Selected::Step(selected(lowered, Vec::new()), false))
+            Some(Selected::Steps(selected(lowered, Vec::new()), false))
         }
         // CTRL-15: "over a connection each case is a child graph selected
         // at runtime".
@@ -366,7 +390,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 .any(|(_, statements)| may_return(statements))
             {
                 let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
-                return Some(Selected::Step(selected(lowered, labels()), true));
+                return Some(Selected::Steps(selected(lowered, labels()), true));
             }
             // UNIT-12: "A `switch` case has no scope of its own: its
             // statements bind in the block around the `switch`". A case
@@ -385,10 +409,10 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     at: *at,
                     reason: &reasons::CASE_BINDING,
                 };
-                return Some(Selected::Step(refused(unwritten, labels()), true));
+                return Some(Selected::Steps(refused(unwritten, labels()), true));
             }
             let lowered = assigned(site, (selector, Form::Switch), branches, *at);
-            Some(Selected::Step(selected(lowered, labels()), false))
+            Some(Selected::Steps(selected(lowered, labels()), false))
         }
         // A `let` or a `var` given the value of an `if` over a connection,
         // a branch of which returns from the graph.
@@ -411,7 +435,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
         } if returning_temporal_if(value) => {
             let branches = [Some(parts(then)), otherwise.as_deref().map(parts)];
             let lowered = returned_value(site, (condition, *local, *at), branches, rest);
-            Some(Selected::Step(selected(lowered, Vec::new()), true))
+            Some(Selected::Steps(selected(lowered, Vec::new()), true))
         }
         // CTRL-5, CTRL-14: a returning selection inside a statement block
         // needs its dropped tail and the statements reached after the block.
@@ -427,7 +451,9 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 rest,
                 block.at,
             );
-            Some(Selected::Again(statement_block(statements, block.at)))
+            Some(Selected::Again(Box::new(statement_block(
+                statements, block.at,
+            ))))
         }
         // An `if` over an ordinary value that stands as a statement, with
         // a returning `if` or `switch` in a branch: what follows it is
@@ -481,7 +507,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                 },
                 ..whole.clone()
             });
-            Some(Selected::Again(again))
+            Some(Selected::Again(Box::new(again)))
         }
         // The same of a `switch` over an ordinary value (CTRL-15: it
         // "composes the one case selected").
@@ -515,7 +541,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
             };
-            Some(Selected::Again(again))
+            Some(Selected::Again(Box::new(again)))
         }
         _ => match argument_arms(site.program, statement) {
             // CTRL-5, CTRL-14: a returning `if` given as an argument
@@ -552,7 +578,10 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Option<
                     at,
                     widened: false,
                 });
-                Some(Selected::Again(statement_block(vec![selected], at)))
+                Some(Selected::Again(Box::new(statement_block(
+                    vec![selected],
+                    at,
+                ))))
             }
             None => None,
         },
@@ -699,21 +728,12 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
 /// "It is a connection when its condition is one ... With no `else`,
 /// under a temporal condition it is a connection of `T` that never ticks
 /// while the condition is false (CTRL-3)". `None` where `value` is no
-/// `if` over a connection.
-pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
-    let selection = named_value(site, site.bound, value, Temp(0));
-    crate::check::debug_selection(&selection, site);
-    selection
-}
-
-/// A selection within an expression run takes its name and current bindings
-/// from that run. Earlier arguments may already have bound locals (EXPR-2).
+/// `if` over a connection. It is the last step of the run `builder` lowers,
+/// whose earlier arguments may already have bound locals (EXPR-2).
 pub(crate) fn named_value(
-    site: &Site,
-    bound: &[usize],
+    builder: &mut Builder,
     value: &Expr,
-    name: Temp,
-) -> Option<Result<Selection, Unwritten>> {
+) -> Option<Result<Operand, Unwritten>> {
     let ExprKind::If {
         condition,
         then,
@@ -746,36 +766,36 @@ pub(crate) fn named_value(
             value: other.and_then(|(_, value)| value.cloned()),
         },
     ];
-    Some(selection(
-        site,
-        bound,
+    let lowered = selection(
+        builder,
         (condition, Form::If),
         branches,
-        (
-            Some(Output::Value {
-                name,
-                ty: value.ty.clone(),
-            }),
-            false,
-        ),
+        // The key's producers decide the name.
+        |name| {
+            (
+                Some(Output::Value {
+                    name,
+                    ty: value.ty.clone(),
+                }),
+                false,
+            )
+        },
         value.at,
-    ))
+    );
+    Some(lowered.map(|name| Operand::Temp { name }))
 }
 
-/// The step of a selection. `first` is what the target evaluates before
-/// it reports one lowering refuses.
-fn selected(lowered: Result<Selection, Unwritten>, first: Vec<Expr>) -> Step {
-    match lowered {
-        Ok(selection) => Step::Selection(selection),
-        Err(unwritten) => refused(unwritten, first),
-    }
+/// The steps of a selection that stands as a statement. `first` is what the
+/// target evaluates before it reports one lowering refuses.
+fn selected(lowered: Result<Vec<Step>, Unwritten>, first: Vec<Expr>) -> Vec<Step> {
+    lowered.unwrap_or_else(|unwritten| refused(unwritten, first))
 }
 
-fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Step {
-    Step::Refused {
+fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Vec<Step> {
+    vec![Step::Refused {
         error: wire::Unwritten::new(unwritten.at, unwritten.reason),
         first,
-    }
+    }]
 }
 
 /// True where `statements` read or assign `local`, at any depth.
@@ -804,7 +824,7 @@ fn returned(
     branches: Vec<(Key, Vec<Stmt>)>,
     rest: &[Stmt],
     at: Location,
-) -> Result<Selection, Unwritten> {
+) -> Result<Vec<Step>, Unwritten> {
     // CTRL-5: fixed positions and resolved ranges have already exposed their
     // later passes and graph tail in `rest`. A remaining loop has no such tail.
     if site.unrolled {
@@ -825,17 +845,20 @@ fn returned(
             value: None,
         })
         .collect();
+    let mut builder = Builder::new(site);
     selection(
-        site,
-        site.bound,
+        &mut builder,
         (key, form),
         branches,
-        (
-            site.result.map(|result| Output::Returned(result.clone())),
-            true,
-        ),
+        |_| {
+            (
+                site.result.map(|result| Output::Returned(result.clone())),
+                true,
+            )
+        },
         at,
-    )
+    )?;
+    Ok(builder.steps)
 }
 
 /// `let name = if condition { ... } else { ... }`, or a `var`, over a
@@ -848,7 +871,7 @@ fn returned_value(
     (condition, local, at): (&Expr, usize, Location),
     branches: [Option<(&[Stmt], Option<&Expr>)>; 2],
     rest: &[Stmt],
-) -> Result<Selection, Unwritten> {
+) -> Result<Vec<Step>, Unwritten> {
     let mut written = Vec::new();
     for (key, branch) in [true, false].into_iter().zip(branches) {
         let (statements, value) = branch.unwrap_or((&[], None));
@@ -887,7 +910,7 @@ fn assigned(
     (key, form): (&Expr, Form),
     branches: Vec<(Key, Vec<Stmt>)>,
     at: Location,
-) -> Result<Selection, Unwritten> {
+) -> Result<Vec<Step>, Unwritten> {
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
@@ -896,7 +919,9 @@ fn assigned(
             value: None,
         })
         .collect();
-    selection(site, site.bound, (key, form), branches, (None, false), at)
+    let mut builder = Builder::new(site);
+    selection(&mut builder, (key, form), branches, |_| (None, false), at)?;
+    Ok(builder.steps)
 }
 
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
@@ -1066,24 +1091,28 @@ pub(crate) fn bind_expression(bound: &mut Cow<'_, [usize]>, value: &Expr) -> boo
     !assigned.is_empty()
 }
 
-/// The selection over the connection `key` of `branches`, giving
-/// the consumed value and escaping connections, or the enclosing return.
-/// Where `continues`, the statements after it are each branch's own
-/// (CTRL-5): its writes stay in the branch, which gives only `result`, the
-/// graph's return where it has one.
+/// Pushes the selection over the connection `key` of `branches`, giving
+/// the consumed value and escaping connections, or the enclosing return, and
+/// gives the name of its step. `gives` is asked, with that name, for the
+/// result, and whether the statements after it are each branch's own
+/// (CTRL-5): its writes then stay in the branch, which gives only the
+/// result, the graph's return where it has one.
 ///
 /// CTRL-7: "Captured temporal connections are bound whole and add no
 /// membership": each branch takes every connection any branch reads that
 /// has a value here (`graphs::taken`), in the order of the locals. Each
 /// ordinary value a branch reads is its configuration.
 fn selection(
-    site: &Site,
-    entry: &[usize],
+    builder: &mut Builder,
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
-    (result, continues): (Option<Output>, bool),
+    gives: impl FnOnce(Temp) -> (Option<Output>, bool),
     at: Location,
-) -> Result<Selection, Unwritten> {
+) -> Result<Temp, Unwritten> {
+    let key_from = builder.key(key);
+    let name = builder.next();
+    let (result, continues) = gives(name);
+    let site = &builder.here();
     let (program, locals) = (site.program, site.locals);
     // CTRL-14: a branch of a graph with a result returns on every path.
     let returns = matches!(result, Some(Output::Returned(_)));
@@ -1109,7 +1138,7 @@ fn selection(
     assigned.sort_unstable();
     assigned.dedup();
     // EXPR-2: the key runs before the children capture their inputs.
-    let mut bound = Cow::Borrowed(entry);
+    let mut bound = Cow::Borrowed(site.bound);
     let key_assigns = bind_expression(&mut bound, key);
     for var in assigned {
         if !(site.is_connection)(var) {
@@ -1127,6 +1156,16 @@ fn selection(
             read.push(var);
             gives.push(Output::Var(var));
         }
+    }
+    if returns
+        && branches.iter().any(|branch| {
+            !matches!(branch.key, Key::Unmatched) && !always_returns(program, &branch.statements)
+        })
+    {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::OPEN_RETURN,
+        });
     }
     let inputs = taken(locals, &bound, read.clone(), &declared);
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
@@ -1149,29 +1188,22 @@ fn selection(
         .into_iter()
         .zip(branch_writes)
         .map(|(branch, writes)| {
-            let body = branch.statements;
             let tails: Vec<_> = branch.value.iter().collect();
             let mut read = Vec::new();
             let mut declared = Vec::new();
             if !captures.stores.is_empty() {
                 let mut visit = |node| named_in(node, &mut read, &mut declared);
-                walk_statement_nodes(&body, &mut visit);
+                walk_statement_nodes(&branch.statements, &mut visit);
                 for tail in &tails {
                     tail.walk_nodes(&mut visit);
                 }
             }
             let live_store = captures.stores.iter().any(|local| read.contains(local))
-                || composes_store(program, site.instances, locals, &body, &tails);
+                || composes_store(program, site.instances, locals, &branch.statements, &tails);
             let built = Built {
                 live_store,
-                fallible: computed_while_built(program, site.instances, &body, &tails),
+                fallible: computed_while_built(program, site.instances, &branch.statements, &tails),
             };
-            if returns && !matches!(branch.key, Key::Unmatched) && !always_returns(program, &body) {
-                return Err(Unwritten {
-                    at,
-                    reason: &reasons::OPEN_RETURN,
-                });
-            }
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
                 .into_iter()
@@ -1188,45 +1220,92 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            let mut sources = Vec::new();
-            if !matches!(branch.key, Key::Unmatched) {
-                for output in &gives {
-                    match output {
-                        Output::Value { .. } => sources.push(branch.value.clone()),
-                        Output::Var(var) => {
-                            sources.push(Some(Expr {
-                                kind: ExprKind::Local(*var),
-                                ty: locals[*var].ty.clone(),
-                                at,
-                                category: locals[*var].category,
-                                widened: false,
-                            }));
-                        }
-                        Output::Returned(_) => {}
-                    }
-                }
-            }
-            Ok(Branch {
+            let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
+            Branch {
                 key: branch.key,
                 declares,
                 sources,
                 body: Graph {
                     captures: Rc::clone(&captures),
                     built,
-                    steps: body.into_iter().map(Step::Hir).collect(),
+                    body,
                     gives: gives.clone(),
                 },
-            })
+            }
         })
-        .collect::<Result<_, _>>()?;
-    Ok(Selection {
+        .collect();
+    builder.steps.push(Step::Selection(Selection {
         form,
-        key: key.clone(),
+        key: key_from,
+        key_ty: key.ty.clone(),
+        key_at: key.at,
         key_assigns,
         at,
-        bound: entry.to_vec(),
         captures,
         gives,
         branches,
-    })
+    }));
+    Ok(name)
+}
+
+/// The statements of `branch`, a graph of its own in which only what it
+/// takes has a value (CTRL-7), and the sources of what it `gives`, taken in
+/// a last statement (CTRL-3, CTRL-4).
+fn child(
+    site: &Site,
+    (captures, built): (&Captures, &Built),
+    branch: &Pending,
+    gives: &[Output],
+    at: Location,
+) -> (Vec<Statement>, Vec<Operand>) {
+    if matches!(branch.key, Key::Unmatched) {
+        return (Vec::new(), Vec::new());
+    }
+    let mut bound = [captures.inputs.as_slice(), &captures.configured].concat();
+    // CAP-6: a store is bound anew as the child starts.
+    if built.on_activation() {
+        bound.extend(&captures.stores);
+    }
+    let site = Site {
+        bound: &bound,
+        hoisted: &[],
+        result: match gives {
+            [output] => Some(output.ty(site.locals)),
+            _ => None,
+        },
+        ..*site
+    };
+    let (mut body, bound) = statement::run(&site, &branch.statements, false);
+    let site = Site {
+        bound: &bound,
+        ..site
+    };
+    let mut last = Builder::new(&site);
+    let mut sources = Vec::new();
+    // A lone value is taken where it is written.
+    let mut taken_at = at;
+    for output in gives {
+        let ty = output.ty(site.locals);
+        sources.push(match (output, &branch.value) {
+            (Output::Returned(_), _) => continue,
+            (Output::Var(local), _) => Operand::Local { local: *local },
+            (Output::Value { .. }, Some(value)) => {
+                if gives.len() == 1 {
+                    taken_at = value.at;
+                }
+                last.taken(value, ty)
+            }
+            (Output::Value { .. }, None) => {
+                last.push(at, Wired::Silent { ty: ty.clone() }, ty, false)
+            }
+        });
+    }
+    if !sources.is_empty() {
+        body.push(Statement {
+            at: taken_at,
+            steps: last.steps,
+            ends: false,
+        });
+    }
+    (body, sources)
 }

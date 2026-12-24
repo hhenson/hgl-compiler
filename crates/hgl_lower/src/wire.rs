@@ -304,17 +304,6 @@ pub fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
     run
 }
 
-/// A value or connection taken as a connection of the requested type (FN-3).
-pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten> {
-    let mut builder = Builder::new(site);
-    let run = builder.connection(expr, ty).map(|result| Run {
-        steps: builder.steps,
-        result,
-    });
-    crate::check::debug_run(&run, site, 0);
-    run
-}
-
 /// A call made by a harness or by a child with inputs held already.
 pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
@@ -531,6 +520,21 @@ impl<'a, 'p> Builder<'a, 'p> {
         self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
     }
 
+    /// `value` as a connection of the type `ty`, or its refusal in its place.
+    pub(crate) fn taken(&mut self, value: &Expr, ty: &Type) -> Operand {
+        self.connection(value, ty)
+            .unwrap_or_else(|error| self.refused(value, error))
+    }
+
+    /// The key of a selection (CTRL-2, CTRL-15). What it binds is
+    /// `selection`'s to work out, for the children and not for this run.
+    pub(crate) fn key(&mut self, key: &Expr) -> Operand {
+        let bound = self.bound.clone();
+        let from = self.taken(key, &key.ty);
+        self.bound = bound;
+        from
+    }
+
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
@@ -577,7 +581,7 @@ impl<'a, 'p> Builder<'a, 'p> {
         ))
     }
 
-    fn port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
+    pub(crate) fn port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
         // EXPR-2: a refused operand can remain beside successful siblings.
         // Discard its partial producers and bindings along with its result.
         let start = self.steps.len();
@@ -655,12 +659,8 @@ impl<'a, 'p> Builder<'a, 'p> {
                 if let Some(read) = self.read(expr) {
                     return read;
                 }
-                let name = self.next();
-                if let Some(selection) = selection::named_value(site, &self.bound, expr, name) {
-                    self.steps.push(Step::Selection(
-                        selection.map_err(|e| Unwritten::new(e.at, e.reason))?,
-                    ));
-                    return Ok(Operand::Temp { name });
+                if let Some(selected) = selection::named_value(self, expr) {
+                    return selected.map_err(|error| Unwritten::new(error.at, error.reason));
                 }
                 let reason = match &expr.kind {
                     // CTRL-1, CTRL-13. One over a connection is a selection.

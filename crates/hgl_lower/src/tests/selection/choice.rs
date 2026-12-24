@@ -164,7 +164,6 @@ fn a_while_is_passes_over_its_condition() {
         over: Over::While(condition),
         names,
         pass,
-        bound,
         entry: None,
         ..
     } = each
@@ -177,7 +176,6 @@ fn a_while_is_passes_over_its_condition() {
     );
     assert!(condition.inside.is_empty() && names.is_empty());
     assert_eq!(pass.len(), 2);
-    assert_eq!(bound, at.bound);
 }
 
 /// EXPR-2, FN-3: value code keeps the analysed form. Only an `if` or a

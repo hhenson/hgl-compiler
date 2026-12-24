@@ -159,7 +159,7 @@ fn apply(a: dict<str, {entry}>, b: dict<str, {entry}>) -> dict<str, i64> =>
 fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     assert_eq!(child.captures.inputs, inputs);
     assert_eq!(child.captures.configured, configured);
-    let [Step::Wire(wire)] = child.steps.as_slice() else {
+    let ([], wire) = child.call() else {
         panic!("{child:?}")
     };
     assert!(matches!(wire.gives, Some(Output::Returned(_))));
