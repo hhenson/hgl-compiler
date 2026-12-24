@@ -245,8 +245,8 @@ impl Emitter<'_> {
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
         let ends = Ends::of(&signature_of(program, instance)?);
-        // The queue neither joins two arrivals nor merges them for `conflate`
-        // yet (CSVC-11, CSVC-20). One that nothing calls drops its offers.
+        // No call takes a delta of its own type yet (SVC-16, #2483). An
+        // instance that nothing calls drops its offers.
         if let Some(ty) = ends.result.as_ref().filter(|ty| own_delta(ty))
             && plan
                 .sends

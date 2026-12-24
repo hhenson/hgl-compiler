@@ -352,9 +352,9 @@ A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type, `any` and a window are reported
 (#2483).
 
-The queue does not join two arrivals yet, nor does `conflate` merge them
-(CSVC-11, CSVC-20). Until it does (#2803), a run that calls a channel whose
-result has a delta of its own is reported at the `bind` (#2483).
+A run that calls a channel whose result has a delta of its own is reported at
+the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
+offered.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the
