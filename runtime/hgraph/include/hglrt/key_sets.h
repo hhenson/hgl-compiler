@@ -17,6 +17,11 @@ enum class MapKeyJoin { Inner, Outer, Left };
 /// MAP-2, TIME-10: sample a changed dictionary binding for its mapped readers.
 hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary);
 
+/// The same of a dictionary whose values hold dictionaries, whose keys can change
+/// with no tick (SET-1, MAP-10). `row_keys` ticks as those of one do.
+hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary,
+                                const hgraph::WiringPortRef& row_keys);
+
 /// MAP-2, FN-16: carry each split entry's designation to a reference reader.
 hgraph::WiringPortRef map_split_references(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary);
 
@@ -82,6 +87,15 @@ struct SplitReference {
 /// The membership port of a dictionary, with the full wiring front end
 /// confined to the runtime's implementation.
 hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary);
+
+/// SET-1, TIME-10: the keys as a set that publishes its changes of membership
+/// alone. Where `dictionary` can come to be another one, hgraph's projection
+/// samples its reader at the change, so the set is a node's own.
+hgraph::WiringPortRef published_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary);
+
+/// Whether `dictionary` is the whole output of the node that writes it, which
+/// is the same dictionary, with the same entries, for as long as its node lives.
+bool owned_dictionary(const hgraph::WiringPortRef& dictionary);
 } // namespace key_sets_detail
 
 namespace keyed_detail {
@@ -95,38 +109,18 @@ struct is_dictionary_form<hgraph::TSD<K, V>> : std::true_type {};
 inline constexpr auto published_map_entries_name = "hgl.map_published_entries";
 inline constexpr auto dictionary_result_name = "hgl.dictionary_result";
 
+/// Bring `target`, a struct, a tuple or a list, in step with `source`, the keys
+/// of the dictionaries in it included (SET-1). `whole` is where an earlier
+/// evaluation tells nothing of what `target` holds: at the first one.
+void forward_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool whole);
+
+/// [`drop_left_keys`] of each dictionary in `target`, at any depth.
+void drop_left_parts(const hgraph::TSOutputView& target);
+
 /// Where `target` is a row of an enclosing map and has not ticked, its keys may
 /// have changed. Wake that map, which holds a copy of the row (SET-1).
 void pass_keys_on(const hgraph::TSOutputView& target);
 
-/// Copies the dictionary a child graph gives to a result of the child's own
-/// (FN-9, MAP-8). The keys are an input too, as those of a map's result can
-/// change without a tick of the dictionary (SET-1, MAP-10).
-template <class K, class V>
-struct DictionaryForward {
-    using Schema = hgraph::TSD<K, V>;
-    static constexpr auto name = dictionary_result_name;
-
-    static void start(hgraph::Out<Schema> out) { drop_left_keys(out.base()); }
-
-    static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
-                     hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
-                     hgraph::Out<Schema> out) {
-        if (!source.valid() && !source.empty()) {
-            forward_silent(out.base(), source.base(), keys);
-        } else {
-            forward_map_entry(out.base(), source.base());
-        }
-        pass_keys_on(out.base());
-    }
-};
-
-/// A result of the child's own for the dictionary `source`.
-template <class K, class V>
-hgraph::Port<hgraph::TSD<K, V>> dictionary_result(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
-    const hgraph::Port<void> keys{wiring, key_sets_detail::dictionary_keys(source.erased())};
-    return hgraph::wire<DictionaryForward<K, V>>(wiring, source, keys).template as<hgraph::TSD<K, V>>();
-}
 } // namespace keyed_detail
 
 /// END-10: follow the selected split entry for the lifetime of the child.
@@ -146,14 +140,14 @@ set<K> keys_dict_K__V_(const dict<K, V>& dictionary) {
     return result;
 }
 
-/// SET-1: hgraph's TSD key-set port observes membership, not value updates.
+/// SET-1: the keys as they change, and not the values.
 template <class K, class V>
 hgraph::Port<hgraph::TSS<K>> wire_keys_dict_K__V_(
     hgraph::Wiring& wiring,
     hgraph::Port<hgraph::TSD<K, V>> dictionary
 ) {
     return hgraph::Port<hgraph::TSS<K>>{
-        wiring, key_sets_detail::dictionary_keys(dictionary.erased())
+        wiring, key_sets_detail::published_keys(wiring, dictionary.erased())
     };
 }
 
