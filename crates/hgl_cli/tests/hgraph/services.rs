@@ -206,6 +206,30 @@ test unused {
     );
 }
 
+/// SVC-3b items 2 and 5 (hgl-compiler#2795): a generic binding used for two
+/// structs of one name, of two modules, reads the source of each.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_generic_binding_of_structs_of_one_name_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let stdout = printed(
+        "service-same-name",
+        &["test", "--target", "hgraph"],
+        &[
+            ("a.hgl", "module a\nexport struct Tag { x: i64 }\n"),
+            ("b.hgl", "module b\nexport struct Tag { x: i64 }\n"),
+            (
+                "m.hgl",
+                include_str!("../../../hgl_lower/src/tests/fixtures/services/same_name.hgl"),
+            ),
+        ],
+    );
+    let passed = "executable cases: 1 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}");
+}
+
 /// The chapter's `examples.services.wire` and its test `stubbed` (SVC-12).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

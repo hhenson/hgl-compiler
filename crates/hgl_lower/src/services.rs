@@ -37,7 +37,7 @@
 //! [`flow`] stands beside these: which connections reach which in a graph
 //! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
@@ -320,7 +320,7 @@ impl Services {
         // What each use of a generic binding makes of it is read once, and
         // asks for its instance once.
         let mut applications = Applications::default();
-        let mut asked = BTreeSet::new();
+        let mut asked = HashSet::new();
         let mut read = 0;
         let mut more = |made: &Monomorphised| {
             let bodies = Bodies { program, made };

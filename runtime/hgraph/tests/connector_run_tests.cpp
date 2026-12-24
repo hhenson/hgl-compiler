@@ -696,6 +696,27 @@ TEST_CASE("SVC-12, SVC-30: a graph calls an instance by its name, and values cro
     CHECK(wire.saw.texts("adaptor given") == Texts{"adaptor given 80"});
 }
 
+TEST_CASE("CSVC-19, CSVC-20: a call whose result nothing reads is live, and sends (#2795)") {
+    const auto given = [](auto call) {
+        Wire wire;
+        wire.saw.last = "end 1";
+        named_run({}, [&](hgraph::Wiring& wiring, datetime start, const channels::Opened& opened) {
+            call(wiring, plan(wiring, start, {{0us, 8}}), opened.wake);
+            see(wiring, "end", plan(wiring, start, {{5us, 1}}));
+        });
+        return wire.saw.texts("adaptor given");
+    };
+    const auto named = [&]<Form F>(std::integral_constant<Form, F>) {
+        return given([](hgraph::Wiring& wiring, const Port<TS<i64>>& sent, const Port<TS<i64>>& wake) {
+            channels::receives("m::wire", F);
+            (void)Named<F, true>{}(wiring, sent, str{"m::wire"}, wake);
+        });
+    };
+    CHECK(named(std::integral_constant<Form, Form::plain>{}) == Texts{"adaptor given 80"});
+    CHECK(named(std::integral_constant<Form, Form::burst>{}) == Texts{"adaptor given 80"});
+    CHECK(named(std::integral_constant<Form, Form::conflate>{}) == Texts{"adaptor given 80"});
+}
+
 /// `if open { if composes { wire() } }`: whether an ordinary value leaves the call
 /// in the child.
 template <bool composes>

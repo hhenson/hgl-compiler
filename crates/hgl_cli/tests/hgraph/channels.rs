@@ -64,7 +64,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 37 passed, 6 failed, 0 not run",
+        "executable cases: 38 passed, 6 failed, 0 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.

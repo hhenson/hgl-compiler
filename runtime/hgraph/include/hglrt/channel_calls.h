@@ -353,7 +353,7 @@ struct Call {
         if constexpr (std::is_void_v<R>) {
             hgraph::wire<Live<End>>(wiring, handle);
         } else {
-            return hgraph::wire<Take<F, R, End>>(wiring, wake, handle);
+            return detail::taken<F, R>(wiring, wake, handle);
         }
     }
 };

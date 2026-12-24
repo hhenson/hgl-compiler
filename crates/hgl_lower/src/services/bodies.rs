@@ -112,17 +112,18 @@ impl Table {
     }
 }
 
-/// What tells an interface with its generic arguments from another.
-fn key(
+/// What tells an interface or an adaptor with its generic arguments from
+/// another.
+pub(super) fn key(
     program: &Program,
-    interface: Id,
+    declaration: Id,
     (generics, type_packs): (&[GenericArgument], &[TypePackArgument]),
 ) -> InstanceKey {
     let inputs = InstanceInputs {
         type_packs,
         ..InstanceInputs::default()
     };
-    program.instance_key(interface, generics, &[], inputs)
+    program.instance_key(declaration, generics, &[], inputs)
 }
 
 /// The path a call of an interface or a `bind` writes (SVC-3 item 2).

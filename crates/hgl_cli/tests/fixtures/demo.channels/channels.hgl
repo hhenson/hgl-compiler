@@ -185,6 +185,20 @@ integration_test a_reset {
     bind rest
     assert texts(run{length: 30s} listened()) == ["started 1", "1", "null", "started 2", "0", "5"]
 }
+# CSVC-19, CSVC-20: a call whose result nothing reads sends. The adaptor ends
+# itself as it is given the -1.
+adaptor unread serves heard {
+    let unused = lines(-1)
+    heard = told(lines.status, lines.error)
+}
+integration_test a_result_that_nothing_reads {
+    bind unread
+    bind mortal
+    bind hearing
+    bind ear{answers: "2"}
+    bind rest
+    assert texts(run{length: 30s} listened()) == ["not_connected", "failed ended"]
+}
 
 # SVC-40: a call in a child is live while its child is selected, and its
 # argument is sent at each start.

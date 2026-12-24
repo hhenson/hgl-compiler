@@ -45,7 +45,7 @@ lowering: partial
 
 - Left: item 2, a `path` from a constant that a call computes past `let`s and one `return` (UNIT-13). A run that reaches one is refused (local `admission.path_unread`).
 - Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
-- SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
+- SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run, two structs of one name in two modules being two arguments. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
 
 hgraph: partial
 

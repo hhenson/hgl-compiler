@@ -1800,7 +1800,7 @@ hgraph: planned
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -1948,7 +1948,7 @@ hgraph: done
 hgraph: partial
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
-- The runtime library's part: a call is live while its child is.
+- The runtime library's part: a call is live while its child is, whether or not its result is read.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: what a call that is not live leaves pending, sends and takes.
 

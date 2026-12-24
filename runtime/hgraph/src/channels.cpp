@@ -125,11 +125,8 @@ void Instance::stop_where_due(Lock& held, const char* phase, datetime now) {
     }
 }
 
-void Instance::begin_cycle(datetime now) {
-    Lock held = locked();
-    stop_where_due(held, evaluation_phase, now);
-    // `stop_where_due` may have let the lock go, but then the instance is
-    // closed and gains no setting: the one popped here has had its `stop`.
+void Instance::begin_cycle() {
+    const Lock held = locked();
     in_cycle_ = true;
     reset_now_ = false;
     delivered_.reset();
@@ -144,6 +141,11 @@ void Instance::begin_cycle(datetime now) {
         }
     }
     fix_arrivals();
+}
+
+void Instance::stop_ended(datetime now) {
+    Lock held = locked();
+    stop_where_due(held, evaluation_phase, now);
 }
 
 void Instance::end_cycle() {
@@ -312,8 +314,13 @@ void Adaptors::start(datetime now) {
 }
 
 void Adaptors::begin_cycle(datetime now) {
+    // A `stop` may offer other instances an arrival or a setting, which joins no
+    // cycle under way (CSVC-1): the cycle is fixed for all of them first.
     for (const auto& instance : instances_) {
-        instance->begin_cycle(now);
+        instance->begin_cycle();
+    }
+    for (const auto& instance : instances_) {
+        instance->stop_ended(now);
     }
 }
 
