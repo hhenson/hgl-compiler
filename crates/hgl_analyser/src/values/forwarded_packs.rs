@@ -1,6 +1,6 @@
-//! Turns a call's pack spreads into typed argument entries in an instance
-//! (FN-19). Argument placement uses each entry's key and reads the input
-//! slot that holds it.
+//! The calls of a body that forward a pack (FN-19): which of them wait for
+//! an instance, and their check there. `pack_entries` expands the spreads
+//! into entries; `arguments` and `operators` place them.
 
 use super::pack_entries::{pack_operand, spread_operands};
 use crate::body::{
