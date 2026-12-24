@@ -6,6 +6,7 @@ mod aggregate_candidates;
 mod any_and_laws;
 mod default_callbacks;
 mod dependent_packs;
+mod dictionary_readings;
 mod exact_arguments;
 mod forwarded_callbacks;
 mod function_names;
