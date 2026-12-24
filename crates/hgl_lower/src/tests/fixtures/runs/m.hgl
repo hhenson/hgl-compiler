@@ -34,8 +34,8 @@ test recorded {
     assert eval scaled(value: eval scaled(value: [1])) == [4]
 }
 
-# EXPR-18: a compound assignment evaluates its place's index once; an
-# eval in it is one eval, with one run.
+# EXPR-18: a compound assignment evaluates its index once; an eval in
+# it is one eval, and has one run.
 test compound {
     var items = [0]
     items[first(eval scaled(value: [0]))] += 1
