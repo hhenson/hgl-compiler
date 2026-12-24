@@ -189,6 +189,9 @@ impl Emitter<'_> {
     /// hgraph's schema of a temporal value of `ty` ([`Family::schema`]);
     /// one no family writes is reported at `at`.
     pub(super) fn temporal_schema(&mut self, ty: &Type, at: Location) -> Option<String> {
+        if self.refuses_native(ty, at) {
+            return None;
+        }
         let found = self.temporal_schema_of(ty);
         if found.is_none() {
             self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));

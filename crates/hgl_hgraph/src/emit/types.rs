@@ -1,6 +1,6 @@
 //! Writes HGL types as C++ types, and the declarations of a module's
-//! types: its enums here, its structs in `composites`, and the native
-//! types it does not write yet. Part of the transpiler, the last stage.
+//! types: its enums here, its structs in `composites`, and its native
+//! types in `natives`. Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -15,6 +15,7 @@
 //! | `error`, `result<T, error>` | the library's `hglrt::error`, hgraph's `CanonicalError`; `hglrt::result<T>`, a `std::expected<T, error>` (ERR-2, ERR-4) |
 //! | `any` | the library's `hglrt::any`, a deep-copied box holding its exact HGL type (TYPE-8) |
 //! | An error's `.context` (ERR-4) | hgraph's `ErrorContext` |
+//! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
 //! Every other type is not written yet: a window, a trace and anything
@@ -74,8 +75,12 @@ pub(super) fn cpp_type_in(
                 composites::struct_type(program, (*module, *declaration), arguments, within)?
             }
             // CAP-1: a capability is the runtime library's (`endpoints`).
-            DeclarationKind::NativeType => {
+            // NATIVE-6: a type of any other module is its provider's.
+            DeclarationKind::NativeType if Some(*module) == program.core() => {
                 super::endpoints::capability_type(program, *module, *declaration)?
+            }
+            DeclarationKind::NativeType => {
+                super::provider::declared_type(program, *module, (*module, *declaration))
             }
             _ => return None,
         },
@@ -269,6 +274,9 @@ impl Emitter<'_> {
     /// The C++ type of `ty`, or, for one not written yet, the reason
     /// reported at `at` and `None`.
     pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
+        if self.refuses_native(ty, at) {
+            return None;
+        }
         let written = self.named_type(ty);
         if written.is_none() {
             self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ty]));
@@ -301,6 +309,7 @@ impl Emitter<'_> {
                     self.note_struct(*module, *declaration);
                 } else {
                     self.note_enum(*module, *declaration);
+                    self.note_native_type(*module, *declaration);
                 }
                 for argument in arguments {
                     if let hgl_analyser::Argument::Type(argument) = argument {
@@ -432,7 +441,7 @@ impl Emitter<'_> {
                 ));
             }
             DeclarationKind::Struct => self.struct_declaration(index),
-            _ => self.refuse(at, &reasons::NATIVE_TYPE),
+            _ => self.native_type_declaration(index),
         }
     }
 }

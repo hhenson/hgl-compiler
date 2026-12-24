@@ -45,6 +45,7 @@ use super::Emitter;
 use super::endpoints::{capability_type, is_id, optional_child};
 use super::forms::Family;
 use super::graphs::WIRING;
+use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
 use super::structs::bundled;
@@ -89,7 +90,7 @@ pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) 
             element,
             size: None,
         } => keyable(program, element, held),
-        _ => id(program, ty) || held(ty),
+        _ => id(program, ty) || is_native_value(program, ty) || held(ty),
     }
 }
 
@@ -146,7 +147,7 @@ fn entry_form(ty: &Type) -> bool {
             | Type::Result { .. }
             | Type::List { .. }
             | Type::Named {
-                kind: NamedKind::Struct | NamedKind::Enum,
+                kind: NamedKind::Struct | NamedKind::Enum | NamedKind::Native,
                 ..
             }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
@@ -467,7 +468,7 @@ fn staged_shape(ty: &Type) -> bool {
         | Type::Error
         | Type::Result { .. }
         | Type::Named {
-            kind: NamedKind::Enum,
+            kind: NamedKind::Enum | NamedKind::Native,
             ..
         } => true,
         _ => super::nullables::entry(ty),

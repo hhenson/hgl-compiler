@@ -1,0 +1,49 @@
+# The forms of value and connection that hold a native type.
+module demo.wire_forms
+
+# eval-run: compiler, 16 tests: a native type of a provider of this repository, in each form that holds a value #2833
+
+use demo.wires::{Wire, at, number_of}
+
+fn listed(n: i64) -> list<Wire> { when modified(n) { return [at(n), at(n + 1)] } }
+fn members(n: i64) -> set<Wire> { when modified(n) { return {at(n), at(n + 1)} } }
+fn maybe(n: i64) -> Wire? { when modified(n) { if n > 1 { return at(n) }
+    return null } }
+fn window(n: i64) -> rolling_window<Wire, 2, 1> => to_window(n)
+fn to_window(n: i64) -> rolling_window<Wire, 2, 1> { when modified(n) { return at(n) } }
+fn made(n: i64) -> Wire => at(n)
+fn same(a: i64, b: i64) -> bool => made(a) == made(b)
+fn either(c: bool, a: i64) -> Wire => if c { made(a) } else { made(a + 1) }
+const fn twice<T>(value: T, by: const fn(T) -> i64) -> i64 => by(value) * 2
+fn fixed(const one: Wire, n: i64) -> i64 { when modified(n) { return number_of(one) + n } }
+fn paired(n: i64) -> tuple<Wire, i64> { when modified(n) { return (at(n), n) } }
+fn numbers(n: i64) -> i64 => made(n).number
+fn boxed(n: i64) -> atomic<list<Wire>> { when modified(n) { return [at(n)] } }
+fn joined(n: i64) -> i64 => paired(n)[0].number
+fn outcome(n: i64) -> result<Wire, error> { when modified(n) { return ok(at(n)) } }
+const KEPT: Wire = at(4)
+test lists { assert eval listed(n: [1]) == [[at(1), at(2)]] }
+test sets { assert eval members(n: [1]) == [{at(1), at(2)}] }
+test nullables { assert eval maybe(n: [1, 2]) == [null, at(2)] }
+test equals { assert eval same(a: [1, 2], b: [1, 1]) == [true, false] }
+test selects { assert eval either(c: [true, false], a: [1, _]) == [at(1), at(2)] }
+test generic { assert twice(at(3), number_of) == 6 }
+test configured { assert eval fixed(one: at(5), n: [1]) == [6] }
+test tuples { assert eval paired(n: [1]) == [(at(1), 1)] }
+test property { assert eval numbers(n: [3]) == [3] }
+test boxes { assert eval boxed(n: [1]) == [[at(1)]] }
+test children { assert eval joined(n: [1]) == [1] }
+test outcomes { assert eval outcome(n: [1]) == [ok(at(1))] }
+test constants { assert KEPT.number == 4 }
+test loops {
+    var sum = 0
+    for one in [at(1), at(2)] { sum += one.number }
+    assert sum == 3
+    var last = at(1)
+    let peer = last.peer
+    last = at(2, port: 9)
+    assert peer.port == 1
+    assert last.peer.port == 9
+}
+test formats { assert format("{}", at(1).number) == "1" }
+test windows { assert eval window(n: [1]) == [at(1)] }

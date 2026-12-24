@@ -288,6 +288,44 @@ fn a_code_comes_through_a_long_chain_and_a_diamond() {
     );
 }
 
+/// ERR-16, UNIT-3: in an import cycle a code written again is reported as
+/// that of a module the file imports itself, and not of one further off.
+#[test]
+fn a_duplicate_in_an_import_cycle_names_the_direct_import() {
+    let checked = check(&[
+        (
+            "a.hgl",
+            "module a\nuse b as other\nerrors { \"shared.code\" }\n",
+        ),
+        (
+            "b.hgl",
+            "module b\nuse a as other\nuse c as below\nerrors { \"shared.code\" }\n",
+        ),
+        ("c.hgl", "module c\nerrors { \"shared.code\" }\n"),
+    ]);
+    let duplicates: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "name/error_code.duplicate")
+        .map(|finding| (finding.at.as_str(), finding.message.as_str()))
+        .collect();
+    assert_eq!(
+        duplicates,
+        [
+            (
+                "a.hgl:3:10",
+                "`shared.code` is declared by `b`, which this module imports"
+            ),
+            (
+                "b.hgl:4:10",
+                "`shared.code` is declared by `a`, which this module imports"
+            ),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-16: a block may stand "at any place among that file's
 /// declarations", and a code may be used before the block is written.
 #[test]
