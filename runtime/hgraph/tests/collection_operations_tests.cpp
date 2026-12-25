@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -96,6 +97,26 @@ TEST_CASE("len of bytes counts octets across single and multiple blocks (COLL-1)
     const bytes multi = cut_at(octets(3'000), {1'000, 2'000});
     REQUIRE_FALSE(multi.is_contiguous());
     CHECK(hglrt::len_bytes(multi) == 3'000);
+}
+
+TEST_CASE("checked_length bounds unsigned sizes to i64::MAX (COLL-1, NUM-2)") {
+    constexpr i64 max_i64 = std::numeric_limits<i64>::max();
+    CHECK(hglrt::detail::checked_length(0) == 0);
+    if constexpr (std::cmp_greater(std::numeric_limits<std::size_t>::max(), max_i64)) {
+        constexpr std::size_t at_limit = static_cast<std::size_t>(max_i64);
+        CHECK(hglrt::detail::checked_length(at_limit) == max_i64);
+
+        for (const std::size_t too_large : {at_limit + 1, std::numeric_limits<std::size_t>::max()}) {
+            CAPTURE(too_large);
+            try {
+                static_cast<void>(hglrt::detail::checked_length(too_large));
+                FAIL("expected numeric.out_of_range");
+            } catch (const hglrt::Failure& failure) {
+                CHECK(failure.error().code == hglrt::codes::out_of_range);
+                CHECK(std::string{failure.where().file_name()}.ends_with("collection_operations_tests.cpp"));
+            }
+        }
+    }
 }
 
 TEST_CASE("has checks dictionary key presence including null entries (COLL-2)") {

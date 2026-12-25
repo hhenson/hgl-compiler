@@ -11,59 +11,86 @@
 
 #include <hglrt/bytes.h>
 #include <hglrt/collections.h>
+#include <hglrt/failure.h>
 #include <hglrt/values.h>
 
 #include <array>
 #include <cstddef>
+#include <limits>
+#include <source_location>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace hglrt {
 
-/// `len<T>(values: list<T>) -> i64` (COLL-1): the number of entries of a list.
+namespace detail {
+
+/// Converts an unsigned collection length to `i64`, raising
+/// `numeric.out_of_range` when `count` exceeds `i64::MAX` (COLL-1, NUM-2).
+[[nodiscard]] inline i64 checked_length(std::size_t count,
+                                        std::source_location where = std::source_location::current()) {
+    if (std::cmp_greater(count, std::numeric_limits<i64>::max())) {
+        fail(codes::out_of_range, "collection length exceeds i64 range", where);
+    }
+    return static_cast<i64>(count);
+}
+
+} // namespace detail
+
+/// `len<T>(values: list<T>) -> i64` (COLL-1, NUM-2): the number of entries of
+/// a list.
 template <class T>
-[[nodiscard]] i64 len_list_T_(const std::vector<T>& values) noexcept {
-    return static_cast<i64>(values.size());
+[[nodiscard]] i64 len_list_T_(const std::vector<T>& values,
+                              std::source_location where = std::source_location::current()) {
+    return detail::checked_length(values.size(), where);
 }
 
 /// `len` of a fixed-size list `list<T, N>` (COLL-1, TYPE-10): its fixed size.
 template <class T, std::size_t N>
 [[nodiscard]] constexpr i64 len_list_T_(const std::array<T, N>&) noexcept {
+    static_assert(std::cmp_less_equal(N, std::numeric_limits<i64>::max()));
     return static_cast<i64>(N);
 }
 
-/// `len<T>(values: set<T>) -> i64` (COLL-1): the number of members of a set.
+/// `len<T>(values: set<T>) -> i64` (COLL-1, NUM-2): the number of members of a
+/// set.
 template <class T>
-[[nodiscard]] i64 len_set_T_(const set<T>& values) noexcept {
-    return static_cast<i64>(values.size());
+[[nodiscard]] i64 len_set_T_(const set<T>& values,
+                             std::source_location where = std::source_location::current()) {
+    return detail::checked_length(values.size(), where);
 }
 
-/// `len<K, V>(values: dict<K, V>) -> i64` (COLL-1): the number of keys of a
-/// dictionary.
+/// `len<K, V>(values: dict<K, V>) -> i64` (COLL-1, NUM-2): the number of keys
+/// of a dictionary.
 template <class K, class V>
-[[nodiscard]] i64 len_dict_K__V_(const dict<K, V>& values) noexcept {
-    return static_cast<i64>(values.size());
+[[nodiscard]] i64 len_dict_K__V_(const dict<K, V>& values,
+                                 std::source_location where = std::source_location::current()) {
+    return detail::checked_length(values.size(), where);
 }
 
-/// `len(values: str) -> i64` (COLL-1, FMT-4): the number of UTF-8 code points
-/// (Unicode scalar values), counted as `formatting.h` counts a plain text
-/// field for a width.
-[[nodiscard]] inline i64 len_str(std::string_view values) noexcept {
-    i64 characters = 0;
+/// `len(values: str) -> i64` (COLL-1, FMT-4, NUM-2): the number of UTF-8 code
+/// points (Unicode scalar values), counted as `formatting.h` counts a plain
+/// text field for a width.
+[[nodiscard]] inline i64 len_str(std::string_view values,
+                                 std::source_location where = std::source_location::current()) {
+    std::size_t characters = 0;
     for (const char byte : values) {
         // Core strings are valid UTF-8. Only leading bytes start characters.
         if ((static_cast<unsigned char>(byte) & 0xc0) != 0x80) {
             ++characters;
         }
     }
-    return characters;
+    return detail::checked_length(characters, where);
 }
 
-/// `len(values: bytes) -> i64` (COLL-1): the number of octets of a `bytes`,
-/// across all of its blocks.
-[[nodiscard]] inline i64 len_bytes(const bytes& values) noexcept {
-    return static_cast<i64>(values.size());
+/// `len(values: bytes) -> i64` (COLL-1, NUM-2): the number of octets of a
+/// `bytes`, across all of its blocks; raises `numeric.out_of_range` if the
+/// logical byte count exceeds `i64::MAX`.
+[[nodiscard]] inline i64 len_bytes(const bytes& values,
+                                   std::source_location where = std::source_location::current()) {
+    return detail::checked_length(values.size(), where);
 }
 
 /// `has<K, V>(store: dict<K, V>, key: K) -> bool` (COLL-2): whether the
