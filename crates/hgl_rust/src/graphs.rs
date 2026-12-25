@@ -152,9 +152,17 @@ impl<'a> Writer<'a> {
         self.piece
     }
 
-    /// The statement of a test that makes the run `plan` (TST-8, CEVAL-1).
-    /// `at` is the Rust of its place. Gives what it wrote.
-    pub(crate) fn eval(mut self, plan: &RunPlan, at: &str) -> Piece {
+    /// The statement of test `test` of the module that makes the run `plan`
+    /// (TST-8, CEVAL-1). `at` is the Rust of its place. Gives what it wrote.
+    pub(crate) fn eval(mut self, test: usize, plan: &RunPlan, at: &str) -> Piece {
+        // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
+        // Lowering reports the second, and `hgl test` hears of it only here.
+        let services = &self.lowered.services;
+        if services.eval(self.module, test, plan.at).is_some()
+            || services.refused(plan.at).is_some()
+        {
+            self.decline(plan.at, "a run that reaches a service");
+        }
         if plan.mode == Mode::RealTime {
             self.decline(plan.at, "`run`");
         }
@@ -405,6 +413,10 @@ impl<'a> Writer<'a> {
         if program.core() == Some(module) {
             self.decline(at, format!("a call of core's `{}`", declared.name));
             return String::new();
+        }
+        // GEN-2: a function for each instance comes with slice R2.7.
+        if call.instance.is_some() {
+            self.decline(at, format!("a call of the generic `{}`", declared.name));
         }
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {

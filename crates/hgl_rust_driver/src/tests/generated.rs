@@ -9,8 +9,8 @@
 use super::*;
 
 /// Names that Rust or the generated code has a use for, as functions,
-/// parameters, locals and tests; and a function, a parameter and a local that
-/// nothing uses.
+/// parameters, locals and tests; a function, a parameter and a local that
+/// nothing uses; and a statement that nothing reaches.
 const NAMES: &str = "module names.all
 
 use a.b_c as first
@@ -29,6 +29,12 @@ fn a_(value: i64) -> i64 => value
 fn _a(value: i64) -> i64 => value
 fn a__b(value: i64) -> i64 => value
 fn bench_common(value: i64) -> i64 => value
+
+fn left(value: i64) -> i64 {
+    return value
+    let after = a_(value)
+    return after
+}
 
 fn bound(value: i64, x: f64, on: bool, unread: i64) -> i64 {
     let Err = value
@@ -152,8 +158,8 @@ fn any_name_compiles_and_nothing_is_warned_of() {
         ],
     );
     let runs = "target hgl-rust\n\
-                test names.all::at\neval 46\nended\npassed\n\
-                test names.all::all\neval 47\nended\neval 48\nended\npassed\n\
+                test names.all::at\neval 52\nended\npassed\n\
+                test names.all::all\neval 53\nended\neval 54\nended\npassed\n\
                 test names.all::None\npassed\n";
     assert_eq!(record, runs);
     let workspace = directory.path().join("w");

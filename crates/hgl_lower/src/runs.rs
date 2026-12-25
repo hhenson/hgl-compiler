@@ -154,7 +154,8 @@ impl Runs {
     /// The plans of test `test` of module `module` of `program`, in the
     /// order the test runs them, where each of its statements is an `eval`
     /// and nothing else (TST-3, TST-8). The error is where its first other
-    /// statement is.
+    /// statement is. A `bind` is one: it is in no body, comes before the
+    /// rest, and has each run build and start an adaptor (SVC-11).
     ///
     /// It is for the hgl-rust target, which reads no statement of the typed
     /// tree. Slice N5 of `docs/design/hgl-rust/PLAN.md` puts every statement
@@ -168,6 +169,9 @@ impl Runs {
         let unit = &program.modules[module];
         let body = unit.test_bodies[test].as_ref();
         let body = body.ok_or(unit.tests[test].at)?;
+        if let Some(bind) = unit.binds.iter().find(|bind| bind.test == Some(test)) {
+            return Err(bind.at);
+        }
         let planned = self
             .evals
             .get(&(module, test))

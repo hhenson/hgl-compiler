@@ -2,6 +2,7 @@
 #![allow(
     dead_code,
     non_snake_case,
+    unreachable_code,
     unused_assignments,
     unused_mut,
     unused_variables

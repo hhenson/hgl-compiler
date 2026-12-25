@@ -18,6 +18,14 @@ use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
 fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
+    let (seen, said) = lowering(files, look);
+    assert!(!said.contains("error["), "{said}");
+    seen
+}
+
+/// As [`lowered`], and gives what lowering reports, such as a run that fails
+/// admission (RUN-2). `hgl test` drops that and runs what is not blocked.
+fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -31,6 +39,9 @@ fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
+    let said = render::to_string(&sources, &diagnostics);
+    assert!(!diagnostics.has_errors(), "{said}");
+    let mut diagnostics = Diagnostics::new();
     let lowered = hgl_lower::lower(
         &program,
         CALLABLE_LIMITS,
@@ -38,8 +49,7 @@ fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
         &mut diagnostics,
     );
     let said = render::to_string(&sources, &diagnostics);
-    assert!(!diagnostics.has_errors(), "{said}");
-    look(&lowered)
+    (look(&lowered), said)
 }
 
 /// What is written for `files`, and each report: its line and what it is of.
@@ -300,6 +310,61 @@ fn what_reaches_a_form_left_out_is_left_out() {
     }
 }
 
+/// SVC-11: a test that binds an adaptor is not run without it, whether or not
+/// its runs call what it serves (item 10), are admitted (item 8) or are there
+/// at all. Nor is a run that calls a service that nothing binds.
+#[test]
+fn a_test_with_a_service_is_blocked() {
+    let source = "module m
+feed prices() -> i64
+adaptor still serves prices { prices = 0 }
+adaptor again serves prices { prices = 1 }
+fn quiet(const n: i64) { }
+fn client(const n: i64) -> i64 => prices()
+test runs { eval quiet(1) }
+test binds {
+    bind still
+    eval quiet(1)
+}
+test only {
+    bind still
+}
+test twice {
+    bind still
+    bind again
+    eval quiet(1)
+}
+test unbound { eval client(1) }
+";
+    let ((output, blocked, broken), said) = lowering(&[("m.hgl", source)], |lowered| {
+        let output = transpile(lowered, &mut Diagnostics::new());
+        let blocked = output.tests.iter().map(|test| {
+            let blocked = test.blocked.as_ref();
+            blocked.map(|report| said_at(lowered, report))
+        });
+        let blocked: Vec<_> = blocked.collect();
+        // What the last run is declined for itself, and not for its client.
+        let names = ProgramNames::of(lowered.program);
+        let made = pieces(lowered, &names, lowered.program.module_index("m").unwrap());
+        let broken = made.tests.last().unwrap().piece.reach.broken.as_ref();
+        let broken = broken.map(|report| said_at(lowered, report));
+        (output, blocked, broken)
+    });
+    // The two runs that fail admission, which `hgl test` does not hear of.
+    assert_eq!(said.matches("error[").count(), 2, "{said}");
+    let other = |line| {
+        Some(format!(
+            "{line}: a statement of a test that is no bare `eval`"
+        ))
+    };
+    assert_eq!(blocked[..4], [None, other(9), other(13), other(16)]);
+    assert!(blocked[4].is_some());
+    assert_eq!(broken.as_deref(), Some("20: a run that reaches a service"));
+    let main = &output.files.last().unwrap().text;
+    assert_eq!(main.matches("Test {").count(), 1, "{main}");
+    assert!(main.contains("::m::tests::runs"), "{main}");
+}
+
 /// EXPR-2: what the arguments wire is wired in the order written, and each
 /// argument stands at its parameter. A default comes after them.
 #[test]
@@ -429,6 +494,7 @@ fn chooses(value: i64, const on: bool) -> i64 {
     return last
 }
 fn first(value: list<i64, 2>) -> i64 => value[0]
+fn instance(value: i64) -> i64 => generic(value)
 ",
     );
     assert_eq!(
@@ -443,6 +509,7 @@ fn first(value: list<i64, 2>) -> i64 => value[0]
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: the type `list<i64, 2>`",
+            "22: a call of the generic `generic`",
         ]
     );
     assert_eq!(text, "");
