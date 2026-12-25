@@ -69,12 +69,10 @@ const fn priced{const pattern: str = "{:.2f}"}(v: f64) -> str => format(pattern,
 const fn apply(f: const fn(f64) -> str, v: f64) -> str => f(v)
 
 test a_lifted_function_waits_for_the_whole_list {
-    let ticks: list<delta<list<f64, 2>>, 2> = [
-        delta<list<f64, 2>>(updated: [0: 1.0]),
-        delta<list<f64, 2>>(updated: [1: 2.0]),
-    ]
-    assert eval used(pair: ticks) == [_, 2]
-    assert eval used_maybe(pair: ticks) == [_, 2]
+    assert eval used(pair: [delta<list<f64, 2>>(updated: {0: 1.0}),
+                              delta<list<f64, 2>>(updated: {1: 2.0})]) == [_, 2]
+    assert eval used_maybe(pair: [delta<list<f64, 2>>(updated: {0: 1.0}),
+                              delta<list<f64, 2>>(updated: {1: 2.0})]) == [_, 2]
 }
 
 test a_given_function_takes_its_default_option {
