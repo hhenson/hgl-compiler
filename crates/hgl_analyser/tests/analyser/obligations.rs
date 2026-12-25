@@ -324,3 +324,41 @@ fn a_type_parameter_field_in_expect_records_only_a_line_obligation() {
         "expect-only field read should not force a body reread: {obligations:?}"
     );
 }
+
+/// TYPE-16, GEN-7a (#2777): `delta<T?>` and `delta<atomic<T?>>` already
+/// have a known layout whose only property is `value`. Unknown properties
+/// still reject at the declaration even when never called, and valid
+/// `.value` reads resolve without forcing a body reread.
+#[test]
+fn a_known_nullable_delta_layout_checks_at_declaration() {
+    let checked = module(concat!(
+        "export const fn bad_opt<T>(d: delta<T?>) -> i64 requires T == i64 => d.missing\n",
+        "export const fn bad_atomic<T>(d: delta<atomic<T?>>) -> i64 requires T == i64 => d.missing\n",
+        "const fn ok_opt<T>(d: delta<T?>) -> delta<T>? => d.value\n",
+        "const fn ok_atomic<T>(d: delta<atomic<T?>>) -> T? => d.value\n",
+        "struct Plain { name: str }\n",
+        "test t {\n",
+        "    assert ok_opt(delta<i64?>(value: 3)) == 3\n",
+        "    let p = Plain(name: \"a\")\n",
+        "    assert ok_atomic(delta<atomic<Plain?>>(value: p)) == p\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:72 name/member.unknown TYPE-16",
+            "m.hgl:3:83 name/member.unknown TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+    for name in ["ok_opt", "ok_atomic"] {
+        let obligations = checked.program.obligations(declared(&checked, name));
+        assert!(
+            obligations
+                .iter()
+                .all(|obligation| obligation.need != Need::Always),
+            "{name} has a known delta layout and should not force a body reread: {obligations:?}"
+        );
+    }
+}

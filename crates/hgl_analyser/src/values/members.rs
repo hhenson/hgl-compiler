@@ -570,8 +570,11 @@ impl<'a> Typer<'a> {
                     base = self.received(base, has_members);
                 }
                 // TYPE-16: a set's delta has "the properties `added` and
-                // `removed`, each a `set<K>`".
-                Type::Delta(of) if self.defer_dependent_member(of, origin, at) => {
+                // `removed`, each a `set<K>`". Known layouts (`delta<T?>`,
+                // `delta<atomic<T?>>`, collections, structs) check here;
+                // unresolved layouts defer to each instance.
+                Type::Delta(of) if self.env.program.delta_properties(of).is_none() => {
+                    self.defer_dependent_member(of, origin, at);
                     return (ExprKind::Unread, Type::Unknown);
                 }
                 Type::Delta(of) => {
