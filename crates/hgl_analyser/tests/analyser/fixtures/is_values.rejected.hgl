@@ -234,6 +234,14 @@ const fn block_apart(shape: Shape, flag: bool) -> f64 {
     return shape.radius
 }
 
+const fn present_apart(flag: bool, shape: Shape?) -> list<Shape> {
+    if flag { if !(shape is Round) { return [] } }
+    let held = shape
+    let all = [held]
+    # expect-error(type, "type.mismatch")
+    return all
+}
+
 const fn in_body(shape: Shape) -> f64 {
     var n = 0
     while n < 1 {

@@ -210,6 +210,13 @@ const fn present_after(flag: bool, shape: Shape?) -> str {
     return shape.name + held.name
 }
 
+const fn present_type(flag: bool, shape: Shape?) -> list<Shape> {
+    if flag { if !(shape is Round) { return [] } } else { if !(shape is Square) { return [] } }
+    let held = shape
+    let all = [held]
+    return all
+}
+
 const fn present_cases(n: i64, shape: Shape?) -> str {
     switch n {
         case 1: { if !(shape is Round) { return "" } }
@@ -293,6 +300,7 @@ test is_values {
     assert [after_block(round), after_block(square)] == [2.0, 0.0]
     assert [after_while(round), after_while(square)] == [2.0, 0.0]
     assert [present_after(true, round), present_after(false, round), present_after(true, null)] == ["roundround", "", ""]
+    assert [present_type(true, round) == [round], present_type(false, round) == []] == [true, true]
     assert [present_cases(1, round), present_cases(2, label), present_cases(3, null)] == ["round", "label", ""]
     assert [flat_last(square, 1), flat_last(square, 2), flat_last(rect, 3)] == [4, 0, 4]
     assert [flat_first(square, 1), flat_first(square, 2), flat_first(square, 3)] == [4, 0, 4]
