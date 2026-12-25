@@ -20,6 +20,11 @@ struct Packed<const N: i64, ...Ts> {
     cells: tuple<...Ts>
     sizes: list<i64, N>
 }
+# TYPE-3, TYPE-6: an abstract struct has no name, and is an ordinary value.
+abstract struct Chain { next: Chain? = null }
+struct Ended: Chain { rest: Ended? = null }
+const fn ended(chain: Chain) -> bool => chain.next == null
+
 # CSVC-6, CSVC-23: ids that only a client's request gives (#2867).
 struct Told {
     client: requestor_id
@@ -86,7 +91,10 @@ test a_tuple_with_an_empty_struct {
 test a_tuple_with_a_nullable_and_a_self_holding_struct {
     assert eval through_mixed(x: [1, 2]) == [1, 2]
 }
+test an_abstract_struct_that_holds_itself {
+    assert ended(Ended())
+}
 test a_list_of_structs_of_a_value_and_a_pack {
     assert eval through_packs(x: [1, 2]) == [1, 2]
 }
-# eval-run: compiler, 5 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906)
+# eval-run: compiler, 6 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906)

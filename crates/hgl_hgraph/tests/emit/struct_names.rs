@@ -95,6 +95,26 @@ fn a_self_holding_struct_is_a_scalar_and_an_abstract_one_is_not() {
     assert!(!types.contains("type_named<::hgl::m_hgl::m_::Base_hgl>"));
 }
 
+/// TYPE-6, TYPE-3: an abstract struct that holds itself has no name either,
+/// so it is no scalar, which would ask for one. The struct that inherits
+/// from it is named.
+#[test]
+fn a_self_holding_abstract_struct_is_no_scalar() {
+    let types = types(
+        "module m\n\
+         abstract struct Chain { next: Chain? = null }\n\
+         struct Ended: Chain { rest: Ended? = null }\n",
+    );
+    for unwritten in ["scalar_descriptor", "type_named"] {
+        let of = format!("{unwritten}<::hgl::m_hgl::m_::Chain_hgl>");
+        assert!(!types.contains(&of), "{of}:\n{types}");
+    }
+    assert!(
+        types.contains("type_named<::hgl::m_hgl::m_::Ended_hgl>"),
+        "{types}"
+    );
+}
+
 /// TYPE-9: a struct with a bundle is named once, as before, and has its
 /// schema from the bundle alone.
 #[test]

@@ -1287,7 +1287,9 @@ impl Emitter<'_> {
                 &parameters[..read.generics.len()],
             ));
         } else if self_holding {
-            traits.push_str(&named_scalar(&specialized, &qualified));
+            if !is_abstract {
+                traits.push_str(&named_scalar(&specialized, &qualified));
+            }
             traits.push_str(&self.type_named_traits(
                 index,
                 &qualified,
