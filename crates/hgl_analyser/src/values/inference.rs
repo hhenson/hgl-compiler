@@ -2778,34 +2778,8 @@ impl<'a> Typer<'a> {
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
         let slot = &place.slot;
-        if self.results.diagnostics.len() == reported
-            && resized_list(
-                pattern,
-                &argument.value.ty,
-                places.generics,
-                &placing.learned.by_argument,
-                &placing.learned.found,
-            )
-        {
-            let (actual, decided) = (
-                display_sized_type(&argument.value.ty),
-                display_sized_type(&slot.ty),
-            );
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    argument.value.at,
-                    format!(
-                        "this is `{actual}`, and the parameter `{}` is `{decided}`",
-                        slot.name
-                    ),
-                    "GEN-2b",
-                )
-                .with_note(
-                    "an earlier argument decided this type, and it takes no list of another size",
-                ),
-            );
+        if self.results.diagnostics.len() == reported {
+            self.report_resized_list(placing, pattern, slot, &argument.value);
         }
         if placing.settled && forwarded.is_none() {
             let decided = (
@@ -2863,6 +2837,43 @@ impl<'a> Typer<'a> {
             ));
         }
         argument
+    }
+
+    /// GEN-2b, condition 3: reports `value`, a list of a fixed size, in the
+    /// place `slot` that an earlier argument decided as a list of none.
+    fn report_resized_list(
+        &mut self,
+        placing: &Placing,
+        pattern: &Type,
+        slot: &Slot,
+        value: &Expr,
+    ) {
+        let learned = placing.learned;
+        if !resized_list(
+            pattern,
+            &value.ty,
+            placing.places.generics,
+            &learned.by_argument,
+            &learned.found,
+        ) {
+            return;
+        }
+        let (actual, decided) = (display_sized_type(&value.ty), display_sized_type(&slot.ty));
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                value.at,
+                format!(
+                    "this is `{actual}`, and the parameter `{}` is `{decided}`",
+                    slot.name
+                ),
+                "GEN-2b",
+            )
+            .with_note(
+                "an earlier argument decided this type, and it takes no list of another size",
+            ),
+        );
     }
 
     /// The type that a type pack, written by the call or settled, gives the
