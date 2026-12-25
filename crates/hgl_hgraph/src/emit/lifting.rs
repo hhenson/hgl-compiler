@@ -492,7 +492,9 @@ impl Emitter<'_> {
     /// `try_except_` evaluates as a child graph with canonical errors
     /// (`::hglrt::capture`). Each argument that is a connection is a port
     /// of the child graph, and each other an `hgraph::Scalar` of it, in
-    /// the order written; the child calls the callable with them.
+    /// the order written; the child calls the callable with them. What an
+    /// anonymous function captures follows them, crossing the same way
+    /// (FN-14, FN-17).
     ///
     /// ERR-7: "Capturing a node covers its evaluation; capturing a graph
     /// covers failures that leave that subgraph. Each evaluation failure
@@ -510,14 +512,18 @@ impl Emitter<'_> {
         sequenced: bool,
     ) -> Option<String> {
         let program = self.program;
-        let (module, declaration) = capture.origin;
-        let declared = &program.modules[module].declarations[declaration];
-        if matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
-        ) && self.native_wiring_name(module, declaration).is_none()
-        {
-            return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+        // FN-17: an anonymous function has no declaration, and no name.
+        let mut callee_name = "fn";
+        if let Some((module, declaration)) = capture.origin {
+            let declared = &program.modules[module].declarations[declaration];
+            if matches!(
+                declared.kind,
+                DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && self.native_wiring_name(module, declaration).is_none()
+            {
+                return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+            }
+            callee_name = &declared.name;
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
@@ -606,7 +612,6 @@ impl Emitter<'_> {
             format!("{inner};")
         };
         let name = names::temporary("captured", self.temporary());
-        let callee_name = &program.modules[module].declarations[declaration].name;
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
         let text = format!(
