@@ -55,6 +55,7 @@ analyser: partial
 optimiser: done
 
 - Plans an in-place append for a local `str` variable with the built-in `+=` and splits independent string concatenation pieces (TYPE-1). An expression that can write the destination is evaluated whole, and appended to what the destination then holds (EXPR-18).
+- Plans an in-place append for every place that holds a `bytes` or a `bytes?` (TYPE-1, #2824).
 
 lowering: partial
 

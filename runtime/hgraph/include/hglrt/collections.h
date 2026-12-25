@@ -417,6 +417,24 @@ struct held_as : Interface {
     }
 };
 
+/// The pointer of a value of an abstract struct (TYPE-3) to the struct it
+/// holds, which a copy shares. The copy that `constant_value` keeps is of its
+/// own instead, so that each `bytes` in it is put into one block (TYPE-24).
+template <class Interface>
+struct shared_held : std::shared_ptr<const Interface> {
+    using pointer = std::shared_ptr<const Interface>;
+    using pointer::pointer;
+    shared_held() = default;
+    shared_held(const shared_held& other)
+        : pointer(other != nullptr && detail::constant_kept()
+                      ? std::static_pointer_cast<const Interface>(other->copy_())
+                      : static_cast<const pointer&>(other)) {}
+    shared_held(shared_held&&) noexcept = default;
+    shared_held& operator=(const shared_held&) = default;
+    shared_held& operator=(shared_held&&) noexcept = default;
+    ~shared_held() = default;
+};
+
 /// What `held`, the pointer of a value of an abstract struct, points to, as
 /// one place that a field assigned writes (EXPR-3, FN-15): a value shares what
 /// it holds with its copies, so where another shares it the value takes a copy

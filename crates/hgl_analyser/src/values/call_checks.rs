@@ -943,13 +943,14 @@ fn fixed_read(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bool) -> bool {
                 Type::Atomic(payload) => &**payload,
                 other => other,
             };
-            // Native properties also use Field in HIR (NATIVE-6).
+            // Native properties also use Field in HIR (NATIVE-6). That of
+            // a `bytes` is the language's own (TYPE-24).
             matches!(
                 payload,
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
-                }
+                } | Type::Scalar(Scalar::Bytes)
             ) && fixed_read(base, fixed_binding)
         }
         ExprKind::Index { base, index } => {

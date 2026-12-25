@@ -37,7 +37,7 @@ use super::calls::{changes, may_fail};
 use super::names;
 use super::reasons;
 use super::statements::Scope;
-use super::types::enum_member;
+use super::types::{BYTES, enum_member};
 use crate::runtime;
 
 impl Emitter<'_> {
@@ -804,11 +804,6 @@ impl Emitter<'_> {
             Value::Bool(true) => "true".to_string(),
             Value::Bool(false) => "false".to_string(),
             Value::Str(text) => {
-                let bytes = if *ty == Type::Scalar(Scalar::Bytes) {
-                    "::hgraph::Bytes"
-                } else {
-                    "::hgraph::Str"
-                };
                 let literal = names::string(text);
                 // A text that holds a NUL is given its length, which the
                 // literal alone would end at the NUL.
@@ -817,8 +812,8 @@ impl Emitter<'_> {
                 } else {
                     format!("::hgraph::Str{{{literal}}}")
                 };
-                if bytes == "::hgraph::Bytes" {
-                    format!("::hgraph::Bytes{{{made}}}")
+                if *ty == Type::Scalar(Scalar::Bytes) {
+                    format!("{BYTES}{{{made}}}")
                 } else {
                     made
                 }

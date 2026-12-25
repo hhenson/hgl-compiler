@@ -1261,8 +1261,9 @@ pub enum ExprKind {
     /// The expression's type is already the enum it constructs (TYPE-7).
     DeferredEnumFrom(Box<Expr>),
     /// A field of a struct value, `quote.bid`; a property of a native
-    /// value, `clock.now`; or a property of a delta that is a type of
-    /// its own, `change.added` (TYPE-16).
+    /// value, `clock.now`; a property of a delta that is a type of
+    /// its own, `change.added` (TYPE-16); or [`IS_CONTIGUOUS`] of a
+    /// `bytes`, its one member, at 0 (TYPE-24).
     Field {
         /// The value.
         base: Box<Expr>,
@@ -1524,6 +1525,10 @@ pub enum ErrorPart {
 /// The code of the failure a `T?` read where a T is expected gives
 /// where it holds null (ERR-12; the catalogue's `value.null`).
 pub const NULL_READ_CODE: &str = "value.null";
+
+/// TYPE-24: the one member of a `bytes`, a read-only `bool`: whether its
+/// octets are in one block.
+pub const IS_CONTIGUOUS: &str = "is_contiguous";
 
 /// Where a failure raised by a place is raised (ERR-5: "This rule says
 /// what raised means"), for a result given where its T is expected

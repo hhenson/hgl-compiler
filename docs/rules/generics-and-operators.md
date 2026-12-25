@@ -452,6 +452,7 @@ analyser: done
 analyser: partial
 
 - `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; one with no such requirement keeps the operator's candidates, those a requirement states. Tested in `value_code.rs` and core's `tests/conformance/runtime/struct_iteration.hgl`; `examples.generic_stats` uses it.
+- A `bytes` has the one member `is_contiguous`; any other is `member.unknown` (condition 6, TYPE-24, #2824).
 - Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
 
 ## GEN-20
@@ -595,9 +596,10 @@ analyser: planned
 
 ## GEN-37
 
-analyser: planned
+analyser: partial
 
-- Proposed: rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, native type, or their `T?`/`result` with `impl.member` (#1620).
+- Rejects a `getattr_` or `setattr_` candidate outside core declared for a `bytes`, or its `T?` or `result`, with `impl.member` at the parameter's type (TYPE-24, #2824). Tests: `bytes_members`.
+- Left: one declared for a struct, `error`, a native type, a date or clock type, or their `T?`/`result` (#1620).
 
 ## GEN-38
 
