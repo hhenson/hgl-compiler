@@ -13,6 +13,7 @@ mod empty_tuples;
 mod left_out_offsets;
 mod lifted_ties;
 mod nullable_comparisons;
+mod operator_symbols;
 mod reference_results;
 mod references;
 mod reread_budget;
