@@ -1,3 +1,5 @@
+# The specification's module of the same name (hgl_spec 5f1436755).
+# eval-run: compiler, 1 test: the pinned specification does not have this module yet
 module examples.composition_elements
 
 fn label(price: f64, name: str) -> str => (price, name)[-1]

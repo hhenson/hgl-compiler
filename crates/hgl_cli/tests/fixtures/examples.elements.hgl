@@ -1,3 +1,4 @@
+# The specification's module of the same name (hgl_spec 5f1436755).
 module examples.elements
 
 const fn first(text: str) -> str => text[0]

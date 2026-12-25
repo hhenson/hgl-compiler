@@ -355,11 +355,7 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
             Some(place.to(type_input(at.body, at.used)?))
         }
         // EXPR-7: an element of a `str` is a `str` itself.
-        (WrittenForm::ScalarType, Step::Entry(key))
-            if index(key) && scalar(at) == Some(Scalar::Str) =>
-        {
-            Some(place)
-        }
+        (_, Step::Entry(key)) if index(key) && scalar(at) == Some(Scalar::Str) => Some(place),
         (WrittenForm::TupleType, Step::Entry(key)) if index(key) => {
             // EXPR-7: a tuple's index selects the element's type, and a
             // position below zero counts from the end.
@@ -775,8 +771,8 @@ fn position(index: i64, length: usize) -> Option<usize> {
 
 impl ConstantValue {
     /// What `self[key]` selects of a `str`, or of a list or a tuple whose
-    /// elements are worked out. The type of a tuple's read has held its index within
-    /// its length.
+    /// elements are worked out. The type of a tuple's read has held its
+    /// index within its length.
     pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
             (
