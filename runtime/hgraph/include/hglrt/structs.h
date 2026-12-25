@@ -731,20 +731,16 @@ concept nullable_whole = native_struct<T> || is_tuple<T>::value;
 
 template <class T>
     requires nullable_whole<T>
-bool apply_whole_delta(T& value, const delta_t<T>& delta, bool held = true,
+void apply_whole_delta(T& value, const delta_t<T>& delta, bool held = true,
                        std::source_location where = std::source_location::current());
-
-template <class F, class P>
-bool sets_part(const P& property, bool or_removes = false);
 
 /// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
 /// nullable struct: scalars, enums and atomics assign directly; optionals
 /// reset on null or apply to their payload; nested structs apply recursively.
 /// A payload's delta that sets no part of it leaves a null null (TIME-7), as
-/// it does at an endpoint (`publisher`). `held` and what it gives are
-/// `apply_whole_delta`'s.
+/// it does at an endpoint (`publisher`). `held` is `apply_whole_delta`'s.
 template <class F, class P>
-bool apply_part(F& field, const P& property, bool held, std::source_location where) {
+void apply_part(F& field, const P& property, bool held, std::source_location where) {
     if constexpr (std::is_same_v<F, P>) {
         field = property;
     } else if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
@@ -760,20 +756,19 @@ bool apply_part(F& field, const P& property, bool held, std::source_location whe
             const bool present = field.has_value();
             if (!present) {
                 if (!sets_part<Payload>(*property.value)) {
-                    return false;
+                    return;
                 }
                 field.emplace();
             }
-            return apply_part(*field, *property.value, held && present, where);
+            apply_part(*field, *property.value, held && present, where);
         }
     } else if constexpr (nullable_whole<F> && std::is_same_v<P, delta_t<F>>) {
-        return apply_whole_delta(field, property, held, where);
+        apply_whole_delta(field, property, held, where);
     } else {
         static_assert(std::is_same_v<F, P>, "hglrt: a field of a nullable struct or a position of a "
                                             "nullable tuple must be a scalar, enum, optional, struct, "
                                             "tuple or atomic");
     }
-    return false;
 }
 
 /// The `I`-th part of `value`, a struct's field or a tuple's position.
@@ -821,38 +816,49 @@ void check_every_removed(const P& property, std::source_location where) {
 }
 
 /// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
-/// holds updates the part, and each it removes (TYPE-16i) is null, as an
-/// optional one that is not valid is where the whole is read (TIME-1). A part
-/// of any other type always has a value in one held whole, and is not removed
-/// yet. Not `held`, `value` is one just made, whose parts have no value to lose
-/// (TYPE-16h.6). Gives whether a removal took the value of a part.
+/// holds updates the part. One that it removes (TYPE-16i) fails: `value` is held
+/// whole at one endpoint, which keeps no part's validity (TYPE-9). There an optional
+/// one that is not valid could not be told from one that holds a null, which is
+/// valid. Not `held`, `value` is one just made, whose parts have no value to lose
+/// (TYPE-16h.6).
 template <class T>
     requires nullable_whole<T>
-bool apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source_location where) {
-    bool took = false;
+void apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source_location where) {
     if constexpr (part_count<T> != 0) {
         check_removed(delta, where);
+        if (held && removes_any(delta)) {
+            fail_uncoded("a delta that removes a field or a position of a nullable, which is held whole, is not "
+                         "written yet",
+                         where);
+        }
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
-                    auto& part = held_part<I>(value);
                     if (const auto& property = part_of<I>(delta); property.has_value()) {
-                        took = apply_part(part, *property, held, where) || took;
-                    } else if (held && removes_part<I>(delta)) {
-                        if constexpr (requires { part.reset(); }) {
-                            took = part.has_value() || took;
-                            part.reset();
-                        } else {
-                            fail_uncoded("a delta that removes a field or a position of a nullable, which is held "
-                                         "whole, is not written yet",
-                                         where);
-                        }
+                        apply_part(held_part<I>(value), *property, held, where);
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<part_count<T>>{});
     }
-    return took;
+}
+
+/// Whether `property`, a delta of a value of `F` that has a value, removes a part
+/// that a value of it always holds, its own or one of a struct or a tuple in it. A
+/// nullable in it may hold none, and is not looked into.
+template <class F, class P>
+bool removes_held(const P& property) {
+    if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+        return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                const auto& given = part_of<I>(property);
+                return given.has_value() && removes_held<Part>(*given);
+            }() || ...);
+        }(std::make_index_sequence<part_count<F>>{});
+    } else {
+        return false;
+    }
 }
 
 /// How much of a value a delta of it gives (TYPE-16): no part, every part
@@ -1016,9 +1022,10 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             // The struct the output holds, or a new one, takes the delta's fields.
             const bool present = held.has_value();
             T made = present ? *std::move(held) : T{};
+            detail::apply_whole_delta(made, *delta.value, present, where);
             // TIME-7: one that sets no field publishes nothing, as of a struct
-            // that is not nullable, but for a field that it takes the value of.
-            if (!detail::apply_whole_delta(made, *delta.value, present, where) && !sets) {
+            // that is not nullable.
+            if (!sets) {
                 return;
             }
             whole(out, std::optional<T>{std::move(made)}, where);
@@ -1259,13 +1266,19 @@ class StructWriter {
     template <std::size_t I>
     static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
 
+    /// What is kept of a field that publishes whole: whether it has a value.
+    struct Given {
+        bool given = false;
+        [[nodiscard]] bool valid() const { return given; }
+    };
+
     // Each field that does not publish whole keeps its writer.
     template <class Indices>
     struct parts_for;
     template <std::size_t... I>
     struct parts_for<std::index_sequence<I...>> {
         using type =
-            std::tuple<std::conditional_t<whole_property<I>, std::monostate, Writer<member_t<I>, property_t<I>>>...>;
+            std::tuple<std::conditional_t<whole_property<I>, Given, Writer<member_t<I>, property_t<I>>>...>;
     };
 
   public:
@@ -1279,11 +1292,13 @@ class StructWriter {
 
     /// The delta that publishing `value` whole records here.
     D whole([[maybe_unused]] const T& value) {
+        given_ = true;
         D change{};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
                     if constexpr (whole_property<I>) {
+                        std::get<I>(parts_).given = true;
                         change.*std::get<I>(hglrt::detail::members_of<D>) =
                             value.*std::get<I>(hglrt::detail::members_of<T>);
                     } else {
@@ -1298,16 +1313,19 @@ class StructWriter {
 
     /// Keeps what publishing `change` here leaves held.
     void changed([[maybe_unused]] const D& change) {
+        given_ = true;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
-                    if constexpr (!whole_property<I>) {
-                        // TYPE-16i: a field that lost its value holds nothing.
-                        if (change.removed_.contains(str{hglrt::detail::field_name<I, D>})) {
-                            std::get<I>(parts_) = {};
-                        }
-                        if (const auto& property = change.*std::get<I>(hglrt::detail::members_of<D>);
-                            property.has_value()) {
+                    // TYPE-16i: a field that lost its value holds nothing.
+                    if (change.removed_.contains(str{hglrt::detail::field_name<I, D>})) {
+                        lose(std::get<I>(parts_));
+                    }
+                    if (const auto& property = change.*std::get<I>(hglrt::detail::members_of<D>);
+                        property.has_value()) {
+                        if constexpr (whole_property<I>) {
+                            std::get<I>(parts_).given = true;
+                        } else {
                             std::get<I>(parts_).changed(*property);
                         }
                     }
@@ -1316,8 +1334,12 @@ class StructWriter {
         }(std::make_index_sequence<count>{});
     }
 
+    /// Whether a field has a value, or, of a struct with none, whether it is given.
+    [[nodiscard]] bool valid() const { return count == 0 ? given_ : any_valid(parts_); }
+
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
+    bool given_ = false;
 };
 
 /// A struct's cells, with the struct's own delta.

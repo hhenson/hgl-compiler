@@ -62,11 +62,6 @@ test structs {
     assert eval outer(x: [Outer(pair: Pair(a: 1, b: 2), tag: 3), delta<Outer>(pair: delta<Pair>(removed: ["a"]), removed: ["tag"])]) == [Outer(pair: Pair(a: 1, b: 2), tag: 3), delta<Outer>(pair: delta<Pair>(removed: ["a"]), removed: ["tag"])]
 }
 
-struct Note {
-    id: i64
-    tag: i64?
-}
-
 fn cleared(x: i64) -> i64 {
     inject out
     when {
@@ -86,8 +81,6 @@ fn book(x: dict<str, Pair>) -> dict<str, Pair> => x
 
 fn rows(x: list<Pair>) -> list<Pair> => x
 
-fn note(x: Note?) -> Note? => x
-
 test connection {
     assert eval joined(x: [1, -1, 3], y: [5]) == [Pair(a: 1, b: 5), delta<Pair>(removed: ["a"]), delta<Pair>(a: 3)]
 }
@@ -102,10 +95,6 @@ test entries {
 
 test positions {
     assert eval rows(x: [[Pair(a: 1, b: 2)], delta<list<Pair>>(updated: [0: delta<Pair>(removed: ["b"])])]) == [[Pair(a: 1, b: 2)], delta<list<Pair>>(updated: [0: delta<Pair>(removed: ["b"])])]
-}
-
-test nullable {
-    assert eval note(x: [Note(id: 1, tag: 2), delta<Note?>(value: delta<Note>(removed: ["tag"])), delta<Note?>(value: delta<Note>(removed: ["tag"]))]) == [Note(id: 1, tag: 2), Note(id: 1, tag: null), _]
 }
 
 # END-11: a part of `out` invalidated alone.
@@ -229,36 +218,17 @@ fn sized_valid(value: Sized) -> bool {
     when modified(value) { return valid(value.xs) }
 }
 
+fn listed_valid(value: tuple<list<i64>, i64>) -> bool {
+    when modified(value) { return valid(value[0]) }
+}
+
 fn sized_trace(step: i64) -> bool => sized_valid(removed_twice(step))
 
 test a_field_that_lost_its_value_is_left_alone {
     assert eval sized_trace(step: [1, 2, 3, 4]) == [true, false, _, false]
-}
-
-# TIME-7: a removal that takes nothing is no tick, whatever the rest compares as.
-struct Level {
-    id: f64
-    tag: i64?
-}
-
-fn level(step: i64) -> Level? {
-    when {
-        if step == 1 { return Level(id: 0.0 / 0.0, tag: 2) }
-        return delta<Level?>(value: delta<Level>(removed: ["tag"]))
-    }
-}
-
-fn level_ticks(step: i64) -> i64 {
-    let value = level(step)
-    return count_of(value)
-}
-
-fn count_of(value: Level?) -> i64 {
-    state seen: i64 = 0
-    when modified(value) {
-        seen += 1
-        return seen
-    }
+    # TST-9: what a trace replays keeps that size too, and the whole value moves it.
+    assert eval sized_valid(value: [Sized(xs: [9], n: 1), delta<Sized>(xs: delta<list<i64>>(removed: [0])), delta<Sized>(removed: ["xs"]), Sized(xs: [], n: 2)]) == [true, false, _, true]
+    assert eval listed_valid(value: [([9], 1), delta<tuple<list<i64>, i64>>(updated: (delta<list<i64>>(removed: [0]), null)), delta<tuple<list<i64>, i64>>(removed: [0]), ([], 2)]) == [true, false, _, true]
 }
 
 # TYPE-16i.4: a name is judged where there is nothing to take, too.
@@ -267,7 +237,6 @@ fn from_null(name: str) -> Outer? {
 }
 
 test a_nullables_removals {
-    assert eval level_ticks(step: [1, 2, 3]) == [1, 2, _]
     assert eval from_null(name: ["a"]) == [_]
     assert raises("value.no_field") { eval from_null(name: ["missing"]) }
 }
@@ -304,7 +273,50 @@ fn a_delta_names_the_children_that_lost_their_value_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 13 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
+    );
+}
+
+/// The failure has no code, which `assert raises` would take (TST-10).
+const ONLY: &str = r#"module review.lost_only
+
+struct Only {
+    tag: i64?
+}
+
+fn only(step: i64, name: str) -> Only? {
+    when {
+        if step == 1 { return Only(tag: 7) }
+        return delta<Only?>(value: delta<Only>(removed: [name]))
+    }
+}
+
+test held {
+    assert eval only(step: [1], name: ["tag"]) == [Only(tag: 7)]
+}
+
+test loses {
+    assert eval only(step: [1, 2], name: ["tag"]) == [Only(tag: 7), _]
+}
+"#;
+
+/// TYPE-9, TYPE-16i.3: a nullable that has a value is held whole, with no field's
+/// validity. The loss of one fails, and publishes no null in its place.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_field_that_a_nullable_loses_fails_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("lost-only");
+    let file = write(&root, "review.lost_only.hgl", ONLY);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let told = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(!output.status.success(), "{told}");
+    assert!(
+        told.contains("a delta that removes a field or a position of a nullable")
+            && told.contains("executable cases: 1 passed, 1 failed, 0 not run"),
+        "{told}"
     );
 }

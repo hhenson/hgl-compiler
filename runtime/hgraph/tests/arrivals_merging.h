@@ -270,8 +270,8 @@ std::string held(const V& view) {
 
 struct Random {
     std::mt19937 bits;
-    /// Whether what is made is of a struct held whole, in a nullable. It has a
-    /// value in each field but an optional one, so it can lose no other yet.
+    /// Whether what is made is of a struct held whole, in a nullable, from which
+    /// nothing is removed yet (`apply_whole_delta`, structs.h).
     bool whole = false;
 
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
@@ -349,8 +349,7 @@ struct Random {
                 if (one_in(2)) {
                     part = make<Part>();
                 }
-                const bool loses = !whole || hglrt::detail::is_nullable_delta<Part>::value;
-                if (loses && !part.has_value() && one_in(3)) {
+                if (!whole && !part.has_value() && one_in(3)) {
                     if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
                         made.removed.insert(static_cast<i64>(at));
                     } else {

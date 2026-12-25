@@ -810,6 +810,42 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
     }
 }
 
+/// TIME-7: a complete value gives one "to each part its type always has ... and not
+/// to what a ... `list<V>` ... may leave out". One written out for a list that grows is
+/// left to the run, whatever it holds, and a delta that names the position is not.
+#[test]
+fn a_whole_list_that_grows_is_left_to_the_run() {
+    for (result, part, write, rejects) in [
+        ("list<i64>", "out[0]", "out = [7]", false),
+        ("list<i64>", "out[0]", "return [7]", false),
+        ("list<i64>", "out", "out = [7]", true),
+        (
+            "list<i64>",
+            "out[0]",
+            "out = delta<list<i64>>(updated: [0: 7])",
+            true,
+        ),
+        ("list<i64, 1>", "out[0]", "out = [7]", true),
+        ("list<list<i64>, 1>", "out[0]", "out = [[7]]", true),
+        ("list<list<i64>, 1>", "out[0][0]", "out = [[7]]", false),
+        ("list<list<i64, 1>>", "out[0][0]", "out = [[7]]", false),
+        (
+            "tuple<list<i64>, i64>",
+            "out[0][0]",
+            "out = ([7], 1)",
+            false,
+        ),
+        ("tuple<list<i64>, i64>", "out[0]", "out = ([7], 1)", true),
+    ] {
+        let body = format!("invalidate({part})\n{write}");
+        assert_eq!(
+            in_handler("step: i64", result, &body) == [6],
+            rejects,
+            "{result}: {body}"
+        );
+    }
+}
+
 /// EXPR-7: an index from the end names the position it is, in the `invalidate`
 /// and in the write, where the type says how many there are.
 #[test]

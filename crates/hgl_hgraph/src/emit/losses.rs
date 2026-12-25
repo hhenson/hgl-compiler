@@ -5,7 +5,7 @@
 //! `out`, a yield and a trace's cell. The forms of a nullable connection are
 //! the `nullables` family's.
 
-use hgl_analyser::hir::{Expr, ExprKind, Value};
+use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::types::fields_of;
@@ -13,10 +13,9 @@ use hgl_lower::types::fields_of;
 use super::{Emitter, reasons};
 
 /// Where `value`, a delta written out and published to a place of the type `ty`,
-/// removes a field of a nullable struct, or of a struct inside one, that has no
-/// null (TYPE-16i): the nullable is held whole at one endpoint, where such a
-/// field always has a value. `whole` is true inside such a nullable. A delta or a
-/// name that only the run gives is not looked into: the library fails on it
+/// removes a field of a nullable struct, or of a struct inside one (TYPE-16i): the nullable is held whole at one endpoint, which keeps no part's
+/// validity (TYPE-9). `whole` is true inside such a nullable. A delta or a name that
+/// only the run gives is not looked into: the library fails on it
 /// (`apply_whole_delta`).
 fn lost_field(program: &Program, ty: &Type, value: &Expr, whole: bool) -> Option<Location> {
     if let Some(arms) = value.kind.branch_values() {
@@ -55,27 +54,19 @@ fn lost_field(program: &Program, ty: &Type, value: &Expr, whole: bool) -> Option
             }
             // `removed` stands after the fields (TYPE-16i.7: a field of that
             // name has its place).
-            let removed = property(fields.len())?;
-            entries(removed).iter().find_map(|name| {
-                let ExprKind::Literal(Value::Str(text)) = &name.kind else {
-                    return None;
-                };
-                fields
-                    .iter()
-                    .any(|(field, ty)| {
-                        let held = match ty {
-                            Type::Atomic(payload) => payload,
-                            other => other,
-                        };
-                        field.name == *text && !matches!(held, Type::Nullable(_))
-                    })
-                    .then_some(name.at)
-            })
+            constant_entry(program, property(fields.len())?)
         }
-        Type::Tuple(positions) => entries(property(0)?)
-            .iter()
-            .zip(positions)
-            .find_map(|(entry, position)| lost_field(program, position, entry, whole)),
+        Type::Tuple(positions) => {
+            // TYPE-16d: a tuple written out may stand for the delta's `updated`.
+            let updated = match &value.kind {
+                ExprKind::Tuple(entries) => entries,
+                _ => property(0).map_or(&[][..], entries),
+            };
+            updated
+                .iter()
+                .zip(positions)
+                .find_map(|(entry, position)| lost_field(program, position, entry, whole))
+        }
         Type::List { element: part, .. } | Type::Dict { value: part, .. } => {
             match &property(0)?.kind {
                 ExprKind::Pairs(pairs) => pairs
@@ -88,6 +79,32 @@ fn lost_field(program: &Program, ty: &Type, value: &Expr, whole: bool) -> Option
     }
 }
 
+/// Where `removed`, the property of a delta, names a field by a constant (UNIT-13): a
+/// literal, a constant's name, an expression of them, or a generic value parameter,
+/// which each instance gives. The analyser has judged that there is such a field.
+fn constant_entry(program: &Program, removed: &Expr) -> Option<Location> {
+    let constant = |value: &Expr| {
+        matches!(value.kind, ExprKind::GenericValue { .. })
+            || program.known_value(value, &[]).is_some()
+    };
+    // The set may be a constant itself, and is reported where it is read.
+    let mut set = removed;
+    while let ExprKind::Constant {
+        module,
+        declaration,
+    } = set.kind
+    {
+        let constants = &program.modules[module].constants;
+        set = &constants.get(declaration)?.as_ref()?.value;
+    }
+    let name = entries(set).iter().find(|name| constant(name))?;
+    Some(if std::ptr::eq(set, removed) {
+        name.at
+    } else {
+        removed.at
+    })
+}
+
 /// The entries of `value`, a collection or a tuple written out.
 fn entries(value: &Expr) -> &[Expr] {
     match &value.kind {
@@ -96,8 +113,8 @@ fn entries(value: &Expr) -> &[Expr] {
     }
 }
 
-/// Reports a published `value` that takes from a nullable of `result` a field
-/// that has no null ([`lost_field`]), and gives whether it did.
+/// Reports a published `value` that takes a field from a nullable of
+/// `result` ([`lost_field`]), and gives whether it did.
 pub(super) fn refuses_lost_field(emitter: &mut Emitter, result: &Type, value: &Expr) -> bool {
     let Some(at) = lost_field(emitter.program, result, value, false) else {
         return false;

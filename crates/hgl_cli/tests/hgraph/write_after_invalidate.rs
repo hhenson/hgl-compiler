@@ -396,6 +396,31 @@ test a_write_fails_where_it_gives_an_invalidated_position_a_value {
     assert raises("value.write_after_invalidate") { eval element(step: [1, 2], at: [-1]) }
 }
 
+# A whole list that grows is not told until it is written.
+fn replaced_whole(step: i64, at: i64) -> list<i64> {
+    inject out
+    when {
+        invalidate(out[at])
+        out = [step]
+    }
+}
+
+fn replaced_first(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 1 { out = [1] } else {
+            invalidate(out[0])
+            out = [7]
+        }
+    }
+}
+
+test a_whole_list_fails_where_it_gives_an_invalidated_position_a_value {
+    assert raises("value.write_after_invalidate") { eval replaced_first(step: [1, 2]) }
+    assert raises("value.write_after_invalidate") { eval replaced_whole(step: [7], at: [0]) }
+    assert eval replaced_whole(step: [7], at: [1]) == [[7]]
+}
+
 # Below a position that the list does not have yet: the place is the one that
 # the index names, and an index outside the inner list fails (EXPR-3, EXPR-7).
 fn vacant(i: i64, j: i64) -> list<list<i64, 2>> {
@@ -438,7 +463,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

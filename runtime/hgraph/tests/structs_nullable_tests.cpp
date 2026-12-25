@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
-#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -467,38 +466,38 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
     CHECK_FALSE(nullable_envelope_seen[2].second.value.has_value());
 }
 
-TEST_CASE("a removal takes a value once, whatever else the nullable holds (TYPE-16h, TIME-7)") {
+TEST_CASE("a removal from a nullable that has a value fails, and one from what is not there does nothing (TYPE-16i)") {
     using Inner = std::tuple<i64, std::optional<i64>>;
     using Held = std::tuple<hglrt::f64, std::optional<i64>, std::optional<Inner>>;
     using Change = hglrt::delta_t<Held>;
     using InnerChange = hglrt::delta_t<std::optional<Inner>>;
-    const auto apply = [](Held& held, const Change& change, bool present = true) {
-        return hglrt::detail::apply_whole_delta(held, change, present);
+    const Held start{1.0, 2, Inner{3, 4}};
+    Held held = start;
+    const auto code = [&](const Change& change, bool present = true) {
+        return hglrt_test::code_raised([&] { hglrt::detail::apply_whole_delta(held, change, present); });
     };
-    Held held{std::numeric_limits<hglrt::f64>::quiet_NaN(), 2, Inner{3, 4}};
     const auto removing = [](i64 position) {
         Change change;
         change.removed = {position};
         return change;
     };
-    const Change second = removing(1);
-    CHECK(apply(held, second));
-    CHECK_FALSE(std::get<1>(held).has_value());
-    CHECK_FALSE(apply(held, second));
-    // One of a nullable part's own, which the delta does not otherwise set.
+    // TYPE-9: which part has no value is not kept, so the loss of an optional one
+    // cannot be told from a null, whether or not it holds one.
+    CHECK(code(removing(0)) == "(no code)");
+    CHECK(code(removing(1)) == "(no code)");
+    std::get<1>(held).reset();
+    CHECK(code(removing(1)) == "(no code)");
+    CHECK(code(removing(3)) == "value.index_out_of_range");
+    // One of a nullable part's own, which has a value, and then none (TYPE-16h.6).
     Change nested;
     hglrt::delta_t<Inner> inner;
     inner.removed = {1};
     std::get<2>(nested.updated) = InnerChange{inner};
-    CHECK(apply(held, nested));
-    CHECK(std::get<2>(held) == Inner{3, std::nullopt});
-    CHECK_FALSE(apply(held, nested));
-    // TYPE-16h.6: what was not held has nothing to lose, a part with no null too.
+    CHECK(code(nested) == "(no code)");
     std::get<2>(held).reset();
-    CHECK_FALSE(apply(held, nested));
+    CHECK(code(nested) == std::nullopt);
     CHECK_FALSE(std::get<2>(held).has_value());
-    CHECK_FALSE(apply(held, removing(0), false));
-    CHECK(hglrt_test::code_raised([&] { apply(held, removing(3)); }) == "value.index_out_of_range");
+    CHECK(code(removing(0), false) == std::nullopt);
 }
 
 /// To a `NestedTagged?` that holds none: 0 removes a part that its inner struct

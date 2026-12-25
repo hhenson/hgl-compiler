@@ -83,19 +83,13 @@ using hglrt::detail::part_of;
 using hglrt::detail::removes_part;
 
 /// `change`, the delta of a struct or a tuple, made to remove its `I`-th part
-/// too (TYPE-16i), or no more to.
+/// too (TYPE-16i).
 template <std::size_t I, class D>
-void remove_part(D& change, bool removed = true) {
+void remove_part(D& change) {
     if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
-        if (removed) {
-            change.removed.insert(static_cast<i64>(I));
-        } else {
-            change.removed.erase(static_cast<i64>(I));
-        }
-    } else if (removed) {
-        change.removed_.emplace(hglrt::detail::field_name<I, D>);
+        change.removed.insert(static_cast<i64>(I));
     } else {
-        change.removed_.erase(str{hglrt::detail::field_name<I, D>});
+        change.removed_.emplace(hglrt::detail::field_name<I, D>);
     }
 }
 
@@ -647,54 +641,26 @@ struct held_whole {
     using type = Last<P>;
 };
 
-/// How many parts the delta `D` of a struct or a tuple names.
-template <class D>
-inline constexpr std::size_t delta_parts = [] {
-    if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
-        return std::tuple_size_v<typename D::updated_type>;
-    } else {
-        return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<D>)>>;
-    }
-}();
-
-/// Makes `change`, the delta of a struct or a tuple that is held whole and has a
-/// value, set each optional part that it removes to null, which is what losing it comes to
-/// there (TYPE-16i, TIME-1): a delta that only removes gives a null no value.
-template <class D>
-void null_what_is_removed(D& change) {
-    if constexpr (struct_change<D> || hglrt::detail::is_tuple_delta<D>::value) {
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    auto& part = part_of<I>(change);
-                    using Part = typename std::remove_cvref_t<decltype(part)>::value_type;
-                    if (part.has_value()) {
-                        null_what_is_removed(*part);
-                    } else if constexpr (hglrt::detail::is_nullable_delta<Part>::value) {
-                        if (removes_part<I>(change)) {
-                            part.emplace();
-                            remove_part<I>(change, false);
-                        }
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<delta_parts<D>>{});
-    }
-}
-
 /// Of a nullable `T?`, D the delta of T: whether it was null, and what was set
 /// since. A delta that sets no part of T changes nothing (TIME-7), a null
 /// before it included. `AtEndpoint` where it is the endpoint's, of which a
-/// tuple given in every position replaces the one held.
+/// tuple given in every position replaces the one held. A removal from a T that
+/// has a value fails where it is published (`apply_whole_delta`, structs.h), so it
+/// stays a step of its own.
 template <class T, class D, bool AtEndpoint>
 class MergedNullable {
   public:
-    static constexpr bool takes_any = true;
+    static constexpr bool takes_any = false;
     static constexpr bool keeps_size = false;
     using Delta = nullable_delta<T, D>;
 
     explicit MergedNullable(bool) {}
-    [[nodiscard]] bool takes(const Delta&) const { return true; }
+    [[nodiscard]] bool takes(const Delta& change) const {
+        if (!change.value.has_value() || !set_.has_value()) {
+            return true;
+        }
+        return !(there_ && hglrt::detail::removes_held<T>(*change.value)) && set_->takes(*change.value);
+    }
     void merge(Delta&& change) {
         if (!change.value.has_value()) {
             null_ = true;
@@ -706,9 +672,6 @@ class MergedNullable {
         const bool sets = hglrt::detail::sets_part<T>(*change.value);
         if (!sets && ((null_ && !there_) || !hglrt::detail::sets_part<T>(*change.value, true))) {
             return;
-        }
-        if (there_) {
-            null_what_is_removed(*change.value);
         }
         there_ = there_ || sets;
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {

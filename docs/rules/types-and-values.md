@@ -528,9 +528,11 @@ hgraph: partial
   the library publishes a delta that gives
   every position as the whole value, one that gives none as no tick, and
   fails on one that gives some (TYPE-16, #1777).
-- A delta that removes a field with no null of a nullable struct, or of a struct inside one, is
-  reported where it is written out: the nullable is held whole, and such a field always has a
-  value there. The library fails without a code on one that only the run gives (TYPE-16i).
+- A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
+  is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
+  validity, so an optional field with no value could not be told from a null one. The library fails
+  without a code on one that only the run gives, where the nullable has a value. From a null it
+  takes nothing (TYPE-16h, TYPE-16i).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), and a

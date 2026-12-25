@@ -708,16 +708,10 @@ impl Handler<'_> {
                 }),
             // A held delta: only the run says what it names.
             (_, Type::Delta(_)) => false,
-            // A whole value gives every field and every position it has, and
-            // how many a list has is shown by one written out.
-            (kind, _) => {
-                let there = !step.grows
-                    || matches!(kind, ExprKind::Sequence(entries)
-                        if usize::try_from(at).is_ok_and(|at| at < entries.len()));
-                there
-                    && rest.iter().all(|step| !step.grows)
-                    && (arm || !self.passes_on(value, place))
-            }
+            // A complete value gives one to each part that its type always
+            // has. A list that grows may leave any position out, so one written
+            // out is left to the run too.
+            _ => below.iter().all(|step| !step.grows) && (arm || !self.passes_on(value, place)),
         }
     }
 

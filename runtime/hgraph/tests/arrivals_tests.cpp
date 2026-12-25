@@ -185,6 +185,27 @@ TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves wh
     CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that has a value is a step of its own, which fails") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null{};
+    const MaybePairD given{PairD{.a = 1, .b = 2}};
+    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
+    CHECK(conflated<MaybePair>({given, removal}) == std::vector<MaybePairD>{given, removal});
+    CHECK(conflated<MaybePair>({null, given, removal}) == std::vector<MaybePairD>{null, given, removal});
+    // Whether it had one is not known, so the removal comes first.
+    CHECK(conflated<MaybePair>({removal, given}) == std::vector<MaybePairD>{removal, given});
+    // A null has nothing to lose (TYPE-16h).
+    CHECK(conflated<MaybePair>({null, removal}) == std::vector<MaybePairD>{null});
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD cleared{t::d_::Deep{.pair = PairD{.a = 1}, .maybe = null}};
+    const MaybeDeepD of_null{t::d_::Deep{.maybe = removal}};
+    const MaybeDeepD of_pair{t::d_::Deep{.pair = *removal.value}};
+    CHECK(conflated<MaybeDeep>({cleared, of_null}) == std::vector<MaybeDeepD>{cleared});
+    CHECK(conflated<MaybeDeep>({cleared, of_pair}) == std::vector<MaybeDeepD>{cleared, of_pair});
+}
+
 TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {
     Conflated<PairsD, Pairs> pending;
     for (i64 offer = 0; offer < 10'000; ++offer) {
