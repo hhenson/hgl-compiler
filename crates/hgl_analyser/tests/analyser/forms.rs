@@ -1439,3 +1439,47 @@ fn an_options_name_is_one_kind_across_an_operators_candidates() {
          `scaled`: an option is one kind in every candidate"
     );
 }
+
+/// CTRL-9, ERR-9: a header the parser rejects for its brace is reported by
+/// the parser alone: what it made of the rest of the line is judged by no
+/// later stage (#1586).
+#[test]
+fn a_misread_header_has_the_parsers_report_alone() {
+    for text in [
+        "fn f(ready: bool) -> i64 {\n    when { ready } { return 1 }\n}\n",
+        "const fn shifted{by: i64}(value: i64) -> i64 => value + by\n\
+         const fn f(value: i64) -> i64 {\n    if shifted{by: 1}(value) == 2 { return 1 }\n    return 0\n}\n",
+        // TYPE-11: the malformed maximum is not the type, and `0s` stays
+        // the minimum.
+        "fn f(w: rolling_window<1 ..< 2, 0s>) {}\n",
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{text}"))]);
+        assert!(!checked.front_end_findings.is_empty(), "{}", checked.report);
+        assert!(
+            checked
+                .front_end_findings
+                .iter()
+                .all(|finding| finding.code == "parse/syntax.expected_token"),
+            "{}",
+            checked.report
+        );
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// FN-7, EXPR-10: the value of an `if` is no function, and a call of one
+/// with a configuration says so.
+#[test]
+fn a_configured_call_of_an_if_is_judged() {
+    let checked = module(
+        "const fn f(c: bool) -> i64 {\n    let x = if c { 1 } else { 2 }{k: 1}(3)\n    return 0\n}\n",
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}

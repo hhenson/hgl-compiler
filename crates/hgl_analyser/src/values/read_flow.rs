@@ -70,9 +70,12 @@ pub(super) struct Flow {
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
     captures: HashMap<LocalId, CapturedOutput>,
-    /// True once `start` has used the node's scheduler or alarm, which
-    /// may then wake it (TIME-3).
+    /// True once `start`, or a handler an input's wake runs, has used the
+    /// node's scheduler or alarm, which may then wake it (TIME-3).
     driven: bool,
+    /// True while such a handler is read: its header subscribes to an
+    /// input and has no `scheduled()` alone or as a top-level conjunct.
+    input_woken: bool,
     /// Where the node writes `modified([])`, which subscribes to no
     /// input: the node's scheduler or alarm is what wakes the handler
     /// (TIME-3). The hooks may be written in any order, so each is
@@ -202,7 +205,8 @@ impl Flow {
         &self.captures
     }
 
-    /// Whether `start` has used the node's scheduler or alarm (TIME-3).
+    /// Whether `start`, or a handler an input's wake runs, has used the
+    /// node's scheduler or alarm (TIME-3).
     pub(super) fn driven(&self) -> bool {
         self.driven
     }
@@ -589,9 +593,21 @@ impl Flow {
         self.out = Some(local);
     }
 
-    /// `start` uses the node's scheduler or alarm (TIME-3).
+    /// `start`, or a handler an input's wake runs, uses the node's
+    /// scheduler or alarm (TIME-3).
     pub(super) fn record_driven(&mut self) {
         self.driven = true;
+    }
+
+    /// Whether the handler being read is one an input's wake runs with no
+    /// wake of the scheduler or alarm due (TIME-3).
+    pub(super) fn input_woken(&self) -> bool {
+        self.input_woken
+    }
+
+    /// Notes whether the handler now read is one an input's wake runs.
+    pub(super) fn set_input_woken(&mut self, woken: bool) {
+        self.input_woken = woken;
     }
 
     /// The node writes `modified([])` at `selector`; one is kept once

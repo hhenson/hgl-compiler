@@ -2,8 +2,9 @@
 
 use crate::hir::{Expr, ExprKind};
 use crate::program_tables::{Given, Key, Selecting};
-use crate::types::{Argument, Constant, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, Constant, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::SourceUse;
+use std::collections::HashSet;
 
 /// What an argument of a call is given to in a candidate.
 #[derive(Clone, Copy, PartialEq)]
@@ -229,6 +230,7 @@ impl Given {
         Given {
             key,
             node: None,
+            constant: None,
             by_place: false,
             by_function: false,
             type_evidence: true,
@@ -254,4 +256,91 @@ impl Selecting {
             .find(|given| given.key.public_parameter(signature) == Some(slot))
             .map(|given| &given.value)
     }
+}
+
+/// The names available before selection, across the operator and its candidates.
+pub(super) struct OperatorOptions<'a> {
+    /// Generic value parameters used as candidate selectors (GEN-6).
+    selecting: HashSet<&'a str>,
+    /// Parameters that only the braces can supply (FN-18).
+    pub(super) configuration: HashSet<&'a str>,
+    /// Ordinary candidate-only options (GEN-6).
+    ordinary: HashSet<&'a str>,
+    /// The largest number of positional arguments any candidate can take,
+    /// or no limit here because a signature has a positional pack.
+    pub(super) positional_limit: Option<usize>,
+}
+
+impl OperatorOptions<'_> {
+    /// An EXPR-10 brace entry first names a configuration parameter.
+    /// Otherwise the existing generic and ordinary option binding applies.
+    pub(super) fn name_key(&self, name: &str, brace: bool) -> Key {
+        if brace && self.configuration.contains(name) {
+            Key::Configuration(name.to_string())
+        } else if self.selecting.contains(name) {
+            Key::Generic(name.to_string())
+        } else if brace {
+            Key::Brace(name.to_string())
+        } else {
+            Key::Name(name.to_string())
+        }
+    }
+
+    /// Whether the name belongs to an option in the argument's section.
+    pub(super) fn accepts_name(&self, key: &Key) -> bool {
+        key.name().is_some_and(|name| match key {
+            Key::Configuration(_) | Key::Generic(_) => true,
+            Key::Callback(_) => false,
+            _ => self.ordinary.contains(name),
+        })
+    }
+}
+
+pub(super) fn options_of<'a>(
+    public: &'a Signature,
+    candidates: &[(usize, usize, &'a Signature)],
+) -> OperatorOptions<'a> {
+    let mut options = OperatorOptions {
+        selecting: HashSet::new(),
+        configuration: HashSet::new(),
+        ordinary: HashSet::new(),
+        positional_limit: Some(0),
+    };
+    for signature in
+        std::iter::once(public).chain(candidates.iter().map(|(_, _, signature)| *signature))
+    {
+        options.selecting.extend(
+            signature
+                .generics
+                .iter()
+                .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+                .map(|generic| generic.name.as_str()),
+        );
+        options.configuration.extend(
+            signature
+                .parameters
+                .iter()
+                .filter(|parameter| parameter.configuration)
+                .map(|parameter| parameter.name.as_str()),
+        );
+        options.positional_limit = options.positional_limit.and_then(|maximum| {
+            (!signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.pack == Some(Pack::Positional)))
+            .then(|| maximum.max(signature.positional_parameters().count()))
+        });
+    }
+    for &(_, _, signature) in candidates {
+        let shared: HashSet<_> = public.candidate_parameters(signature).flatten().collect();
+        options.ordinary.extend(
+            signature
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(index, parameter)| !parameter.configuration && !shared.contains(index))
+                .map(|(_, option)| option.name.as_str()),
+        );
+    }
+    options
 }

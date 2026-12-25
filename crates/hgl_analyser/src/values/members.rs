@@ -506,6 +506,10 @@ impl<'a> Typer<'a> {
                 _ => break,
             }
         }
+        // TYPE-24: `is_contiguous` is the one member of a `bytes`.
+        if base.ty == Type::Scalar(Scalar::Bytes) {
+            return self.bytes_member(base, name, at);
+        }
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
         // V": an `atomic<Quote>` holds whole quotes, and its field is
         // the field of each, itself an atomic of the field's type, as
@@ -594,6 +598,26 @@ impl<'a> Typer<'a> {
             member,
         };
         (kind, ty)
+    }
+
+    /// TYPE-24, condition 2: the member `name` of `base`, a `bytes`, which has
+    /// `is_contiguous` and no other.
+    fn bytes_member(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+        if name != crate::hir::IS_CONTIGUOUS {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`bytes` has no property `{name}`"),
+                "TYPE-24",
+            ));
+            return (ExprKind::Unread, Type::Unknown);
+        }
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member: 0,
+        };
+        (kind, Type::Scalar(Scalar::Bool))
     }
 
     /// True when reading a field of `base` reads an ordinary struct value
@@ -1040,7 +1064,8 @@ pub(super) fn has_members(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
-        } | Type::Result { .. }
+        } | Type::Scalar(Scalar::Bytes)
+            | Type::Result { .. }
             | Type::Error
             | Type::ErrorContext
             | Type::Delta(_)

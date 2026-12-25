@@ -18,7 +18,7 @@ use crate::ParsedFile;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     forms, imports, key_types, laws, phases, read, resolve, selections, services, signatures,
-    store_keys, test_candidates, values,
+    store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -185,6 +185,7 @@ fn analyse_store(
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);
+    warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
@@ -197,6 +198,9 @@ fn analyse_store(
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
+    // GEN-16i: asked of the typed program, where each body has said which
+    // requirements state its uses.
+    values::warn_unmatched(&program, diagnostics);
     diagnostics.publish_warnings();
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
