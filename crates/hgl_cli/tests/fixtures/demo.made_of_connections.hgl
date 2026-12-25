@@ -1,5 +1,5 @@
 module demo.made_of_connections
-# eval-run: compiler, 36 tests: a struct, a tuple, a list, a set and a dictionary written with connections, on the hgraph runtime
+# eval-run: compiler, 39 tests: a struct, a tuple, a list, a set and a dictionary written with connections, on the hgraph runtime
 
 struct Quote {
     bid: f64
