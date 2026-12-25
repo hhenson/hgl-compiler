@@ -105,9 +105,11 @@ struct is_dictionary_form : std::false_type {};
 template <class K, class V>
 struct is_dictionary_form<hgraph::TSD<K, V>> : std::true_type {};
 
-/// The names of the nodes that give a map's result and a copy of a dictionary.
+/// The names of the nodes that give a map's result, a copy of a dictionary and
+/// a copy of what has a dictionary in it.
 inline constexpr auto published_map_entries_name = "hgl.map_published_entries";
 inline constexpr auto dictionary_result_name = "hgl.dictionary_result";
+inline constexpr auto parts_result_name = "hgl.parts_result";
 
 /// Bring `target`, a struct, a tuple or a list, in step with `source`, the keys
 /// of the dictionaries in it included (SET-1). `whole` is where an earlier

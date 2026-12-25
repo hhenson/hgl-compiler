@@ -20,9 +20,9 @@ fn keys_wake_a_reader_for_their_changes_on_the_sdk() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 26 passed, 0 failed, 0 not run\n"),
-        "{stdout}{}",
-        text(&output.stderr)
+        stdout.ends_with("executable cases: 33 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
     );
 }

@@ -90,7 +90,7 @@ struct MembershipAlone {
 using ExplicitMapKeys = MembershipAlone<"hgl.map_keys">;
 
 // SET-1, TIME-7, TIME-10: `keys` of a dictionary that is given for another is
-// one set, which that changes by its members (hgl-compiler#2060).
+// one set, which changes by its members alone (hgl-compiler#2060).
 using PublishedKeys = MembershipAlone<"hgl.dictionary_keys">;
 
 // MAP-2, MAP-7, TIME-10: a map can silently repoint an unchanged key

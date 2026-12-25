@@ -63,8 +63,8 @@ struct Never {
 
     /// SET-1: the branch before it may have left keys that have no value.
     static void start([[maybe_unused]] hgraph::Out<S> out) {
-        if constexpr (keyed_detail::is_dictionary_form<S>::value) {
-            keyed_detail::drop_left_keys(out.base());
+        if constexpr (key_ticks::KeyTicks<S>::any) {
+            keyed_detail::drop_left_parts(keyed_detail::output_view(out));
         }
     }
 
@@ -156,6 +156,12 @@ template <class G, class... ScalarArgs>
 /// `carried_error(failure)->context` so an error's original context survives.
 [[nodiscard]] std::optional<hgraph::ErrorContext> construction_context(const std::exception& failure);
 
+namespace detail {
+/// Whether `result` is a part of what an output designates: its path goes on
+/// from a reference, as a field of what a selection gives does.
+bool is_within_reference(const hgraph::WiringPortRef& result);
+} // namespace detail
+
 /// Give a selected child's `source` result a child-owned terminal (FN-9).
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
@@ -168,29 +174,34 @@ hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> so
     }
 }
 
-/// SET-1, CTRL-2: the dictionary `source` that a branch composed before the run
-/// gives. The branch before it may have been a map whose children had no value
-/// yet, and hgraph leaves the keys of such a result. The nodes of this library
-/// that give a dictionary drop them as they start. Another node gets a result
-/// of the branch's own, which does.
-template <class K, class V>
-hgraph::Port<hgraph::TSD<K, V>> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
-    using Schema = hgraph::TSD<K, V>;
+/// SET-1, CTRL-2: the connection `source`, a dictionary or one with a dictionary
+/// in it, that a branch composed before the run gives. The branch before it may
+/// have been a map whose children had no value yet, and hgraph leaves the keys of
+/// such a result. The nodes of this library that give a dictionary drop them as
+/// they start. Another node gets a result of the branch's own, which does.
+template <class S>
+    requires(key_ticks::KeyTicks<S>::any)
+hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     const auto* node = source.node();
-    if (!node || !source.path().empty()) {
+    if (!node || detail::is_within_reference(source.erased())) {
         // A designation of a connection made outside the branch or in it.
         return source;
     }
     const auto* type = node->builder.type().schema();
-    if (!type || type->output_schema != hgraph::schema_descriptor<Schema>::ts_meta() ||
-        !node->builder.output_endpoint().empty() || !type->output_endpoint_schema.empty()) {
+    if (!type || !node->builder.output_endpoint().empty() || !type->output_endpoint_schema.empty()) {
         return source;
     }
-    const auto name = type->name();
-    if (name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name) {
-        return source;
+    // hgraph writes a part of a node's output into the result of the `switch_`
+    // too, and no node drops the keys for a part of it alone.
+    if (source.path().empty()) {
+        const auto name = type->name();
+        if (type->output_schema != hgraph::schema_descriptor<S>::ts_meta() ||
+            name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name ||
+            name == keyed_detail::parts_result_name) {
+            return source;
+        }
     }
-    return keyed_detail::dictionary_result(wiring, source);
+    return selected_child_result(wiring, source);
 }
 
 // ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
@@ -204,10 +215,6 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 /// [`branch_result`] without the type of its port. Whether hgraph passes only
 /// the designation of `result` on.
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
-
-/// Whether `result` is a part of what an output designates: its path goes on
-/// from a reference, as a field of what a selection gives does.
-bool is_within_reference(const hgraph::WiringPortRef& result);
 } // namespace detail
 
 /// CTRL-13: "In that cycle the connection samples a result that holds a value.

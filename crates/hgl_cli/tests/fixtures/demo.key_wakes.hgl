@@ -1,5 +1,5 @@
 module demo.key_wakes
-# eval-run: compiler, 26 tests: the key set nodes of the runtime library, over dictionaries that change (#2060, #2507)
+# eval-run: compiler, 33 tests: the key set nodes of the runtime library, over dictionaries that change (#2060, #2507)
 
 # SET-1, TIME-7, TIME-10: `keys` of a dictionary given for another publishes
 # its change of membership, and is silent where it has none (hgl-compiler#2060).
@@ -273,4 +273,91 @@ test a_silent_key_in_a_tuple {
     assert eval paired_keys(d: [{"a": {1: 0}},
         delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
         == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# CTRL-2, CTRL-3, FN-9: a branch composed as it is selected leaves no key in the
+# branch that takes its place, in a struct, a tuple or a list either.
+const fn checked_size(n: i64) -> result<i64, error> {
+    if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
+    return ok(n)
+}
+fn plain_book(x: i64) -> Book { when { return delta<Book>(n: x) } }
+fn plain_pair(x: i64) -> tuple<dict<i64, i64>, i64> {
+    inject out
+    when { out[1] = x }
+}
+fn plain_list(x: i64) -> list<dict<i64, i64>, 2> { when { return delta<list<dict<i64, i64>, 2>>(updated: [1: delta<dict<i64, i64>>(updated: {x: x})]) } }
+
+fn lone_book(first: bool, a: dict<i64, i64>, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    }
+    return keys(book.rows)
+}
+test no_branch_after_a_struct {
+    assert eval lone_book([true, false, true], [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})], 1)
+        == [{1, 2}, delta<set<i64>>(removed: {1, 2}), delta<set<i64>>(added: {2,})]
+}
+fn beside_book(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    } else { plain_book(x) }
+    return keys(book.rows)
+}
+test a_node_after_a_struct {
+    assert eval beside_book([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn beside_pair(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let pair = if first {
+        let size: i64 = checked_size(n)
+        paired(a)
+    } else { plain_pair(x) }
+    return keys(pair[0])
+}
+test a_node_after_a_tuple {
+    assert eval beside_pair([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn beside_list(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let both = if first {
+        let size: i64 = checked_size(n)
+        listed(a)
+    } else { plain_list(x) }
+    return keys(both[0])
+}
+test a_node_after_a_list {
+    assert eval beside_list([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn lone_list(first: bool, a: dict<i64, i64>, const n: i64) -> set<i64> {
+    let both = if first {
+        let size: i64 = checked_size(n)
+        listed(a)
+    }
+    return keys(both[0])
+}
+test no_branch_after_a_list {
+    assert eval lone_list([true, false], [{1: 0, 2: 0}], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+
+# The same where that branch gives a part of what a node writes.
+struct Shelf {
+    book: Book
+    n: i64
+}
+fn plain_shelf(x: i64) -> Shelf { when { return delta<Shelf>(n: x, book: delta<Book>(n: x)) } }
+fn part_rows(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>
+    keys(if first { inner(a) } else { plain_book(x).rows })
+test a_part_of_a_node_after_a_map {
+    assert eval part_rows([true, false], [{1: 0, 2: 0}], [7]) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn part_book(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    } else { plain_shelf(x).book }
+    return keys(book.rows)
+}
+test a_part_of_a_node_after_a_struct {
+    assert eval part_book([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
 }

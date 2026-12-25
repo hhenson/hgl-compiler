@@ -17,6 +17,16 @@ namespace hglrt {
 
 namespace keyed_detail {
 
+/// The untyped view of `out`, which is one itself or has one.
+template <class S>
+const hgraph::TSOutputView& output_view(const hgraph::Out<S>& out) {
+    if constexpr (std::is_base_of_v<hgraph::TSOutputView, hgraph::Out<S>>) {
+        return out;
+    } else {
+        return out.base();
+    }
+}
+
 /// Copies the dictionary a child graph gives to a result of the child's own
 /// (FN-9, MAP-8). The keys are an input too, as those of a map's result can
 /// change without a tick of the dictionary (SET-1, MAP-10).
@@ -60,27 +70,19 @@ struct RowsForward {
 /// as those of one change.
 template <class S>
 struct PartsForward {
-    static constexpr auto name = "hgl.parts_result";
-
-    static const hgraph::TSOutputView& view(const hgraph::Out<S>& out) {
-        if constexpr (std::is_base_of_v<hgraph::TSOutputView, hgraph::Out<S>>) {
-            return out;
-        } else {
-            return out.base();
-        }
-    }
+    static constexpr auto name = parts_result_name;
 
     static void start(hgraph::State<hgraph::Bool> held, hgraph::Out<S> out) {
         held.set(false);
-        drop_left_parts(view(out));
+        drop_left_parts(output_view(out));
     }
 
     static void eval(hgraph::In<"source", S, hgraph::InputValidity::Unchecked> source,
                      hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::State<hgraph::Bool> held, hgraph::Out<S> out) {
-        forward_parts(view(out), source.base(), !held.get());
+        forward_parts(output_view(out), source.base(), !held.get());
         held.set(true);
-        pass_keys_on(view(out));
+        pass_keys_on(output_view(out));
     }
 };
 
