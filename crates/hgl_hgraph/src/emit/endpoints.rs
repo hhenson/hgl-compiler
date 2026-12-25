@@ -195,12 +195,16 @@ fn bound_child(value: &Expr) -> bool {
     matches!(value.place_root().kind, ExprKind::BoundChild(_))
 }
 
-/// True where `value` is a part of what an atomic holds, `o.q` after
-/// `let o = book["a"]`: a member of that value and no endpoint (TYPE-9).
-fn part_of_atomic(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+/// True where `value` is a part of what an atomic or a window holds, `o.q`
+/// after `let o = book["a"]`: a member of that value and no endpoint (TYPE-9,
+/// TYPE-11).
+fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
     let mut part = value;
     while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &part.kind {
-        if matches!(declared_child(emitter, scope, base), Some(Type::Atomic(_))) {
+        if matches!(
+            declared_child(emitter, scope, base),
+            Some(Type::Atomic(_) | Type::RollingWindow { .. })
+        ) {
             return true;
         }
         part = base;
@@ -225,7 +229,7 @@ impl Family for Endpoints {
         let lib = runtime::NAMESPACE;
         match &value.kind {
             ExprKind::BoundChild(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
-                if bound_child(value) && !part_of_atomic(emitter, scope, value) =>
+                if bound_child(value) && !part_of_payload(emitter, scope, value) =>
             {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);

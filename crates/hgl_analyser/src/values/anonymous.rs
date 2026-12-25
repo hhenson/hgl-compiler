@@ -552,10 +552,13 @@ fn close(
             } => {
                 locals.iter().copied().for_each(&mut captured);
             }
-            // ERR-14: a child bound in the helper, or checked where it is
-            // read, needs the endpoint of the captured parent. An ordinary
-            // snapshot loses validity.
-            ExprKind::ChildEndpointOf(child) | ExprKind::CheckedChild { read: child, .. }
+            // ERR-14: a child bound in the helper, or a read checked where
+            // it is made, of a child or of a whole value, needs the endpoint
+            // of the captured parent. An ordinary snapshot loses validity.
+            ExprKind::ChildEndpointOf(child)
+            | ExprKind::CheckedChild { read: child, .. }
+            | ExprKind::CheckedWhole(child)
+            | ExprKind::CheckedWindow(child)
                 if value =>
             {
                 match &child.place_root().kind {

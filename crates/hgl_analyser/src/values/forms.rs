@@ -217,14 +217,13 @@ impl<'a> Typer<'a> {
         }
         // A nullable child already represents the payload read. Keeping
         // it here also lets a null guard refine the original bound child.
-        let value = if matches!(value.ty, Type::Nullable(_) | Type::Result { .. })
-            || !whole(&value.ty)
-            || open(&value.ty)
+        let value = if matches!(value.ty, Type::Nullable(_)) || !whole(&value.ty) || open(&value.ty)
         {
             value
         } else {
             // A window, a list or a dictionary read whole and a delta take
-            // their form from the place as a child does.
+            // their form from the place as a child does. A child that is a
+            // result is tested for its read and not for its own failure.
             let result = Type::Result {
                 value: Box::new(value.ty.clone()),
                 error: Box::new(Type::Error),
