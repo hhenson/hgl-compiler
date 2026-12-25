@@ -1050,6 +1050,13 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
+        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
+        // be a list, a dictionary or a tuple.
+        if callable.is_none()
+            && let Some(read) = self.settled_index_read(deferred.identity, list.view(), arguments)
+        {
+            return Some(read);
+        }
         let map: Vec<_> = self
             .env
             .instance()

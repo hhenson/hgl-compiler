@@ -645,6 +645,12 @@ pub mod codes {
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";
 
+    /// GEN-37 (proposed): a candidate of `getattr_` or `setattr_` for a type
+    /// whose members are the language's own.
+    pub const IMPL_MEMBER: &str = "impl.member";
+    /// GEN-38 (proposed): a candidate of `getitem_` or `setitem_` for a type
+    /// whose brackets are the language's own.
+    pub const IMPL_INDEX: &str = "impl.index";
     /// GEN-6: a call can match two declared candidates equally.
     pub const OPERATOR_CANDIDATES_TIE: &str = "operator.candidates_tie";
     /// A sequence literal admits list and set readings at an operator call (GEN-5).

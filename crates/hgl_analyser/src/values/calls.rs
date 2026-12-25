@@ -566,6 +566,14 @@ impl<'a> Typer<'a> {
         ) {
             return read;
         }
+        // GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
+        // tuple is the read `x[k]`.
+        if let Some(read) = self.written_index_read(
+            self.env.program.operand_use(node.owner, node.used),
+            (module, declarations),
+        ) {
+            return read;
+        }
         self.call_named(&name, &list, (module, declarations), expected, None)
     }
 
