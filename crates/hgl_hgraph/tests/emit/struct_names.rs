@@ -132,3 +132,40 @@ fn a_struct_with_a_bundle_is_named_once() {
         );
     }
 }
+
+/// TYPE-18, TYPE-8, TYPE-9: a struct that holds a `Type`, directly, in another
+/// struct or in a collection, is named, as the abstract struct that holds one is
+/// (#3088). It has no delta, so no delta is named, and neither a bundle nor a
+/// scalar of hgraph's, as it has no temporal form.
+#[test]
+fn a_struct_that_holds_a_type_is_named_without_a_delta() {
+    let types = types(
+        "module m\n\
+         struct Schema { item: Type }\n\
+         struct Outer { inner: Schema\n    n: i64 }\n\
+         struct Many { items: list<Schema> }\n\
+         struct Tagged<T> { value: T\n    of: Type }\n\
+         abstract struct Base { kind: Type }\n\
+         struct Kid: Base { n: i64 }\n",
+    );
+    for (name, arguments) in [
+        ("Schema", ""),
+        ("Outer", ""),
+        ("Many", ""),
+        ("Tagged", "<T_p_>"),
+        ("Base", ""),
+        ("Kid", ""),
+    ] {
+        let of =
+            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{name}_hgl{arguments}>\n");
+        assert_eq!(types.matches(&of).count(), 1, "{of}:\n{types}");
+    }
+    assert!(
+        types.contains("static constexpr ::std::string_view name = \"m::Schema\";\n"),
+        "{types}"
+    );
+    assert_eq!(types.matches("struct hglrt::type_named<").count(), 6);
+    for absent in ["d_::", "native_bundle<", "scalar_descriptor<"] {
+        assert!(!types.contains(absent), "{absent}:\n{types}");
+    }
+}
