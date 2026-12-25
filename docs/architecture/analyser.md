@@ -590,6 +590,8 @@ What is rejected there:
 | An endpoint operation given a state, a `const` parameter or an expression | `endpoint.argument` | TIME-9 |
 | A sequence that names inputs, `valid([a, b])`, or any sequence given to another operation | `endpoint.argument` | TIME-3, TIME-9 |
 | A second input given to any operation but the selectors `valid` and `modified` | `argument.unexpected` | TIME-9 |
+| `modified` or `delta_value` of `out` or a place in it, or `removed_value` of a window that is one, in a handler or `stop` (`Typer::own_tick`) | `out.tick_read` | TIME-9 |
+| A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value (`values/invalidated.rs`) | `out.write_after_invalidate` | TIME-7 |
 | `out` read or written in `start`; written, or `invalidate(out)`, in `stop`; `return value` in either | `out.lifecycle` | TIME-7 |
 | A temporal function called in a hook | `call.role` | FN-3 |
 | `scheduled()` in a node that injects neither `scheduler` nor `alarm`: in a hook, a `state`'s or a `cache`'s initialiser, or a source's body | `inject.no_scheduler` | TIME-9, SOURCE-1 |
@@ -885,7 +887,7 @@ It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
 state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
-`arguments`, `inference`, `operators`, `candidates`, `requirements`,
+`arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
 `fit`, `results`, `evals`, `node`, `endpoints`, `children`,
 `capabilities` and `sizes`.
@@ -1301,7 +1303,7 @@ operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
 (`Selecting`, kept beside `Program` in `program_tables` and filled in
-`values::candidates`, which `Program::make_instance` reads for the target);
+`values::selected_calls`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`

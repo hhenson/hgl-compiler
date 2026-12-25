@@ -58,3 +58,50 @@ fn previous(price: f64) -> f64 {
 test lags {
     assert eval previous(price: [1.0, 2.0, 3.0]) == [_, 1.0, 2.0]
 }
+
+/** The price while it is one: a negative price clears the result. */
+fn priced(price: f64) -> f64 {
+    inject out
+    when {
+        out = price
+        if price < 0.0 { invalidate(out) }
+    }
+}
+fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
+fn has_price(price: f64) -> bool => known(priced(price))
+
+fn cleared_first(price: f64) -> f64 {
+    inject out
+    when {
+        invalidate(out)
+        # expect-error(phase, "out.write_after_invalidate")
+        out = price
+    }
+}
+
+test clears {
+    assert eval priced(price: [1.0, -1.0, 2.0]) == [1.0, _, 2.0]
+    assert eval has_price(price: [1.0, -1.0, 2.0]) == [true, false, true]
+}
+
+/** Whether a price came before this one. */
+fn follows(price: f64) -> bool {
+    inject out
+    when {
+        out = false
+        return last_modified(out) != null
+    }
+}
+
+fn own_change(price: f64) -> f64 {
+    inject out
+    when {
+        out = price
+        # expect-error(phase, "out.tick_read")
+        if modified(out) { invalidate(out) }
+    }
+}
+
+test follows_another {
+    assert eval follows(price: [1.0, 2.0, 3.0]) == [false, true, true]
+}

@@ -4,7 +4,14 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use super::candidates::Given;
+use super::deltas::listed;
 use super::modes::Modes;
+use super::read_state::{self, Expected};
+use super::readings::plain;
+use crate::RESULT_FORMS;
+use crate::hir;
+use crate::program::OperatorRef;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -308,11 +315,16 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
                 ..
-            } => self.sequence(node, expected, fit),
+            } => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.sequence(node, expected, fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
                 ..
             } if !node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
                 let (kind, ty) = self.sequence(node, context, fit);
@@ -325,9 +337,13 @@ impl<'a> Typer<'a> {
                     }
                     other => other,
                 };
-                (kind, ty)
+                self.written_identity(node, expected, (kind, ty), reported)
             }
-            _ if node.view().keyed() => self.keyed_literal(node, not_null(expected), fit),
+            _ if node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.keyed_literal(node, not_null(expected), fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Iterate {
                 collect: CollectionMode::List,
                 ..
@@ -797,59 +813,6 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
-    /// argument needs a callable slot before it can be read.
-    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
-        let inner = node.ungrouped();
-        inner.reference() || self.function_name(&inner).is_some()
-    }
-
-    /// An operand whose place is not known, as in a call this pass does
-    /// not read or for a parameter whose type was rejected. A function
-    /// named there may be what a parameter takes (FN-17), so it is left
-    /// unread rather than reported as a value. A function reference is
-    /// left so too, and an anonymous function reports only what its body
-    /// does.
-    pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.deferred_function(node) {
-            return Expr {
-                kind: ExprKind::Unread,
-                ty: Type::Unknown,
-                at: node.at(),
-                category: ValueCategory::Unsettled,
-                widened: false,
-            };
-        }
-        self.with_position(
-            Modes::HOLDING_FUNCTION,
-            Some(node.ungrouped().at()),
-            |typer| typer.expression(node, Some(&Type::Unknown)),
-        )
-    }
-
-    /// The module and first declaration of a name that names only
-    /// functions or operators (FN-17), and so is no ordinary value.
-    pub(super) fn function_name(&self, node: &SourceUse) -> Option<(usize, usize)> {
-        if !node.is_name() || self.source_local(node).is_some() {
-            return None;
-        }
-        let (module, declarations) = self.named_declarations(node)?;
-        let first = *declarations.first()?;
-        declarations
-            .iter()
-            .all(|&declaration| {
-                matches!(
-                    self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                        // SVC-3a: a service is what a function is.
-                        | DeclarationKind::Interface(_)
-                )
-            })
-            .then_some((module, first))
-    }
-
     /// FN-17: a function or an operator named where an ordinary value
     /// is read. It is called, or given to a parameter that takes a
     /// function, and is never read, stored or returned.
@@ -1207,6 +1170,83 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// with a key that is one, are calls of core's `make_set_` and
+    /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
+    /// which hold for it. Where core's own candidate is selected it stays
+    /// the literal, which is lifted (FN-6). Where one a program adds is
+    /// (GEN-4a), it is that candidate's call. `reported` is the count of
+    /// reports before `literal` was read.
+    #[inline(never)]
+    fn written_identity(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        literal: (ExprKind, Type),
+        reported: usize,
+    ) -> (ExprKind, Type) {
+        let name = match &literal {
+            (ExprKind::Sequence(entries), Type::Set(_))
+                if entries.iter().any(|entry| self.composes(entry)) =>
+            {
+                "make_set_"
+            }
+            (ExprKind::Pairs(entries), Type::Dict { .. })
+                if entries.iter().any(|(key, _)| self.composes(key)) =>
+            {
+                "make_dict_"
+            }
+            _ => return literal,
+        };
+        let program = self.env.program;
+        let Some(operator) = self.selection.identity(program, name) else {
+            return literal;
+        };
+        if self.results.diagnostics.len() != reported
+            || self
+                .value_candidates(operator)
+                .iter()
+                .all(|&(module, ..)| module == operator.module)
+        {
+            return literal;
+        }
+        let values: Vec<Expr> = match &literal.0 {
+            ExprKind::Sequence(entries) => entries.clone(),
+            ExprKind::Pairs(entries) => entries
+                .iter()
+                .map(|(key, value)| Expr {
+                    kind: ExprKind::Tuple(vec![key.clone(), value.clone()]),
+                    ty: Type::Tuple(vec![key.ty.clone(), value.ty.clone()]),
+                    at: key.at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                })
+                .collect(),
+            _ => return literal,
+        };
+        let given = node
+            .entries()
+            .into_iter()
+            .zip(values)
+            .enumerate()
+            .map(|(position, (entry, value))| Given::read(position, entry, value))
+            .collect();
+        let place = expected.filter(|place| !open(place));
+        let (kind, ty) = self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
+        // GEN-7: a type of a generic declaration's own is known in an
+        // instance, which selects its candidate again.
+        let own = self.env.generic_locations();
+        if let ExprKind::Call { callee, .. } = &kind
+            && !super::inference::mentions(&literal.1, &own)
+            && callee
+                .declaration()
+                .is_some_and(|(module, _)| module == operator.module)
+        {
+            return literal;
+        }
+        (kind, ty)
+    }
+
     fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1263,6 +1303,18 @@ impl<'a> Typer<'a> {
             }
         }
         self.take_back(mark, false);
+        // EXPR-9: a key or a value that is a connection of `signal` rejects
+        // where no other type is expected of it, as an entry of brackets does.
+        let misplaced = expected.is_some_and(|expected| !open(expected));
+        if !misplaced && known.iter().flatten().any(is_signal) {
+            let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
+            let parts: Vec<Expr> = parts
+                .iter()
+                .map(|part| self.expression(part, Some(&Type::Unknown)))
+                .collect();
+            self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let [key, value] = std::array::from_fn(|side| {
             sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
         });
@@ -1740,33 +1792,6 @@ impl<'a> Typer<'a> {
             self.signal_position(entry.at, what, rule);
         }
     }
-
-    /// TYPE-12: "a signal is part of no other type". Reports the
-    /// connection of `signal` at `at`, which would be `what`, where
-    /// nothing else says what type that is (EXPR-8, EXPR-9, TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_position(&mut self, at: Location, what: &str, rule: &'static str) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::SIGNAL_POSITION,
-                at,
-                format!("this is a `signal`, and would be {what}"),
-                rule,
-            )
-            .with_note("a `signal` is the whole type of an input, and part of no other type"),
-        );
-    }
-
-    /// Reports each connection of `signal` at its place that would have
-    /// decided the type parameter of the field named with it (TYPE-5).
-    #[inline(never)]
-    pub(super) fn signal_fields(&mut self, fields: Vec<(Location, &str)>) {
-        for (at, field) in fields {
-            let what = format!("the type of the field `{field}`");
-            self.signal_position(at, &what, "TYPE-5");
-        }
-    }
 }
 
 /// What [`null_tests`] asks of the function a condition is read in.
@@ -2002,5 +2027,350 @@ impl SourceUse {
                     .tokens()
                     .any(|t| t.is_less_than() && (!attached || t.span.start == self.span().end))
         })
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Reads the operator call `node`, whose result is the closed type
+    /// `result` ([`Typer::closed_result`]), or uses a reading of it kept
+    /// in the same context. A reading where nothing or `result` itself is
+    /// expected reads as one where the other is. A trial that expects
+    /// another type of it has the kept reading fitted there: that type
+    /// is no form `result` takes, so the fit reports, as the reading
+    /// would have; the trial asks only whether it reported.
+    pub(super) fn memoised_closed(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        (value_use, fit): (ValueUse, ExpressionFit),
+        result: Type,
+    ) -> Expr {
+        let at = node.site();
+        let key = Expected::Closed(result.clone(), value_use, fit);
+        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
+        let trial = self.readings.trials > 0;
+        if agreeing {
+            if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {
+                return value;
+            }
+        } else if trial
+            && let Some(place) = expected.filter(|place| plain(place))
+            && let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, false)
+        {
+            // What the reading would have reported is not applied.
+            self.readings.unapplied += 1;
+            return self.fit(value, place, "its place");
+        }
+        let context = if agreeing {
+            self.reading_context()
+        } else {
+            None
+        };
+        let reported = self.results.diagnostics.len();
+        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
+        if let Some(context) = context {
+            if value.ty == result {
+                let clean = self.results.diagnostics.len() == reported;
+                self.keep_reading(
+                    at,
+                    key,
+                    context,
+                    read_state::Read::Value(value.clone()),
+                    clean,
+                );
+            } else {
+                self.drop_reading();
+            }
+        }
+        value
+    }
+
+    /// The result of the operator call written at `node`, where its
+    /// place cannot shape it: the operator's result is a scalar type
+    /// that names none of its generic parameters, and every candidate's
+    /// is that type, so no place infers a generic parameter (GEN-2) or
+    /// tells one candidate from another (GEN-5). A comparison, `==`, and
+    /// a call of such an operator by name. `None` for any other node, and
+    /// in composition and a type's operand, which read their own forms.
+    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
+        use crate::body::{
+            Term,
+            terms::{CoreName, Head, Operand},
+        };
+        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
+            return None;
+        }
+        let program = self.env.program;
+        let operator = if let Term::Apply {
+            head: Head::Identity(CoreName::Binary(symbol)),
+            ..
+        } = node.term()
+        {
+            // `&&` and `||` short-circuit, and a null presence check is
+            // not a call (EXPR-6, ERR-12).
+            if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
+                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                    node.view()
+                        .operand(slot)
+                        .is_some_and(|operand| operand.null())
+                })
+            {
+                return None;
+            }
+            self.selection.identity(program, symbol.identity())?
+        } else {
+            let callee = node.callee()?;
+            if !callee.is_name() || node.result_tag().is_some() {
+                return None;
+            }
+            let (module, declarations) = self.named_declarations(&callee)?;
+            let [declaration] = declarations else {
+                return None;
+            };
+            if program.modules[module].declarations[*declaration].kind != DeclarationKind::Operator
+            {
+                return None;
+            }
+            OperatorRef {
+                module,
+                declaration: *declaration,
+            }
+        };
+        let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let result @ Type::Scalar(_) = public.result.as_ref()? else {
+            return None;
+        };
+        self.selection
+            .candidates(
+                program,
+                self.env.declaration,
+                operator,
+                true,
+                self.env.test_candidates,
+            )
+            .iter()
+            .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
+            .then(|| result.clone())
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
+    /// from its properties.
+    ///
+    /// TYPE-16: "One that is a type of its own is constructed by its
+    /// properties, by name ... A property left out is empty, or null
+    /// for a struct's field, a nullable's `value`, and a list's
+    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
+    /// written as one is."
+    ///
+    /// A delta that is another type the language has, a scalar's, a
+    /// tuple's or a window's, has no constructor: the owner on
+    /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
+    /// `delta.argument_name`, the empty form included". Each property
+    /// it names is reported, or the constructor where it names none. The
+    /// constructor of a delta not known yet, a generic parameter's, is
+    /// not read. `None` where the call constructs no delta: the caller
+    /// reads its arguments for what they report themselves.
+    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
+        // TYPE-16, ERR-9: recovery inserts a missing positional input
+        // when the entire argument list is absent. Only a written `()`
+        // asks the constructor to check an empty set of properties.
+        if node.inputs().iter().any(|input| {
+            input.role == crate::body::terms::Role::Positional
+                && !node.body().origin(input.at).is_written()
+        }) {
+            return Some((ExprKind::Unread, Type::Unknown));
+        }
+        let written = self.written_type_at(node.owner, node.used);
+        let properties = match written.as_deref() {
+            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+            _ => None,
+        };
+        if let Some(ty) = written.as_deref()
+            && !matches!(ty, Type::Delta(_))
+            && !open(ty)
+        {
+            let ty = ty.clone();
+            self.no_delta_constructor(node, &ty);
+            return None;
+        }
+        let (Some(ty), Some(properties)) = (written, properties) else {
+            return None;
+        };
+        let ty = ty.into_owned();
+        // TYPE-16/18: a delta of a Type-holding operand has been rejected
+        // at the operand (`delta.unsupported_shape`). Its property types
+        // cannot be used, so no argument is fitted against them: a type
+        // mismatch there would cascade from that rejection (ERR-9).
+        let forbidden = matches!(&ty, Type::Delta(of)
+            if self.env.program.holds_type_value(of) == Ok(true));
+        let mut given = vec![false; properties.len()];
+        let mut arguments = Vec::new();
+        // Each property given, with its value as written and its type,
+        // for the constants among its entries.
+        let mut written = Vec::new();
+        for (name, value) in self.supplied(node) {
+            let position = name.as_ref().and_then(|name| {
+                properties
+                    .iter()
+                    .position(|(property, _)| property == name.text.as_ref())
+            });
+            let Some(position) = position else {
+                // A name that is no property of the delta. An argument
+                // with no name has none to report.
+                if let Some(name) = &name {
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::DELTA_ARGUMENT_NAME,
+                            Location::new(self.env.file, name.span),
+                            format!("`{ty}` has no property `{}`", name.text.as_ref()),
+                            "TYPE-16",
+                        )
+                        .with_note(format!("it has {}", listed(&properties))),
+                    );
+                }
+                arguments.push(hir::Argument {
+                    parameter: None,
+                    pack: None,
+                    value: self.expression_use(value, Some(&Type::Unknown)),
+                });
+                continue;
+            };
+            if std::mem::replace(&mut given[position], true)
+                && let Some(name) = &name
+            {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::DELTA_DUPLICATE_ARGUMENT,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` is given twice", name.text.as_ref()),
+                    "TYPE-16",
+                ));
+            }
+            let (property, expected) = &properties[position];
+            let read = self.expression_use(value, Some(expected));
+            let place = format!("the property `{property}`");
+            let before = self.results.diagnostics.len();
+            let fitted = self.fit(read, expected, &place);
+            if forbidden {
+                // The operand is already rejected; what the property's
+                // type reports of the argument is not kept.
+                self.results.drop_diagnostics(before);
+            }
+            arguments.push(hir::Argument {
+                parameter: Some(position),
+                pack: None,
+                value: fitted,
+            });
+            written.push((position, value, expected.clone()));
+        }
+        self.delta_overlap(&ty, &written);
+        self.delta_bounds(node, &ty, &written);
+        Some((ExprKind::Delta { arguments }, ty))
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// `Name<arguments>(fields)`: the construction of a generic struct
+    /// with its arguments written.
+    pub(super) fn typed_constructor(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let (Some(name), Some(_)) = (node.name(), node.list_site()) else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        let (owner, used) = (node.owner, node.used);
+        let list = node.construction();
+        // ERR-2: `ok` and `err` each take "no generic argument", and
+        // no other result form has one to take. The form is read as it
+        // would be without them.
+        if !node.qualified() && RESULT_FORMS.contains(&name.text.as_ref()) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_COUNT,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` takes no generic argument", name.text.as_ref()),
+                    "ERR-2",
+                )
+                .with_note("a result's types come from the `result<T, E>` its place expects"),
+            );
+            if let Some(form) = self.result_form(
+                &name,
+                self.env.program.operand_use(list.owner, list.used),
+                expected,
+                ExpressionFit::Value,
+            ) {
+                return form;
+            }
+        }
+        // The type the `read` pass gave `Name<arguments>`.
+        let written = self.written_type_at(owner, used);
+        match written.as_deref() {
+            Some(Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            }) if self.env.program.modules[*module].declarations[*declaration].kind
+                == DeclarationKind::Struct =>
+            {
+                self.construct(
+                    &name,
+                    &list,
+                    *module,
+                    *declaration,
+                    Some(arguments.clone()),
+                    true,
+                )
+            }
+            // GEN-8: "A call may supply its generic arguments as a
+            // generic constructor does, `count<i64>(3)`." The `read`
+            // pass kept them, the name being a function or an operator.
+            _ => {
+                let generics = self.call_arguments_at(owner, used);
+                // TIME-9: an endpoint operation written with its generic
+                // argument, `delta_value<i64>(out)`, is the form it is
+                // without one, and is held to the same rules; so is one
+                // named through an alias of core, `c::valid<i64>(a)`.
+                if let Some(operation) = self.hook_operation(name.text.as_ref())
+                    && self.language_name(node)
+                {
+                    let read = self.endpoint(operation, &name, &list);
+                    if operation == EndpointOperation::Scheduled {
+                        self.scheduled_generics(node, &name);
+                    } else {
+                        self.endpoint_generics(&name, generics, &read.0);
+                    }
+                    return read;
+                }
+                // So is `scheduled<T>()` where no hook stands: it is
+                // judged as `scheduled()` is there (`call_read`), and
+                // takes no generic argument.
+                if EndpointOperation::language_form(name.text.as_ref())
+                    == Some(EndpointOperation::Scheduled)
+                    && self.language_name(node)
+                {
+                    self.scheduled_outside_hooks(node.at());
+                    self.scheduled_generics(node, &name);
+                    return self.unread_call(&list);
+                }
+                match (generics, self.named_declarations(node)) {
+                    (Some(generics), Some(found)) => {
+                        self.call_named(&name, &list, found, expected, Some(generics))
+                    }
+                    _ => self.unread_call(&list),
+                }
+            }
+        }
     }
 }

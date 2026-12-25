@@ -183,7 +183,7 @@ the job the way the design needs is dropped.
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |
-| `petgraph` | `hgl_analyser`, `hgl_lower` | the graph of imports and the groups of modules in a cycle; the cycles among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_analyser` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
@@ -208,6 +208,7 @@ The hgraph target's runtime library, `runtime/hgraph`:
 | --- | --- |
 | hgraph's C++ SDK, its runtime and wiring libraries | the graph, node, type and runtime layers the library and generated code are built on |
 | fmt, spdlog, simdjson | hgraph's own dependencies without Arrow: fmt's and spdlog's headers are in hgraph's, and its runtime library needs both when it runs. Its date/tz library is its own pinned release, built into it |
+| Abseil 20260817.0 | `absl::Cord`, for `bytes` in blocks (#2823), which nothing uses yet. The files it needs are carried in `runtime/hgraph/third_party/abseil` and compiled into `libhglrt`, which exports none of their names |
 | GCC 15 or later on Linux, Apple clang 21 or later on macOS | C++23, and the standard library the SDK links: libstdc++, or the system's libc++ |
 | CMake, Ninja | building the SDK and the library |
 | micromamba, conda-forge | making the dependency prefix where there is none |

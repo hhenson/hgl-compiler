@@ -1,0 +1,142 @@
+module demo.service_keys
+
+# A struct that holds a request's key (CSVC-6), in each place that the target
+# writes a struct: what an adaptor sends with a request, and gets back with the
+# answer (SVC-24, hgl-compiler#2832).
+
+struct Asked {
+    key: tuple<requestor_id, request_id>
+    to: i64
+}
+struct Commands {
+    asked: list<Asked>
+    open: bool
+}
+struct Event {
+    asked: atomic<Asked>
+    n: i64
+}
+struct Held<T> {
+    it: T
+    client: requestor_id
+    n: i64
+}
+
+export request ask{timeout: duration = 30s}(to: atomic<i64>) -> response<atomic<i64>, i64>
+
+# ---- An atomic list of it, and one inside an atomic struct -------------------
+
+fn listed(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic<list<Asked>> {
+    when modified(requests) {
+        var all: list<Asked> = []
+        for key, to in delta_value(requests).updated { append(all, Asked(key: key, to: to)) }
+        return all
+    }
+}
+fn of_list(all: atomic<list<Asked>>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(all) {
+        var next: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+        for one in all { next[one.key] = ok(one.to + 1) }
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: next)
+    }
+}
+fn commands(all: atomic<list<Asked>>) -> atomic<Commands> {
+    when modified(all) { return Commands(asked: all, open: true) }
+}
+fn of_commands(all: atomic<Commands>) -> atomic<list<Asked>> {
+    when modified(all) { return all.asked }
+}
+adaptor lists serves ask { ask = of_list(listed(ask.requests)) }
+adaptor nested serves ask { ask = of_list(of_commands(commands(listed(ask.requests)))) }
+
+# ---- An entry of a dictionary, whole in a field and by its own fields --------
+
+fn events(all: atomic<list<Asked>>) -> dict<i64, Event> {
+    when modified(all) {
+        var next: dict<i64, delta<Event>> = {:}
+        for one in all { next[one.to] = delta<Event>(asked: one, n: one.to) }
+        return delta<dict<i64, Event>>(updated: next)
+    }
+}
+fn of_events(all: dict<i64, Event>) -> atomic<list<Asked>> {
+    when modified(all) {
+        var next: list<Asked> = []
+        for n, one in delta_value(all).updated {
+            if one.asked != null { append(next, one.asked) }
+        }
+        return next
+    }
+}
+fn entries(all: atomic<list<Asked>>) -> dict<i64, Asked> {
+    when modified(all) {
+        var next: dict<i64, delta<Asked>> = {:}
+        for one in all { next[one.to] = delta<Asked>(key: (one.key[0], one.key[1]), to: one.to) }
+        return delta<dict<i64, Asked>>(updated: next)
+    }
+}
+fn of_entries(all: dict<i64, Asked>) -> atomic<list<Asked>> {
+    when modified(all) {
+        var next: list<Asked> = []
+        for n, one in all { append(next, one) }
+        return next
+    }
+}
+adaptor by_event serves ask { ask = of_list(of_events(events(listed(ask.requests)))) }
+adaptor by_entry serves ask { ask = of_list(of_entries(entries(listed(ask.requests)))) }
+
+# ---- A connection of it, and of its fields -----------------------------------
+
+fn first(all: atomic<list<Asked>>) -> Asked {
+    when modified(all) { for one in all { return one } }
+}
+fn outcome(key: tuple<requestor_id, request_id>, to: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(key, to) && all_valid(key) && valid(to) {
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [key: ok(to + 1)])
+    }
+}
+fn split(one: Asked) -> dict<tuple<requestor_id, request_id>, result<i64, error>> => outcome(one.key, one.to)
+adaptor plain serves ask { ask = split(first(listed(ask.requests))) }
+
+# ---- An argument of a generic struct -----------------------------------------
+
+fn held(all: atomic<list<Asked>>) -> atomic<Held<tuple<requestor_id, request_id>>> {
+    when modified(all) { for one in all { return Held(it: one.key, client: one.key[0], n: one.to) } }
+}
+fn of_held(one: atomic<Held<tuple<requestor_id, request_id>>>) -> atomic<list<Asked>> {
+    when modified(one) {
+        if one.client == one.it[0] { return [Asked(key: one.it, to: one.n)] }
+    }
+}
+adaptor generic serves ask { ask = of_list(of_held(held(listed(ask.requests)))) }
+
+# ---- Clients -----------------------------------------------------------------
+
+fn once(n: i64) -> i64 => ok_value(ask(n).outcome)
+# Two requests of one cycle: each has the answer to its own.
+fn both(a: i64, b: i64) -> i64 => once(a) * 100 + once(b)
+
+test in_a_list {
+    bind lists
+    assert eval both(a: [1], b: [5]) == [_, _, 206]
+}
+test in_a_struct_of_a_list {
+    bind nested
+    assert eval both(a: [1], b: [5]) == [_, _, 206]
+}
+test in_an_atomic_field_of_an_entry {
+    bind by_event
+    assert eval both(a: [1], b: [5]) == [_, _, 206]
+}
+test in_an_entry {
+    bind by_entry
+    assert eval both(a: [1], b: [5]) == [_, _, 206]
+}
+test in_a_connection {
+    bind plain
+    assert eval once(n: [1]) == [_, _, 2]
+}
+test in_a_generic_struct {
+    bind generic
+    assert eval once(n: [1]) == [_, _, 2]
+}
+# eval-run: compiler, 6 tests: The emitted forms of a struct that holds a request's key (CSVC-6, TYPE-9, #2832)

@@ -1,0 +1,10 @@
+# A property that is a `result`, with nothing else that defines one.
+module demo.outcomes
+
+native type Wire { outcome: result<i64, error> }
+native const fn wire(number: i64) -> Wire
+
+test a_property_is_a_result {
+    let one = wire(3).outcome
+    assert is_ok(one) && one.value == 3
+}

@@ -19,6 +19,8 @@
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
 
+use super::children;
+use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
@@ -26,6 +28,7 @@ use crate::body::{
     terms::{CoreName, Head, Operand},
     walk,
 };
+use crate::hir;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
@@ -217,6 +220,25 @@ impl Typer<'_> {
         }
     }
 
+    /// True where `value` names the node's `out`, whose type has children,
+    /// or a place in it that is an endpoint of its own (TIME-9): a field, a
+    /// position or an entry, and none of a value an atomic or a window
+    /// holds.
+    pub(super) fn own_place(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Local(local) => {
+                Some(*local) == self.flow.out() && collection(&self.flow.locals()[*local].ty)
+            }
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
+                collection(&base.ty)
+                    && !self.reads_window(base)
+                    && !self.reads_atomic(base)
+                    && self.own_place(base)
+            }
+            _ => false,
+        }
+    }
+
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
@@ -289,6 +311,22 @@ impl Typer<'_> {
         }
     }
 
+    /// The declared type of the temporal input that `value`, a read of an
+    /// entry of an argument pack, names (FN-19): none where the pack is no
+    /// temporal input, and unknown where only an instance says which it is.
+    pub(super) fn packed_input(&self, value: &Expr) -> Option<Type> {
+        if let ExprKind::PackEntry { pack, .. } = &value.kind
+            && !self.is_temporal_input(*pack)
+        {
+            return None;
+        }
+        Some(
+            self.packed_read_type(value)
+                .cloned()
+                .unwrap_or(Type::Unknown),
+        )
+    }
+
     /// The selected pack entry whose fitted type must supply the projection's
     /// shape (FN-19, GEN-7).
     pub(super) fn deferred_pack_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
@@ -309,7 +347,7 @@ impl Typer<'_> {
     /// The declared type of the child `value` reads, of an input or of
     /// `out`: a field, a position or an entry, whatever its read is
     /// typed as (TYPE-9, TYPE-11).
-    fn child_type(&self, value: &Expr) -> Option<Type> {
+    pub(super) fn child_type(&self, value: &Expr) -> Option<Type> {
         match &value.kind {
             ExprKind::BoundChild(local) => match &self.flow.locals()[*local].ty {
                 Type::Endpoint(payload) => Some(payload.as_ref().clone()),
@@ -452,7 +490,7 @@ impl Typer<'_> {
     /// (EXPR-7). `None` where it is known only when the program runs:
     /// one that reads a local, a parameter, a `const` parameter among
     /// them, or a call.
-    fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
+    pub(super) fn step(&self, of: &Type, index: &Expr) -> Option<Step> {
         // The value the index comes to, read as every constant is
         // (`crate::constant`), as a value of the key's type.
         let key = match of {
@@ -779,13 +817,7 @@ impl Typer<'_> {
         borrow_pack_entry: bool,
     ) -> Option<Option<Expr>> {
         let named = node.ungrouped();
-        let mut root = named;
-        while root.projection().is_some() {
-            root = root.operand(Operand::Base)?.ungrouped();
-        }
-        if !matches!(root.term(), Term::Ref(_)) {
-            return None;
-        }
+        let root = named.named_root()?;
         let local = self.local_use(root)?;
         let projection = named.projection().is_some();
         if !self.flow.bound_children().contains_key(&local)
@@ -990,7 +1022,163 @@ pub(super) fn following_projection(node: Written<'_>) -> Option<Written<'_>> {
     (parent.operand(Operand::Base)?.used.term == node.used.term).then_some(parent)
 }
 
+/// A read of what an endpoint publishes in the cycle, which a node does not
+/// make of its own result (TIME-9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnTick {
+    /// `modified`.
+    Modified,
+    /// `delta_value`.
+    Delta,
+    /// Core's `removed_value`, of a window (TYPE-11).
+    Removed,
+}
+
+impl OwnTick {
+    /// The read that `operation` is, where it is one.
+    pub(super) fn of(operation: EndpointOperation) -> Option<Self> {
+        match operation {
+            EndpointOperation::Modified => Some(Self::Modified),
+            EndpointOperation::DeltaValue => Some(Self::Delta),
+            _ => None,
+        }
+    }
+
+    /// Its name as it is written.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Delta => "delta_value",
+            Self::Removed => "removed_value",
+        }
+    }
+
+    /// The type it has where it is rejected.
+    pub(super) fn ty(self) -> Type {
+        match self {
+            Self::Modified => BOOL,
+            Self::Delta | Self::Removed => Type::Unknown,
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// Whether the call of `removed_value` with the argument list `list` is
+    /// one of the node's own window, which is then reported.
+    pub(super) fn removes_own(&mut self, list: &SourceUse) -> bool {
+        matches!(self.call_entries(list).as_slice(), [(false, _, argument)]
+            if self.own_tick(OwnTick::Removed, argument.at(), argument))
+    }
+
+    /// Reports `argument`, given to the operation `read` written at `at`,
+    /// where it is the node's own `out` or a place in it, and says whether it
+    /// was. TIME-9: "Whether the cycle has a delta, and what it is, is
+    /// settled when the evaluation ends (TIME-7), so `delta_value` and
+    /// `modified` reject for `out` and for a place in it (`out.tick_read`),
+    /// in a handler's condition, in its body and in `stop`, and
+    /// `removed_value` of a window that is `out` or a place in it rejects
+    /// with them. A read rejected with `out.tick_read` has that code alone,
+    /// whatever its guard or place." Of a `ref` result only `modified` does:
+    /// the others are `ref.read` (FN-16). In `start` the read is
+    /// `out.lifecycle`, as any of `out` is.
+    ///
+    /// The place is named and not read; an index in it is read, as any
+    /// value is.
+    pub(super) fn own_tick(&mut self, read: OwnTick, at: Location, argument: &SourceUse) -> bool {
+        let named = argument.view().ungrouped();
+        let Some(root) = named.named_root() else {
+            return false;
+        };
+        let Some(out) = self
+            .local_use(root)
+            .filter(|&local| Some(local) == self.flow.out())
+        else {
+            return false;
+        };
+        let hook = self.modes.hook();
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown);
+        let child = (root.at() != named.at()).then(|| named.text().to_string());
+        if child.is_some() {
+            let reported = self.results.diagnostics.len();
+            let naming = Some(root.at());
+            let place = self.with_position(Modes::NAMING, naming, |typer| {
+                typer.expression_use(named, None)
+            });
+            // It is no place, or no hook reads `out` here.
+            if self.results.diagnostics.len() != reported {
+                return true;
+            }
+            // A window is typed as the list it holds: its declared type says.
+            let removes = || self.child_type(&place).is_none_or(|ty| window(&ty));
+            if !self.own_place(&place) || read == OwnTick::Removed && !removes() {
+                self.results.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    named.at(),
+                    format!(
+                        "`{}` takes a temporal input of `{}` by its name, or `out`",
+                        read.name(),
+                        self.env.declaration.name
+                    ),
+                    "TIME-9",
+                ));
+                return true;
+            }
+        } else if read == OwnTick::Removed && !window(&self.flow.locals()[out].ty) {
+            return false;
+        } else if read == OwnTick::Removed && hook == Some(Hook::Start) {
+            self.out_lifecycle(
+                named.at(),
+                "`out` is neither read nor written in `start`".to_string(),
+            );
+            return true;
+        }
+        if !matches!(hook, Some(Hook::When | Hook::Stop)) {
+            return child.is_some();
+        }
+        let designation = match read {
+            OwnTick::Modified => None,
+            OwnTick::Delta => Some(RefRead::Delta),
+            OwnTick::Removed => Some(RefRead::Removed),
+        };
+        if let Some(designation) = designation.filter(|_| self.designates(out)) {
+            let at = if child.is_some() { named.at() } else { at };
+            self.ref_read(out, child.as_deref(), designation, at);
+            return true;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::OUT_TICK_READ,
+                named.at(),
+                format!(
+                    "`{}` asks what `{}` publishes in this cycle, which is settled when the \
+                     evaluation ends",
+                    read.name(),
+                    named.text()
+                ),
+                "TIME-9",
+            )
+            .with_note(
+                "`out`, `valid(out)` and `all_valid(out)` read what the writes so far have made, \
+                 and a node keeps in a `let` or a `state` what it needs of a write",
+            ),
+        );
+        true
+    }
+}
+
 impl Written<'_> {
+    /// The name a place is written from, `book` of `book.orders[0]`, or
+    /// the name it is; none where it is written from anything else.
+    pub(super) fn named_root(self) -> Option<Self> {
+        let mut root = self.ungrouped();
+        while root.projection().is_some() {
+            root = root.operand(Operand::Base)?.ungrouped();
+        }
+        matches!(root.term(), Term::Ref(_)).then_some(root)
+    }
+
     /// EXPR-7, GEN-19: a direct projection keeps its own reader.
     fn projection(self) -> Option<CoreName> {
         match self.term() {
@@ -1142,5 +1330,205 @@ impl<'a> Typer<'a> {
             ConstantValue::Str(name) => Some(PackKey::Name(name)),
             _ => None,
         }
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// FN-19: the selected entry has the same lifecycle and admission
+    /// checks as a direct input, with the entry's own guards.
+    pub(super) fn pack_input_read(
+        &mut self,
+        pack: LocalId,
+        key: Option<hir::PackKey>,
+        written: super::Written<'_>,
+        needs_all_valid: bool,
+    ) {
+        self.input_payload_read(
+            pack,
+            written.at(),
+            needs_all_valid,
+            Some((key, written.text().to_string())),
+        );
+    }
+
+    /// Checks a hook's read of a temporal input, or of an entry of an input pack
+    /// (`packed`: its key and its text), against its admission (TIME-5).
+    pub(super) fn input_payload_read(
+        &mut self,
+        local: LocalId,
+        at: Location,
+        needs_all_valid: bool,
+        packed: Option<(Option<hir::PackKey>, String)>,
+    ) {
+        let is_packed = packed.is_some();
+        let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals()[local].name.clone()));
+        if self.modes.initializer() == Some(Initializer::State) {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::STATE_INPUT_READ,
+                at,
+                format!(
+                    "`{name}` is a temporal input, and a `state` is given its first value \
+                     before any input has one"
+                ),
+                "TIME-5",
+            ));
+            return;
+        }
+        // A cache is "initialized on every start" (TIME-6), which is
+        // "before any [input] has a value" (TIME-5).
+        if self.modes.initializer() == Some(Initializer::Cache) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::CACHE_INPUT_READ,
+                    at,
+                    format!(
+                        "`{name}` is a temporal input, and a `cache` is given its first value \
+                         on every start, before any input has one"
+                    ),
+                    "TIME-5",
+                )
+                .with_note("a `when` reads it, and may assign the cache"),
+            );
+            return;
+        }
+        let (unproved, rule) = match self.modes.hook() {
+            Some(Hook::Start) => {
+                self.input_lifecycle(at, &name);
+                return;
+            }
+            Some(Hook::When) => ("this `when` does not require it to be", "TIME-4"),
+            Some(Hook::Stop) => ("`stop` requires no input to be", "TIME-5"),
+            None => return,
+        };
+        // TIME-1: "A read of a struct, a tuple or a fixed list whole,
+        // `return quote`, requires `all_valid` of it ... Where such a
+        // read is seen when the program is compiled and `all_valid` does
+        // not admit it, it rejects (`payload.unguarded`)." TIME-4: "The
+        // guard of a whole read of a struct, a tuple or a fixed list ...
+        // is a test of `all_valid` of what it reads". TIME-9: `valid` of
+        // a collection "admits no child's read", and a whole read is one
+        // of every child.
+        if is_packed
+            && self.flow.present().iter().any(|fact| {
+                matches!(fact, Fact::DeferredPackGuard { pack, all_valid }
+                if *pack == local && (!needs_all_valid || *all_valid))
+            })
+        {
+            // The instance resolves its selector before it checks this read.
+            return;
+        }
+        let pack_path = key.map(|key| ChildPath::pack_entry(local, key));
+        let valid = pack_path
+            .as_ref()
+            .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
+        let is_valid = self.flow.present().contains(&valid)
+            || self.flow.present().contains(&Fact::Valid(local));
+        if needs_all_valid {
+            let direct = children::all_valid_fact(local);
+            let all_valid = pack_path.map_or_else(|| direct.clone(), Fact::AllValid);
+            if self.flow.present().contains(&all_valid) || self.flow.present().contains(&direct) {
+                return;
+            }
+            let given = if is_valid {
+                format!("`valid({name})` is true once any child is, and admits no whole read")
+            } else {
+                unproved.to_string()
+            };
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::PAYLOAD_UNGUARDED,
+                    at,
+                    format!(
+                        "`{name}` is read whole here, and may not be all valid: {given}, and \
+                         no `all_valid({name})` guards the read"
+                    ),
+                    "TIME-1",
+                )
+                .with_note(format!(
+                    "a struct, a tuple or a fixed list is read whole where its `all_valid` \
+                     holds: `when all_valid({name}) {{ ... }}`"
+                )),
+            );
+            // One report for one input on a path.
+            self.flow.prove([valid, all_valid]);
+            return;
+        }
+        if is_valid {
+            return;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::PAYLOAD_UNGUARDED,
+                at,
+                format!(
+                    "`{name}` may not be valid here: {unproved}, and no `valid({name})` \
+                     guards the read"
+                ),
+                rule,
+            )
+            .with_note(format!(
+                "a guard proves it where the read stands: `if valid({name}) {{ ... }}`"
+            )),
+        );
+        // One report for one input on a path.
+        self.flow.prove([valid]);
+    }
+
+    /// True while a node's `expect` condition is read (FN-20): it is no
+    /// hook, and reads each input's value as a hook does. A graph's reads
+    /// a connection, which it rejects.
+    pub(super) fn node_condition(&self) -> bool {
+        self.modes.expecting()
+            && !self.modes.graph()
+            && self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+    }
+
+    /// Reports a read of a `signal` input's payload in a hook. TYPE-12:
+    /// "`signal` is a complete temporal input constraint with no
+    /// readable payload": it is given to an endpoint operation, as
+    /// `modified(tick)`, and read nowhere. A read in `start` is
+    /// `input.lifecycle`, reported once.
+    /// For a pack, `entry` supplies the selected type and expression.
+    pub(super) fn signal_read(
+        &mut self,
+        local: LocalId,
+        at: Location,
+        entry: Option<(&Type, &str)>,
+    ) {
+        let ty = entry.map_or(&self.flow.locals()[local].ty, |(ty, _)| ty);
+        // FN-20: a node's condition reads its inputs' values, as a hook does.
+        let hook = matches!(self.modes.hook(), Some(Hook::When | Hook::Stop))
+            || self.node_condition() && !self.modes.type_query();
+        // A `ref` one is reported as a `ref` parameter (`ref_read`).
+        if !matches!(ty.omission_removed(), Type::Signal)
+            || !self.is_temporal_input(local)
+            || !hook
+            || self.is_reference(local)
+        {
+            return;
+        }
+        let name = match entry {
+            Some((_, written)) => written.to_string(),
+            None => self.flow.locals()[local].name.clone(),
+        };
+        let diagnostic = error(
+            Category::Type,
+            codes::TYPE_NOT_ORDINARY,
+            at,
+            format!("`{name}` is a `signal`, which has no payload to read"),
+            "TYPE-12",
+        );
+        // The ordinary note names an input that can be given directly
+        // to an endpoint operation.
+        self.results.diagnostics.emit(match entry {
+            Some(_) => diagnostic,
+            None => diagnostic.with_note(format!(
+                "a signal is given to an endpoint operation: `modified({name})`"
+            )),
+        });
     }
 }

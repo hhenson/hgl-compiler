@@ -1,7 +1,8 @@
-//! Turns a call's pack spreads into typed argument entries in an instance
-//! (FN-19). Argument placement uses each entry's key and reads the input
-//! slot that holds it.
+//! The calls of a body that forward a pack (FN-19): which of them wait for
+//! an instance, and their check there. `pack_entries` expands the spreads
+//! into entries; `arguments` and `operators` place them.
 
+use super::pack_entries::{pack_operand, spread_operands};
 use crate::body::{
     Term,
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
@@ -17,13 +18,14 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
 use super::read_state::BoundPack;
-use super::requirements::{IndependentSourceBodies, called_or_referenced};
-use crate::constant::{Fault, Scope};
+use super::requirements::IndependentSourceBodies;
+use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, LocalId, PACK_ENTRY_LOCAL_PREFIX,
-    PackInput, PackKey, Stmt, TypePackArgument, ValueCategory, needs_pack_inputs,
+    PackInput, PackKey, Stmt, ValueCategory, needs_pack_inputs,
 };
+use crate::instance_set::called_or_referenced;
 use crate::program::{Binding, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
@@ -83,55 +85,7 @@ pub(crate) fn defer_pack_branch_reports(
     }
 }
 
-/// The temporal input behind a forwarded entry, carried from the spread's
-/// loop so a read or a borrow needs no search of the inputs (TYPE-9).
-#[derive(Clone)]
-pub(super) struct ForwardedInput {
-    /// The node's input pack parameter.
-    pub(super) pack: LocalId,
-    /// The entry's input type before a hook projects it to its payload.
-    pub(super) raw: Type,
-}
-
-/// A concrete entry supplied by one spread in the original call.
-pub(super) struct ForwardedArgument {
-    /// The source pack key before binding to the destination.
-    pub(super) key: PackKey,
-    /// The node's temporal input pack and this entry's own input type,
-    /// when forwarding its entries wholesale.
-    pub(super) input: Option<ForwardedInput>,
-    /// Where the spread's pack expression is written.
-    pub(super) source: SourceUse,
-    /// The typed read of the entry in the enclosing instance.
-    pub(super) value: Expr,
-}
-
 impl<'a> Typer<'a> {
-    /// A concrete membership condition selects this arm's source reports.
-    pub(super) fn report_pack_branch(&mut self, branch: &SourceUse) {
-        let file = self.env.file;
-        self.results.record_pack_branches(
-            std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
-                let parent = arm.parent()?;
-                (parent.guard()?.predicate() == Some(Predicate::Membership)
-                    && [true, false]
-                        .into_iter()
-                        .filter_map(|yes| parent.branch(yes))
-                        .any(|child| child.used.term == arm.used.term))
-                .then(|| Location::new(file, arm.span()))
-            }),
-        );
-        if let Some(reports) = self
-            .env
-            .program
-            .pack_branch_reports_of(branch.owner, branch.used)
-        {
-            for report in reports {
-                self.results.diagnostics.emit(report.clone());
-            }
-        }
-    }
-
     /// A form that does not implement pack forwarding must not discard
     /// the spread and emit a call using only its written arguments.
     pub(super) fn unread_pack_call(&mut self, list: &SourceUse) -> Option<(ExprKind, Type)> {
@@ -339,14 +293,6 @@ impl<'a> Typer<'a> {
     /// Whether a name denotes a parameter pack or a computed pack binding.
     pub(super) fn names_pack(&self, local: LocalId) -> bool {
         self.flow.bound_packs().contains_key(&local) || self.parameter_pack(local).is_some()
-    }
-
-    /// The owning parameter or comprehension, through any `let` binding.
-    pub(super) fn pack_origin(&self, local: LocalId) -> LocalId {
-        match self.flow.bound_packs().get(&local) {
-            Some(BoundPack::Alias(origin)) => *origin,
-            _ => local,
-        }
     }
 
     /// A pack parameter is the local for that exact lexical declaration.
@@ -728,271 +674,12 @@ impl<'a> Typer<'a> {
                 && matches!(generic.kind, GenericKind::Pack { .. })))
     }
 
-    /// GEN-7: the pack's keys exist only in the instance that supplies it.
-    fn computed_pack(&self, comprehension: &SourceUse) -> Option<&'a TypePackArgument> {
-        self.iterable_pack(&ungrouped(comprehension.iteration_domain()?))
-    }
-
-    /// GEN-7, GEN-17: the type pack an `arg_keys(Ps)` iterable names,
-    /// with its keys in order, only where the instance supplies it. A
-    /// comprehension over the same iterable reads the same pack.
-    pub(super) fn iterable_pack(&self, iterable: &SourceUse) -> Option<&'a TypePackArgument> {
-        let inputs = self.env.inputs.pack_inputs?;
-        let pack = pack_operand(iterable)?;
-        let Binding::Local { at, .. } = self.binding(&pack)? else {
-            return None;
-        };
-        inputs
-            .types
-            .bindings()
-            .iter()
-            .find(|(declared, pack)| {
-                declared == at && !pack.infer_from_arguments && pack.forwarded_from.is_none()
-            })
-            .map(|(_, pack)| *pack)
-    }
-
-    /// Whether a written computed spread must wait for its own keys.
-    pub(super) fn deferred_computed_spread(&self, list: &SourceUse) -> bool {
-        spread_operands(list).map(ungrouped).any(|spread| {
-            if spread.pack_comprehension() {
-                !self.computed_spread_ready(&spread)
-            } else {
-                self.source_local(&spread).is_some_and(|local| {
-                    matches!(
-                        self.flow.bound_packs().get(&self.pack_origin(local)),
-                        Some(BoundPack::Deferred)
-                    )
-                })
-            }
-        })
-    }
-
-    /// Keep the whole spread unread when the constant reader cannot yet
-    /// choose a branch. A known type error is reported by the pass itself.
-    fn computed_spread_ready(&self, comprehension: &SourceUse) -> bool {
-        let (Some(pack), Some(name), Some(entry)) = (
-            self.computed_pack(comprehension),
-            comprehension.name(),
-            comprehension.iteration_body(),
-        ) else {
-            return false;
-        };
-        let binding = Location::new(self.env.file, name.span);
-        // UNIT-12: a nested duplicate has already been reported by the
-        // resolver. Its body still names the outer key, so don't expand it.
-        if self
-            .flow
-            .pack_passes()
-            .iter()
-            .any(|(active, _)| active == name.text.as_ref())
-        {
-            return false;
-        }
-        pack.keys.iter().all(|key| {
-            let Some(argument) = pack_key_argument(key) else {
-                return false;
-            };
-            matches!(
-                self.selected_pack_entry(entry.ungrouped(), (binding, &argument)),
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum))
-            )
-        })
-    }
-
-    /// The entries the instance gives to this call. Bind names before
-    /// positions, preserving spread and capture order within each group.
-    pub(super) fn forwarded_arguments(&mut self, list: &SourceUse) -> Vec<ForwardedArgument> {
-        let Some(inputs) = self.env.inputs.pack_inputs else {
-            return Vec::new();
-        };
-        let mut forwarded = Vec::new();
-        for source in spread_operands(list) {
-            let operand = source.ungrouped();
-            if operand.pack_comprehension() {
-                self.computed_arguments(&operand, &mut forwarded);
-                continue;
-            }
-            let Some(local) = self.source_local(&operand) else {
-                continue;
-            };
-            let local = self.pack_origin(local);
-            if let Some(BoundPack::Entries(entries)) = self.flow.bound_packs().get(&local) {
-                let at = source.at();
-                forwarded.extend(entries.iter().map(|(key, entry)| ForwardedArgument {
-                    key: key.clone(),
-                    input: None,
-                    source: source.clone(),
-                    value: Expr {
-                        kind: ExprKind::Local(*entry),
-                        ty: self.flow.locals()[*entry].ty.clone(),
-                        at,
-                        category: self.flow.locals()[*entry].category,
-                        widened: false,
-                    },
-                }));
-                continue;
-            }
-            let category = self.flow.locals()[local].category;
-            // FN-20: a node's condition spreads an input pack as a hook
-            // does, and reads each entry's payload (FN-12, TYPE-11).
-            let condition = self.node_condition() && self.is_temporal_input(local);
-            let temporal = (condition
-                || (self.modes.hook().is_some() && self.is_temporal_input(local)))
-            .then_some(local);
-            for input in inputs
-                .values
-                .iter()
-                .filter(|input| input.parameter == local)
-            {
-                let key = input.key.clone();
-                // FN-12, FN-19: a hook reads each entry of an input pack
-                // it spreads as its payload, as an index of it does
-                // (TYPE-9, TYPE-11).
-                let ty = if temporal.is_some() {
-                    super::held::held_type(self.env.program, input.ty.omission_removed())
-                } else {
-                    input.ty.clone()
-                };
-                let carried = temporal.map(|pack| ForwardedInput {
-                    pack,
-                    raw: input.ty.clone(),
-                });
-                let value = Expr {
-                    kind: ExprKind::PackEntry {
-                        pack: local,
-                        key: key.clone(),
-                    },
-                    ty,
-                    at: source.at(),
-                    category,
-                    widened: false,
-                };
-                forwarded.push(ForwardedArgument {
-                    key,
-                    input: carried,
-                    source: source.clone(),
-                    value,
-                });
-            }
-        }
-        forwarded.sort_by_key(|entry| matches!(entry.key, PackKey::Position(_)));
-        forwarded
-    }
-
-    /// FN-19, TIME-4, TYPE-9: an ordinary parameter reads a forwarded
-    /// entry's matched payload, all valid as the input's own type needs,
-    /// with the same lifecycle and guard checks as an index of it.
-    pub(super) fn read_forwarded_entry(
-        &mut self,
-        input: &ForwardedInput,
-        key: &PackKey,
-        entry: &Expr,
-        source: &SourceUse,
-    ) {
-        let whole = super::children::read_whole_all_valid(&input.raw);
-        self.pack_input_read(input.pack, Some(key.clone()), source.view(), whole);
-        self.signal_read(input.pack, entry.at, Some((&entry.ty, source.text())));
-    }
-
-    /// FN-19 and CTRL-16: each pass reads its key as a constant and
-    /// contributes only the branch it selects, if any.
-    fn computed_arguments(
-        &mut self,
-        comprehension: &SourceUse,
-        forwarded: &mut Vec<ForwardedArgument>,
-    ) {
-        let (Some(pack), Some(name), Some(entry)) = (
-            self.computed_pack(comprehension),
-            comprehension.name(),
-            comprehension.iteration_body(),
-        ) else {
-            return;
-        };
-        let key_binding = Location::new(self.env.file, name.span);
-        for key in pack.keys.iter().cloned() {
-            let Some(argument) = pack_key_argument(&key) else {
-                continue;
-            };
-            match self.selected_pack_entry(entry.ungrouped(), (key_binding, &argument)) {
-                Ok(Some(source)) => {
-                    let outer = self.flow.enter_pack_pass(
-                        (key_binding, argument),
-                        name.text.as_ref().to_string(),
-                        key.clone(),
-                    );
-                    self.report_pack_branch(&source);
-                    let value = self.read_source(&source, None);
-                    forwarded.push(ForwardedArgument {
-                        key,
-                        input: None,
-                        source,
-                        value,
-                    });
-                    self.flow.leave_pack_pass(outer);
-                }
-                Ok(None) => {}
-                Err((condition, _)) => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    condition.at(),
-                    "a pack loop condition must be a constant bool".to_string(),
-                    "FN-19",
-                )),
-            }
-        }
-    }
-
-    /// Find the selected expression of an `if` chain, or omit this key.
-    fn selected_pack_entry(
-        &self,
-        mut entry: SourceUse,
-        key: (Location, &Argument),
-    ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
-        while entry.conditional() {
-            let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
-                return Ok(None);
-            };
-            if self
-                .pack_condition(&condition, key)
-                .map_err(|fault| (condition, fault))?
-            {
-                return Ok(Some(then));
-            }
-            let Some(otherwise) = entry.branch(false) else {
-                return Ok(None);
-            };
-            entry = ungrouped(otherwise);
-        }
-        Ok(Some(entry))
-    }
-
-    fn pack_condition(
-        &self,
-        condition: &SourceUse,
-        key: (Location, &Argument),
-    ) -> Result<bool, Fault> {
-        self.read_pack_condition(condition, Some(key))
-    }
-
     /// CTRL-16 also applies to a constant condition nested in an entry.
     pub(super) fn active_pack_condition(&self, node: &SourceUse) -> Option<bool> {
         if self.flow.pack_passes().is_empty() {
             return None;
         }
         self.read_pack_condition(node, None).ok()
-    }
-
-    fn read_pack_condition(
-        &self,
-        condition: &SourceUse,
-        key: Option<(Location, &Argument)>,
-    ) -> Result<bool, Fault> {
-        let expected = Type::Scalar(Scalar::Bool);
-        match self.pack_pass_constant(condition, &expected, key)? {
-            ConstantValue::Bool(value) => Ok(value),
-            _ => Err(Fault::NotConstant),
-        }
     }
 
     /// GEN-17: keep a pass key's comparison with a constant of the other
@@ -1047,110 +734,6 @@ impl<'a> Typer<'a> {
                 _ => None,
             })
     }
-
-    fn pack_pass_constant(
-        &self,
-        node: &SourceUse,
-        expected: &Type,
-        key: Option<(Location, &Argument)>,
-    ) -> Result<ConstantValue, Fault> {
-        let inputs = self.env.inputs.pack_inputs.ok_or(Fault::NotConstant)?;
-        let arguments: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .chain(self.flow.bound())
-            .map(|(at, value)| (*at, value))
-            .chain(key)
-            .collect();
-        let parameter = |at| {
-            let generic = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
-            }
-        };
-        let scope = Scope {
-            program: self.env.program,
-            file: self.env.file,
-            parameter: &parameter,
-            arguments: &arguments,
-            type_packs: inputs.types.bindings(),
-            constants: &self.constants,
-        };
-        let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
-        crate::constant::fit(read, Some(expected), self.env.program)
-    }
-
-    /// GEN-17: an annotation in a computed pass sees its key's concrete
-    /// type, which was still unknown when the function body was entered.
-    pub(super) fn project_pack_pass_type(&mut self, ty: &Type, at: Location) -> Type {
-        let Some(inputs) = self
-            .env
-            .inputs
-            .pack_inputs
-            .filter(|_| !self.flow.pack_passes().is_empty())
-        else {
-            return ty.clone();
-        };
-        if !ty.any_part(
-            &|part| matches!(part, Type::PackMember { .. }),
-            &|constant| constant.value.key().is_none(),
-        ) {
-            return ty.clone();
-        }
-        let bound: Vec<_> = self
-            .flow
-            .bound()
-            .iter()
-            .map(|(at, value)| (*at, value))
-            .collect();
-        match inputs.types.project(ty, &bound) {
-            Ok(ty) => ty,
-            Err(fault) => {
-                self.pack_member_fault(at, &fault);
-                Type::Unknown
-            }
-        }
-    }
-}
-
-/// An integer position or a name read from the pass in which it is bound.
-pub(super) fn pack_key_argument(key: &PackKey) -> Option<Argument> {
-    let value = match key {
-        PackKey::Name(name) => ConstantValue::Str(name.clone()),
-        PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
-    };
-    Some(Argument::Constant(Constant {
-        text: value.key().unwrap_or_default(),
-        value,
-    }))
-}
-
-/// The operand of each spread, in the order it is written.
-pub(super) fn spread_operands(list: &SourceUse) -> impl Iterator<Item = SourceUse> + '_ {
-    list.spreads()
-}
-
-/// GEN-17: the sole pack name supplied to the type or key view.
-pub(super) fn pack_operand(iterable: &SourceUse) -> Option<SourceUse> {
-    let iterable = iterable.ungrouped();
-    let callee = iterable.callee()?;
-    if !callee.is_name()
-        || callee.qualified()
-        || !matches!(callee.name()?.text.as_ref(), "types" | "arg_keys")
-        || iterable.spreads().next().is_some()
-    {
-        return None;
-    }
-    let mut args = iterable.view().arguments();
-    let pack = args.next()?.1.ungrouped().retain();
-    (args.next().is_none() && pack.is_name() && !pack.qualified()).then_some(pack)
 }
 
 /// One concrete specialization reached by a call with a forwarding path.
@@ -1164,7 +747,7 @@ pub(crate) struct ForwardingInstance {
     pack_inputs: Vec<crate::hir::PackInput>,
     /// The ordinary const inputs a check in the body reads (FN-1, FMT-3),
     /// carried with the entries so the instance is read with both.
-    constants: crate::const_inputs::ReadInputs,
+    constants: crate::program_tables::ReadInputs,
     /// The module's test candidates remain visible through a pack call (TST-1).
     test_candidates: Option<crate::TestCandidateScope>,
 }
@@ -1181,7 +764,7 @@ struct ForwardingCheck {
     functions: Vec<(usize, CallableCheck)>,
     type_packs: Vec<crate::hir::TypePackArgument>,
     pack_inputs: Vec<crate::hir::PackInput>,
-    constants: crate::const_inputs::ReadInputs,
+    constants: crate::program_tables::ReadInputs,
     test_candidates: Option<crate::TestCandidateScope>,
     body_calls: Option<Vec<CheckedCall>>,
     body_reports: Vec<hgl_diagnostics::Diagnostic>,
@@ -1266,7 +849,7 @@ struct AnonymousCheck {
 }
 
 /// A selected call and the ordinary values its compile-time checks read.
-type CheckedCall = (Location, CallableSource, crate::const_inputs::ReadInputs);
+type CheckedCall = (Location, CallableSource, crate::program_tables::ReadInputs);
 
 fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<CheckedCall> {
     let mut calls = Vec::new();
@@ -1276,7 +859,7 @@ fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<Check
                 callee, arguments, ..
             } => (callee, program.known_const_inputs(callee, arguments)),
             ExprKind::StaticCallable(callee) => {
-                (&**callee, crate::const_inputs::ReadInputs::default())
+                (&**callee, crate::program_tables::ReadInputs::default())
             }
             _ => return,
         };
@@ -1305,7 +888,7 @@ impl CallableCheck {
                         callee, arguments, ..
                     } => (callee, program.known_const_inputs(callee, arguments)),
                     ExprKind::StaticCallable(callee) => {
-                        (&**callee, crate::const_inputs::ReadInputs::default())
+                        (&**callee, crate::program_tables::ReadInputs::default())
                     }
                     _ => return,
                 };
@@ -1516,7 +1099,7 @@ impl ForwardingInstance {
             constants: if with_constants {
                 program.known_const_inputs(callee, arguments)
             } else {
-                crate::const_inputs::ReadInputs::default()
+                crate::program_tables::ReadInputs::default()
             },
             test_candidates: callee.test_candidates(),
         })
@@ -1696,11 +1279,13 @@ pub(super) fn check_instances(
             let owner = (module, declaration);
             if let Some(body) = source.body(owner).or(body.as_ref()) {
                 let in_forwarding_body = forwarding.contains(&owner);
-                super::walk_body_calls(body, &mut |value| record(value, in_forwarding_body));
+                crate::instance_set::walk_body_calls(body, &mut |value| {
+                    record(value, in_forwarding_body)
+                });
             }
         }
         for body in unit.statement_bodies() {
-            super::walk_body_calls(body, &mut |value| record(value, false));
+            crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
         }
         if let Some(run) = &unit.run_body {
             run.call
@@ -1862,6 +1447,19 @@ pub(super) fn check_instances(
                 let mut link = None;
                 let mut outgrown = false;
                 checked.walk_calls(&mut |value| {
+                    // ERR-9: one rejection of a law, where the function was
+                    // given or here, is enough of a report of one call.
+                    if let Some(report) = super::requirements::given_law_unmet(
+                        program,
+                        value,
+                        &instance.functions,
+                        instance.test_candidates,
+                    ) {
+                        if !super::requirements::unmet_within(diagnostics, at) {
+                            emit_instance_report(report, &[path()], diagnostics);
+                        }
+                        return;
+                    }
                     let Some(child) = ForwardingInstance::for_check(program, value) else {
                         return;
                     };

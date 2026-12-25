@@ -175,8 +175,8 @@ fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     }
 }
 
-/// MAP-5, MAP-9, FN-9: splits and keys go to the declared slots. The
-/// child's store access belongs to the call, configuration to the parent.
+/// MAP-5, MAP-9, FN-3: splits and keys go to the declared slots, and
+/// configuration to the parent.
 #[test]
 fn keyed_slots_bind_in_callback_order() {
     let program = program(&[("m.hgl", SOURCE)]);
@@ -185,7 +185,6 @@ fn keyed_slots_bind_in_callback_order() {
         panic!("{run:?}")
     };
     assert!(!map.positional);
-    assert!(map.child.built.live_store);
     check_child(&map.child, &[0, 1, 2], &[3]);
     assert!(matches!(
         map.keys.as_ref().unwrap().binding.from,

@@ -1767,7 +1767,7 @@ fn windows_are_written() {
         // FN-12: a lifted helper is given the window's `list<V>`, and is
         // not called where the window is valid and not all valid.
         "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl",
-        "if (!::hglrt::fn_all_valid(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
+        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -1943,7 +1943,7 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
         .text;
     for written in [
         "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
-        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_all_valid(input_00_))",
+        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_admitted(input_00_))",
         "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
@@ -2053,7 +2053,8 @@ fn a_window_not_written_yet_is_reported() {
 /// handlers run inside `::hglrt::WindowArrival::run`, and each write holds
 /// its value. A write then `invalidate(out)` (END-4: "publish then
 /// invalidate leaves the endpoint invalid") discards the write.
-/// Metadata and delta observations use the held arrival (TIME-7).
+/// `valid(out)` asks the held arrival (TIME-7), and `last_modified(out)` is
+/// what it was before the evaluation (TIME-9).
 #[test]
 fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
     let emitted = emit_with(
@@ -2082,9 +2083,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    inject out\n",
                 "    when {\n",
                 "        out = reading\n",
-                "        let staged: result<i64, error> = delta_value(out)\n",
-                "        if valid(out) && modified(out) && last_modified(out) != null && is_ok(staged) {\n",
-                "            out = delta_value(out) + 1\n",
+                "        if valid(out) && last_modified(out) == null {\n",
+                "            out = reading + 1\n",
                 "        }\n",
                 "    }\n",
                 "}\n",
@@ -2107,18 +2107,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    when valid(out, reading) { out = reading + 10 }\n",
                 "}\n",
                 "\n",
-                "fn followed(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when { out = reading }\n",
-                "    when modified(out) { out = reading + 10 }\n",
-                "}\n",
-                "\n",
                 "test selected_by_its_validity {\n",
                 "    assert eval selected(reading: [1]) == [11]\n",
-                "}\n",
-                "\n",
-                "test selected_by_its_publication {\n",
-                "    assert eval followed(reading: [1]) == [11]\n",
                 "}\n",
             ),
         )],
@@ -2139,31 +2129,27 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     assert_eq!(emitted.blocked("written_then_invalidated"), None);
-    assert!(unit.contains("arrival_.invalidate();"), "{unit}");
+    assert!(
+        unit.contains("(invalidated_.mark(), arrival_.invalidate());"),
+        "{unit}"
+    );
     assert_eq!(emitted.blocked("written_then_read"), None);
-    for native in [
-        "fn_valid",
-        "fn_modified",
-        "fn_last_modified",
-        "fn_delta_value",
-        "fn_delta_value_checked",
-    ] {
-        let read = format!("::hglrt::{native}(arrival_)");
-        assert!(unit.contains(&read), "{read} in\n{unit}");
-    }
+    assert!(unit.contains("::hglrt::fn_valid(arrival_)"), "{unit}");
+    // TIME-9: read before the handlers run, so that no write moves it.
+    let before = "const auto last_modified_ = ::hglrt::fn_last_modified(out_);\n";
+    assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
+    assert!(
+        unit.find(before)
+            < unit.find("arrival_.hold(::hglrt::checked_value(reading_hgl));\n                if"),
+        "{unit}"
+    );
     assert!(!unit.contains("arrival_.observe()"), "{unit}");
     // A handler's header that names the window result, whose guard is
     // tested where the evaluation may hold a write of it.
     assert_eq!(
         emitted.blocked("selected_by_its_validity").as_deref(),
         Some(
-            "m.hgl:45:5 the hgraph target does not write a handler that selects on a node's own window result yet"
-        )
-    );
-    assert_eq!(
-        emitted.blocked("selected_by_its_publication").as_deref(),
-        Some(
-            "m.hgl:51:5 the hgraph target does not write a handler that selects on a node's own window result yet"
+            "m.hgl:44:5 the hgraph target does not write a handler that selects on a node's own window result yet"
         )
     );
 }
@@ -2398,7 +2384,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
 /// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
 /// field or a tuple position of a `var` connection, at any depth, is a new
 /// structural port that the `var` is given; the `let` taken before keeps
-/// the port it took (#944). A fixed list's element is not written yet.
+/// the port it took (#944). A fixed list's element is replaced in the same
+/// way, at the index read before the value (GEN-21e, #1577). An unsized
+/// list's is not written yet.
 #[test]
 fn a_field_assignment_rebinds_the_var() {
     let emitted = emit_with(
@@ -2417,6 +2405,11 @@ fn a_field_assignment_rebinds_the_var() {
                     "    held[0] = second\n",
                     "    return held[0]\n",
                     "}\n",
+                    "fn growing(items: list<i64>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
                 ),
             ),
         ],
@@ -2425,7 +2418,7 @@ fn a_field_assignment_rebinds_the_var() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:5 the hgraph target does not write an assignment to this part of a connection yet"
+            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
         ]
     );
     let unit = &emitted

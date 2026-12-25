@@ -7,7 +7,7 @@
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use crate::hir::LocalId;
+use crate::hir::{Hook, LocalId};
 use crate::types::Type;
 use crate::{codes, error};
 
@@ -45,6 +45,13 @@ impl<'a> Typer<'a> {
             .is_some_and(|parameter| !parameter.constant && parameter.reference)
     }
 
+    /// True when `local` is an endpoint whose value is not read: a `ref`
+    /// parameter, or `out` of a `ref` result. FN-16, proposed:
+    /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
+    pub(super) fn designates(&self, local: LocalId) -> bool {
+        self.is_reference(local) || (Some(local) == self.flow.out() && self.env.signature.reference)
+    }
+
     /// Reports, at `at`, a read in a hook of `local`, an endpoint whose
     /// value is not read (`designates`): of its value, its
     /// `delta_value` or its `removed_value`, as `read` says; `child` is
@@ -53,7 +60,8 @@ impl<'a> Typer<'a> {
     /// is compiled ... That read rejects with the code `ref.read`", and
     /// "`removed_value` (TYPE-11) of a window that is a child of a `ref`
     /// parameter ... is set aside as `delta_value` is: a read of it there
-    /// rejects with `ref.read`".
+    /// rejects with `ref.read`". A read of the cycle in `start` has been
+    /// reported as one of the lifecycle (TIME-5, TIME-7), and is not again.
     pub(super) fn ref_read(
         &mut self,
         local: LocalId,
@@ -61,6 +69,9 @@ impl<'a> Typer<'a> {
         read: RefRead,
         at: Location,
     ) {
+        if read != RefRead::Value && self.modes.hook() == Some(Hook::Start) {
+            return;
+        }
         let name = &self.flow.locals()[local].name;
         let what = if self.is_reference(local) {
             format!("the `ref` parameter `{name}`")
@@ -89,6 +100,18 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// Reports a use of the node's output where TIME-7 has none: "`out`
+    /// is read in a `when` and in `stop`, and written only in a `when`:
+    /// `start` neither reads nor writes it".
+    pub(super) fn out_lifecycle(&mut self, at: Location, message: String) {
+        self.results.diagnostics.emit(
+            error(Category::Phase, codes::OUT_LIFECYCLE, at, message, "TIME-7").with_note(
+                "a node that publishes when the graph starts schedules itself in `start` and \
+                 writes in its first scheduled evaluation",
+            ),
+        );
+    }
+
     /// Reports a temporal input used in `start` (TIME-5): "`start`
     /// reads no temporal input and gives none to an endpoint operation:
     /// it runs before any has a value."
@@ -102,6 +125,35 @@ impl<'a> Typer<'a> {
                 "TIME-5",
             )
             .with_note("a `when` reads it, and `stop` under a guard: `if valid(input) { ... }`"),
+        );
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Reports each connection of `signal` at its place that would have
+    /// decided the type parameter of the field named with it (TYPE-5).
+    #[inline(never)]
+    pub(super) fn signal_fields(&mut self, fields: Vec<(Location, &str)>) {
+        for (at, field) in fields {
+            let what = format!("the type of the field `{field}`");
+            self.signal_position(at, &what, "TYPE-5");
+        }
+    }
+
+    /// TYPE-12: "a signal is part of no other type". Reports the
+    /// connection of `signal` at `at`, which would be `what`, where
+    /// nothing else says what type that is (EXPR-8, EXPR-9, TYPE-5).
+    #[inline(never)]
+    pub(super) fn signal_position(&mut self, at: Location, what: &str, rule: &'static str) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::SIGNAL_POSITION,
+                at,
+                format!("this is a `signal`, and would be {what}"),
+                rule,
+            )
+            .with_note("a `signal` is the whole type of an input, and part of no other type"),
         );
     }
 }

@@ -4,7 +4,7 @@
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
 use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
-use hgl_analyser::{Detail, Phase, TestCandidateScope, Type};
+use hgl_analyser::{Detail, NamedKind, Phase, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
 
 /// The operation on a payload, without the connection it comes from.
@@ -20,6 +20,8 @@ pub enum ReadKind {
     Tagged,
     /// ERR-4: project an error or context member.
     Part(ErrorPart),
+    /// NATIVE-6: read the property of a native value at this position.
+    Property(usize),
     /// ERR-12: a guard proved this local present.
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
@@ -130,6 +132,11 @@ impl Builder<'_, '_> {
             ExprKind::TagTest { success, value } if value.is_connection() => {
                 (&**value, ReadKind::TagTest(*success))
             }
+            // NATIVE-6, FN-6: a property is no child endpoint of a native
+            // value, so a node reads it as an ordinary value.
+            ExprKind::Field { member, .. } if value.is_connection() => {
+                (property(value)?, ReadKind::Property(*member))
+            }
             ExprKind::ErrorPart { .. } if value.is_connection() => {
                 let mut reads = Vec::new();
                 let mut inner = value;
@@ -238,6 +245,25 @@ impl Builder<'_, '_> {
         self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false)
     }
 }
+
+/// The native value whose property `value` reads (NATIVE-6), where it does.
+pub(crate) fn property(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Field { base, .. }
+            if matches!(
+                base.ty,
+                Type::Named {
+                    kind: NamedKind::Native,
+                    ..
+                }
+            ) =>
+        {
+            Some(base)
+        }
+        _ => None,
+    }
+}
+
 /// True where a connection of `ty` is compared by one reader: a nullable with
 /// null, and, where it has `another` connection beside it, one of a scalar or
 /// a tuple (OPS-2).

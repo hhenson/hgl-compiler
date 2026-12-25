@@ -1,0 +1,1005 @@
+//! A write after an `invalidate` in one evaluation (TIME-7, core's END-4),
+//! where the program shows it: the write and the `invalidate` stand in one
+//! handler, every path to the write passes the `invalidate`, and what is
+//! written gives the result a value whatever the program decides as it
+//! runs. Part of the typing pass ([`super`]), which gives it a node's
+//! handlers once they are typed. Any other such write fails as the program
+//! runs (`value.write_after_invalidate`), which is the target's work.
+
+use std::collections::HashMap;
+
+use hgl_diagnostics::{Category, Diagnostic, Location};
+
+use crate::hir::{
+    self, Argument, BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Stmt,
+    UnaryOperator, Value, walk_statements,
+};
+use crate::program::LocalKind;
+use crate::types::{ConstantValue, NamedKind, Type};
+use crate::values::list_extent::{Extent, ListConstant, Step};
+use crate::{codes, error};
+
+/// Where a reading of a handler stands: whether a path reaches it, and the
+/// `invalidate(out)` that every path to it has passed, where there is one.
+#[derive(Clone)]
+struct Path {
+    live: bool,
+    invalidated: Option<Location>,
+    /// The positions that the writes since then have left in each list of
+    /// `out` (TYPE-16e): a list with positions and no value in them is not
+    /// valid, and one with no position is.
+    lists: Extent,
+}
+
+impl Path {
+    /// Where two paths meet: what both of them have. A path that has
+    /// returned does not reach it, and takes nothing away.
+    fn meet(self, other: Path) -> Path {
+        match (self.live, other.live) {
+            (false, _) => other,
+            (_, false) => self,
+            _ => Path {
+                live: true,
+                invalidated: self.invalidated.filter(|_| other.invalidated.is_some()),
+                lists: self.lists.join(&other.lists),
+            },
+        }
+    }
+}
+
+/// A write that follows an `invalidate` on every path to it.
+struct Rejected {
+    at: Location,
+    invalidated: Location,
+}
+
+/// The reading of one handler.
+struct Handler<'t> {
+    node: &'t Node<'t>,
+    /// The declared type of each temporal input of the node, and of each
+    /// `let` that is given one or a child of one: a write of it may pass
+    /// the input on (TIME-7).
+    endpoints: HashMap<LocalId, Type>,
+    path: Path,
+    /// What each loop read so far, by where it is written, finds in the
+    /// lists at its head: a loop inside another is read again with it.
+    heads: HashMap<Location, Extent>,
+    rejected: Vec<Rejected>,
+}
+
+/// What the pass is told of the node.
+pub(super) struct Node<'t> {
+    pub(super) locals: &'t [Local],
+    /// The local that is its injected `out`.
+    pub(super) out: LocalId,
+    /// Its result.
+    pub(super) result: &'t Type,
+    /// Whether the result is a `ref`: each write is then a designation,
+    /// which always counts as its value (FN-16).
+    pub(super) reference: bool,
+    /// Its temporal inputs, each with its declared type.
+    pub(super) inputs: Vec<(LocalId, Type)>,
+    /// The types of a struct's fields, in order; none of any other type.
+    pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
+    /// The declared type of the temporal input that a read of an entry of
+    /// an argument pack names (FN-19); none where the read names no
+    /// temporal input, and unknown where only an instance says which.
+    pub(super) entry: &'t dyn Fn(&Expr) -> Option<Type>,
+    /// What a position or a property of a list's delta comes to, by where
+    /// it is written, where that is a constant (TYPE-16).
+    pub(super) constants: &'t HashMap<Location, Option<ListConstant>>,
+    /// The position that an index into a value of a type names, where it is
+    /// a constant (EXPR-7).
+    pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
+}
+
+/// Reports each write to `out` in the hooks `statements` that an
+/// `invalidate(out)` precedes on every path to it in its handler
+/// (`out.write_after_invalidate`).
+pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Vec<Diagnostic> {
+    // Most nodes invalidate nothing.
+    let mut invalidates = false;
+    walk_statements(statements, &mut |value| {
+        invalidates |= clears(value, node.out);
+    });
+    if !invalidates {
+        return Vec::new();
+    }
+    let start = Path {
+        live: true,
+        invalidated: None,
+        lists: Extent::empty(),
+    };
+    let mut handler = Handler {
+        node: &node,
+        endpoints: node.inputs.iter().cloned().collect(),
+        path: start.clone(),
+        heads: HashMap::new(),
+        rejected: Vec::new(),
+    };
+    for statement in statements {
+        if let Stmt::Hook {
+            hook: Hook::When,
+            condition,
+            body,
+            ..
+        } = statement
+        {
+            // TIME-3: a later handler of the evaluation may run without the
+            // earlier one, so each starts with nothing invalidated.
+            handler.path = start.clone();
+            // The condition stands in the handler, and the body runs only
+            // where it is true (CTRL-9).
+            if let Some(condition) = condition {
+                handler.path = handler.condition(condition).0;
+            }
+            handler.statements(body);
+        }
+    }
+    handler
+        .rejected
+        .into_iter()
+        .map(|Rejected { at, invalidated }| {
+            error(
+                Category::Phase,
+                codes::OUT_WRITE_AFTER_INVALIDATE,
+                at,
+                "this gives `out` a value after `invalidate(out)` in the same evaluation"
+                    .to_string(),
+                "TIME-7",
+            )
+            .with_related(invalidated, "invalidated here")
+            .with_note(
+                "one cycle is one change of the result: write the new value alone, which \
+                 replaces what `out` held",
+            )
+        })
+        .collect()
+}
+
+/// Whether `value` is `invalidate(out)`.
+fn clears(value: &Expr, out: LocalId) -> bool {
+    matches!(
+        &value.kind,
+        ExprKind::Endpoint {
+            operation: EndpointOperation::Invalidate,
+            inputs: Some(inputs),
+        } if inputs.contains(&out)
+    )
+}
+
+impl Handler<'_> {
+    fn statements(&mut self, statements: &[Stmt]) {
+        for statement in statements {
+            self.statement(statement);
+        }
+    }
+
+    fn statement(&mut self, statement: &Stmt) {
+        match statement {
+            Stmt::Declare { local, value } => {
+                if let Some(value) = value {
+                    self.expression(value);
+                    // TIME-7: a hook's `var` holds a value.
+                    if self.node.locals[*local].kind == LocalKind::Let
+                        && let Some(ty) = self.endpoint(value)
+                    {
+                        self.endpoints.insert(*local, ty);
+                    }
+                }
+            }
+            Stmt::Assign {
+                local,
+                operator,
+                value,
+                at,
+            } => {
+                self.expression(value);
+                if *local == self.node.out {
+                    let result = self.node.result;
+                    self.write(operator.is_some(), value, result, Some(&[]), *at);
+                }
+            }
+            // A place in `out` is a part of what `invalidate(out)` cleared,
+            // whatever its indices are.
+            Stmt::AssignPlace {
+                place,
+                operator,
+                value,
+                at,
+            } => {
+                self.expression(place);
+                self.expression(value);
+                if self.in_out(place) {
+                    let ty = self.place(place).unwrap_or_else(|| place.ty.clone());
+                    let steps = self.steps(place);
+                    self.write(operator.is_some(), value, &ty, steps.as_deref(), *at);
+                }
+            }
+            Stmt::Return { value, at } => {
+                if let Some(value) = value {
+                    self.expression(value);
+                    let result = self.node.result;
+                    self.write(false, value, result, Some(&[]), *at);
+                }
+                self.path.live = false;
+            }
+            Stmt::Expr(value)
+            | Stmt::Output { value, .. }
+            | Stmt::ChannelStatus { value, .. }
+            | Stmt::Assert {
+                condition: value, ..
+            } => self.expression(value),
+            Stmt::For {
+                sequence, body, at, ..
+            } => {
+                self.expression(sequence);
+                self.repeated(*at, &|handler| {
+                    let done = handler.path.clone();
+                    handler.statements(body);
+                    done
+                });
+            }
+            Stmt::While {
+                condition,
+                body,
+                at,
+            } => self.repeated(*at, &|handler| {
+                let mut done = handler.path.clone();
+                if let Some(condition) = condition {
+                    (handler.path, done) = handler.condition(condition);
+                }
+                handler.statements(body);
+                done
+            }),
+            // CTRL-6: a selector that no case names fails the run, so no
+            // path goes past the `switch` without one of its bodies.
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } => {
+                self.expression(selector);
+                let before = self.path.clone();
+                let bodies = cases.iter().map(|case| &case.body).chain(default);
+                let mut after: Option<Path> = None;
+                for body in bodies {
+                    self.path = before.clone();
+                    self.statements(body);
+                    let ended = self.path.clone();
+                    after = Some(match after {
+                        Some(met) => met.meet(ended),
+                        None => ended,
+                    });
+                }
+                self.path = after.unwrap_or(before);
+            }
+            // None of these stands in a handler.
+            Stmt::Bind(_)
+            | Stmt::Inject { .. }
+            | Stmt::Hook { .. }
+            | Stmt::AssertRaises { .. }
+            | Stmt::Yield { .. }
+            | Stmt::Unread { .. } => {}
+        }
+    }
+
+    /// Reads the loop at `at`, which runs any number of times, or not at
+    /// all. `pass` reads it once, from the path that reaches its head, and
+    /// gives the path that leaves the loop there.
+    ///
+    /// The first pass follows what stands before the loop, so an
+    /// `invalidate` in the body is before no write of its own next pass. A
+    /// later pass finds the lists as the one before it left them, so the
+    /// body is read until what the head holds is what every pass finds.
+    ///
+    /// That ends: each reading but the last forgets, for good, the size of
+    /// a list or what is known of its other parts, and the body names a
+    /// finite number of lists. A loop inside another is read again in each
+    /// reading of the outer one, which finds no more known than the one
+    /// before it did. So the inner one starts from the head it came to, and
+    /// what it forgets it forgets once, however deep the loops stand.
+    fn repeated(&mut self, at: Location, pass: &dyn Fn(&mut Self) -> Path) {
+        let mut head = self.path.clone();
+        if let Some(lists) = self.heads.get(&at).filter(|_| head.live) {
+            head.lists = head.lists.join(lists);
+        }
+        let found = self.rejected.len();
+        loop {
+            self.path = head.clone();
+            let done = pass(self);
+            let ended = std::mem::replace(&mut self.path, done);
+            if !head.live {
+                return;
+            }
+            let lists = head.clone().meet(ended).lists;
+            if lists == head.lists {
+                self.heads.insert(at, lists);
+                return;
+            }
+            // What this reading rejected may not hold in a later pass.
+            self.rejected.truncate(found);
+            head.lists = lists;
+        }
+    }
+
+    /// Reads `value` in the order it is evaluated in. What selects among
+    /// its parts, and what holds statements, is read here, and the walker
+    /// goes through the rest.
+    fn expression(&mut self, value: &Expr) {
+        let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+            let hir::Node::Expression(part) = node else {
+                return Ok(true);
+            };
+            match &part.kind {
+                ExprKind::Block { statements, value } => {
+                    self.statements(statements);
+                    if let Some(value) = value {
+                        self.expression(value);
+                    }
+                }
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                } => {
+                    let (met, unmet) = self.condition(condition);
+                    self.path = met;
+                    self.expression(then);
+                    let after = std::mem::replace(&mut self.path, unmet);
+                    if let Some(otherwise) = otherwise {
+                        self.expression(otherwise);
+                    }
+                    self.path = self.path.clone().meet(after);
+                }
+                ExprKind::Binary {
+                    operator: BinaryOperator::And | BinaryOperator::Or,
+                    ..
+                } => {
+                    let (met, unmet) = self.condition(part);
+                    self.path = met.meet(unmet);
+                }
+                ExprKind::ListComprehension {
+                    sequence, entry, ..
+                } => {
+                    self.expression(sequence);
+                    self.repeated(part.at, &|handler| {
+                        let done = handler.path.clone();
+                        handler.expression(entry);
+                        done
+                    });
+                }
+                _ => {
+                    if clears(part, self.node.out) {
+                        self.path.invalidated = Some(part.at);
+                        self.path.lists = Extent::empty();
+                    }
+                    // FN-15: a native given a part of `out` may write it.
+                    match &part.kind {
+                        ExprKind::EndpointOf(local) if *local == self.node.out => {
+                            self.path.lists = Extent::unknown();
+                        }
+                        ExprKind::ChildEndpointOf(child) if self.in_out(child) => {
+                            let steps = self.steps(child);
+                            self.leave(steps.as_deref(), Extent::unknown());
+                        }
+                        _ => {}
+                    }
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        });
+    }
+
+    /// Reads `value`, a condition, and gives the path on which it is true
+    /// and the one on which it is false: what stands after an `&&` has run
+    /// where the whole is true, and after an `||` where it is false
+    /// (EXPR-10).
+    fn condition(&mut self, value: &Expr) -> (Path, Path) {
+        match &value.kind {
+            ExprKind::Binary {
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                left,
+                right,
+                ..
+            } => {
+                let (met, unmet) = self.condition(left);
+                if *operator == BinaryOperator::And {
+                    self.path = met;
+                    let (both, second) = self.condition(right);
+                    (both, unmet.meet(second))
+                } else {
+                    self.path = unmet;
+                    let (second, neither) = self.condition(right);
+                    (met.meet(second), neither)
+                }
+            }
+            ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } => {
+                let (met, unmet) = self.condition(operand);
+                (unmet, met)
+            }
+            _ => {
+                self.expression(value);
+                (self.path.clone(), self.path.clone())
+            }
+        }
+    }
+
+    /// Whether `value` is `out` or a place in it.
+    fn in_out(&self, value: &Expr) -> bool {
+        value.place_root().local_read() == Some(self.node.out)
+    }
+
+    /// The steps from `out` to the place `value` in it; none where they are
+    /// not read here.
+    fn steps(&self, value: &Expr) -> Option<Vec<Step>> {
+        let (base, step) = match &value.kind {
+            ExprKind::Field { base, member } => {
+                let part = i64::try_from(*member).ok();
+                (base, Step { part, grows: false })
+            }
+            ExprKind::Index { base, index } => {
+                let of = self.place(base)?;
+                let part = match &index.kind {
+                    ExprKind::Literal(Value::Int(position)) => Some(*position),
+                    _ => (self.node.position)(&of, index),
+                };
+                let grows = match of {
+                    Type::List { size, .. } => size.is_none(),
+                    Type::Tuple(_) => false,
+                    // A dictionary's keys are not told apart.
+                    _ => return None,
+                };
+                (base, Step { part, grows })
+            }
+            ExprKind::CheckedChild { read, .. } => return self.steps(read),
+            ExprKind::PresentChild(inner)
+            | ExprKind::CheckedWhole(inner)
+            | ExprKind::CheckedWindow(inner)
+            | ExprKind::ChildEndpointOf(inner) => return self.steps(inner),
+            _ => return (value.local_read() == Some(self.node.out)).then(Vec::new),
+        };
+        let mut steps = self.steps(base)?;
+        steps.push(step);
+        Some(steps)
+    }
+
+    /// The place at `steps` in `out` is left with `lists`; any place is
+    /// where they are not known.
+    fn leave(&mut self, steps: Option<&[Step]>, lists: Extent) {
+        match steps {
+            Some(steps) => self.path.lists.set(steps, lists),
+            None => self.path.lists = Extent::unknown(),
+        }
+    }
+
+    /// A write of `value` to the place in `out` that `steps` lead to, of
+    /// type `place`.
+    fn write(
+        &mut self,
+        compound: bool,
+        value: &Expr,
+        place: &Type,
+        steps: Option<&[Step]>,
+        at: Location,
+    ) {
+        let Some(invalidated) = self.path.invalidated.filter(|_| self.path.live) else {
+            return;
+        };
+        // What is not read, or has an error of its own, is not judged as
+        // well (ERR-9).
+        if matches!(value.kind, ExprKind::Unread) || (value.ty == Type::Unknown && !null(value)) {
+            return;
+        }
+        let held = match steps {
+            Some(steps) => self.path.lists.at(steps),
+            None => Extent::unknown(),
+        };
+        // EXPR-18: a compound assignment writes its place and nothing else.
+        if self.node.reference || compound || self.gives(value, place, &held) {
+            self.rejected.push(Rejected { at, invalidated });
+        }
+        let left = self.left(value, place, held);
+        self.leave(steps, left);
+    }
+
+    /// Whether `value`, written to a place declared as `place`, gives the
+    /// place a value whatever the program decides as it runs (TIME-7).
+    /// `held` is what the place's lists hold.
+    fn gives(&self, value: &Expr, place: &Type, held: &Extent) -> bool {
+        self.comes_to_value(value, place, held, false)
+    }
+
+    /// [`Handler::gives`], of `value` or, where `arm`, of what an `if` or a
+    /// block comes to, which names no input and so passes none on.
+    fn comes_to_value(&self, value: &Expr, place: &Type, held: &Extent, arm: bool) -> bool {
+        if let Some(arms) = value.kind.branch_values() {
+            // CTRL-10: an arm that leaves the handler writes nothing.
+            let mut writing = arms.into_iter().filter(|arm| !leaves(arm)).peekable();
+            return writing.peek().is_some()
+                && writing.all(|value| self.comes_to_value(value, place, held, true));
+        }
+        // TYPE-16b: a place that holds a delta takes one whole.
+        if matches!(not_null(place), Type::Delta(_)) {
+            return true;
+        }
+        match (&value.kind, not_null(&value.ty)) {
+            (ExprKind::Delta { arguments }, Type::Delta(of)) => {
+                self.delta_gives(arguments, of, held)
+            }
+            // A held delta: only the run says what it names.
+            (_, Type::Delta(_)) => false,
+            // TYPE-16d: `(1.0, null)` for a `tuple<f64, i64>` is that
+            // delta's `updated`, written out or held.
+            (kind, Type::Tuple(given)) if is_tuple_delta(given, place) => {
+                matches!(kind, ExprKind::Tuple(entries)
+                    if self.a_position_gives(entries, not_null(place), held))
+            }
+            _ => arm || !self.passes_on(value, place),
+        }
+    }
+
+    /// Whether the entry `value` of a delta gives its part, declared as
+    /// `part`, a value: null leaves the part as it was (TYPE-16).
+    fn part_gives(&self, value: &Expr, part: &Type, held: &Extent) -> bool {
+        !null_or_nullable(value) && self.gives(value, part, held)
+    }
+
+    /// Whether one of `entries`, the positions of a delta of the tuple
+    /// `of`, gives its position a value.
+    fn a_position_gives(&self, entries: &[Expr], of: &Type, held: &Extent) -> bool {
+        let Type::Tuple(positions) = of else {
+            return false;
+        };
+        (0..)
+            .zip(entries.iter().zip(positions))
+            .any(|(at, (entry, position))| self.part_gives(entry, position, &held.part(Some(at))))
+    }
+
+    /// Whether the delta of a `T`, `of`, written with `arguments`, gives a
+    /// place that is not valid a value (TYPE-16, TIME-7).
+    fn delta_gives(&self, arguments: &[Argument], of: &Type, held: &Extent) -> bool {
+        match of {
+            // One that names no change makes it valid and empty.
+            Type::Set(_) | Type::Dict { .. } => true,
+            Type::List { element, size } => {
+                let left = match size {
+                    Some(size) => match size.value {
+                        ConstantValue::Int(size) => Some(size),
+                        _ => None,
+                    },
+                    None => self.resized(arguments, held.clone()).size(),
+                };
+                match self.property(arguments, 0) {
+                    Some(entries) if !pairs(entries).is_some_and(<[_]>::is_empty) => {
+                        self.entries_fit(arguments, entries, left)
+                            && self.an_entry_gives(entries, element, held)
+                    }
+                    // Left with no position it is valid and empty. Left with
+                    // positions and no value in them it is not.
+                    _ => left == Some(0),
+                }
+            }
+            // A null is a published value (TYPE-16g).
+            Type::Nullable(payload) => {
+                property(arguments, 0).is_none_or(|given| self.gives(given, payload, held))
+            }
+            Type::Tuple(positions) if positions.is_empty() => true,
+            Type::Tuple(_) => property(arguments, 0).is_some_and(|entries| {
+                matches!(&entries.kind, ExprKind::Tuple(entries)
+                    if self.a_position_gives(entries, of, held))
+            }),
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let fields = (self.node.fields)(of).unwrap_or_default();
+                // One with no field is as an empty collection is.
+                fields.is_empty()
+                    || field_entries(arguments, &fields).any(|(at, value, field)| {
+                        self.part_gives(value, field, &held.part(Some(at)))
+                    })
+            }
+            // An atomic and what else publishes whole.
+            _ => true,
+        }
+    }
+
+    /// Whether the positions that `entries`, the `updated` of a list's
+    /// delta written with `arguments`, names are in the list, which the
+    /// delta leaves with `left` positions, where that is known. A delta that
+    /// updates one outside the size it gives publishes nothing: its
+    /// publication fails (`value.index_out_of_range`, TYPE-16f), so it is
+    /// left to the run where the program does not show that they fit.
+    fn entries_fit(&self, arguments: &[Argument], entries: &Expr, left: Option<i64>) -> bool {
+        let Some(left) = left else {
+            // With no size given, the list grows to hold them (TYPE-16e).
+            return self.property(arguments, 2).is_none();
+        };
+        // A position that only the run says is taken to be in a list that
+        // has any.
+        left > 0
+            && pairs(entries).is_none_or(|pairs| {
+                pairs
+                    .iter()
+                    .all(|(key, _)| self.constant(key).is_none_or(|at| (0..left).contains(&at)))
+            })
+    }
+
+    /// Whether `entries`, a list's `updated` written out, give a position
+    /// declared as `element` a value: whichever position it is, it is in
+    /// the list ([`Handler::entries_fit`]). EXPR-9: the last entry of a key is the one that counts, so
+    /// one does only where each entry after it does as well or is known to
+    /// name another position.
+    fn an_entry_gives(&self, entries: &Expr, element: &Type, held: &Extent) -> bool {
+        let ExprKind::Pairs(pairs) = &entries.kind else {
+            return false;
+        };
+        // The positions of the entries read so far, from the last, that
+        // give nothing.
+        let mut empty: Vec<Option<i64>> = Vec::new();
+        pairs.iter().rev().any(|(key, value)| {
+            let key = self.constant(key);
+            if !self.gives(value, element, &held.part(key)) {
+                empty.push(key);
+                return false;
+            }
+            empty
+                .iter()
+                .all(|other| key.is_some() && other.is_some() && *other != key)
+        })
+    }
+
+    /// The whole number that `value`, a position or a size of a delta,
+    /// comes to, where it is a constant.
+    fn constant(&self, value: &Expr) -> Option<i64> {
+        match (&value.kind, self.node.constants.get(&value.at)) {
+            (ExprKind::Literal(Value::Int(value)), _)
+            | (_, Some(Some(ListConstant::Int(value)))) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The property of a list's delta at `position`, which an argument
+    /// names. One whose constant is null is as one left out (TYPE-16d).
+    fn property<'e>(&self, arguments: &'e [Argument], position: usize) -> Option<&'e Expr> {
+        property(arguments, position)
+            .filter(|value| self.node.constants.get(&value.at) != Some(&Some(ListConstant::Null)))
+    }
+
+    /// What a write of `value` to a place declared as `place` leaves its
+    /// lists with, which were as `held` says.
+    fn left(&self, value: &Expr, place: &Type, held: Extent) -> Extent {
+        if let Some(arms) = value.kind.branch_values() {
+            // An `if` with no `else` may write nothing.
+            let start = matches!(
+                value.kind,
+                ExprKind::If {
+                    otherwise: None,
+                    ..
+                }
+            )
+            .then(|| held.clone());
+            return arms
+                .into_iter()
+                .filter(|arm| !leaves(arm))
+                .map(|arm| self.left(arm, place, held.clone()))
+                .chain(start)
+                .reduce(|met, arm| met.join(&arm))
+                .unwrap_or(held);
+        }
+        match (&value.kind, not_null(&value.ty)) {
+            // TYPE-16b: a place that holds a delta takes one whole.
+            _ if matches!(not_null(place), Type::Delta(_)) => Extent::unknown(),
+            // Null leaves the place as it was, but where it is its value.
+            (ExprKind::Literal(Value::Null), _) if !matches!(place, Type::Nullable(_)) => held,
+            (ExprKind::Delta { arguments }, Type::Delta(of)) => {
+                self.delta_leaves(arguments, of, held)
+            }
+            (ExprKind::Tuple(entries), Type::Tuple(given)) if is_tuple_delta(given, place) => {
+                self.positions_leave(entries, not_null(place), held)
+            }
+            _ => Extent::unknown(),
+        }
+    }
+
+    /// Records in `held` what the entry `value` of a delta leaves its part
+    /// at `at` with, which is declared as `part`.
+    fn part_left(&self, held: &mut Extent, at: i64, value: &Expr, part: &Type) {
+        let before = held.part(Some(at));
+        let mut after = self.left(value, part, before.clone());
+        if null_or_nullable(value) {
+            after = after.join(&before);
+        }
+        held.put(at, after);
+    }
+
+    /// [`Handler::left`], of `entries`, the positions of a delta of the
+    /// tuple `of`.
+    fn positions_leave(&self, entries: &[Expr], of: &Type, mut held: Extent) -> Extent {
+        if let Type::Tuple(positions) = of {
+            for (at, (entry, position)) in (0..).zip(entries.iter().zip(positions)) {
+                self.part_left(&mut held, at, entry, position);
+            }
+        }
+        held
+    }
+
+    /// [`Handler::left`], of the delta of a `T`, `of`, written with
+    /// `arguments`.
+    fn delta_leaves(&self, arguments: &[Argument], of: &Type, held: Extent) -> Extent {
+        match of {
+            Type::List { element, size } => {
+                let mut held = match size {
+                    Some(_) => held,
+                    None => self.resized(arguments, held),
+                };
+                if self.property(arguments, 1).is_some() {
+                    held.may_drop();
+                }
+                let Some(entries) = self.property(arguments, 0) else {
+                    return held;
+                };
+                let Some(pairs) = pairs(entries) else {
+                    held.forget_parts();
+                    return held;
+                };
+                let before = held.clone();
+                for (key, value) in pairs {
+                    let Some(at) = self.constant(key) else {
+                        held.forget_parts();
+                        return held;
+                    };
+                    // EXPR-9: the last entry of a key is the one that counts.
+                    held.put(at, before.part(Some(at)));
+                    self.part_left(&mut held, at, value, element);
+                }
+                held
+            }
+            Type::Nullable(payload) => match property(arguments, 0) {
+                Some(given) => self.left(given, payload, held),
+                None => Extent::unknown(),
+            },
+            Type::Tuple(_) => match property(arguments, 0).map(|entries| &entries.kind) {
+                None => held,
+                Some(ExprKind::Tuple(entries)) => self.positions_leave(entries, of, held),
+                Some(_) => Extent::unknown(),
+            },
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let fields = (self.node.fields)(of).unwrap_or_default();
+                let mut held = held;
+                for (at, value, field) in field_entries(arguments, &fields) {
+                    self.part_left(&mut held, at, value, field);
+                }
+                held
+            }
+            _ => Extent::unknown(),
+        }
+    }
+
+    /// `held` with the positions that the delta of a list that grows,
+    /// written with `arguments`, leaves it (TYPE-16e).
+    fn resized(&self, arguments: &[Argument], mut held: Extent) -> Extent {
+        if let Some(size) = self.property(arguments, 2) {
+            held.resize(match self.constant(size) {
+                // A count below zero drops positions.
+                Some(count) if count < 0 => {
+                    held.size().map(|size| size.saturating_add(count).max(0))
+                }
+                size => size,
+            });
+        } else if let Some(entries) = self.property(arguments, 0) {
+            match pairs(entries) {
+                Some(pairs) => {
+                    for (key, _) in pairs {
+                        held.grow(self.constant(key));
+                    }
+                }
+                None => held.grow(None),
+            }
+        }
+        held
+    }
+
+    /// The declared type of the place `value` in `out`. What a read of it
+    /// is typed as is what the place holds (TYPE-9, TYPE-11).
+    fn place(&self, value: &Expr) -> Option<Type> {
+        self.declared(value, &|root| {
+            (root.local_read() == Some(self.node.out)).then(|| self.node.result.clone())
+        })
+    }
+
+    /// The declared type of the temporal input, or the child of one, that
+    /// `value` names by its name or by a `let` given it; none where it names
+    /// none.
+    fn endpoint(&self, value: &Expr) -> Option<Type> {
+        self.declared(value, &|root| match &root.kind {
+            ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => (self.node.entry)(root),
+            _ => self.endpoints.get(&root.named_local()?).cloned(),
+        })
+    }
+
+    /// The declared type of what `value` reads from the root whose declared
+    /// type `root` gives. TIME-9: an atomic, a window and a `T?` have no
+    /// child; what is read from one is a value.
+    fn declared(&self, value: &Expr, root: &dyn Fn(&Expr) -> Option<Type>) -> Option<Type> {
+        match &value.kind {
+            ExprKind::Field { base, member } => match self.declared(base, root)? {
+                ty @ Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                } => Some(
+                    (self.node.fields)(&ty)
+                        .and_then(|fields| fields.get(*member).cloned())
+                        .unwrap_or(Type::Unknown),
+                ),
+                ty => undeclared(&ty),
+            },
+            ExprKind::Index { base, index } => match self.declared(base, root)? {
+                Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
+                Type::Tuple(positions) => {
+                    let position = match index.kind {
+                        ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
+                        _ => None,
+                    };
+                    Some(
+                        position
+                            .and_then(|position| positions.get(position).cloned())
+                            .unwrap_or(Type::Unknown),
+                    )
+                }
+                ty => undeclared(&ty),
+            },
+            ExprKind::CheckedChild { read, .. } => self.declared(read, root),
+            ExprKind::PresentChild(inner)
+            | ExprKind::CheckedWhole(inner)
+            | ExprKind::CheckedWindow(inner)
+            | ExprKind::ChildEndpointOf(inner) => self.declared(inner, root),
+            ExprKind::BoundChild(local) => Some(match &self.node.locals[*local].ty {
+                Type::Endpoint(payload) => payload.as_ref().clone(),
+                _ => Type::Unknown,
+            }),
+            _ => root(value),
+        }
+    }
+
+    /// Whether `value` may be an input passed on, which writes the delta the
+    /// input received and nothing where it received none (TIME-7): it names
+    /// an input whose type has children, membership or arrivals, and the
+    /// place has that type or the nullable of it. A type that an instance
+    /// gives may be such a one.
+    fn passes_on(&self, value: &Expr, place: &Type) -> bool {
+        let Some(input) = self.endpoint(value) else {
+            return false;
+        };
+        let open = |ty: &Type| ty.any_part(&unsettled, &|_| false);
+        let relayed = matches!(
+            not_null(&input),
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } | Type::Tuple(_)
+                | Type::List { .. }
+                | Type::Dict { .. }
+                | Type::Set(_)
+                | Type::RollingWindow { .. }
+        );
+        unsettled(not_null(&input))
+            || (relayed
+                && (input == *place
+                    || matches!(place, Type::Nullable(payload) if **payload == input)
+                    || open(&input)
+                    || open(place)))
+    }
+}
+
+/// Whether only an instance of the declaration says what `ty` is (GEN-7).
+fn unsettled(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+    )
+}
+
+/// What a read from an endpoint of `ty`, which has no child, names: nothing
+/// known where the type is not.
+fn undeclared(ty: &Type) -> Option<Type> {
+    unsettled(ty).then_some(Type::Unknown)
+}
+
+/// The property of a delta at `position`, which an argument names (`hir`);
+/// none where it is left out or null, which are one (TYPE-16).
+fn property(arguments: &[Argument], position: usize) -> Option<&Expr> {
+    arguments
+        .iter()
+        .find(|argument| argument.parameter == Some(position))
+        .map(|argument| &argument.value)
+        .filter(|value| !null(value))
+}
+
+/// The entries of `entries`, the `updated` of a list's delta, each a
+/// position and its value; none where they are not written out.
+fn pairs(entries: &Expr) -> Option<&[(Expr, Expr)]> {
+    match &entries.kind {
+        ExprKind::Pairs(pairs) => Some(pairs),
+        ExprKind::Sequence(entries) if entries.is_empty() => Some(&[]),
+        _ => None,
+    }
+}
+
+/// Each field that `arguments`, those of a struct's delta, name: its place
+/// among `fields`, what is written for it and its declared type.
+fn field_entries<'e>(
+    arguments: &'e [Argument],
+    fields: &'e [Type],
+) -> impl Iterator<Item = (i64, &'e Expr, &'e Type)> {
+    arguments.iter().filter_map(|argument| {
+        let field = argument.parameter?;
+        let at = i64::try_from(field).ok()?;
+        Some((at, &argument.value, fields.get(field)?))
+    })
+}
+
+/// Whether `value`, an arm of an `if` or a block, leaves the handler on
+/// every path, and so comes to no value (CTRL-10).
+fn leaves(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block { value: None, .. } => true,
+        ExprKind::Block {
+            value: Some(value), ..
+        } => leaves(value),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => leaves(then) && leaves(otherwise),
+        _ => false,
+    }
+}
+
+/// The type `ty` is without a `?` around it.
+fn not_null(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(payload) => payload,
+        other => other,
+    }
+}
+
+/// Whether a tuple whose positions are `given` is no value of the tuple
+/// `place` but its delta's `updated`, as a `tuple<f64?, i64?>` is for a
+/// `tuple<f64, i64>` (TYPE-16d).
+fn is_tuple_delta(given: &[Type], place: &Type) -> bool {
+    let Type::Tuple(positions) = not_null(place) else {
+        return false;
+    };
+    given
+        .iter()
+        .zip(positions)
+        .any(|(given, position)| match (given, position) {
+            (Type::Nullable(_), position) if !matches!(position, Type::Nullable(_)) => true,
+            (given, position) => match not_null(given) {
+                Type::Delta(_) => !matches!(not_null(position), Type::Delta(_)),
+                Type::Tuple(given) => is_tuple_delta(given, position),
+                _ => false,
+            },
+        })
+}
+
+/// Whether `value` is a `null` written.
+fn null(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Literal(Value::Null))
+}
+
+/// Whether `value` is a null or may be one.
+fn null_or_nullable(value: &Expr) -> bool {
+    null(value) || matches!(value.ty, Type::Nullable(_))
+}

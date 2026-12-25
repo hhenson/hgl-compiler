@@ -25,7 +25,10 @@
 //! `references`'s (FN-16). Not written yet, and reported: a read of
 //! `out`.
 
-use hgl_analyser::hir::{Body, Expectations, Expr, ExprKind, Hook, Local, Stmt};
+use hgl_analyser::hir::{
+    Argument, Body, Callee, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node,
+    Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::{
@@ -53,6 +56,12 @@ pub(super) const IMPLEMENTATION: &str = "impl_";
 
 /// The name of the view of a node's result, `out` (TIME-7).
 pub(super) const OUT: &str = "out_";
+/// The mark of an evaluation that has invalidated `out` (TIME-7, END-4), in a
+/// node whose handlers can both invalidate it and write it.
+const INVALIDATED: &str = "invalidated_";
+/// `last_modified(out)` as an evaluation begins, in a node whose handlers read
+/// it: its own writes do not move it (TIME-9).
+const LAST_MODIFIED: &str = "last_modified_";
 /// The bundle keeping a projected node's declared endpoint and its
 /// externally visible connection (ERR-15).
 pub(super) const RESULT_OUT: &str = "result_out_";
@@ -148,6 +157,12 @@ pub(super) struct Context {
     /// (`let row = q[0]`), with the input: a read of the child takes the
     /// designation of the input's list (`observed`).
     pub(super) bound_roots: Vec<(usize, usize)>,
+    /// True where the node's handlers can both invalidate `out` and write it:
+    /// each write then goes through the evaluation's mark (TIME-7, END-4).
+    marks_invalidation: bool,
+    /// The inputs whose loss of a value the node watches for, one that
+    /// hgraph does not report being a wake all the same (TIME-3, END-4).
+    pub(super) loses: Vec<usize>,
 }
 
 impl Context {
@@ -173,7 +188,30 @@ impl Context {
             routes_return: false,
             observed: Vec::new(),
             bound_roots: Vec::new(),
+            marks_invalidation: false,
+            loses: Vec::new(),
         }
+    }
+
+    /// The C++ test of whether the input `local` of `body` published or lost
+    /// its value in this evaluation (TIME-3, END-4).
+    pub(super) fn input_ticked(&self, body: &Body, local: usize) -> String {
+        let library = runtime::NAMESPACE;
+        let view = self.local_names.local(&body.locals, local);
+        if self.loses.contains(&local) {
+            format!("::{library}::ticked({view}, {})", names::input_loss(local))
+        } else {
+            format!("::{library}::ticked({view})")
+        }
+    }
+
+    /// The C++ test of whether the input `local` of `body` woke the node:
+    /// `input_ticked`, while the input is active (TIME-3).
+    pub(super) fn input_woke(&self, body: &Body, local: usize) -> String {
+        let library = runtime::NAMESPACE;
+        let view = self.local_names.local(&body.locals, local);
+        let ticked = self.input_ticked(body, local);
+        format!("(::{library}::fn_is_active({view}) && {ticked})")
     }
 }
 
@@ -693,11 +731,40 @@ impl Emitter<'_> {
             return;
         };
         let valid = designated.validity(valid);
+        // The inputs that can wake it, now or once a hook activates them.
+        let activated = activated_inputs(&inputs, body);
+        let waking: Vec<usize> = inputs
+            .iter()
+            .copied()
+            .filter(|local| active.contains(local) || activated.contains(local))
+            .collect();
+        // TIME-3, END-4: a node that asks what woke it keeps the validity of
+        // each input that can wake it and be evaluated while not valid.
+        if context.timer.is_some()
+            || filters_ref_start
+            || designated.holds()
+            || !watched.is_empty()
+            || observed.iter().any(|local| active.contains(local))
+        {
+            context.loses = waking
+                .iter()
+                .copied()
+                .filter(|local| !valid.contains(local))
+                .collect();
+        }
+        // TIME-4: the node's own validity, asked by hgraph before `eval`, or
+        // in it after the losses are seen: one that comes while another input
+        // holds the node back is no loss later.
+        let (asked, admitted): (&[usize], &[usize]) = if context.loses.is_empty() {
+            (&valid, &[])
+        } else {
+            (&[], &valid)
+        };
         // The node's parameters as hgraph's views, in the order of the
         // signature: the order `wire` gives them in; then the inputs it
         // follows the designations of.
         let Some(mut parameters) =
-            self.node_parameters(&physical, body, &local_names, &active, &valid)
+            self.node_parameters(&physical, body, &local_names, &active, asked)
         else {
             return;
         };
@@ -799,7 +866,21 @@ impl Emitter<'_> {
                 "{indent}::{library}::DroppedWakes {DROPPED_WAKES}{{}};\n"
             ));
         }
-        let user_state = !states.is_empty() || designated.holds() || filters_ref_start;
+        if !context.loses.is_empty() {
+            members.push_str(&format!(
+                "{indent}// TIME-3, END-4: whether each input was valid as the last evaluation ended.\n"
+            ));
+            for &local in &context.loses {
+                members.push_str(&format!(
+                    "{indent}bool {}{{false}};\n",
+                    names::input_was_valid(local)
+                ));
+            }
+        }
+        let user_state = !states.is_empty()
+            || designated.holds()
+            || filters_ref_start
+            || !context.loses.is_empty();
         let held = user_state || tracks_drops;
         let mut placed = Placed::of(program, self.module, index, instance);
         if let Some((number, _)) = readers {
@@ -915,7 +996,24 @@ impl Emitter<'_> {
         if let Some(output) = &output {
             hook.push(output.clone());
         }
-        let mut written = checks;
+        // Ahead of `checks`, which can fail the evaluation.
+        let mut written = loss_watches(&context, body);
+        if !admitted.is_empty() {
+            let library = runtime::NAMESPACE;
+            let held: Vec<String> = admitted
+                .iter()
+                .map(|&local| {
+                    let view = local_names.local(&body.locals, local);
+                    format!("::{library}::fn_valid({view})")
+                })
+                .collect();
+            written.push_str(&format!(
+                "{indent}// TIME-4: what every handler requires.\n\
+                 {indent}if (!({})) return;\n",
+                held.join(" && ")
+            ));
+        }
+        written.push_str(&checks);
         written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
             hook.push(ResultForms::mode_parameter());
@@ -977,7 +1075,7 @@ impl Emitter<'_> {
                 &inputs,
                 &active,
                 body,
-                &local_names,
+                &context,
                 context.timer.is_some(),
                 !states.is_empty(),
             ));
@@ -990,7 +1088,7 @@ impl Emitter<'_> {
         written.push_str(&self.designation_prologue(
             &designated,
             body,
-            &local_names,
+            &context,
             &inputs,
             &active,
             &also_woken,
@@ -1002,18 +1100,23 @@ impl Emitter<'_> {
             &active,
             &also_woken,
             body,
-            &local_names,
+            &context,
         ));
         if !watched.is_empty() {
-            let library = runtime::NAMESPACE;
             let mut wakes = also_woken.clone();
-            for &local in &inputs {
-                let name = local_names.local(&body.locals, local);
-                wakes.push(format!(
-                    "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
-                ));
-            }
-            written.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
+            wakes.extend(waking.iter().map(|&local| {
+                if observed.contains(&local) {
+                    observed_woke(&context, body, local)
+                } else {
+                    context.input_woke(body, local)
+                }
+            }));
+            let woke = if wakes.is_empty() {
+                "false".to_string()
+            } else {
+                wakes.join(" || ")
+            };
+            written.push_str(&format!("{indent}if (!({woke})) return;\n"));
         }
         // The observers are the evaluation's: `stop` holds none.
         context.observed = observed.clone();
@@ -1076,6 +1179,21 @@ impl Emitter<'_> {
                 });
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
+        }
+        context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
+        if context.marks_invalidation {
+            written.push_str(&format!(
+                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
+                 {indent}::{}::Invalidation {INVALIDATED};\n",
+                runtime::NAMESPACE
+            ));
+        }
+        if reads_last_modified(&context.roles, &running) {
+            written.push_str(&format!(
+                "{indent}// TIME-9: the node's own writes do not move it.\n\
+                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
+                runtime::NAMESPACE
+            ));
         }
         let mut handlers = String::new();
         for (handler, at) in running.iter().zip(&places) {
@@ -1802,10 +1920,12 @@ impl Emitter<'_> {
             .as_ref()
             .and_then(|context| context.result_forms.clone())
         else {
-            return format!("{indent}{}\n", self.temporal_publish(ty, OUT, value, at));
+            let value = self.admitted(OUT, value);
+            return format!("{indent}{}\n", self.temporal_publish(ty, OUT, &value, at));
         };
         let held = names::temporary("outcome", self.temporary());
         let raw = self.temporal_publish(ty, OUT, &held, at);
+        let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
         for (form, ty) in [
             (ResultForm::Value, forms.success),
@@ -1833,6 +1953,65 @@ impl Emitter<'_> {
         }
         text.push_str(&format!("{indent}{{\n{indent}{INDENT}{raw}\n{indent}}}\n"));
         text
+    }
+
+    /// True where a write of `out` goes through the evaluation's mark
+    /// ([`Context::marks_invalidation`]).
+    fn marks_invalidation(&self) -> bool {
+        self.kind() == Some(Kind::Hook(Hook::When))
+            && self
+                .temporal
+                .as_ref()
+                .is_some_and(|context| context.marks_invalidation)
+    }
+
+    /// `value`, about to be published to `view`, `out` or a part of it: where
+    /// the evaluation has invalidated `out`, one that gives it a value fails
+    /// before it publishes (`value.write_after_invalidate`, TIME-7).
+    pub(super) fn admitted(&self, view: &str, value: &str) -> String {
+        if self.marks_invalidation() {
+            format!("{INVALIDATED}.admit({view}, {value})")
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// The statement that stands before a designation is given to the `ref`
+    /// result, which always counts as its value (FN-16, TIME-7).
+    pub(super) fn admitted_designation(&self, indent: &str) -> String {
+        if self.marks_invalidation() {
+            format!("{indent}{INVALIDATED}.designate();\n")
+        } else {
+            String::new()
+        }
+    }
+
+    /// `invalidation`, the C++ that invalidates `out`, and the mark that it has.
+    pub(super) fn marked(&self, invalidation: String) -> String {
+        if self.marks_invalidation() {
+            format!("({INVALIDATED}.mark(), {invalidation})")
+        } else {
+            invalidation
+        }
+    }
+
+    /// `call`, a call given `arguments`: a native's that takes `out` or a
+    /// part of it as a `var` endpoint fails where it gave the result a value
+    /// after the evaluation invalidated it (FN-15, TIME-7).
+    pub(super) fn lent(&self, callee: &Callee, arguments: &[Argument], call: String) -> String {
+        let role = |local: usize| self.role(local) == Role::Out;
+        if self.marks_invalidation() && lends_out(self.program, callee, arguments, &role) {
+            format!("{INVALIDATED}.lend({OUT}, [&]() -> decltype(auto) {{ return {call}; }})")
+        } else {
+            call
+        }
+    }
+
+    /// `last_modified(out)` of the endpoint `local`, where it is the node's own
+    /// in a handler: what it was as the evaluation began (TIME-9).
+    pub(super) fn own_last_modified(&self, local: usize) -> Option<String> {
+        (self.kind() == Some(Kind::Hook(Hook::When)) && self.role(local) == Role::Out)
+            .then(|| LAST_MODIFIED.to_string())
     }
 
     /// Invalidate the declared output and the field exposed to the
@@ -1961,6 +2140,60 @@ pub(super) fn unique(
     text
 }
 
+/// The C++ test of whether the observed list `local` woke the node: it
+/// published, was given for another with something to sample, or lost its
+/// last value, while it is active (TIME-3, TIME-10).
+fn observed_woke(context: &Context, body: &Body, local: usize) -> String {
+    let library = runtime::NAMESPACE;
+    let name = context.local_names.local(&body.locals, local);
+    let modified = format!(
+        "::{library}::fn_modified({name}, {}, {})",
+        names::input_observer(local),
+        names::input_held(local)
+    );
+    let woke = if context.loses.contains(&local) {
+        format!("({modified} || {}.lost())", names::input_loss(local))
+    } else {
+        modified
+    };
+    format!("(::{library}::fn_is_active({name}) && {woke})")
+}
+
+/// Those of a node's temporal inputs `inputs` that a hook of `body` makes
+/// active with `activate` (END-5).
+fn activated_inputs(inputs: &[usize], body: &Body) -> Vec<usize> {
+    let mut found = Vec::new();
+    hgl_analyser::hir::walk_statements(&body.statements, &mut |value| {
+        if let ExprKind::Endpoint {
+            operation: EndpointOperation::Activate,
+            inputs: named,
+        } = &value.kind
+        {
+            found.extend_from_slice(named.as_deref().unwrap_or(inputs));
+        }
+    });
+    found
+}
+
+/// The declarations, as `eval` is entered, that say which of the inputs
+/// `context.loses` lost its value since the last evaluation (TIME-3, END-4).
+fn loss_watches(context: &Context, body: &Body) -> String {
+    let indent = INDENT.repeat(2);
+    context
+        .loses
+        .iter()
+        .map(|&local| {
+            format!(
+                "{indent}[[maybe_unused]] const ::{}::LossWatch {}{{{}, {STATE}.modify().{}}};\n",
+                runtime::NAMESPACE,
+                names::input_loss(local),
+                context.local_names.local(&body.locals, local),
+                names::input_was_valid(local)
+            )
+        })
+        .collect()
+}
+
 /// A hook's access to its persistent state and the names of its HGL fields.
 fn prologue(
     body: &Body,
@@ -2033,11 +2266,10 @@ fn ref_start_filter(
     inputs: &[usize],
     active: &[usize],
     body: &Body,
-    local_names: &names::LocalNames,
+    context: &Context,
     has_timer: bool,
     has_kept: bool,
 ) -> String {
-    let library = runtime::NAMESPACE;
     let mut wakes = vec![REF_START_DESIGNATED.to_string()];
     if has_timer {
         wakes.push(super::scheduling::TIMER_WOKE.to_string());
@@ -2046,10 +2278,7 @@ fn ref_start_filter(
         if !active.contains(&local) {
             continue;
         }
-        let name = local_names.local(&body.locals, local);
-        wakes.push(format!(
-            "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
-        ));
+        wakes.push(context.input_woke(body, local));
     }
     let indent = INDENT.repeat(2);
     let inner = INDENT.repeat(3);
@@ -2092,9 +2321,8 @@ fn observer_wake_filter(
     active: &[usize],
     also_woken: &[String],
     body: &Body,
-    local_names: &names::LocalNames,
+    context: &Context,
 ) -> String {
-    let library = runtime::NAMESPACE;
     let observers: Vec<String> = observed
         .iter()
         .filter(|local| active.contains(local))
@@ -2105,17 +2333,11 @@ fn observer_wake_filter(
     }
     let mut wakes = also_woken.to_vec();
     for &local in inputs.iter().filter(|local| active.contains(local)) {
-        let name = local_names.local(&body.locals, local);
-        let woke = if observed.contains(&local) {
-            format!(
-                "::{library}::fn_modified({name}, {}, {})",
-                names::input_observer(local),
-                names::input_held(local)
-            )
-        } else {
-            format!("::{library}::ticked({name})")
-        };
-        wakes.push(format!("(::{library}::fn_is_active({name}) && {woke})"));
+        if !observed.contains(&local) {
+            wakes.push(context.input_woke(body, local));
+            continue;
+        }
+        wakes.push(observed_woke(context, body, local));
     }
     let indent = INDENT.repeat(2);
     format!(
@@ -2186,6 +2408,101 @@ fn reads_out(context: &Context, statements: &[Stmt]) -> bool {
         };
     });
     found
+}
+
+/// True where the call of `callee` gives `out`, by `is_out`, or a part of it,
+/// to a `var` endpoint parameter (FN-15), which only a native declares.
+fn lends_out(
+    program: &hgl_analyser::Program,
+    callee: &Callee,
+    arguments: &[Argument],
+    is_out: &dyn Fn(usize) -> bool,
+) -> bool {
+    let Some((module, declaration)) = callee.declaration() else {
+        return false;
+    };
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
+        return false;
+    };
+    arguments.iter().any(|argument| {
+        let taken = argument
+            .parameter
+            .and_then(|index| signature.parameters.get(index))
+            .is_some_and(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)));
+        let root = match &argument.value.kind {
+            ExprKind::EndpointOf(local) => Some(*local),
+            ExprKind::ChildEndpointOf(child) => child.place_root().local_read(),
+            _ => None,
+        };
+        taken && root.is_some_and(is_out)
+    })
+}
+
+/// True where a condition or the body of one of the handlers `running`, whose
+/// locals have `roles`, reads `last_modified(out)` (TIME-9).
+fn reads_last_modified(roles: &[Role], running: &[Handler<'_>]) -> bool {
+    let mut found = false;
+    let mut look = |node: Node<'_>| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } = &value.kind
+        {
+            found |= inputs
+                .iter()
+                .any(|&local| roles.get(local) == Some(&Role::Out));
+        }
+    };
+    for handler in running {
+        walk_statement_nodes(handler.body, &mut look);
+        for condition in &handler.conditions {
+            condition.walk_nodes(&mut look);
+        }
+    }
+    found
+}
+
+/// True where the handlers `running`, whose locals have `roles`, can both
+/// invalidate `out` and write it in one evaluation (TIME-3, TIME-7).
+fn marks_invalidation(
+    program: &hgl_analyser::Program,
+    roles: &[Role],
+    running: &[Handler<'_>],
+) -> bool {
+    let is_out = |local: usize| roles.get(local) == Some(&Role::Out);
+    let (mut invalidates, mut writes) = (false, false);
+    for handler in running {
+        let mut look = |node: Node<'_>| match node {
+            Node::Statement(statement) => {
+                writes |= match statement {
+                    Stmt::Return { value, .. } => value.is_some(),
+                    Stmt::Assign { local, .. } => is_out(*local),
+                    Stmt::AssignPlace { place, .. } => {
+                        place.place_root().local_read().is_some_and(is_out)
+                    }
+                    _ => false,
+                };
+            }
+            Node::Expression(value) => match &value.kind {
+                ExprKind::Endpoint {
+                    operation: EndpointOperation::Invalidate,
+                    inputs: Some(inputs),
+                } => invalidates |= inputs.iter().copied().any(is_out),
+                ExprKind::Call {
+                    callee, arguments, ..
+                } => writes |= lends_out(program, callee, arguments, &is_out),
+                _ => {}
+            },
+        };
+        // The condition runs before the body, and may invalidate `out`
+        // (CTRL-9).
+        for condition in &handler.conditions {
+            condition.walk_nodes(&mut look);
+        }
+        walk_statement_nodes(handler.body, &mut look);
+    }
+    invalidates && writes
 }
 
 /// `text` inside the namespace `namespace`, under the module's own.

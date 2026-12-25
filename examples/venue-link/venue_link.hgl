@@ -6,11 +6,12 @@ export struct Quote {
     ask: f64
 }
 
-# What crosses to the venue and back: a symbol asked for, and its quotes.
-channel venue(symbol: str) -> atomic<Quote>
+# What crosses to the venue and back: the symbols asked for, and their quotes.
+channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
 
-# The link itself, in C++: native/hgraph/examples/venue_link.cpp.
-export native adaptor simulated_venue{first: f64, quotes: i64 = 3} serves venue
+# The link itself, in C++: native/hgraph/examples/venue_link.cpp. It sends no
+# quote while the program has max_ahead of them that it is not done with.
+export native adaptor simulated_venue{first: f64, quotes: i64 = 3, max_ahead: i64 = 2} serves venue
 
 export feed mid() -> f64
 export feed link() -> str
@@ -24,8 +25,8 @@ fn described(status: channel_status) -> str {
 }
 
 # The one place that calls the channel. Its clients see two feeds.
-export adaptor quoted{symbol: str} serves mid, link {
-    mid = midpoint(venue(symbol))
+export adaptor quoted{symbols: set<str>} serves mid, link {
+    mid = midpoint(venue(symbols))
     link = described(venue.status)
 }
 
@@ -37,14 +38,21 @@ const fn prices(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in s
 const fn texts(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
 
 integration_test each_quote_arrives_in_a_cycle_of_its_own {
-    bind quoted{symbol: "VOD.L"}
+    bind quoted{symbols: {"VOD.L",}}
     bind{max_pending: 100} simulated_venue{first: 100.0}
     let seen = run{length: 500ms} mids()
     assert prices(seen) == [100.0, 100.5, 101.0]
 }
 
+integration_test a_venue_may_be_held_to_one_quote_at_a_time {
+    bind quoted{symbols: {"VOD.L",}}
+    bind simulated_venue{first: 100.0, quotes: 4, max_ahead: 1}
+    let seen = run{length: 500ms} mids()
+    assert prices(seen) == [100.0, 100.5, 101.0, 101.5]
+}
+
 integration_test the_link_says_how_it_is {
-    bind quoted{symbol: "VOD.L"}
+    bind quoted{symbols: {"VOD.L",}}
     bind simulated_venue{first: 100.0}
     let seen = run{length: 500ms} links()
     assert texts(seen) == ["not_connected", "connecting", "connected"]

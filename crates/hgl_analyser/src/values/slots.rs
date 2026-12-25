@@ -86,6 +86,9 @@ pub(super) struct Slot<'a> {
 }
 
 impl Slot<'_> {
+    /// True for a slot counted when arguments are given by position: no pack
+    /// and no configuration (EXPR-2, FN-18). Whether a call takes any by
+    /// position is for [`Takes`].
     pub(super) fn takes_position(&self) -> bool {
         !self.configuration && self.pack.is_none()
     }

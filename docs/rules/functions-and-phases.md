@@ -51,6 +51,7 @@ hgraph: partial
   or returned from a graph.
 - A nonempty tuple with supported member forms publishes all its positions together
   at graph start (TIME-7).
+- A value of an ordinary type `T?`, a null among them, publishes once at graph start (#449).
 - An ordinary struct wired into an `atomic` of it publishes once on its one endpoint
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
   wired; two that wire it rank by what their atomics hold. Atomic lists, sets,
@@ -233,6 +234,10 @@ hgraph: partial
 - A graph's `p == null` is `true`, and `p != null` is `false`, when the connection `p`, a
   nullable or a `result` (ERR-15), loses its value (#2584). The `result` may be the
   call itself, held by a `let` or relayed by a graph call (#2155).
+- The helper is not called while a struct, a tuple, a fixed list or a window in
+  an argument, however deep, is valid and not all valid (`hglrt::fn_admitted`,
+  core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
+  ERR-15), then every argument is asked, then defaults and values are bound.
 - Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
@@ -244,7 +249,7 @@ analyser: partial
 
 lowering: partial
 
-- Says which lifted inputs are read only where all valid: a struct, a tuple, a fixed list or a window (`hgl_lower::types::admitted_all_valid`).
+- Says which lifted inputs can hold the call back while valid: a struct, a tuple, a fixed list or a window, or an unsized list or a dictionary that holds one (`hgl_lower::types::may_hold_back`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -312,7 +317,7 @@ parser: done
 
 analyser: partial
 
-- Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
+- `modified(out)` of a `ref` result is `out.tick_read`, as of any result, and `delta_value(out)` is `ref.read`; in `start` each is the lifecycle error alone (TIME-9)
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A function fits a function type whether or not either marks its result `ref`, and the mark does not rank two function types (FN-17b, GEN-12). Where the type marks its result and the function does not, the function's own output is the connection
 - A value function given where the program writes `fn(...)` fits an `atomic<S>` input as its S and a window input as its list, as a lifted call of it does (FN-17a, GEN-5d). A temporal function does not. Left: a member of a collection given to `map`, `map(qty, orders)` over a `dict<str, atomic<Order>>`
@@ -439,7 +444,7 @@ parser: partial
 
 analyser: partial
 
-- In a node hook a whole temporal pack forwards borrowed views to endpoint parameters. A matched ordinary value slot requires the corresponding input read guard, and takes the entry's payload, a window's list and an atomic's value, as an index of the pack does, in a function's and an operator's call. Each entry is read by its own key and the input's own type, which the spread carries, so a guard on one entry proves only that entry (FN-12, TIME-4, TYPE-9, TYPE-11; `values/forwarded_packs.rs`, tested in `tests/analyser/temporal_bodies.rs`).
+- In a node hook a whole temporal pack forwards borrowed views to endpoint parameters. A matched ordinary value slot requires the corresponding input read guard, and takes the entry's payload, a window's list and an atomic's value, as an index of the pack does, in a function's and an operator's call. Each entry is read by its own key and the input's own type, which the spread carries, so a guard on one entry proves only that entry (FN-12, TIME-4, TYPE-9, TYPE-11; `values/pack_entries.rs`, tested in `tests/analyser/temporal_bodies.rs`).
 
 - Reads a parameter pack entry by a constant name or position. The instance supplies the entry type. A missing key reports `pack.name` using its written spelling, with an instantiated generic parameter shown as the value supplied (GEN-17, UNIT-13).
 - A selected pack-key branch can read the entry's value and its member type. A projection in an untaken branch does not ask for the key (CTRL-16, GEN-17).

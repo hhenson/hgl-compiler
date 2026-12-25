@@ -8,8 +8,9 @@ use crate::body::terms::Aggregate;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::fit::{nullable, open, placed};
-use crate::hir::{self, Expr, ExprKind};
+use super::fit::{nullable, placed};
+use super::list_extent::ListConstant;
+use crate::hir::{Expr, ExprKind};
 use crate::program::Program;
 
 use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
@@ -161,127 +162,11 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
-    /// from its properties.
-    ///
-    /// TYPE-16: "One that is a type of its own is constructed by its
-    /// properties, by name ... A property left out is empty, or null
-    /// for a struct's field, a nullable's `value`, and a list's
-    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
-    /// written as one is."
-    ///
-    /// A delta that is another type the language has, a scalar's, a
-    /// tuple's or a window's, has no constructor: the owner on
-    /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
-    /// `delta.argument_name`, the empty form included". Each property
-    /// it names is reported, or the constructor where it names none. The
-    /// constructor of a delta not known yet, a generic parameter's, is
-    /// not read. `None` where the call constructs no delta: the caller
-    /// reads its arguments for what they report themselves.
-    pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
-        // TYPE-16, ERR-9: recovery inserts a missing positional input
-        // when the entire argument list is absent. Only a written `()`
-        // asks the constructor to check an empty set of properties.
-        if node.inputs().iter().any(|input| {
-            input.role == crate::body::terms::Role::Positional
-                && !node.body().origin(input.at).is_written()
-        }) {
-            return Some((ExprKind::Unread, Type::Unknown));
-        }
-        let written = self.written_type_at(node.owner, node.used);
-        let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
-            _ => None,
-        };
-        if let Some(ty) = written.as_deref()
-            && !matches!(ty, Type::Delta(_))
-            && !open(ty)
-        {
-            let ty = ty.clone();
-            self.no_delta_constructor(node, &ty);
-            return None;
-        }
-        let (Some(ty), Some(properties)) = (written, properties) else {
-            return None;
-        };
-        let ty = ty.into_owned();
-        // TYPE-16/18: a delta of a Type-holding operand has been rejected
-        // at the operand (`delta.unsupported_shape`). Its property types
-        // cannot be used, so no argument is fitted against them: a type
-        // mismatch there would cascade from that rejection (ERR-9).
-        let forbidden = matches!(&ty, Type::Delta(of)
-            if self.env.program.holds_type_value(of) == Ok(true));
-        let mut given = vec![false; properties.len()];
-        let mut arguments = Vec::new();
-        // Each property given, with its value as written and its type,
-        // for the constants among its entries.
-        let mut written = Vec::new();
-        for (name, value) in self.supplied(node) {
-            let position = name.as_ref().and_then(|name| {
-                properties
-                    .iter()
-                    .position(|(property, _)| property == name.text.as_ref())
-            });
-            let Some(position) = position else {
-                // A name that is no property of the delta. An argument
-                // with no name has none to report.
-                if let Some(name) = &name {
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Name,
-                            codes::DELTA_ARGUMENT_NAME,
-                            Location::new(self.env.file, name.span),
-                            format!("`{ty}` has no property `{}`", name.text.as_ref()),
-                            "TYPE-16",
-                        )
-                        .with_note(format!("it has {}", listed(&properties))),
-                    );
-                }
-                arguments.push(hir::Argument {
-                    parameter: None,
-                    pack: None,
-                    value: self.expression_use(value, Some(&Type::Unknown)),
-                });
-                continue;
-            };
-            if std::mem::replace(&mut given[position], true)
-                && let Some(name) = &name
-            {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::DELTA_DUPLICATE_ARGUMENT,
-                    Location::new(self.env.file, name.span),
-                    format!("`{}` is given twice", name.text.as_ref()),
-                    "TYPE-16",
-                ));
-            }
-            let (property, expected) = &properties[position];
-            let read = self.expression_use(value, Some(expected));
-            let place = format!("the property `{property}`");
-            let before = self.results.diagnostics.len();
-            let fitted = self.fit(read, expected, &place);
-            if forbidden {
-                // The operand is already rejected; what the property's
-                // type reports of the argument is not kept.
-                self.results.drop_diagnostics(before);
-            }
-            arguments.push(hir::Argument {
-                parameter: Some(position),
-                pack: None,
-                value: fitted,
-            });
-            written.push((position, value, expected.clone()));
-        }
-        self.delta_overlap(&ty, &written);
-        self.delta_bounds(node, &ty, &written);
-        Some((ExprKind::Delta { arguments }, ty))
-    }
-
     /// Reports the constructor at `node`, of
     /// a delta that is `ty`, another type the language has: at each
     /// property it names, or at the constructor where it names none
     /// (TYPE-16, `delta.argument_name`).
-    fn no_delta_constructor(&mut self, node: Written<'_>, ty: &Type) {
+    pub(super) fn no_delta_constructor(&mut self, node: Written<'_>, ty: &Type) {
         let names: Vec<_> = self.supplied(node).filter_map(|(name, _)| name).collect();
         let places = if names.is_empty() {
             vec![(Location::new(self.env.file, node.span()), None)]
@@ -325,11 +210,11 @@ impl<'a> Typer<'a> {
     /// with what it is as a constant of the property's element or key
     /// type (`crate::constant`). One that is no constant is known only
     /// as the program runs, and is left out.
-    fn delta_entries(
+    fn delta_entries<'w>(
         &self,
-        written: &[(usize, Written<'_>, Type)],
+        written: &[(usize, Written<'w>, Type)],
         position: usize,
-    ) -> Vec<(Location, ConstantValue)> {
+    ) -> Vec<(Written<'w>, ConstantValue)> {
         let mut entries = Vec::new();
         for (_, value, ty) in written.iter().filter(|(at, _, _)| *at == position) {
             let element = match ty {
@@ -355,7 +240,7 @@ impl<'a> Typer<'a> {
                     entry
                 };
                 if let Ok(constant) = self.read_value(entry, Some(element)) {
-                    entries.push((entry.at(), constant));
+                    entries.push((entry, constant));
                 }
             }
         }
@@ -379,7 +264,7 @@ impl<'a> Typer<'a> {
     /// TYPE-16f.1, GEN-7: a bound that names a generic value parameter
     /// is held in each instance, which reads this body again with the
     /// parameter's argument in place.
-    fn delta_bounds(
+    pub(super) fn delta_bounds(
         &mut self,
         node: Written<'_>,
         ty: &Type,
@@ -414,6 +299,7 @@ impl<'a> Typer<'a> {
             Some(ConstantValue::Int(size)) => Some(*size),
             _ => None,
         };
+        let mut constants = Vec::new();
         // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
         // written for `size_modified` gives, when it is no reduction.
         let given = written
@@ -422,6 +308,7 @@ impl<'a> Typer<'a> {
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
+                constants.push((*value, constant.clone()));
                 match constant {
                     ConstantValue::Int(size) if size >= 0 => Some(size),
                     _ => None,
@@ -431,8 +318,10 @@ impl<'a> Typer<'a> {
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
-            for (at, value) in self.delta_entries(written, position) {
+            for (entry, value) in self.delta_entries(written, position) {
+                let at = entry.at();
                 note_symbolic(&value, at);
+                constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
                 };
@@ -452,6 +341,27 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 outside.push((at, value, bound));
+            }
+        }
+        // UNIT-13: an `updated` or a `removed` that names a null constant.
+        for (_, value, expected) in written.iter().filter(|(position, _, _)| *position < 2) {
+            if value.ungrouped().aggregate().is_none()
+                && let Ok(constant @ ConstantValue::Null) = self.read_value(*value, Some(expected))
+            {
+                constants.push((*value, constant));
+            }
+        }
+        for (written, value) in constants {
+            let value = match value {
+                ConstantValue::Int(value) => ListConstant::Int(value),
+                ConstantValue::Null => ListConstant::Null,
+                _ => continue,
+            };
+            // EXPR-1: the typed value has the place of what a group holds,
+            // or the group's.
+            for at in [written.at(), written.ungrouped().at()] {
+                let known = self.delta_constants.entry(at).or_insert(Some(value));
+                *known = known.filter(|known| *known == value);
             }
         }
         let rejected = !outside.is_empty();
@@ -490,7 +400,7 @@ impl<'a> Typer<'a> {
     /// second. What is compared is each entry written as a literal; one
     /// that is not is known only as the graph runs, which "makes no
     /// check". The later of the two entries is reported.
-    fn delta_overlap(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
+    pub(super) fn delta_overlap(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
         let Type::Delta(of) = ty else {
             return;
         };
@@ -508,7 +418,8 @@ impl<'a> Typer<'a> {
             let clash = removed
                 .iter()
                 .find(|(_, other)| other.equals(&value) == Some(true))
-                .map(|(gone, _)| *gone);
+                .map(|(gone, _)| gone.at());
+            let changed = changed.at();
             if let Some(gone) = clash {
                 let later = if gone.span.start > changed.span.start {
                     gone
@@ -553,7 +464,7 @@ fn fixed_bounds(size: Option<i64>) -> String {
 
 /// The names of a delta's properties, for a message: `` `added` and
 /// `removed` ``.
-fn listed(properties: &[(String, Type)]) -> String {
+pub(super) fn listed(properties: &[(String, Type)]) -> String {
     let names: Vec<String> = properties
         .iter()
         .map(|(name, _)| format!("`{name}`"))

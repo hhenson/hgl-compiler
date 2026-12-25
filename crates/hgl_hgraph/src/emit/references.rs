@@ -44,7 +44,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::lists::fixed_list;
 use super::names;
-use super::nodes::{Kind, OUT, STATE};
+use super::nodes::{Context, Kind, OUT, STATE};
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -459,7 +459,7 @@ impl Emitter<'_> {
         &self,
         designated: &Designations,
         body: &Body,
-        local_names: &names::LocalNames,
+        context: &Context,
         inputs: &[usize],
         active: &[usize],
         also_woken: &[String],
@@ -523,11 +523,10 @@ impl Emitter<'_> {
             .iter()
             .filter(|local| changes || active.contains(local))
             .map(|&local| {
-                let input = local_names.local(&body.locals, local);
                 if changes {
-                    format!("(({input}.modified() || {input}.invalidated()) && {input}.active())")
+                    context.input_woke(body, local)
                 } else {
-                    format!("{input}.modified() || {input}.invalidated()")
+                    context.input_ticked(body, local)
                 }
             })
             .collect();
@@ -672,7 +671,10 @@ impl Emitter<'_> {
     /// The statements, `depth` levels in, that make the result of the node
     /// of `signature` designate `value`, what a `return` or an `out =`
     /// names (FN-16), in `scope`, the node's hook. `None` where it is not
-    /// written yet, which is reported.
+    /// written yet, which is reported. Where the evaluation can invalidate
+    /// `out`, they check that it has not (TIME-7) once the index or the key
+    /// has been read, which may itself invalidate it, and before anything of
+    /// the result changes.
     fn designation(
         &mut self,
         scope: &mut Scope,
@@ -684,6 +686,7 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(depth);
         let following = followed(signature, body);
         let namespace = runtime::NAMESPACE;
+        let admitted = self.admitted_designation(&indent);
         let follow =
             |view: &str| format!("{indent}::{namespace}::follow_designation({view}, {OUT});\n");
         match designated(&body.locals, Some(signature), value) {
@@ -693,7 +696,7 @@ impl Emitter<'_> {
                     // current designation when the `return` executes ...
                     // the result keeps the sampled designation until the
                     // node writes its result again": nothing is followed.
-                    let mut text = String::new();
+                    let mut text = admitted;
                     if !following.is_empty() {
                         text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
                     }
@@ -715,7 +718,7 @@ impl Emitter<'_> {
                     return None;
                 };
                 Some(format!(
-                    "{indent}{DESIGNATES} = {place};\n{}",
+                    "{admitted}{indent}{DESIGNATES} = {place};\n{}",
                     follow(&whole.follower())
                 ))
             }
@@ -756,7 +759,7 @@ impl Emitter<'_> {
                 // evaluated", as the child at it does (`hglrt::child`).
                 Some(format!(
                     "{indent}const ::hgraph::Int {held} = ::{namespace}::designated_position({index}, {size});\n\
-                     {indent}{DESIGNATES} = {base} + {held};\n\
+                     {admitted}{indent}{DESIGNATES} = {base} + {held};\n\
                      {indent}{OUT}.set(::{namespace}::designation_of({held}, {}));\n",
                     views.join(", ")
                 ))
@@ -777,8 +780,9 @@ impl Emitter<'_> {
                 let place = following.iter().position(|item| item == &endpoint)?;
                 let view = endpoint.follower();
                 let position = self.expression(scope, index);
+                let (held, position) = self.held_selector(&indent, admitted, position);
                 Some(format!(
-                    "{indent}::{namespace}::designate_element({view}, {position}, {STATE}.modify().{view}, {OUT});\n\
+                    "{held}{indent}::{namespace}::designate_element({view}, {position}, {STATE}.modify().{view}, {OUT});\n\
                      {indent}{DESIGNATES} = {place};\n"
                 ))
             }
@@ -796,8 +800,9 @@ impl Emitter<'_> {
                 let place = following.iter().position(|item| item == &endpoint)?;
                 let view = endpoint.follower();
                 let key = self.expression(scope, index);
+                let (held, key) = self.held_selector(&indent, admitted, key);
                 Some(format!(
-                    "{indent}::{namespace}::designate_key({view}, {key}, {STATE}.modify().{view}, {OUT});\n\
+                    "{held}{indent}::{namespace}::designate_key({view}, {key}, {STATE}.modify().{view}, {OUT});\n\
                      {indent}{DESIGNATES} = {place};\n"
                 ))
             }
@@ -811,7 +816,7 @@ impl Emitter<'_> {
                     return None;
                 };
                 Some(format!(
-                    "{indent}{DESIGNATES} = {place};\n{}",
+                    "{admitted}{indent}{DESIGNATES} = {place};\n{}",
                     follow(&field.follower())
                 ))
             }
@@ -820,6 +825,26 @@ impl Emitter<'_> {
                 None
             }
         }
+    }
+
+    /// The statements that stand before a designation by `selector`, an index
+    /// or a key, and what the designation is given for it: where `admitted`,
+    /// the check of the result, is needed, the selector is read once into a
+    /// local ahead of it.
+    fn held_selector(
+        &mut self,
+        indent: &str,
+        admitted: String,
+        selector: String,
+    ) -> (String, String) {
+        if admitted.is_empty() {
+            return (admitted, selector);
+        }
+        let held = names::temporary("selector", self.temporary());
+        (
+            format!("{indent}const auto {held} = {selector};\n{admitted}"),
+            held,
+        )
     }
 
     /// CTRL-2, TIME-10, FN-16 (core's END-10): reference and value routing

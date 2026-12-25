@@ -5,7 +5,7 @@ use std::ptr;
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
 use hgl_analyser::{Detail, Program, Scalar, Type};
 
-use crate::instances::CallableLimits;
+use crate::instances::{CallableLimits, Suffixes};
 
 use super::{PASSES, body, declaration, program, returned};
 
@@ -900,4 +900,18 @@ const fn first() -> i64 => outer(identity, 1)
     assert_eq!(lowered.instances.declared(module, outer).len(), 1);
     let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, PASSES, &mut diagnostics);
     assert!(lowered.instances.declared(module, outer).is_empty());
+}
+
+/// GEN-2 (#1500): each instance of a declaration has a suffix of its own.
+/// Where the arguments of two read alike a number is added, that of the
+/// instances before it, and one that is taken is passed over.
+#[test]
+fn instances_whose_arguments_read_alike_are_numbered() {
+    let mut suffixes = Suffixes::default();
+    let given =
+        ["f64", "str", "a_b", "a_b_4", "a_b", "a_b_5", "a_b"].map(|plain| suffixes.add(plain));
+    assert_eq!(
+        given,
+        ["f64", "str", "a_b", "a_b_4", "a_b_5", "a_b_5_5", "a_b_6"]
+    );
 }

@@ -94,55 +94,17 @@ impl InstanceArguments<'_> {
 }
 
 impl CheckedInstance {
-    /// Visit calls and references in the final body, including nested functions.
-    pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
-        crate::values::walk_body_calls(&self.body, visit);
-    }
-
     /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
     /// lines where it reads them (FN-20).
     pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         self.walk_calls(visit);
         if let Some(lines) = &self.expectations {
-            crate::values::walk_body_calls(&lines.as_body(), visit);
+            crate::instance_set::walk_body_calls(&lines.as_body(), visit);
         }
     }
 }
 
 impl Program {
-    /// The operator's configuration default inherited by a candidate's parameter
-    /// at `slot` (GEN-6). Candidate-only configuration has its own default.
-    pub fn inherited_configuration_default(
-        &self,
-        callee: &Callee,
-        slot: usize,
-    ) -> Option<&DefaultExpr> {
-        let Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            ..
-        } = callee
-        else {
-            return None;
-        };
-        let owner = self.modules.get(operator.0)?;
-        let Detail::Callable(public) = owner.details.get(operator.1)? else {
-            return None;
-        };
-        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
-        else {
-            return None;
-        };
-        let index = public
-            .candidate_parameters(candidate)
-            .position(|index| index == Some(slot))?;
-        if !public.parameters[index].configuration {
-            return None;
-        }
-        owner.defaults.get(operator.1)?.get(index)?.as_ref()
-    }
-
     /// Places the operator's generic arguments in a checked configuration default.
     /// Its declaration references still name the operator's defining scope (UNIT-7).
     /// The selected configuration parameter gives the default its type (UNIT-8).
@@ -164,38 +126,6 @@ impl Program {
             parameter,
             diagnostics,
         )
-    }
-
-    /// GEN-6/10/17: inherited defaults use the public operator's packs,
-    /// preserving reflected keys and falling back to positional tuple arguments.
-    /// This applies even when the selected candidate has no generics.
-    pub(crate) fn operator_default_packs(
-        &self,
-        operator: (usize, usize),
-        generics: &[Argument],
-        reflected: &[TypePackArgument],
-    ) -> Vec<TypePackArgument> {
-        let Detail::Callable(signature) = &self.modules[operator.0].details[operator.1] else {
-            return Vec::new();
-        };
-        signature
-            .generics
-            .iter()
-            .zip(generics)
-            .enumerate()
-            .filter_map(|(index, (generic, argument))| {
-                if !matches!(generic.kind, crate::GenericKind::Pack { .. }) {
-                    return None;
-                }
-                if let Some(pack) = reflected.iter().find(|pack| pack.parameter == index) {
-                    return Some(pack.clone());
-                }
-                let Argument::Type(Type::Tuple(types)) = argument else {
-                    return None;
-                };
-                Some(TypePackArgument::positional(index, types.clone()))
-            })
-            .collect()
     }
 
     /// Places a default in its defining callable's scope and fits it

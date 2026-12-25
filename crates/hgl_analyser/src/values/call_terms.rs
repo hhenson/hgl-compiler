@@ -103,6 +103,8 @@ pub(super) struct CallbackLawInput {
     pub(super) value: CallbackLawValue,
 }
 
+/// What is known of the sibling: its value, that it is an anonymous function,
+/// or the name written for it.
 pub(super) enum CallbackLawValue {
     Static(Box<Expr>),
     Anonymous,
@@ -207,6 +209,8 @@ impl Given {
         }
     }
 
+    /// True for a checked child read as it is, which neither its place nor the
+    /// call typed (TIME-1).
     pub(super) fn reads_child(&self) -> bool {
         !self.by_place
             && self.explicit.is_none()

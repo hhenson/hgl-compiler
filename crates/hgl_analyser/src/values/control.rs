@@ -901,7 +901,7 @@ impl<'a> Typer<'a> {
         // GEN-17: `arg_keys` takes a single type pack name. The resolver
         // looked the name up rather than the form itself.
         let collection = iterable.clone();
-        let Some(pack) = super::forwarded_packs::pack_operand(&collection).filter(|_| {
+        let Some(pack) = super::pack_entries::pack_operand(&collection).filter(|_| {
             !collection.configured()
                 && collection
                     .view()
@@ -934,7 +934,7 @@ impl<'a> Typer<'a> {
         let name_at = Location::new(self.env.file, name.span);
         let mut passes = Vec::new();
         for key in pack.keys.iter().cloned() {
-            let Some(argument) = super::forwarded_packs::pack_key_argument(&key) else {
+            let Some(argument) = super::pack_entries::pack_key_argument(&key) else {
                 continue;
             };
             // Each pass binds the key as its constant and composes the

@@ -8,6 +8,8 @@
 
 // The node keeps what its source's body reaches in a `std::unique_ptr`,
 // where it does not move.
+#include <hglrt/endpoints.h>
+
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -19,10 +21,50 @@ namespace hglrt {
 
 /// TIME-3, TIME-11, END-4: an active input wakes the node on a
 /// publication or a transition to invalid. The caller checks activity
-/// separately since passive inputs can also report either event.
+/// separately since passive inputs can also report either event. hgraph's
+/// `invalidated` sees a scalar cleared in place alone; `LossWatch` sees
+/// every other loss.
 template <class E>
 bool ticked(const E& input) {
     return input.modified() || input.invalidated();
+}
+
+/// Whether an active input lost its value since its node last evaluated
+/// (TIME-3, END-4), whatever its type and however it lost it: a collection
+/// whose last child went, an entry whose key went or that the key no longer
+/// selects, a designation withdrawn. hgraph wakes the node for each with
+/// `modified` and `invalidated` false, so the node's state keeps, in `held`,
+/// whether the input was valid while active as the last evaluation ended.
+///
+/// It is made as `eval` is entered, before anything that can fail, and
+/// writes `held` as `eval` ends, by a failure too (ERR-8): a loss is one
+/// wake. A passive input holds nothing, and one made active in the
+/// evaluation holds the validity it has there, not that of before its pause.
+template <class E>
+class [[nodiscard]] LossWatch {
+  public:
+    LossWatch(const E& input, bool& held)
+        : input_(input), held_(held), lost_(held && !fn_valid(input)) {}
+    ~LossWatch() { held_ = fn_is_active(input_) && fn_valid(input_); }
+
+    LossWatch(const LossWatch&) = delete;
+    LossWatch& operator=(const LossWatch&) = delete;
+    LossWatch(LossWatch&&) = delete;
+    LossWatch& operator=(LossWatch&&) = delete;
+
+    /// Whether the input was valid and is not.
+    [[nodiscard]] bool lost() const noexcept { return lost_; }
+
+  private:
+    const E& input_;
+    bool& held_;
+    bool lost_;
+};
+
+/// `ticked` of an input whose losses `watch` sees.
+template <class E>
+bool ticked(const E& input, const LossWatch<E>& watch) {
+    return ticked(input) || watch.lost();
 }
 
 // ---- What a source's body reaches (SOURCE-1, TIME-8) ------------------------

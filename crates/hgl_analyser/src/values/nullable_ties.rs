@@ -1969,12 +1969,7 @@ impl Typer<'_> {
         // guarantee it at the read too.
         if let Some(result) = &at_read.success
             && !candidate.kind.candidate().is_some_and(|(role, _)| {
-                super::candidate_contracts::guarantees_success(
-                    trial.public,
-                    &at_read.taken,
-                    role,
-                    result,
-                )
+                super::candidates::guarantees_success(trial.public, &at_read.taken, role, result)
             })
         {
             return false;

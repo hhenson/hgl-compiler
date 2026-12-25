@@ -234,7 +234,8 @@ struct DumpArgs {
     #[arg(required = true, value_name = "ROOT", value_parser = project::given_root())]
     roots: Vec<SourcePath>,
 
-    /// Analyse as a production build does, without the test view.
+    /// Analyse as a production build does, without the test view and the
+    /// documentation examples (SDOC-9).
     #[arg(long)]
     production: bool,
 
@@ -912,7 +913,11 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
         files: parsed,
         mut diagnostics,
         ..
-    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program_as_written(
+        &arguments.roots,
+        arguments.limits.limits(),
+        !arguments.production,
+    ) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -940,7 +945,11 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
         files: parsed,
         mut diagnostics,
         ..
-    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program_as_written(
+        &arguments.roots,
+        arguments.limits.limits(),
+        !arguments.production,
+    ) {
         Ok(program) => program,
         Err(status) => return status,
     };

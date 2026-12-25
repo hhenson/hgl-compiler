@@ -1,6 +1,7 @@
 //! The temporal form of a scalar: the family of the dispatch point
 //! (`forms`) that writes a temporal value of `i64`, `f64`, `bool`, `str`
-//! and the other scalars. Part of the transpiler, the last stage.
+//! and the other scalars, and of the id of a client or of a request of a
+//! service (CSVC-23). Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -19,6 +20,7 @@ use hgl_analyser::{Scalar, Type};
 use super::Emitter;
 use super::forms::Family;
 use super::graphs::WIRING;
+use super::keyed::id;
 use super::statements::Scope;
 use super::types::cpp_type;
 use crate::runtime;
@@ -28,11 +30,14 @@ pub(super) struct Scalars;
 
 /// The C++ type of `ty` where it is a scalar this family writes: every
 /// one but `any`, which has no C++ type yet (TYPE-2, TYPE-8: `timezone`
-/// and `zoned_time` are hgraph's `ZoneId` and `ZonedTime`).
+/// and `zoned_time` are hgraph's `ZoneId` and `ZonedTime`), or an id of
+/// core's, the library's own scalar (service_ids.h).
 fn scalar(emitter: &Emitter, ty: &Type) -> Option<String> {
     match ty {
         Type::Scalar(Scalar::Any) => None,
         Type::Scalar(_) => cpp_type(emitter.program, ty),
+        // CSVC-23: an id has no parts, so it is one endpoint, published whole.
+        _ if id(emitter.program, ty) => cpp_type(emitter.program, ty),
         _ => None,
     }
 }

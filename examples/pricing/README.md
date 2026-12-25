@@ -59,31 +59,26 @@ const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
 ```
 
-```hgl
-const fn quote_of(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
-```
-
 `fair` is a graph: its body has no node-only construct, so it describes
 how the pieces connect and runs nothing itself ([FN-2][functions]):
 
 ```hgl
 export fn fair(bid: f64, ask: f64, skew_bps: f64) -> f64 {
-    let market = quote_of(bid, ask)
+    let market = Quote(bid: bid, ask: ask)
     return shifted(mid_of(market), skew_bps)
 }
 ```
 
-`quote_of`, `mid_of` and `shifted` are value functions given connections,
-so each is lifted: it becomes a node that calls the function with the
-current values each time an input ticks, and publishes the result
-([FN-6][functions]). A lifted call is made only once each input it needs
-is valid ([FN-11][functions]): so the first quote waits for both sides,
-and each later tick of either side gives a new one. `shifted` reprices on
-a new mid and on a new skew alike.
+`market` is a quote made of connections: its `bid` is the `bid` given, its
+`ask` the `ask`, and no node is made ([TYPE-5][types]).
 
-This example uses a lifted value function because the hgraph target cannot
-yet compile a graph that constructs a quote directly from bid and ask
-connections (hgl-compiler#1225).
+`mid_of` and `shifted` are value functions given connections, so each is
+lifted: it becomes a node that calls the function with the current values
+each time an input ticks, and publishes the result ([FN-6][functions]). A
+lifted call is made only once each input it needs is valid, a quote where
+both its sides are ([FN-11][functions]): so the first mid waits for both,
+and each later tick of either gives a new one. `shifted` reprices on a new
+mid and on a new skew alike.
 
 A venue switch selects both sides of the market. `venue_mid` starts with the
 primary bid and ask. While the backup venue is selected, each binding follows
@@ -104,7 +99,7 @@ body with `state` or a `when` is one ([FN-2][functions]):
 export fn widest_spread_bps(bid: f64, ask: f64) -> f64 {
     state widest: f64 = 0.0
     when {
-        let spread = spread_bps_of(quote_of(bid, ask))
+        let spread = spread_bps_of(Quote(bid: bid, ask: ask))
         if spread > widest {
             widest = spread
             return widest
@@ -116,10 +111,10 @@ export fn widest_spread_bps(bid: f64, ask: f64) -> f64 {
 `state` comes before the hooks, and its value is kept from one evaluation
 to the next ([TIME-5][temporal], [TIME-6][temporal]). A `when` with no
 selector wakes on every input, and runs only where every input is valid
-([TIME-3][temporal]). Inside it, `quote_of` and `spread_bps_of` are called
-with values, as any value function is. The node publishes only when it
-returns a value, so a spread no wider than the last adds no tick
-([FN-7][functions]).
+([TIME-3][temporal]). Inside it, the quote is one of values, and
+`spread_bps_of` is called with it, as any value function is. The node
+publishes only when it returns a value, so a spread no wider than the last
+adds no tick ([FN-7][functions]).
 
 A source publishes values it makes itself. A body with a `yield` is one
 ([SOURCE-1][sources]); `yield every: value` publishes `value` `every`

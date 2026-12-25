@@ -1,26 +1,17 @@
 //! GEN-6 declaration checks for a candidate's parameter modifiers, result
 //! and its operator's requirements. The signature pass runs these before bodies are typed.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use super::candidates::{parameter_types, payload_fits, result_in_candidate};
 
-use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Diagnostics, Severity};
 
 use crate::constant::{Constants, Scope};
-use crate::declared::{
-    bind_result, names_one_of, result_types_differ, same_type, substitute_with_members,
-    substitute_with_packs, substitute_within, weight,
-};
-use crate::program::{Declaration, DeclarationKind, Program, Role};
-use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, Pack, Parameter, ReflectedPack,
-    Signature, Type,
-};
+use crate::declared::{bind_result, result_types_differ, substitute_within};
+use crate::program::{Declaration, DeclarationKind, Program};
+use crate::types::{Argument, Detail, GenericKind, Parameter, Signature, Type};
 use crate::{codes, error};
 
-use super::inference::pack_bounds;
 use super::requirements::declared_requirement;
-use super::unification::{infer, type_pack};
 
 mod ties;
 
@@ -194,78 +185,6 @@ fn result_error(expected: &Option<Type>, actual: &Option<Type>) -> Option<String
     }
 }
 
-/// GEN-6 and GEN-17: a reflected result uses the corresponding pack
-/// in the candidate's callback parameter, including a shared option key.
-/// Without the pack or key, only that member's type is still open.
-/// GEN-10: an exact homogeneous pack supplies its tuple elements.
-fn result_in_candidate(
-    result: &Type,
-    public: &Signature,
-    candidate: &Signature,
-    bindings: &[(Location, &Argument)],
-    parameters: &ParameterTypes<'_>,
-) -> Type {
-    let member = |at, _: &str, key: &Constant| {
-        Some(
-            parameters
-                .packs
-                .get(&at)
-                .and_then(|pack| reflected_member(public, candidate, pack, key))
-                .unwrap_or(Type::Unknown),
-        )
-    };
-    let sequence = |at| {
-        let pack = parameters
-            .tuple_pack
-            .as_ref()
-            .filter(|pack| pack.at == at)?;
-        Some(vec![pack.element.clone(); pack.count])
-    };
-    // Bound the expansion before allocating it. A pack the result does
-    // not refer to cannot affect the weight of the result.
-    let pack_weight = parameters
-        .tuple_pack
-        .as_ref()
-        .filter(|pack| names_one_of(result, &[pack.at]))
-        .map_or(1, |pack| pack.count.saturating_mul(weight(pack.element)));
-    substitute_with_packs(result, bindings, &member, &sequence, pack_weight)
-}
-
-/// A reflected member written in the candidate's pack and option scope.
-fn reflected_member(
-    public: &Signature,
-    candidate: &Signature,
-    pack: &ReflectedPack,
-    key: &Constant,
-) -> Option<Type> {
-    let mut key = key.clone();
-    if let ConstantValue::Parameter { at, name } = &key.value
-        && let Some(option) = public.generics.iter().find(|option| option.at == *at)
-    {
-        let given = candidate.generics.iter().find(|given| {
-            given.name == *name
-                && matches!((&option.kind, &given.kind),
-                    (GenericKind::Value(ty), GenericKind::Value(given_ty))
-                    if same_type(ty, given_ty) == Some(true))
-        })?;
-        key.value = ConstantValue::Parameter {
-            name: given.name.clone(),
-            at: given.at,
-        };
-    }
-    if matches!(
-        key.value,
-        ConstantValue::Unknown | ConstantValue::Unevaluated
-    ) {
-        return None;
-    }
-    Some(Type::PackMember {
-        pack: pack.at,
-        name: pack.name.clone(),
-        key,
-    })
-}
-
 /// An earlier error in either declaration can invalidate the comparison.
 fn declaration_has_error(
     program: &Program,
@@ -278,217 +197,6 @@ fn declaration_has_error(
             && diagnostic.primary.file == declaration.at.file
             && (span.start..span.end).contains(&diagnostic.primary.span.start)
     })
-}
-
-/// Bind the operator's generics from the corresponding candidate parameters.
-/// Conflicting bindings leave the contract unresolved for this declaration.
-fn parameter_types<'a>(
-    public: &Signature,
-    candidate: &'a Signature,
-    role: Role,
-) -> Option<ParameterTypes<'a>> {
-    let mut arguments = vec![None; public.generics.len()];
-    let mut from_parameter = arguments.clone();
-    let mut inputs = Vec::new();
-    let mut packs = HashMap::new();
-    let mut tuple_pack = None;
-    for (parameter, slot) in public
-        .parameters
-        .iter()
-        .zip(public.candidate_parameters(candidate))
-    {
-        let given = &candidate.parameters[slot?];
-        if parameter.pack != given.pack {
-            return None;
-        }
-        if parameter.pack == Some(Pack::Positional) {
-            tuple_pack = homogeneous_candidate_pack(public, candidate, parameter, given);
-        }
-        // The type reader has reported this non-ordinary input (TYPE-12).
-        if matches!(given.ty, Type::Signal) && (role == Role::Value || given.configuration) {
-            continue;
-        }
-        // Both templates reflect the same suffix of this callback.
-        if let (Type::Function(parameter), Type::Function(given)) = (&parameter.ty, &given.ty)
-            && parameter.parameters.len() == given.parameters.len()
-            && let (Some(expected), Some(actual)) = (&parameter.named_pack, &given.named_pack)
-            && packs
-                .insert(expected.at, actual)
-                .is_some_and(|previous: &ReflectedPack| previous.at != actual.at)
-        {
-            return None;
-        }
-        infer(
-            &parameter.ty,
-            &given.ty,
-            &public.generics,
-            &mut from_parameter,
-        );
-        for (known, next) in arguments.iter_mut().zip(&mut from_parameter) {
-            if let Some(next) = next.take() {
-                match (&*known, &next) {
-                    (Some(Argument::Type(left)), Argument::Type(right))
-                        if same_type(left, right) == Some(true) => {}
-                    (Some(Argument::Constant(left)), Argument::Constant(right))
-                        if left.value.same(&right.value) == Some(true) => {}
-                    (Some(Argument::NoResult), Argument::NoResult) => {}
-                    (None, _) => *known = Some(next),
-                    _ => return None,
-                }
-            }
-        }
-        inputs.push((&parameter.ty, &given.ty));
-    }
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .zip(&arguments)
-        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-        .collect();
-    let values: Vec<_> = bindings
-        .iter()
-        .filter_map(|&(at, argument)| matches!(argument, Argument::Constant(_)).then_some(at))
-        .collect();
-    let member = |at, _: &str, key: &Constant| {
-        packs
-            .get(&at)
-            .and_then(|pack| reflected_member(public, candidate, pack, key))
-    };
-    // Inference retains the first binding within an input and does not
-    // solve equations. Once all inputs have contributed, check repeats
-    // and expressions before trusting the bindings for diagnostics.
-    for (pattern, given) in inputs {
-        if !needs_binding_check(pattern, &bindings, &values) {
-            continue;
-        }
-        let mut bound = substitute_with_members(pattern, &bindings, &member, 1);
-        // GEN-17: the corresponding callback packs have different source
-        // locations but come from the same reflected suffix. Keep the
-        // template's own shape and bounds when checking repeated bindings.
-        if let Type::Function(callback) = &mut bound
-            && let Some(pack) = &mut callback.named_pack
-            && let Some(actual) = packs.get(&pack.at)
-        {
-            pack.at = actual.at;
-            pack.name.clone_from(&actual.name);
-        }
-        if same_type(&bound, given) != Some(true) {
-            return None;
-        }
-    }
-    Some(ParameterTypes {
-        arguments: arguments
-            .into_iter()
-            .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
-            .collect(),
-        packs,
-        tuple_pack,
-    })
-}
-
-struct ParameterTypes<'a> {
-    arguments: Vec<Argument>,
-    packs: HashMap<Location, &'a ReflectedPack>,
-    tuple_pack: Option<HomogeneousPack<'a>>,
-}
-
-struct HomogeneousPack<'a> {
-    at: Location,
-    count: usize,
-    element: &'a Type,
-}
-
-/// A nonempty positional candidate pack of known cardinality can give
-/// one concrete sequence of element types to a public type pack (GEN-10).
-fn homogeneous_candidate_pack<'a>(
-    public: &Signature,
-    candidate: &Signature,
-    parameter: &Parameter,
-    given: &'a Parameter,
-) -> Option<HomogeneousPack<'a>> {
-    let at = public.generics[type_pack(parameter, &public.generics)?].at;
-    let (count, maximum) = given.pack_bounds;
-    let (public_minimum, public_maximum) = pack_bounds(parameter, &public.generics, None);
-    if count == 0
-        || maximum != Some(count)
-        || count < public_minimum
-        || public_maximum.is_some_and(|maximum| count > maximum)
-        || type_pack(given, &candidate.generics).is_some()
-    {
-        return None;
-    }
-    Some(HomogeneousPack {
-        at,
-        count: usize::try_from(count).ok()?,
-        element: &given.ty,
-    })
-}
-
-/// True where an input repeats an inferred binding or computes a constant
-/// from a bound value parameter (GEN-2, GEN-6).
-fn needs_binding_check(ty: &Type, inferred: &[(Location, &Argument)], values: &[Location]) -> bool {
-    let seen = RefCell::new(HashSet::new());
-    let repeated =
-        |at| inferred.iter().any(|&(known, _)| known == at) && !seen.borrow_mut().insert(at);
-    ty.any_part(
-        &|part| matches!(part, Type::Parameter { at, .. } if repeated(*at)),
-        &|constant| constant_needs_binding_check(&constant.value, &repeated, values),
-    )
-}
-
-/// A literal composite can contain direct bindings as well as expressions
-/// that use a binding inferred elsewhere.
-fn constant_needs_binding_check(
-    value: &ConstantValue,
-    repeated: &dyn Fn(Location) -> bool,
-    values: &[Location],
-) -> bool {
-    match value {
-        ConstantValue::Parameter { at, .. } => repeated(*at),
-        ConstantValue::List(elements) | ConstantValue::Tuple(elements) => elements
-            .iter()
-            .any(|element| constant_needs_binding_check(element, repeated, values)),
-        _ => value.names_one_of(values),
-    }
-}
-
-/// The public result fixed by these inputs can promise a result while the
-/// implementation promises its successful payload (GEN-6). An independent
-/// output generic supplies no such promise.
-pub(super) fn guarantees_success(
-    public: &Signature,
-    candidate: &Signature,
-    role: Role,
-    requested: &Type,
-) -> bool {
-    let Some(implementation) = &candidate.result else {
-        return false;
-    };
-    let Some(parameters) = parameter_types(public, candidate, role) else {
-        return false;
-    };
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .zip(&parameters.arguments)
-        .map(|(generic, argument)| (generic.at, argument))
-        .collect();
-    let Some(result) = bind_result(public.result.as_ref(), &bindings) else {
-        return false;
-    };
-    let mut expected = result_in_candidate(result, public, candidate, &bindings, &parameters);
-    if let Type::Nullable(inner) = expected {
-        expected = *inner;
-    }
-    let Type::Result { value, error } = &expected else {
-        return false;
-    };
-    **error == Type::Error
-        && !result_types_differ(&expected, requested)
-        && same_type(&expected, implementation) != Some(true)
-        && payload_fits(value, implementation, |left, right| {
-            same_type(left, right) == Some(true)
-        })
 }
 
 /// GEN-6: a candidate may guarantee the value of a nullable or fallible
@@ -511,11 +219,6 @@ fn mismatched_result(expected: &Type, actual: &Type) -> bool {
     };
     !matches!(result, Type::Result { value, error }
         if **error == Type::Error && payload_fits(value, actual, fits))
-}
-
-/// TYPE-14: a nullable payload also admits the value it contains.
-fn payload_fits(expected: &Type, actual: &Type, fits: impl Fn(&Type, &Type) -> bool) -> bool {
-    fits(expected, actual) || matches!(expected, Type::Nullable(inner) if fits(inner, actual))
 }
 
 fn wrapper_payload(ty: &Type) -> Option<&Type> {

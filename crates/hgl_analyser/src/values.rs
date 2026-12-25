@@ -32,6 +32,7 @@
 //! not known is reported once, where
 //! it was found, and never again where it is used (ERR-9).
 
+use crate::instance_set::walk_body_calls;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -54,7 +55,8 @@ use selection::Candidate;
 pub(crate) use tables::pack_key_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
-pub(crate) use candidates::{Selecting, select_in_instance};
+pub(crate) use candidates::Selecting;
+pub(crate) use selected_calls::select_in_instance;
 
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
@@ -67,7 +69,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
-// Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
+// Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
 mod attribute_reads;
@@ -76,8 +78,9 @@ mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // What a call gives, what it wants, and by what key (GEN-5, FN-17).
 mod call_terms;
-// A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
 mod callback_phases;
+// A call by name: of a value function, a form, or an enum's member (FN-4,
+// EXPR-2), and a struct's construction (TYPE-5).
 pub(crate) mod calls;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
@@ -129,6 +132,10 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+// A write after an `invalidate` that the program shows (TIME-7, END-4).
+mod invalidated;
+// How many positions a node's lists have since then (TYPE-16e).
+mod list_extent;
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
@@ -146,8 +153,12 @@ mod member_captures;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
+// The entries of a pack that a call passes on, read one by one (FN-19).
+mod pack_entries;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
+// The call an operator gives once its candidate is known (GEN-5, GEN-7).
+mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
@@ -231,18 +242,6 @@ use {
     requirement_solver::Solver,
     typer::{Mark, REREADS},
 };
-
-/// Walk calls and constructions in a body, including static references
-/// and the independently scoped bodies of anonymous functions.
-pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr)) {
-    forwarded_packs::walk_nested_calls(&body.statements, &mut |value| {
-        if requirements::called_or_referenced(value).is_some()
-            || matches!(value.kind, hir::ExprKind::Construct { .. })
-        {
-            visit(value);
-        }
-    });
-}
 
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(

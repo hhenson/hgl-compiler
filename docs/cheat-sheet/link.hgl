@@ -1,25 +1,29 @@
 module sheet.link
 
-# The options that need an adaptor in C++, so this module is checked and
+# The options and types that need C++, so this module is checked and
 # not run: its test is an integration test, which is run only when asked for.
 
-channel venue(symbol: str) -> f64
+# In C++ an offer may come with a token: examples/venue-link has one.
+channel venue(symbols: atomic<set<str>>) -> f64
 native adaptor socket{host: str} serves venue
+
+native type Symbol { text: str }
+native const fn symbol_of(text: str) -> Symbol
 
 export feed latest() -> f64
 
 fn again(status: channel_status) -> bool {
     when status == .failed { return true }
 }
-adaptor quoted{symbol: str} serves latest {
-    latest = venue{reset: again(venue.status)}(symbol)
+adaptor quoted{symbols: set<str>} serves latest {
+    latest = venue{reset: again(venue.status)}(symbols)
 }
 
 fn prices() -> f64 => latest()
 
 @timeout(5s)
 integration_test live {
-    bind quoted{symbol: "VOD.L"}
+    bind quoted{symbols: {"VOD.L", "BT.L"}}
     bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}
     let seen = run{length: 500ms} prices()
 }

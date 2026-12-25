@@ -426,6 +426,7 @@ fn a_ref_result_is_given_an_endpoint_it_designates() {
 /// does, and is rejected where the `return` would be; otherwise `out` of
 /// a `ref` result is as a `ref` parameter is: the endpoint operations
 /// take it, `delta_value` aside, and a read of its value rejects."
+/// `modified(out)` rejects as it does for any result (TIME-9).
 #[test]
 fn out_of_a_ref_result_designates_and_is_no_value() {
     let checked = module(concat!(
@@ -448,6 +449,7 @@ fn out_of_a_ref_result_designates_and_is_no_value() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:6:35 phase/out.tick_read TIME-9",
             "m.hgl:12:20 phase/ref.read FN-16",
             "m.hgl:13:15 type/type.mismatch FN-16",
             "m.hgl:14:22 phase/ref.read FN-16",

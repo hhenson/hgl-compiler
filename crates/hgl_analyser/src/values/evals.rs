@@ -19,7 +19,6 @@ use super::fit::{open, whole};
 use super::operands::{ungrouped, written_null};
 use super::{BOOL, Typer};
 use crate::RUN_CONFIG;
-use crate::declared::names_parameter;
 use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value,
     ValueCategory,
@@ -51,32 +50,6 @@ impl Called<'_> {
     fn declined(&self) -> bool {
         self.generics.is_none() && !self.reference.is_name()
     }
-}
-
-/// TST-5: an eval gives the publications of its input. A type that
-/// still names a generic parameter stands for its cells during inference.
-pub(super) fn trace_input_type(ty: Type) -> Type {
-    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown) {
-        ty
-    } else {
-        Type::trace_cell(ty)
-    };
-    Type::Trace {
-        cell: Box::new(cell),
-        style: None,
-    }
-}
-
-/// FN-8 and TST-5: a captured trace supplies a type for the pack element,
-/// while its cells supply the publications of that type (TYPE-16).
-pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
-    let Type::Trace { cell, .. } = trace else {
-        return None;
-    };
-    Some(match &**cell {
-        Type::Delta(payload) => payload,
-        publication => publication,
-    })
 }
 
 /// RUN-3: report a run statement outside a test's or an application's
@@ -1272,39 +1245,4 @@ impl SourceUse {
     pub(super) fn hole(&self) -> bool {
         self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))
     }
-}
-
-/// TST-16: "A trace given to a `const fn` is an ordinary value there:
-/// for a result type T a `list<tuple<datetime, delta<T>>>`, one tuple
-/// for each publication, in time order."
-///
-/// A value that is a trace becomes that list. A trace's cell is the
-/// `delta<T>` of what it is of (TST-5), a tuple's named by its T
-/// (`Type::trace_cell`), whose delta is formed here. Any other value, one
-/// that holds a trace among them, is as it was.
-pub(super) fn publications(value: hir::Expr) -> hir::Expr {
-    let Type::Trace { cell, .. } = &value.ty else {
-        return value;
-    };
-    let ty = Type::List {
-        element: Box::new(Type::Tuple(vec![
-            Type::Scalar(Scalar::Datetime),
-            Type::cell_delta(cell),
-        ])),
-        size: None,
-    };
-    let at = value.at;
-    hir::Expr {
-        kind: ExprKind::Publications(Box::new(value)),
-        ty,
-        at,
-        category: ValueCategory::Unsettled,
-        widened: false,
-    }
-}
-
-/// True when `ty` is a trace or holds one at any depth: the
-/// `list<trace of i64>` of `[seen]`.
-pub(super) fn holds_trace(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Trace { .. }), &|_| false)
 }
