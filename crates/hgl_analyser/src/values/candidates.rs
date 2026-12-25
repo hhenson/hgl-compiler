@@ -3678,12 +3678,16 @@ impl<'a> Typer<'a> {
         }
         // Named as the operator is declared: a symbol stands for it.
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
-        AtInstance::Rejected(self.no_one_candidate(
-            (name, selecting.name),
-            public,
-            (&given, &wanted),
-            (!candidates.is_empty(), &selected),
-        ))
+        let (sites, found) = (
+            (name.as_str(), selecting.name),
+            (!candidates.is_empty(), &*selected),
+        );
+        let mut report = self.no_one_candidate(sites, public, (&given, &wanted), found);
+        if selected.is_empty() {
+            let operator = (operator.module, operator.declaration);
+            report = self.with_law_note(report, operator, public, &given);
+        }
+        AtInstance::Rejected(report)
     }
 
     /// Fits `value` to `place`, what a graph gives out: its result, or

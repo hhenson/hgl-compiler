@@ -819,13 +819,11 @@ impl<'a> Typer<'a> {
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
             );
-            let law = selected.is_empty().then(|| {
+            let diagnostic = if selected.is_empty() {
                 let operator = (operator.module, operator.declaration);
-                self.operator_law_note(operator, public, &given)
-            });
-            let diagnostic = match law.flatten() {
-                Some(note) => diagnostic.with_note(note),
-                None => diagnostic,
+                self.with_law_note(diagnostic, operator, public, &given)
+            } else {
+                diagnostic
             };
             self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);

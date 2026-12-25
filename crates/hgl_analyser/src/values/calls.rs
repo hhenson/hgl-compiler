@@ -1786,6 +1786,14 @@ impl<'a> Typer<'a> {
             rejected_dependent,
             reopened: _,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        let place_unknown = expected.is_some_and(open);
+        let unstated = self.unstated_left(
+            (module, declaration),
+            signature,
+            &arguments,
+            (&defaulted, &found, &fallback),
+            (place_unknown, computed),
+        );
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
@@ -1796,7 +1804,7 @@ impl<'a> Typer<'a> {
             }
             if computed && !faulty && self.results.diagnostics.len() == reported {
                 let callee = (module, declaration);
-                self.report_unstated_defaults(name, callee, signature, &arguments, &defaulted);
+                self.report_unstated_defaults(name, callee, signature, &arguments, &unstated);
             }
             return (unread_call_kind(arguments), Type::Unknown);
         }
@@ -2023,7 +2031,6 @@ impl<'a> Typer<'a> {
         // parameter the result does not name is never resolved that
         // way, so it is reported here: the `N` of
         // `tag<const N: i64>(x: i64) -> i64` in `same(tag(1), 2)`.
-        let place_unknown = expected.is_some_and(open);
         let unresolved: Vec<&str> = generics
             .iter()
             .zip(&found)
@@ -2048,7 +2055,7 @@ impl<'a> Typer<'a> {
         let judged = unreported && !unknown && !wait_for_pack;
         if unreported && !judged {
             let callee = (module, declaration);
-            self.report_unstated_defaults(name, callee, signature, &arguments, &defaulted);
+            self.report_unstated_defaults(name, callee, signature, &arguments, &unstated);
         }
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
@@ -3385,31 +3392,85 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.emit(report);
     }
 
+    /// GEN-18b, condition 5: which of the generic parameters `defaulted` the
+    /// call leaves to a law the body does not state, and nothing still to be
+    /// known can settle. A default is last of all (GEN-8d), so one is left
+    /// out that an equality of the callee's `requires` settles, or that is
+    /// named by the result where the place is not known, by an argument a
+    /// graph's instance has yet to type, or by what a spread still `computed`
+    /// may give.
+    fn unstated_left(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        (defaulted, found, fallback): (&[usize], &[Option<Argument>], &[bool]),
+        (place_unknown, computed): (bool, bool),
+    ) -> Vec<usize> {
+        let given = |parameter: usize| given_value(arguments, parameter);
+        let mut unstated: Vec<_> = defaulted
+            .iter()
+            .copied()
+            .filter(|&index| self.default_unstated(callee, signature, index, &given))
+            .collect();
+        if unstated.is_empty() {
+            return unstated;
+        }
+        let (mut found, mut fallback) = (found.to_vec(), fallback.to_vec());
+        for &index in unstated.iter().filter(|&&index| fallback[index]) {
+            found[index] = None;
+        }
+        self.generic_value_equalities(
+            &self.env.program.modules[callee.0].declarations[callee.1],
+            &signature.generics,
+            &mut found,
+            &mut fallback,
+        );
+        let instance_types = self.modes.graph() && !self.env.signature.generics.is_empty();
+        let late = |slot: usize| {
+            let mut given = arguments
+                .iter()
+                .filter(|argument| argument.parameter == Some(slot))
+                .peekable();
+            computed && (signature.parameters[slot].pack.is_some() || given.peek().is_none())
+                || (computed || instance_types) && given.any(|argument| open(&argument.value.ty))
+        };
+        unstated.retain(|&index| {
+            let own = [signature.generics[index].at];
+            let by_place = place_unknown
+                && signature
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| mentions(result, &own));
+            let by_argument = || {
+                let mut parameters = signature.parameters.iter().enumerate();
+                parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
+            };
+            found[index].is_none() && !by_place && !by_argument()
+        });
+        unstated
+    }
+
     /// GEN-18b, condition 5: a law the body does not state has no value,
-    /// whatever the arguments still to be known are. A call that gives on a
-    /// pack of the body's own caller rejects for it where it is declared.
+    /// whatever the arguments still to be known are. The call rejects where
+    /// it is declared for the generic parameters `unstated` that are left to
+    /// one ([`Self::unstated_left`]).
     fn report_unstated_defaults(
         &mut self,
         name: &TokenSite,
         callee: (usize, usize),
         signature: &Signature,
         arguments: &[hir::Argument],
-        defaulted: &[usize],
+        unstated: &[usize],
     ) {
-        let given = |parameter: usize| given_value(arguments, parameter);
-        let without: Vec<_> = defaulted
-            .iter()
-            .copied()
-            .filter(|&index| self.default_unstated(callee, signature, index, &given))
-            .collect();
-        if without.is_empty() {
+        if unstated.is_empty() {
             return;
         }
-        let names: Vec<_> = without
+        let names: Vec<_> = unstated
             .iter()
             .map(|&index| signature.generics[index].name.as_str())
             .collect();
-        let laws = self.unstated_defaults(callee, signature, arguments, &without);
+        let laws = self.unstated_defaults(callee, signature, arguments, unstated);
         self.report_unresolved(name, &names, laws);
     }
 

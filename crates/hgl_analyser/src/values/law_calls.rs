@@ -16,6 +16,7 @@ use crate::laws::Law;
 use crate::program_tables::Given;
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 use crate::values::SourceUse;
+use hgl_diagnostics::Diagnostic;
 
 impl CallbackLawInput {
     /// Answer a law of this receiver's static argument, if the slot matches.
@@ -308,7 +309,7 @@ impl Typer<'_> {
     /// The note of [`unstated_note`] for an operator call that gives `given`,
     /// where the operator, of the public signature `public`, declares such a
     /// parameter and the call does not give it.
-    pub(super) fn operator_law_note(
+    fn operator_law_note(
         &self,
         (module, declaration): (usize, usize),
         public: &Signature,
@@ -345,6 +346,21 @@ impl Typer<'_> {
                     .is_none()
                     .then(|| unstated_note(&generic.name, &default))
             })
+    }
+
+    /// `report`, that no candidate takes the operator call that gives `given`,
+    /// with the note of [`Self::operator_law_note`] where there is one.
+    pub(super) fn with_law_note(
+        &self,
+        report: Diagnostic,
+        operator: (usize, usize),
+        public: &Signature,
+        given: &[Given],
+    ) -> Diagnostic {
+        match self.operator_law_note(operator, public, given) {
+            Some(note) => report.with_note(note),
+            None => report,
+        }
     }
 
     /// What this declaration's `requires` states of its function `parameter`.
