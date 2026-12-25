@@ -1,0 +1,79 @@
+/** Small graphs with a member for each key: the programs of hgl-compiler#3037. */
+module bench.children
+
+fn hooked(key: str, v: i64, base: i64) -> i64 {
+    state seen: i64 = 0
+    when { seen += 1
+        return v * 100 + base * 10 + seen }
+}
+export fn life(d: dict<str, i64>, base: i64) -> dict<str, i64> => map(fn(key: str, v: i64) => hooked(key, v, base), d)
+
+fn waiter(key: str, v: i64) -> i64 {
+    inject alarm
+    when modified(v) { schedule(alarm, 3us)
+        return v }
+    when scheduled() { if valid(v) { return -v } }
+}
+export fn timed(d: dict<str, i64>) -> dict<str, i64> => map(waiter, d)
+
+fn soon_s(v: i64) -> i64 {
+    inject scheduler
+    start { schedule(scheduler, 0s) }
+    when scheduled() { return 7 }
+}
+export fn soon(d: dict<str, i64>) -> dict<str, i64> => map(soon_s, d)
+
+fn both(a: i64, b: i64) -> i64 {
+    state seen: i64 = 0
+    when valid([]) && (modified(a) || modified(b) || !valid(a) || !valid(b)) {
+        seen += 1
+        let x = if valid(a) { a } else { 0 }
+        let y = if valid(b) { b } else { 0 }
+        return seen * 10000 + x * 100 + y
+    }
+}
+export fn outer(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(both, a, b)
+export fn inner(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map(both, a, b)
+
+fn pair(a: i64, b: i64) -> i64 { when { return a * 100 + b } }
+export fn disjoint(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map(pair, a, b)
+
+fn lone(a: i64, b: i64) -> i64 { when valid(a) { return if valid(b) { b } else { 0 } } }
+export fn waits(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(lone, a, b)
+
+fn silent(v: i64) -> i64 { when v > 10 { return v } }
+export fn quiet(d: dict<str, i64>) -> dict<str, i64> => map(silent, d)
+
+fn restored(step: i64) -> dict<str, i64> {
+    when {
+        if step == 0 { return {"a": 1, "b": 2} }
+        if step == 1 { return delta<dict<str, i64>>(updated: {"b": 5}) }
+        if step == 2 { return {:} }
+        if step == 3 { return delta<dict<str, i64>>(updated: {"a": 3}) }
+    }
+}
+fn count(v: i64) -> i64 { state seen: i64 = 0
+    when { seen += 1
+        return seen * 100 + v } }
+export fn emptied(step: i64) -> dict<str, i64> => map(count, restored(step))
+
+fn cell(v: i64, base: i64) -> i64 { state seen: i64 = 0
+    when { seen += 1
+        return v * 10 + base + seen * 1000 } }
+fn row(r: dict<str, i64>, base: i64) -> dict<str, i64> => map(fn(v: i64) => cell(v, base), r)
+export fn nested(d: dict<str, dict<str, i64>>, base: i64) -> dict<str, dict<str, i64>> => map(fn(r: dict<str, i64>) => row(r, base), d)
+
+fn div(v: i64) -> i64 { when { return 12 // v } }
+export fn broken(d: dict<str, i64>) -> dict<str, i64> => map(div, d)
+
+test life_5 { eval life(d: [{"a": 1}, {"b": 2}, delta<dict<str, i64>>(updated: {"c": 3}, removed: {"a",}), _, {"a": 5}, _], base: [1, _, _, 2, _, _]) }
+test timed_wakes { eval timed(d: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(removed: {"a",}), {"a": 4}, {"b": 6}]) }
+test soon_in_start { eval soon(d: [{"a": 1}, {"b": 2}]) }
+test outer_join { eval outer(a: [{"x": 1, "y": 2}, delta<dict<str, i64>>(removed: {"x",}), _, delta<dict<str, i64>>(updated: {"x": 4}), _], b: [{"y": 5}, {"x": 7, "y": 5}, _, _, delta<dict<str, i64>>(removed: {"x",})]) }
+test inner_join { eval inner(a: [{"x": 1, "y": 2}, delta<dict<str, i64>>(removed: {"x",}), _, delta<dict<str, i64>>(updated: {"x": 4}), _], b: [{"y": 5}, {"x": 7, "y": 5}, _, _, delta<dict<str, i64>>(removed: {"x",})]) }
+test disjoint_keys { eval disjoint(a: [{"x": 1}, _, {"x": 2}], b: [_, {"y": 2}, {"x": 3}]) }
+test key_without_value { eval waits(a: [{"x": 1}, _], b: [{"y": 2}, {"z": 1}]) }
+test quiet_member { eval quiet(d: [{"a": 1, "b": 20}, {"a": 30}, {"b": 3}]) }
+test emptied_and_filled { eval emptied(step: [0, 1, 2, 3]) }
+test map_in_map { eval nested(d: [{"x": {"a": 1, "b": 2}}, {"y": {"a": 3}}, delta<dict<str, dict<str, i64>>>(removed: {"x",}), {"x": {"a": 1}}], base: [1, _, _, _]) }
+test failing_member { assert raises("numeric.division_by_zero") { eval broken(d: [{"a": 1}, {"b": 0, "a": 3}]) } }

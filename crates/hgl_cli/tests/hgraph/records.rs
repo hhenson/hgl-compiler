@@ -4,6 +4,7 @@
 
 use std::fs;
 
+use super::common::workspace;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// A silent cycle, a dictionary that loses a key, a run that breaks, one with
@@ -45,6 +46,53 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
             "{name}"
         );
     }
+}
+
+/// hgraph's record of the baseline programs, which the Rust engine's is
+/// compared with (`crates/hgl_build_tool/tests/baseline.rs`), is what hgraph
+/// gives now (hgl-compiler#3041).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let programs = workspace().join("runtime/rust/tests/baseline");
+    let record = scratch("records_baseline").join("hgraph.txt");
+    let output = hgl_in(
+        &[
+            "test",
+            &argument(&programs),
+            "--target",
+            "hgraph",
+            "--record",
+            &argument(&record),
+        ],
+        &[],
+        &[],
+    );
+    let said = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{said}{}",
+        text(&output.stderr)
+    );
+    let made = fs::read_to_string(&record).unwrap();
+    let kept = fs::read_to_string(programs.join("hgraph.txt")).unwrap();
+    // The record is long, so only where the two part is shown.
+    let parted = made.lines().zip(kept.lines()).position(|(a, b)| a != b);
+    let line = parted.unwrap_or(made.lines().count().min(kept.lines().count()));
+    assert!(
+        made == kept,
+        "hgraph.txt is not hgraph's record from line {} on:\n    kept: {}\n    made: {}\n\
+         If the change is right, write it again from the root of the repository:\n    \
+         hgl test runtime/rust/tests/baseline --target hgraph \
+         --record runtime/rust/tests/baseline/hgraph.txt",
+        line + 1,
+        kept.lines().nth(line).unwrap_or("(its end)"),
+        made.lines().nth(line).unwrap_or("(its end)"),
+    );
 }
 
 /// The option is for the compiler's own checks: the help does not show it,

@@ -389,6 +389,7 @@ name = "hgl_build_tool"
 version = "2026.12.14"
 dependencies = [
  "clap",
+ "hgl_engine",
  "regex",
  "serde",
  "serde_json",
