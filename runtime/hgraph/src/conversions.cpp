@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -439,6 +440,87 @@ detail::made<str> detail::decoded(const bytes& value) {
         return std::unexpected(conversion_reason{"the bytes are not well-formed UTF-8"});
     }
     return text;
+}
+
+result<i64> fn_int_in_bytes(const bytes& data, ByteOrder order, bool is_signed) {
+    const std::size_t length = data.size();
+    if (length == 0 || length > 8) {
+        return std::unexpected(detail::invalid_conversion(
+            "an `i64` is read from 1 to 8 octets, and these bytes hold " + std::to_string(length)));
+    }
+    std::uint64_t raw = 0;
+    switch (order) {
+    case ByteOrder::big:
+        data.each_block([&](std::string_view block) {
+            for (const char octet : block) {
+                raw = (raw << 8) | static_cast<unsigned char>(octet);
+            }
+        });
+        break;
+    case ByteOrder::little: {
+        unsigned shift = 0;
+        data.each_block([&](std::string_view block) {
+            for (const char octet : block) {
+                raw |= static_cast<std::uint64_t>(static_cast<unsigned char>(octet)) << shift;
+                shift += 8;
+            }
+        });
+        break;
+    }
+    }
+    if (!is_signed) {
+        if (raw > static_cast<std::uint64_t>(std::numeric_limits<i64>::max())) {
+            return std::unexpected(
+                detail::invalid_conversion("the number in these 8 octets is outside `i64`"));
+        }
+        return static_cast<i64>(raw);
+    }
+    // `size: 8` holds all 64 bits already; a shift by 64 would be undefined.
+    if (length < 8) {
+        const unsigned bits = static_cast<unsigned>(length) * 8;
+        const std::uint64_t sign_bit = std::uint64_t{1} << (bits - 1);
+        if ((raw & sign_bit) != 0) {
+            raw |= ~std::uint64_t{0} << bits;
+        }
+    }
+    return std::bit_cast<i64>(raw);
+}
+
+result<bytes> fn_bytes_of_int(i64 value, i64 size, ByteOrder order, bool is_signed) {
+    if (size < 1 || size > 8) {
+        return std::unexpected(detail::invalid_conversion(
+            "`size` is " + std::to_string(size) + ", and a number is written in 1 to 8 octets"));
+    }
+    if (!is_signed && value < 0) {
+        return std::unexpected(detail::invalid_conversion(
+            std::to_string(value) + " is below zero, which takes `signed: true`"));
+    }
+    // Every `i64` (signed) and every non-negative `i64` (unsigned) fits in 8 octets.
+    if (size < 8) {
+        const unsigned bits = static_cast<unsigned>(size) * 8;
+        if (is_signed) {
+            const i64 limit = i64{1} << (bits - 1);
+            if (value < -limit || value > limit - 1) {
+                return std::unexpected(detail::invalid_conversion(
+                    std::to_string(value) + " does not fit in a `size` of " + std::to_string(size) +
+                    ", signed"));
+            }
+        } else {
+            const i64 limit = i64{1} << bits;
+            if (value >= limit) {
+                return std::unexpected(detail::invalid_conversion(
+                    std::to_string(value) + " does not fit in a `size` of " + std::to_string(size)));
+            }
+        }
+    }
+    const auto raw = std::bit_cast<std::uint64_t>(value);
+    const auto count = static_cast<std::size_t>(size);
+    std::array<char, 8> octets{};
+    for (std::size_t at = 0; at < count; ++at) {
+        const std::size_t shift = (order == ByteOrder::big ? count - 1 - at : at) * 8;
+        octets[at] = static_cast<char>((raw >> shift) & 0xFFU);
+    }
+    return bytes{std::string_view{octets.data(), count}};
 }
 
 } // namespace hglrt
