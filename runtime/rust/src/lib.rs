@@ -27,8 +27,8 @@
 //! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
 //!   leads its readers there (`refs`). A member of a `map` that follows a key of
 //!   a dictionary around it wakes for that key alone (`wants`).
-//! - [`Wiring::replay`] is the one node that the engine brings for a program: a
-//!   source that publishes the values of a list, each at its time (`replay`).
+//! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
+//!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
 //! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
 //! stand-in for the engine's dictionary. Nothing comes in from outside, and
