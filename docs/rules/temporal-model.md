@@ -336,6 +336,8 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
+  that a saved reference gave it to, and the reader is woken (END-10, #2342).
 - A struct, tuple or fixed list made of separate connections (EXPR-9, EXPR-15) is a designation from the first
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to

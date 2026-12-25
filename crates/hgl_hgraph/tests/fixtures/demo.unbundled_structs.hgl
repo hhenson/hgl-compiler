@@ -1,0 +1,100 @@
+module demo.unbundled_structs
+
+# TYPE-9, TYPE-3, GEN-10: a struct with no nominal bundle in hgraph, here for
+# a field it has no form for, for no field, for a type pack beside a
+# generic value, or for holding itself (TYPE-6), is still named, and is a
+# scalar of hgraph's, so an atomic collection or tuple of it is one endpoint
+# of the whole value (#2906).
+
+struct Pairs { pairs: list<tuple<i64, i64>> }
+struct Unit {
+    unit: tuple<>
+    size: i64
+}
+struct Empty { }
+struct Link {
+    n: i64
+    tail: Link? = null
+}
+struct Packed<const N: i64, ...Ts> {
+    cells: tuple<...Ts>
+    sizes: list<i64, N>
+}
+# TYPE-3, TYPE-6: an abstract struct is registered by the library.
+abstract struct Chain { next: Chain? = null }
+struct Ended: Chain { rest: Ended? = null }
+const fn ended(chain: Chain) -> bool => chain.next == null
+
+# CSVC-6, CSVC-23: ids that only a client's request gives (#2867).
+struct Told {
+    client: requestor_id
+    last: request_id?
+}
+
+fn pairs(x: i64) -> atomic<list<Pairs>> {
+    when { return [Pairs(pairs: [(x, 2)])] }
+}
+fn first_pair(xs: atomic<list<Pairs>>) -> i64 {
+    when { return xs[0].pairs[0][0] }
+}
+fn through_pairs(x: i64) -> i64 => first_pair(pairs(x))
+
+fn units(x: i64) -> atomic<dict<str, Unit>> {
+    when { return ["a": Unit(unit: (), size: x)] }
+}
+fn unit_size(xs: atomic<dict<str, Unit>>) -> i64 {
+    when { return xs["a"].size }
+}
+fn through_units(x: i64) -> i64 => unit_size(units(x))
+
+fn empties(x: i64) -> atomic<tuple<i64, Empty>> {
+    when { return (x, Empty()) }
+}
+fn beside_empty(xs: atomic<tuple<i64, Empty>>) -> i64 {
+    when { return xs[0] }
+}
+fn through_empties(x: i64) -> i64 => beside_empty(empties(x))
+
+fn mixed(x: i64) -> atomic<tuple<i64, Pairs?, Link>> {
+    when { return (x, Pairs(pairs: [(x, 2)]), Link(n: x, tail: Link(n: x))) }
+}
+fn mixed_first(xs: atomic<tuple<i64, Pairs?, Link>>) -> i64 {
+    when {
+        let held = xs[1]
+        if held != null && xs[2].tail != null { return held.pairs[0][0] }
+        return 0
+    }
+}
+fn through_mixed(x: i64) -> i64 => mixed_first(mixed(x))
+
+fn packs(x: i64) -> atomic<list<Packed<2, i64, str>>> {
+    when { return [Packed<2, i64, str>(cells: (x, "a"), sizes: [1, 2])] }
+}
+fn first_cell(xs: atomic<list<Packed<2, i64, str>>>) -> i64 {
+    when { return xs[0].cells[0] }
+}
+fn through_packs(x: i64) -> i64 => first_cell(packs(x))
+
+fn told(xs: atomic<list<Told>>) -> atomic<list<Told>> {
+    when { return xs }
+}
+
+test a_list_of_structs_with_a_list_of_tuples {
+    assert eval through_pairs(x: [1, 2]) == [1, 2]
+}
+test a_dictionary_of_structs_with_an_empty_tuple {
+    assert eval through_units(x: [1, 2]) == [1, 2]
+}
+test a_tuple_with_an_empty_struct {
+    assert eval through_empties(x: [1, 2]) == [1, 2]
+}
+test a_tuple_with_a_nullable_and_a_self_holding_struct {
+    assert eval through_mixed(x: [1, 2]) == [1, 2]
+}
+test an_abstract_struct_that_holds_itself {
+    assert ended(Ended())
+}
+test a_list_of_structs_of_a_value_and_a_pack {
+    assert eval through_packs(x: [1, 2]) == [1, 2]
+}
+# eval-run: compiler, 6 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906)

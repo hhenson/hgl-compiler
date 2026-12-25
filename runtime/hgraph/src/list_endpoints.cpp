@@ -4,8 +4,10 @@
 #include <hgraph/types/time_series/ts_data/ops.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -87,6 +89,58 @@ void withdraw(const hgraph::TSOutputView& part) {
     }
 }
 
+/// Whether `schema` has a dictionary or a growing list in it, at any depth,
+/// which can drop what it holds.
+bool can_drop(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSD: return true;
+    case hgraph::TSTypeKind::TSL: return schema.is_unbounded_tsl() || can_drop(*schema.element_ts());
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return can_drop(*field.type); });
+    default: return false;
+    }
+}
+
+/// Whether `part` is a collection that holds nothing. A dropped one is left as
+/// it is: given again in the evaluation, it is no change (END-5).
+bool is_empty(const hgraph::TSOutputView& part) {
+    switch (part.schema()->kind) {
+    case hgraph::TSTypeKind::TSS: return part.as_set().empty();
+    case hgraph::TSTypeKind::TSD: return part.as_dict().empty();
+    case hgraph::TSTypeKind::TSL: return part.data_view().indexed_child_count() == 0;
+    default: return false;
+    }
+}
+
+/// Clears `part`, which its list has dropped, and all it holds. This wakes the
+/// readers of each and tells the list nothing, as it no longer has `part`.
+void clear_dropped(const hgraph::TSOutputView& part) {
+    const auto kind = part.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = part.as_dict();
+        for (const auto key : entries.keys()) {
+            clear_dropped(entries.at(key));
+        }
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            clear_dropped(part.indexed_child_at(index));
+        }
+    }
+    if (!part.valid()) {
+        return;
+    }
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    const auto now = part.evaluation_time();
+    const auto& data = owner.data_view();
+    const auto& ops = data.ops();
+    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    tracking.last_modified_time = hgraph::MIN_DT;
+    tracking.last_empty_delta_time = now;
+    tracking.observers.notify(now);
+}
+
 /// Clears the size of each growing list in the fixed `part` that lost every
 /// value, which clearing `part` itself would leave.
 void clear_vacant_sizes(const hgraph::TSOutputView& part) {
@@ -136,6 +190,111 @@ void detail::renewed(const hgraph::TSOutputView& part) {
         }
     } else if (part.valid()) {
         withdraw(part);
+    }
+}
+
+void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
+    // hgraph's clear reaches the entries, positions and fields of `child` at
+    // every depth, and wakes the readers of each.
+    if (child.valid()) {
+        withdraw(child);
+    }
+    clear_windows(child, WindowReset::Withdrawn);
+}
+
+void detail::withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
+    if (const auto entries = dictionary.as_dict(); entries.contains(key)) {
+        withdraw_leaving(entries.at(key));
+    }
+}
+
+void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
+    const auto held = list.data_view().indexed_child_count();
+    if (size >= held) {
+        return;
+    }
+    // The list shrinks first. Cleared before, its last value would leave it with
+    // none for a moment, which a dictionary around it records as a loss (END-5).
+    std::vector<hgraph::TSOutputView> dropped;
+    for (std::size_t index = size; index < held; ++index) {
+        if (auto child = list.indexed_child_at(index); !is_empty(child)) {
+            dropped.push_back(std::move(child));
+        }
+    }
+    list.as_list().resize(size);
+    for (const auto& child : dropped) {
+        clear_dropped(child);
+    }
+}
+
+void detail::revived(const hgraph::TSOutputView& part) {
+    const auto kind = part.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = part.as_dict();
+        for (const auto key : entries.keys()) {
+            revived(entries.at(key));
+        }
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            revived(part.indexed_child_at(index));
+        }
+    }
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    const auto now = part.evaluation_time();
+    const auto& data = owner.data_view();
+    const auto& ops = data.ops();
+    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    if (!part.valid() && tracking.cleared_at(now)) {
+        tracking.last_modified_time = now;
+        tracking.last_empty_delta_time = hgraph::MIN_DT;
+    }
+}
+
+void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto* schema = target.schema();
+    if (!can_drop(*schema)) {
+        return;
+    }
+    // CTRL-2: the delta of a source that follows another connection now does
+    // not name all that the one before held. hgraph says it of each part of
+    // what moved.
+    const bool moved = source.delta_is_sampled_rebind();
+    if (schema->kind == hgraph::TSTypeKind::TSD) {
+        const auto held = target.as_dict();
+        const auto input = source.as_dict();
+        if (moved) {
+            for (const auto key : held.keys()) {
+                if (!input.contains(key)) {
+                    withdraw_leaving(held.at(key));
+                }
+            }
+        } else {
+            for (const auto key : input.removed_keys()) {
+                if (!input.contains(key)) {
+                    withdraw_leaving_key(target, key);
+                }
+            }
+        }
+        if (can_drop(*schema->element_ts())) {
+            for (const auto& [key, child] : input.items()) {
+                if ((moved || child.modified() || child.delta_is_sampled_rebind()) && held.contains(key)) {
+                    withdraw_lost(held.at(key), child);
+                }
+            }
+        }
+        return;
+    }
+    const auto size = source.data_view().indexed_child_count();
+    if (schema->is_unbounded_tsl()) {
+        withdraw_tail(target, size);
+    }
+    const auto both = std::min(size, target.data_view().indexed_child_count());
+    for (std::size_t index = 0; index < both; ++index) {
+        const auto child = source.indexed_child_at(index);
+        if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+            withdraw_lost(target.indexed_child_at(index), child);
+        }
     }
 }
 

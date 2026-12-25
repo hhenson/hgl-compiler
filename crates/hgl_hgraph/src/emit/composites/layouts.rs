@@ -1567,15 +1567,32 @@ impl Emitter<'_> {
                 ));
             }
         } else if has_delta {
-            traits.push_str(&self.bundle_traits(
+            let bundle = self.bundle_traits(
                 index,
                 &qualified,
-                &delta,
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
+            );
+            // hgraph describes an atomic tuple position by position, so a
+            // struct with no bundle is registered by its name there, as a
+            // list is (values.h).
+            if bundle.is_empty() {
+                traits.push_str(&named_scalar(&specialized, &qualified));
+            }
+            traits.push_str(&bundle);
+            // TYPE-3, TYPE-9, TST-4: named with a bundle or without one, by
+            // which an atomic collection of it is registered and a trace's
+            // mismatch says what it holds.
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                Some(&delta),
+                &specialized,
+                &parameters[..read.generics.len()],
             ));
         } else if self_holding {
+            traits.push_str(&named_scalar(&specialized, &qualified));
             traits.push_str(&self.type_named_traits(
                 index,
                 &qualified,
@@ -1592,6 +1609,17 @@ impl Emitter<'_> {
         self.piece.is_type = true;
         self.piece.layout = Some(Box::new(layout));
     }
+}
+
+/// TYPE-9: the scalar hgraph holds the struct `qualified` as where it has no
+/// nominal bundle of it: an atomic of the whole struct, under its HGL name.
+fn named_scalar(specialized: &str, qualified: &str) -> String {
+    format!(
+        "{specialized}struct hgraph::scalar_descriptor<{qualified}>\n{{\n\
+         {INDENT}static constexpr bool is_concrete() noexcept {{ return true; }}\n\
+         {INDENT}static const ::hgraph::ValueTypeMetaData* value_meta() {{ return ::{}::detail::named_scalar_meta<{qualified}>(); }}\n}};\n",
+        runtime::NAMESPACE
+    )
 }
 
 /// The member of a struct's delta that names the fields that lost their value

@@ -55,6 +55,7 @@ Rules for every stage:
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
 | `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
 | `hgl_hgraph_driver` | Drives the emitter and owns the SDK, native builds, cleanup, and execution | see [The build driver](architecture/hgraph.md#the-build-driver) |
+| `hgl_engine` | The engine that a generated Rust program will run on, in `runtime/rust`. It is no stage: no other crate uses it, and it uses none. The one crate with `unsafe`, in its module `memory` and in what its macro `stored!` writes | the values of a graph in one block of memory, and a node's views of them. It runs no node yet, and an installed `hgl` does not carry it. The [design](design/hgl-rust/DESIGN.md) |
 
 A crate is created when its stage is built, not before.
 [rules.md](rules.md) lists each rule of the specification against the stage

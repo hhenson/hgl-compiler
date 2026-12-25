@@ -2856,7 +2856,7 @@ impl<'a> Typer<'a> {
                     i64::try_from(position)
                         .ok()
                         .and_then(|position| {
-                            crate::pack_types::tuple_element(program, types, position)
+                            super::pack_lengths::tuple_element(program, types, position)
                         })
                         .unwrap_or(Type::Unknown),
                 )
