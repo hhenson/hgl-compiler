@@ -1,0 +1,111 @@
+module demo.no_child
+
+# TIME-7, TIME-9: a `tuple<>`, a struct with no field and a `list<V, 0>` are
+# valid once their one value is published, which ticks once (#1173).
+
+struct Empty {}
+
+struct Holder {
+    x: i64
+    none: tuple<>
+    empty: Empty
+}
+
+fn mark(x: i64) -> tuple<> {
+    when modified(x) { return () }
+}
+fn mark_empty(x: i64) -> Empty {
+    when modified(x) { return Empty() }
+}
+fn mark_delta(x: i64) -> Empty {
+    when modified(x) { return delta<Empty>() }
+}
+fn mark_none(x: i64) -> list<i64, 0> {
+    when modified(x) { return [] }
+}
+
+test the_first_publication_ticks {
+    assert eval mark(x: [1, 2, 3]) == [(), _, _]
+    assert eval mark_empty(x: [1, 2, 3]) == [Empty(), _, _]
+    assert eval mark_delta(x: [1, 2, 3]) == [Empty(), _, _]
+    assert eval mark_none(x: [1, 2, 3]) == [[], _, _]
+}
+
+fn count_ticks(value: tuple<>) -> i64 {
+    when modified(value) { return 1 }
+}
+fn count_empty(value: Empty) -> i64 {
+    when modified(value) { return 1 }
+}
+fn count_none(value: list<i64, 0>) -> i64 {
+    when modified(value) { return 1 }
+}
+
+test a_repeat_wakes_no_reader {
+    assert eval count_ticks(value: [(), _, ()]) == [1, _, _]
+    assert eval count_empty(value: [Empty(), _, Empty()]) == [1, _, _]
+    assert eval count_none(value: [[], _, []]) == [1, _, _]
+    assert eval count_empty(value: [delta<Empty>(), _, Empty()]) == [1, _, _]
+}
+
+fn constant() -> tuple<> => ()
+fn constant_empty() -> Empty => Empty()
+fn constant_pair() -> tuple<i64, tuple<>> => (1, ())
+
+test a_constant_ticks_once {
+    assert eval constant() == [()]
+    assert eval constant_empty() == [Empty()]
+    assert eval constant_pair() == [(1, ())]
+}
+
+fn left(pair: tuple<i64, tuple<>>) -> i64 {
+    when all_valid(pair) { return pair[0] }
+}
+fn position(pair: tuple<i64, tuple<>>) -> tuple<i64, tuple<>> {
+    when { return delta_value(pair) }
+}
+fn field(held: Holder) -> Holder {
+    when { return delta_value(held) }
+}
+fn entry(book: dict<str, tuple<>>) -> dict<str, tuple<>> {
+    when { return delta_value(book) }
+}
+fn element(items: list<Empty>) -> list<Empty> {
+    when { return delta_value(items) }
+}
+
+# TYPE-16: the part is in the delta of the cycle that made it valid alone.
+test as_a_part {
+    assert eval left(pair: [(7, null), (7, ()), (8, ())]) == [_, 7, 8]
+    assert eval position(pair: [(1, ()), _, (2, ())]) == [(1, ()), _, (2, null)]
+    assert eval field(held: [Holder(x: 1, none: (), empty: Empty()), Holder(x: 2, none: (), empty: Empty())]) == [
+        Holder(x: 1, none: (), empty: Empty()),
+        delta<Holder>(x: 2),
+    ]
+    assert eval entry(book: [["a": ()], ["a": (), "b": ()], ["a": (), "b": ()]]) == [
+        ["a": ()],
+        delta<dict<str, tuple<>>>(updated: ["b": ()]),
+        _,
+    ]
+    assert eval element(items: [[Empty()], [Empty(), Empty()]]) == [[Empty()], [Empty(), Empty()]]
+}
+
+fn cleared(x: i64) -> tuple<> {
+    inject out
+    when x == 0 { invalidate(out) }
+    when x != 0 { return () }
+}
+
+# END-4: the first publication after an invalidation ticks again.
+test an_invalidated_one_ticks_again {
+    assert eval cleared(x: [1, 0, 2, 3]) == [(), _, (), _]
+}
+
+fn present(x: Empty?) -> bool => x != null
+fn second(x: tuple<Empty, i64>?) -> i64 => if x != null { x[1] } else { 0 }
+
+# TYPE-14: a null is another value than the one a struct with no field has.
+test beside_a_null {
+    assert eval present(x: [Empty(), null, Empty()]) == [true, false, true]
+    assert eval second(x: [(Empty(), 1), null, (Empty(), 3)]) == [1, 0, 3]
+}

@@ -80,6 +80,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `quote: atomic<Quote>` | One connection: every tick is a whole quote | [TYPE-9][types] |
+| `sides: atomic<tuple<i64, i64>>`, `sides[0]` | One connection too: a position of it, or of an `atomic<list<T>>`, ticks with every whole | [TYPE-9][types], [EXPR-7][expr] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |

@@ -49,22 +49,21 @@ hgraph: partial
 - A supported set or dictionary publishes once at graph start where a connection is
   expected. This includes empty collections, nested values, and values bound to a `let`
   or returned from a graph.
-- A nonempty tuple with supported member forms publishes all its positions together
-  at graph start (TIME-7).
+- A struct or a tuple with supported member forms publishes all its parts together
+  at graph start, one with no part once (TIME-7, #449, #1173), and a growing list its
+  elements (#818).
 - A value of an ordinary type `T?`, a null among them, publishes once at graph start (#449).
 - An ordinary struct wired into an `atomic` of it publishes once on its one endpoint
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
-  wired; two that wire it rank by what their atomics hold. Atomic lists, sets,
-  dictionaries and tuples, and `atomic<V>?`, are not written as temporal values,
-  constant or not.
+  wired; two that wire it rank by what their atomics hold.
 - A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
   inside another, a child composed later as deep as the graph around it, and fails with
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
   and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
   the code yet.
-- Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
-  constant connections. Empty tuple endpoints and fieldless structs are under #1173.
+- Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
+  connection is not widened to a `T?` parameter (#2501).
 
 ## FN-4
 
@@ -239,7 +238,6 @@ hgraph: partial
   an argument, however deep, is valid and not all valid (`hglrt::fn_admitted`,
   core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
   ERR-15), then every argument is asked, then defaults and values are bound.
-- Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
 

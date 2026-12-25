@@ -1,0 +1,57 @@
+module demo.constant_connections
+
+# FN-3: an ordinary value of each temporal form is wired as a constant, one
+# publication when the graph starts (#449, #818).
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+struct Noted {
+    bid: f64
+    note: str?
+    sizes: list<i64>
+}
+
+fn absent() -> i64? => null
+fn absent_quote() -> Quote? => null
+
+test a_null {
+    assert eval absent() == [null]
+    assert eval absent_quote() == [null]
+}
+
+fn same(values: list<i64>) -> list<i64> => values
+fn literal() -> list<i64> => same([1, 2])
+fn empty() -> list<i64> => same([])
+fn nested() -> list<list<i64>> => [[1], [2, 3]]
+fn quotes() -> list<Quote> => [Quote(bid: 1.0, ask: 2.0)]
+fn wholes() -> list<atomic<Quote>> => [Quote(bid: 1.0, ask: 2.0)]
+
+test a_growing_list {
+    assert eval literal() == [[1, 2]]
+    assert eval empty() == [[]]
+    assert eval nested() == [[[1], [2, 3]]]
+    assert eval quotes() == [[Quote(bid: 1.0, ask: 2.0)]]
+    assert eval wholes() == [[Quote(bid: 1.0, ask: 2.0)]]
+}
+
+fn bid_of(quote: Quote) -> f64 => quote.bid
+fn quote() -> Quote => Quote(bid: 1.0, ask: 2.0)
+fn noted() -> Noted => Noted(bid: 1.0, sizes: [1, 2])
+fn read_field() -> f64 => bid_of(Quote(bid: 3.0, ask: 4.0))
+
+test a_struct {
+    assert eval quote() == [Quote(bid: 1.0, ask: 2.0)]
+    assert eval noted() == [Noted(bid: 1.0, sizes: [1, 2])]
+    assert eval read_field() == [3.0]
+}
+
+fn whole_pair() -> atomic<tuple<i64, str>> => (1, "a")
+fn book() -> dict<str, Quote> => ["a": Quote(bid: 1.0, ask: 2.0)]
+
+test other_forms {
+    assert eval whole_pair() == [(1, "a")]
+    assert eval book() == [["a": Quote(bid: 1.0, ask: 2.0)]]
+}

@@ -705,7 +705,8 @@ struct extent_tally {
 /// The extent of `property`, a delta of a value of `F` that a struct's field
 /// or a tuple's position holds: a value that publishes whole, and an
 /// optional set or cleared, are given whole; a struct and a tuple as their
-/// parts are.
+/// parts are, and a struct with no field, which has no part to leave out, as
+/// given whole.
 template <class F, class P>
 delta_extent extent_of(const P& property) {
     if constexpr (std::is_same_v<F, P>) {
@@ -730,7 +731,7 @@ delta_extent extent_of(const P& property) {
                 }(),
                 ...);
         }(std::make_index_sequence<count>{});
-        return tally.extent();
+        return count == 0 ? delta_extent::whole : tally.extent();
     } else if constexpr (is_tuple<F>::value && std::is_same_v<P, delta_t<F>>) {
         extent_tally tally;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -941,8 +942,7 @@ struct AtomicField {
 };
 
 /// The connection of the `I`-th field of `whole`, a connection of an
-/// atomic struct (EXPR-7) or an
-/// atomic tuple, whose form is `Field`.
+/// atomic struct or an atomic tuple (EXPR-7), whose form is `Field`.
 template <std::size_t I, class Field, class S>
 hgraph::Port<Field> atomic_field(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<S>>& whole) {
     return hgraph::wire<AtomicField<S, I, Field>>(wiring, whole);

@@ -36,15 +36,16 @@
 //! forms, `TSS` and `TSD`, and the struct's nominal bundle holds them as
 //! hgraph's Set and Map of a key and of an entry's value (TYPE-9).
 //!
-//! Not this family's, and reported: an abstract struct, a struct with no field,
-//! a struct with an unsupported generic value argument kind (such as `str`,
-//! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
-//! position, a struct's tuple field with no position (#1173), a tuple as a
-//! list's or a window's element in a struct's bundle, a struct or a
+//! A struct with no field and `tuple<>` are bundles with no child: valid once
+//! their one value is published, which ticks once (TIME-7, TIME-9).
+//!
+//! Not this family's, and reported: an abstract struct, a struct with an
+//! unsupported generic value argument kind (such as `str`, non-finite `f64`,
+//! or a pack beside a generic value), a tuple with an atomic position, a tuple
+//! as a list's or a window's element in a struct's bundle, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's, a window's, a set's, a dictionary's or another of this family's, a
-//! constant connection of a structural struct or of a tuple with an empty tuple
-//! endpoint (FN-3, #1173 for empty tuples), and a read of a part of `out`.
+//! list's, a window's, a set's, a dictionary's or another of this family's,
+//! and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{

@@ -1121,6 +1121,27 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+// TYPE-9: `Empty` as hgraph's nominal bundle, its fields as `fields` names them.
+template <>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+{
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Empty", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>::members;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Empty";
+    static constexpr ::std::array<::std::string_view, 0> fields{};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Empty>";
+    static constexpr ::std::array<::std::string_view, 0> fields{};
+    static constexpr bool delta = true;
+};
 template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {

@@ -3,8 +3,8 @@ module demo.atomic_struct_dict
 # A temporal dictionary of atomic structs, `dict<K, atomic<S>>`
 # (hgl-compiler#1224): each entry one endpoint of the whole struct (TYPE-9:
 # "`atomic<V>` stops expansion at a complete ordinary V"), whose delta is
-# the whole struct (TYPE-16: "`atomic<V>`: V"). A trace of one is not
-# written yet (hgl-compiler#1429): each case observes it through a scalar.
+# the whole struct (TYPE-16: "`atomic<V>`: V"). Each case observes one
+# through a scalar; `demo.atomic_traces` compares traces of them (#1429).
 
 struct Fill {
     instrument: str

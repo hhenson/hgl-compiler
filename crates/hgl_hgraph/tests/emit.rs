@@ -3067,11 +3067,9 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
             concat!(
                 "application m.app\n",
                 "\n",
-                "fn first(values: list<i64>) -> list<i64> {\n",
-                "    when { return values }\n",
-                "}\n",
+                "fn held(pair: tuple<i64, i64>) -> tuple<i64, i64>? => pair\n",
                 "\n",
-                "fn listed() -> list<i64> => first([1, 2])\n",
+                "fn listed() -> tuple<i64, i64>? => held((1, 2))\n",
                 "\n",
                 "eval listed()\n",
             ),
@@ -3084,7 +3082,7 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
     // its result.
     assert_eq!(
         blocked.message,
-        "the hgraph target does not write a constant connection of `list<i64>` yet"
+        "the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet"
     );
     assert_eq!(application.source, None);
     assert!(
@@ -3097,11 +3095,11 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
 }
 
 /// CRUN-8, CEVAL-4, hgl-compiler#1429: an application whose result is a
-/// dictionary of atomic structs is blocked at its run statement, as a
-/// test's eval of one is: its output is core's recording of the result, a
-/// trace of it, which takes the struct's own delta for an entry's.
+/// dictionary of atomic structs is written: its output is core's recording of
+/// the result, a trace of it, whose entry's delta is the whole struct
+/// (TYPE-16).
 #[test]
-fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
+fn an_application_of_a_dictionary_of_atomic_structs_is_written() {
     for word in ["eval", "run"] {
         let emitted = emit_with(
             &[(
@@ -3123,13 +3121,8 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
             &hgl_hgraph::runtime::provides,
         );
         let application = &emitted.output.applications[0];
-        let blocked = application.blocked.as_ref().expect("it is blocked");
-        assert_eq!(
-            blocked.message,
-            "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet",
-            "{word}"
-        );
-        assert_eq!(application.source, None, "{word}");
+        assert_eq!(application.blocked, None, "{word}");
+        assert!(application.source.is_some(), "{word}");
     }
 }
 
@@ -3758,11 +3751,11 @@ export fn grow(step: i64) -> set<i64> {{
 }
 
 /// TST-5, hgl-compiler#1429: a trace of a dictionary of atomic structs, an
-/// eval's recording of one, one written out and one replayed, is reported:
-/// a trace is of the C++ type, whose library delta is the struct's own,
-/// where an entry's is the whole struct (TYPE-16).
+/// eval's recording of one, one written out and one replayed, is written: a
+/// trace names its held type and its delta, and an entry's delta is the whole
+/// struct (TYPE-16).
 #[test]
-fn a_trace_of_a_dictionary_of_atomic_structs_is_reported() {
+fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -3792,19 +3785,10 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_reported() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let declined = "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet";
-    assert_eq!(
-        emitted.blocked("recorded"),
-        Some(format!("m.hgl:12:12 {declined}"))
-    );
-    assert_eq!(
-        emitted.blocked("written"),
-        Some(format!("m.hgl:15:12 {declined}"))
-    );
-    assert_eq!(
-        emitted.blocked("replayed"),
-        Some(format!("m.hgl:20:30 {declined}"))
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in ["recorded", "written", "replayed"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
 }
 
 /// The temporal forms of a list and of a tuple (`lists`): published whole
@@ -4341,11 +4325,9 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one of an empty tuple (#1173),
-/// one with a struct position that has no bundle, an atomic position or a
-/// `timezone?` or `zoned_time?` position, a
-/// connection of a tuple given where its `T?` is expected (hgraph widens a
-/// `TS` alone), and a delta of a nullable tuple a declaration publishes,
+/// whose delta the held value cannot take, `tuple<>?`, one with an atomic position or a
+/// `timezone?` or `zoned_time?` position, a connection of a tuple given where
+/// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
@@ -4362,8 +4344,8 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
                 "    a: i64\n",
                 "}\n",
                 "fn listed(x: tuple<list<i64>, i64>?) -> bool => x != null\n",
-                "fn empty(x: tuple<>?) -> bool => x != null\n",
-                "fn unbundled(x: tuple<Empty, i64>?) -> bool => x != null\n",
+                "fn no_position(x: tuple<>?) -> bool => x != null\n",
+                "fn no_field(x: tuple<Empty, i64>?) -> bool => x != null\n",
                 "fn wrapped(x: tuple<atomic<Plain>, i64>?) -> bool => x != null\n",
                 "fn widen(x: tuple<i64, i64>) -> tuple<i64, i64>? => x\n",
                 "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
@@ -4412,8 +4394,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:7:10 the hgraph target does not write a temporal value of `tuple<>?` yet",
-            "m.hgl:8:14 the hgraph target does not write a temporal value of `tuple<Empty, i64>?` yet",
+            "m.hgl:7:16 the hgraph target does not write a temporal value of `tuple<>?` yet",
             "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
         ]
     );

@@ -106,9 +106,9 @@ hgraph: partial
 - A struct written whole keeps what each window field held from the cells
   before it, in a list, a tuple, a struct and a mapped list too. A whole
   `xs: []` after an arrival removes the position (TST-9, TIME-7, #2139).
-- Left: a trace of a list or a dictionary that holds an atomic, recorded, written out or
-  replayed, and an application's output of one (CRUN-8), is reported,
-  `a trace of ...` (TYPE-16, #1429).
+- A trace of a list or a dictionary that holds an atomic, recorded, written out or
+  replayed, and an application's output of one (CRUN-8), has the whole value as
+  the atomic's delta (TYPE-16, #1429).
 
 ## TST-6
 
