@@ -61,8 +61,8 @@ pub(crate) use selected_calls::select_in_instance;
 pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
-    MakingCall, branches_left_out, default_arguments_settled, emit_labeled_instance_report,
-    instance_name, warn_unmatched,
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
+    warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -148,7 +148,7 @@ mod shared_packs;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 mod instantiations;
-pub(crate) use instantiations::materialize as materialize_instantiations;
+pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;

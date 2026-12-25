@@ -30,8 +30,7 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
-pub(crate) use branch_types::branches_left_out;
-pub(super) use branch_types::made_in_branches;
+pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };

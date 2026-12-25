@@ -123,53 +123,14 @@ pub(super) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
 
 /// CTRL-16, GEN-7j: the branches of `callee` that an `instantiate` request
 /// does not select, or leaves open, of those that a test of a type selects.
-/// `map` and `packs` are what the request gives the generic parameters; one
-/// that it leaves out has what a call gives it (GEN-2d).
-pub(crate) fn branches_left_out(
+/// `map` and `packs` are what the request gives the generic parameters.
+pub(in crate::values) fn branches_left_out(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
 ) -> Vec<Site> {
-    let completed = completed(program, callee, map);
-    let map: Vec<_> = completed.iter().map(|(at, given)| (*at, given)).collect();
-    InstanceBranches::of(program, callee, &map, packs).left_out
-}
-
-/// GEN-2d: `map` with what a call that writes the same arguments takes for the
-/// parameters left out: what `requires` binds, and then the defaults.
-fn completed(
-    program: &Program,
-    callee: (usize, usize),
-    map: &[(Location, &Argument)],
-) -> Vec<(Location, Argument)> {
-    let unit = &program.modules[callee.0];
-    let declared = &unit.declarations[callee.1];
-    let Some(Detail::Callable(signature)) = unit.details.get(callee.1) else {
-        return Vec::new();
-    };
-    let given = |at| map.iter().find(|(own, _)| *own == at);
-    let mut found: Vec<Option<Argument>> = (signature.generics.iter())
-        .map(|generic| given(generic.at).map(|(_, argument)| (*argument).clone()))
-        .collect();
-    if found.contains(&None) {
-        let (written, calls) = tables::tables(unit);
-        let selecting = RefCell::new(Vec::new());
-        let tables = Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        };
-        let env = Env::new(program, unit, declared, signature, tables);
-        // The request reports what is wrong with a default.
-        let mut silent = Diagnostics::new();
-        let mut typer = Typer::from_env(env, &selecting, &mut silent);
-        let none = (&[][..], &[][..]);
-        typer.complete_function_bindings(declared.at, callee, signature, none, &mut found, None);
-    }
-    (signature.generics.iter().zip(found))
-        .filter_map(|(generic, argument)| Some((generic.at, argument?)))
-        .collect()
+    InstanceBranches::of(program, callee, map, packs).left_out
 }
 
 /// The keys that the loops around a branch have in one pass, outermost first,
