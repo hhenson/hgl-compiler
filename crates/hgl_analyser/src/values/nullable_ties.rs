@@ -34,8 +34,8 @@ use super::fit::placed;
 use super::inference::{infer_from_place, mentions};
 use super::operands::SourceUse;
 use super::read_state::{
-    AsRead, Ask, Asking, AtRead, NullableTies, OuterReads, PackAsRead, PackEntry, ReadCall,
-    TieFrame,
+    AsRead, Ask, Asking, AtRead, NullableTies, OuterReads, PackAsRead, PackEntry, PassName,
+    ReadCall, TieFrame,
 };
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
@@ -73,8 +73,8 @@ impl AsRead {
         let mut changed = self.changed.clone();
         let mut members = self.members.clone();
         for pass in passes {
-            if let Some(key) = &pass.key {
-                members.push((pass.name, key.clone()));
+            if matches!(pass.stands_for, PassName::Key(_)) {
+                members.push(pass.clone());
                 continue;
             }
             let read = (self.packs.iter())
@@ -95,20 +95,30 @@ impl AsRead {
     /// where the key is written or a quantifier pass binds it, and the
     /// read changes the pack. The key names the entry by `Ps`'s own keys.
     fn member(&self, pack: Location, key: &ConstantValue) -> Option<&Type> {
+        let packs = &self.packs;
+        let read = |position| {
+            let pack = packs.iter().find(|read| read.at == pack)?;
+            pack.read.as_ref()?.get(position)
+        };
         let key = match key {
-            ConstantValue::Parameter { at, .. } => (self.members.iter())
-                .find(|(name, _)| name == at)?
-                .1
-                .clone(),
+            ConstantValue::Parameter { at, .. } => {
+                let pass = self.members.iter().find(|pass| pass.name == *at)?;
+                if pass.pack == pack {
+                    return read(pass.position);
+                }
+                match &pass.stands_for {
+                    PassName::Key(key) => key.clone()?,
+                    PassName::Type => return None,
+                }
+            }
             ConstantValue::Str(name) => hir::PackKey::Name(name.clone()),
             ConstantValue::Int(position) => {
                 hir::PackKey::Position(usize::try_from(*position).ok()?)
             }
             _ => return None,
         };
-        let pack = self.packs.iter().find(|read| read.at == pack)?;
-        let position = pack.keys.iter().position(|entry| *entry == key)?;
-        pack.read.as_ref()?.get(position)
+        let keys = &packs.iter().find(|read| read.at == pack)?.keys;
+        read(keys.iter().position(|entry| *entry == key)?)
     }
 }
 

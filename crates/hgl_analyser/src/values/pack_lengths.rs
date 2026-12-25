@@ -7,10 +7,10 @@ use hgl_diagnostics::Location;
 use super::SourceUse;
 use super::operands::pack_view;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
-use crate::declared::expand_pattern;
+use crate::declared::{expand_pattern, mentions};
 use crate::pack_types::{pack_name, type_pack_bounds};
 use crate::program::{Binding, Program};
-use crate::types::{Constant, ConstantValue, Detail, Type};
+use crate::types::{Constant, ConstantValue, Detail, Pack, Type};
 
 /// The fewest and the most types the pack declared at `at` has in the body of
 /// its declaration: its written bounds, and at least one where the `requires`
@@ -45,7 +45,8 @@ fn states_a_member(program: &Program, pack: Location) -> bool {
 /// false, wherever it does not. Over none an `any` does not hold and an `each`
 /// does (GEN-10a), so an `any` that holds has a member to hold for, and an
 /// `each` that does not hold has one to fail for. Nothing is said of which
-/// member that is.
+/// member that is. Over the fields of a type that is no struct neither holds
+/// (GEN-10), so an `each` over those that does not hold says nothing.
 fn implies_a_member(program: &Program, node: &SourceUse, pack: Location, positive: bool) -> bool {
     let node = &node.condition_term();
     let implies = |part: &SourceUse, positive| implies_a_member(program, part, pack, positive);
@@ -66,19 +67,47 @@ fn implies_a_member(program: &Program, node: &SourceUse, pack: Location, positiv
             .quantifier()
             .is_some_and(|mode| (mode == CollectionMode::Any) == positive) =>
         {
-            let over = node.iteration_domain().and_then(pack_view);
-            over.is_some_and(|(view, name)| {
-                program.binding_of(view.owner, view.used).is_none()
-                    && matches!(
-                        program.binding_of(name.owner, name.used),
-                        Some(Binding::Local { at, .. }) if *at == pack
-                    )
-            }) || node
-                .iteration_body()
-                .is_some_and(|body| implies(&body, positive))
+            let over = (node.iteration_domain().and_then(pack_view))
+                .filter(|(view, _)| program.binding_of(view.owner, view.used).is_none());
+            over.as_ref().is_some_and(|(_, name)| {
+                matches!(
+                    program.binding_of(name.owner, name.used),
+                    Some(Binding::Local { at, .. }) if *at == pack
+                )
+            }) || (positive || over.is_some())
+                && node
+                    .iteration_body()
+                    .is_some_and(|body| implies(&body, positive))
         }
         _ => false,
     }
+}
+
+/// GEN-17: whether the pack declared at `at` is one of named inputs, as in
+/// `args: ...{Us}` and `f: const fn(...{Us})`, so that its keys can be names.
+pub(super) fn keyed_by_name(program: &Program, at: Location) -> bool {
+    let reflects = |ty: &Type| {
+        ty.any_part(
+            &|part| {
+                matches!(part, Type::Function(function)
+                    if function.named_pack.as_ref().is_some_and(|pack| pack.at == at))
+            },
+            &|_| false,
+        )
+    };
+    (program.modules.iter())
+        .flat_map(|module| &module.details)
+        .filter_map(|detail| match detail {
+            Detail::Callable(signature) => Some(signature),
+            _ => None,
+        })
+        .filter(|signature| signature.generics.iter().any(|generic| generic.at == at))
+        .any(|signature| {
+            signature.parameters.iter().any(|parameter| {
+                parameter.pack == Some(Pack::Named) && mentions(&parameter.ty, &[at])
+                    || reflects(&parameter.ty)
+            }) || signature.result.as_ref().is_some_and(reflects)
+        })
 }
 
 /// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never

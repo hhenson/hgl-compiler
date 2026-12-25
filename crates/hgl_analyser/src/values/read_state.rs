@@ -260,10 +260,18 @@ pub(super) struct PackEntry {
     pub(super) pack: Location,
     /// The entry's position in the pack.
     pub(super) position: usize,
-    /// GEN-17: the entry's key, where the name stands for that and not
-    /// for its type. The key can name an entry of another pack too:
-    /// `Ts[k]` on a pass of `each k in arg_keys(Ps)`.
-    pub(super) key: Option<PackKey>,
+    pub(super) stands_for: PassName,
+}
+
+/// What the name of a quantifier stands for on one pass ([`PackEntry`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PassName {
+    /// The type of the entry.
+    Type,
+    /// GEN-17: the key of the entry, `None` where instances differ in it.
+    /// It can name an entry of another pack too: `Ts[k]` on a pass of
+    /// `each k in arg_keys(Ps)`.
+    Key(Option<PackKey>),
 }
 
 /// One requirement as it is asked: where it is written, and the types it
@@ -289,7 +297,7 @@ pub(super) struct AsRead {
     /// requirement and quantifier pass.
     pub(super) packs: Rc<[PackAsRead]>,
     /// GEN-17: the key a quantifier pass binds, by where it is bound.
-    pub(super) members: Vec<(Location, PackKey)>,
+    pub(super) members: Vec<PackEntry>,
 }
 
 /// One type pack as [`AsRead`] has it.

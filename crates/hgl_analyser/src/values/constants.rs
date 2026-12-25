@@ -979,7 +979,12 @@ impl<'a> Typer<'a> {
         let of_a_pack = |ty: &Type| {
             mentions(ty, &packs)
                 || ty.any_part(
-                    &|part| matches!(part, Type::PackMember { .. } | Type::Expansion { .. }),
+                    &|part| match part {
+                        Type::PackMember { .. } | Type::Expansion { .. } => true,
+                        // GEN-17: no part of `const fn(...{Ps})` is Ps.
+                        Type::Function(function) => function.named_pack.is_some(),
+                        _ => false,
+                    },
                     &|_| false,
                 )
         };

@@ -20,12 +20,11 @@ pub(super) fn type_pass(
         name: bound.text.as_ref(),
         at: bound_at,
         argument: Argument::Type(ty.clone()),
-        stands_for: None,
         entry: entry.map(|(pack, position)| PackEntry {
             name: bound_at,
             pack,
             position,
-            key: None,
+            stands_for: PassName::Type,
         }),
     });
     let type_of = |name: &str| {

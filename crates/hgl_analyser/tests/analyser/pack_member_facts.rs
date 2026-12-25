@@ -314,3 +314,153 @@ test t {
         "operator/operator.no_candidate",
     );
 }
+
+/// GEN-10: over the fields of a type that is no struct no `each` holds, so
+/// one that does not hold there has no member to fail for. Over a pack it has.
+#[test]
+fn an_each_over_fields_that_does_not_hold_gives_the_pack_no_member() {
+    let source = |generic: &str, first: &str, view: &str| {
+        format!(
+            "module m\nconst fn f<{generic}, ...Ts>(s: {first}, value: tuple<i64, ...Ts>) -> bool\n    \
+             requires !each F in {view} {{ each T in types(Ts) {{ T == i64 }} }} {{\n    \
+             let selected = value[1]\n    return true\n}}\n"
+        )
+    };
+    rejects(&source("S", "S", "field_types(S)"), "type/tuple.index");
+    accepts(&source("...Vs", "tuple<...Vs>", "types(Vs)"));
+}
+
+/// GEN-17: the key of a pack passed on is its place in the pack an instance
+/// has, wherever the condition uses it: to find a member of another pack, or
+/// to ask whether another pack has the key.
+#[test]
+fn a_key_of_a_pack_passed_on_finds_its_own_member_of_another_pack() {
+    let source = |condition: &str, given: &str| {
+        format!(
+            "module m\nconst fn inner<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn outer<...Us{{2}}>(x: tuple<...Us>) -> i64 => inner(x, {given})\n"
+        )
+    };
+    let each = "each k in arg_keys(Ts) { Vs[k] == i64 }";
+    let any = "any k in arg_keys(Ts) { Vs[k] == str }";
+    let both = "each k in arg_keys(Ts) { k in arg_keys(Vs) }";
+    let apart = "each k in arg_keys(Ts) { k == 0 || !(k in arg_keys(Vs)) }";
+    for (condition, met, unmet) in [
+        (each, "(1, 2)", "(1, \"a\")"),
+        (any, "(1, \"a\")", "(1, 2)"),
+        (both, "x", "(1,)"),
+        (apart, "(1,)", "x"),
+    ] {
+        accepts(&source(condition, met));
+        rejects(&source(condition, unmet), "constraint/requires.unmet");
+    }
+}
+
+/// GEN-17: the keys of named inputs are names, which a tuple of their types
+/// does not have, so a condition on the ones says nothing of the others.
+#[test]
+fn a_condition_on_the_names_of_a_pack_is_none_on_the_places_in_a_tuple() {
+    let source = |parameters: &str| {
+        format!(
+            "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64\n    \
+             requires each k in arg_keys(Ts) {{ k != 1 }} => 1\n\
+             const fn outer<...Us>({parameters}) -> i64\n    \
+             requires each j in arg_keys(Us) {{ j != 1 }} => inner(x)\n"
+        )
+    };
+    accepts(&source("x: tuple<...Us>"));
+    for parameters in [
+        "x: tuple<...Us>, args: ...{Us}",
+        "f: const fn(...{Us}) -> i64, x: tuple<...Us>",
+    ] {
+        rejects(&source(parameters), "constraint/requires.unmet");
+    }
+}
+
+/// GEN-7c, GEN-10c: a pack of no more than so many types has no more keys,
+/// and one that an instance may not have proves no `any`.
+#[test]
+fn a_pack_passed_on_has_no_key_past_its_upper_bound() {
+    let source = |condition: &str, bounds: &str| {
+        format!(
+            "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires {condition} => 1\n\
+             const fn outer<...Us{{{bounds}}}>(x: tuple<...Us>) -> i64 => inner(x)\n"
+        )
+    };
+    let first = "each k in arg_keys(Ts) { k == 0 }";
+    let pair = "each k in arg_keys(Ts) { k in {0, 1} }";
+    let second = "any k in arg_keys(Ts) { k == 1 }";
+    for (condition, bounds) in [
+        (first, "0:1"),
+        (pair, "0:2"),
+        (pair, "1:2"),
+        (second, "2:3"),
+    ] {
+        accepts(&source(condition, bounds));
+    }
+    for (condition, bounds) in [
+        (first, "0:2"),
+        (pair, "1:3"),
+        (pair, "0:*"),
+        (second, "1:2"),
+    ] {
+        rejects(&source(condition, bounds), "constraint/requires.unmet");
+    }
+}
+
+/// GEN-7c, GEN-16: a condition that a callee of another module states of each
+/// type, or of each member by its key, alone or in a written type, is met by
+/// the same one of the body's.
+#[test]
+fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
+    let across = |callee: &str, own: &str| {
+        check(&[
+            (
+                "a.hgl",
+                &format!(
+                    "module a\nexport operator allowed<T>(x: T) -> bool\n\
+                     export const fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires {callee} => 1\n"
+                ),
+            ),
+            (
+                "m.hgl",
+                &format!(
+                    "module m\nuse a as a\n\
+                     const fn outer<...Us>(x: tuple<...Us>) -> i64 requires {own} => a::inner(x)\n"
+                ),
+            ),
+        ])
+    };
+    let by_type = |of: &str, ty: &str| format!("each T in types({of}) {{ {ty} -> bool }}");
+    let by_key = |of: &str, ty: &str| format!("each k in arg_keys({of}) {{ {ty} -> bool }}");
+    for (callee, own) in [
+        (by_type("Ts", "allowed(T)"), by_type("Us", "a::allowed(T)")),
+        (
+            by_key("Ts", "allowed(Ts[k])"),
+            by_key("Us", "a::allowed(Us[k])"),
+        ),
+        (
+            by_key("Ts", "allowed(list<Ts[k]>)"),
+            by_key("Us", "a::allowed(list<Us[k]>)"),
+        ),
+    ] {
+        let checked = across(&callee, &own);
+        assert!(!checked.rejected, "{callee}\n{}", checked.report);
+    }
+    let other = across(
+        &by_key("Ts", "allowed(Ts[k])"),
+        &by_key("Us", "a::allowed(list<Us[k]>)"),
+    );
+    let codes: Vec<_> = other.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["constraint/requires.unmet"], "{}", other.report);
+    let listed = |of: &str| {
+        format!("each k in arg_keys({of}) {{ list<{of}[k]> in {{list<i64>, list<str>}} }}")
+    };
+    accepts(&format!(
+        "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires {} => 1\n\
+         const fn outer<...Us>(x: tuple<...Us>) -> i64 requires {} => inner(x)\n",
+        listed("Ts"),
+        listed("Us")
+    ));
+}

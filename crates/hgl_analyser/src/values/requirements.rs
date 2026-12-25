@@ -75,7 +75,7 @@ use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
 pub(super) use super::operands::{pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
-use super::read_state::PackEntry;
+use super::read_state::{PackEntry, PassName};
 use super::requests::{Requested, from_place};
 use crate::constant::Scope;
 use crate::declared::{
@@ -2499,24 +2499,33 @@ impl<'a> Typer<'a> {
         call: &SourceUse,
         binding: &[(Location, Argument)],
     ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
-        let program = self.env.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        let type_at = |node: &SourceUse| -> Option<Type> {
+        self.requirement_read(call, &|node| {
             let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
             Some(strip_null_where_resolved(substitute_within(ty, &map)))
-        };
+        })
+    }
+
+    /// The same of a constraint call written in any declaration, with the
+    /// types written in it as `type_at` reads them.
+    fn requirement_read(
+        &self,
+        call: &SourceUse,
+        type_at: &dyn Fn(&SourceUse) -> Option<Type>,
+    ) -> Option<(OperatorRef, Vec<Type>, Option<Type>)> {
+        let program = self.env.program;
         let (module, declarations) = self.named_declarations(call)?;
         let declaration = declarations.iter().copied().find(|&declaration| {
             program.modules[module].declarations[declaration].kind == DeclarationKind::Operator
         })?;
         let mut operands = Vec::new();
         for part in call.requirement_operands() {
-            if !part.source_type() {
+            if !part.source_type() && !part.index_operand() {
                 return None;
             }
             operands.push(type_at(&part)?);
@@ -3892,14 +3901,12 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
-        if keys.iter().any(|key| key.misread_in(&read.ty)) {
-            return None;
-        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
+        let ty = pack_keys::entered(program, &read.ty, pack_types.bindings(), &map, keys)?;
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
-        match pack_types.project(&read.ty, &map) {
+        match pack_types.project(&ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
             Ok(ty) => strip_null(ty),
@@ -4369,32 +4376,13 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
-    /// GEN-7c: what the key is, where `argument` only finds the type of the
-    /// entry: a pack passed on stands as one entry for any number of keys.
-    stands_for: Option<Argument>,
 }
 
 impl ConstraintKey<'_> {
-    /// The name as an operand of a relation.
-    fn operand(&self) -> &Argument {
-        self.stands_for.as_ref().unwrap_or(&self.argument)
-    }
-
     fn value(&self) -> Option<&ConstantValue> {
-        match self.operand() {
+        match &self.argument {
             Argument::Constant(constant) => Some(&constant.value),
             Argument::Type(_) | Argument::NoResult => None,
-        }
-    }
-
-    /// Whether `ty` names the key other than to find a member, `Field<k>`,
-    /// where it is not the key that `argument` holds.
-    fn misread_in(&self, ty: &Type) -> bool {
-        self.stands_for.is_some() && {
-            let member = |_, _: &str, key: &Constant| {
-                (key.value.names_one_of(&[self.at])).then_some(Type::Unknown)
-            };
-            mentions(&substitute_with_members(ty, &[], &member, 1), &[self.at])
         }
     }
 }
@@ -4578,7 +4566,7 @@ fn holds_with_packs(
             let option = SourceUse::bare_name;
             // GEN-3: two operands of which one is computed, `n + 1 == 3`.
             let equal = |left: &SourceUse, right: &SourceUse| {
-                let keys: Vec<_> = keys.iter().map(|key| (key.at, key.operand())).collect();
+                let keys: Vec<_> = keys.iter().map(|key| (key.at, &key.argument)).collect();
                 (of.equal)(left, right, &keys)
             };
             let within = node.predicate() == Some(Predicate::Membership);
@@ -4609,7 +4597,12 @@ fn holds_with_packs(
                 if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_)) {
                     return None;
                 }
-                return Some((scope.pack)(&view, &pack)?.member(&left_key).is_some());
+                let given = (scope.pack)(&view, &pack)?;
+                let Some(Binding::Local { at, .. }) = of.program.binding_of(pack.owner, pack.used)
+                else {
+                    return None;
+                };
+                return pack_keys::holds(of.program, *at, given, &left_key);
             }
             if matches!(
                 node.predicate(),
@@ -4890,25 +4883,23 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
-        for pass in pack_keys::passes(of.program, pack) {
-            let key = &pack.keys[pass.entry];
-            let named = |value| {
-                let text = bound.text.as_ref().to_string();
-                Argument::Constant(Constant { text, value })
-            };
-            let value = pack_keys::value(key)?;
+        for pass in pack_keys::passes(of.program, pack_at?, pack) {
             nested.push(ConstraintKey {
                 name: bound.text.as_ref(),
                 at,
-                stands_for: (pass.value.same(&value) != Some(true)).then(|| named(pass.value)),
-                argument: named(value),
+                argument: Argument::Constant(Constant {
+                    text: bound.text.as_ref().to_string(),
+                    value: (pass.key.as_ref())
+                        .and_then(pack_keys::value)
+                        .unwrap_or(ConstantValue::Unknown),
+                }),
                 // GEN-17: the pass's key names an entry of the pack, which
                 // the nullable-tie replay reads as it reads the pack.
                 entry: pack_at.map(|pack| PackEntry {
                     name: at,
                     pack,
                     position: pass.entry,
-                    key: Some(key.clone()),
+                    stands_for: PassName::Key(pass.key),
                 }),
             });
             // GEN-17: written operands such as Field<key> take this
