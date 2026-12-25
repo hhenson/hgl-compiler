@@ -341,10 +341,26 @@ struct Reader<'a> {
     /// Written call arguments whose constant value depends on a loop binding.
     field_name_arguments: HashSet<TermKey>,
     paired_default_names: HashMap<TermKey, crate::program::PairedDefaultName>,
+    /// The unmarked parameters the signature being read passes on to a
+    /// marked slot.
+    forwarded: Vec<Forwarded>,
     /// The values of the constants the module's types have named
     /// (UNIT-13).
     constants: Constants,
     diagnostics: &'a mut Diagnostics,
+}
+
+/// A generic parameter written without a mark that a signature gives to
+/// a marked slot, `Only<N>` in `struct Outer<N> { inner: Only<N> }`.
+struct Forwarded {
+    /// Where the parameter is declared.
+    parameter: Location,
+    /// Where it is given.
+    at: Location,
+    /// The type of the slot.
+    expected: Type,
+    /// The slot, for a report: `` `M` of `Only` ``.
+    place: String,
 }
 
 impl<'a> Reader<'a> {
@@ -383,6 +399,7 @@ impl<'a> Reader<'a> {
             calls: Vec::new(),
             field_name_arguments: HashSet::new(),
             paired_default_names: HashMap::new(),
+            forwarded: Vec::new(),
             constants: Constants::deferred(),
             diagnostics,
         })

@@ -230,3 +230,72 @@ const fn told<T, U>(x: T, u: U) -> i64
         ["3:62 constraint/requires.unmet"]
     );
 }
+
+/// EXPR-5, GEN-13a, GEN-7 D1: a value parameter passed on to a marked
+/// slot fits it by its mark, size and generic arguments included, or by
+/// every type its `requires` states, whatever the callee's `requires`
+/// says; in a call, a function reference, a signature and a field
+/// (#1699).
+#[test]
+fn a_forwarded_value_parameter_fits_its_slot_where_it_is_declared() {
+    assert_eq!(
+        findings(
+            "\
+struct Box<T> { value: T }
+struct Only<const M: i64> { x: i64 }
+const fn take<const M: i64>() -> i64 => M + 1
+const fn two<const M: list<i64, 2>>() -> i64 => M[1]
+const fn boxed<const M: Box<i64>>() -> bool => true
+const fn asked<const M: i64, Q>() -> bool requires Q == i64 => true
+const fn given(f: const fn() -> i64) -> i64 => f()
+const fn listed<N>() -> i64 requires type(N) in {i64, str} => take<N>()
+const fn open<const N: list<i64>>() -> i64 => two<N>()
+const fn other<const N: Box<str>>() -> bool => boxed<N>()
+const fn asks<N, Q>() -> bool requires Q == i64 && type(N) == str => asked<N, Q>()
+const fn reference<N>() -> i64 requires type(N) == str => given(take<N>)
+const fn written<N>(x: Only<N>) -> bool requires type(N) == str => true
+struct Outer<N> requires type(N) == str { inner: Only<N> }
+const fn marked<const N: str>() -> i64 => take<N>()
+const fn bare<N>() -> i64 => take<N>()
+"
+        ),
+        [
+            "8:68 type/type.mismatch",
+            "9:51 type/type.mismatch",
+            "10:54 type/type.mismatch",
+            "11:76 type/type.mismatch",
+            "12:70 type/type.mismatch",
+            "13:29 type/type.mismatch",
+            "14:55 type/type.mismatch",
+            "15:48 type/type.mismatch",
+            "16:35 type/generic.argument_kind",
+        ]
+    );
+}
+
+/// EXPR-5, GEN-13a: a forwarded value parameter whose type is the slot's,
+/// or its payload's, is accepted; so is a sized list where any size is
+/// taken (TYPE-10), and one whose size the call gives.
+#[test]
+fn a_forwarded_value_parameter_that_fits_is_accepted() {
+    assert_eq!(
+        findings(
+            "\
+struct Box<T> { value: T }
+struct Only<const M: i64> { x: i64 }
+const fn take<const M: i64>() -> i64 => M + 1
+const fn perhaps<const M: i64?>() -> i64 => 1
+const fn anysize<const M: list<i64>>() -> i64 => 1
+const fn sized<const K: i64, const M: list<i64, K>>() -> i64 => 1
+const fn boxed<const M: Box<i64>>() -> bool => true
+const fn a<const N: i64>() -> i64 => take<N>() + perhaps<N>()
+const fn b<N>() -> i64 requires type(N) == i64 => take<N>() + perhaps<N>()
+const fn c<const N: list<i64, 2>>() -> i64 => anysize<N>() + sized<2, N>()
+const fn d<const K: i64, const N: list<i64, K>>() -> i64 => sized<K, N>()
+const fn e<const N: Box<i64>>() -> bool => boxed<N>()
+struct Outer<N> requires type(N) == i64 { inner: Only<N> }
+"
+        ),
+        [] as [&str; 0]
+    );
+}

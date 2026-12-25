@@ -635,7 +635,7 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 }
 
 /// True when a value of type `ty` is a value of `expected`.
-fn fits(ty: &Type, expected: &Type) -> bool {
+pub(crate) fn fits(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
@@ -686,7 +686,7 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 
 /// True for a type that says nothing of what a constant of it is: one
 /// not known, `any`, or a generic parameter's not yet given.
-fn unknown(ty: &Type) -> bool {
+pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Unknown

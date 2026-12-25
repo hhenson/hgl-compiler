@@ -256,6 +256,7 @@ impl Reader<'_> {
         // GEN-13: what the signature and the constraints say each plain
         // generic parameter is.
         self.constrained();
+        self.forwards_hold();
         self.settle_kinds(declaration);
         // TYPE-18 applies to the GEN-13 kind, not merely its unmarked
         // spelling: an inferred value parameter named Type remains legal.

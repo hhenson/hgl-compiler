@@ -6,7 +6,7 @@ use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
-use crate::declared::{substitute_with_packs, substitute_within, weight};
+use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
@@ -1778,7 +1778,13 @@ impl Reader<'_> {
                 }
             }
         }
-        let value = read.and_then(|read| crate::constant::fit(read, expected, self.program));
+        let forwarded = expected.zip(place).and_then(|(expected, place)| {
+            self.misforwarded(node, read.as_ref().ok()?, expected, place)
+        });
+        let value = match forwarded {
+            Some(found) => Err(Fault::Mismatch(Some(Box::new(found)))),
+            None => read.and_then(|read| crate::constant::fit(read, expected, self.program)),
+        };
         let value = match value {
             // TYPE-18, GEN-8: a constant depending on `type(e)` cannot be
             // judged until declaration signatures, struct fields and body
@@ -1848,6 +1854,58 @@ impl Reader<'_> {
         Constant {
             text: self.text(node),
             value,
+        }
+    }
+
+    /// EXPR-5, GEN-13a: the type for which a generic value parameter of
+    /// this declaration, passed on as `read`, is no value of `expected`:
+    /// that of its mark, or one its `requires` states (GEN-13b). What the
+    /// `requires` states is known only after the signature is read, so
+    /// there an unmarked one is kept for [`Reader::forwards_hold`].
+    fn misforwarded(
+        &mut self,
+        node: Use,
+        read: &Typed,
+        expected: &Type,
+        place: &str,
+    ) -> Option<Type> {
+        let ConstantValue::Parameter { at, .. } = &read.value else {
+            return None;
+        };
+        let generic = self.generics.iter().find(|generic| generic.at == *at)?;
+        if self.in_signature && !matches!(generic.kind, GenericKind::Value(_)) {
+            self.forwarded.push(super::Forwarded {
+                parameter: *at,
+                at: self.location(node),
+                expected: expected.clone(),
+                place: place.to_string(),
+            });
+            return None;
+        }
+        let stated = generic.stated_types.as_deref().unwrap_or_default();
+        unforwarded(read.ty(), stated, expected).cloned()
+    }
+
+    /// EXPR-5, GEN-13b: holds each unmarked parameter the signature passes
+    /// on to the types its `requires` states for it, now both are read.
+    pub(super) fn forwards_hold(&mut self) {
+        for forwarded in std::mem::take(&mut self.forwarded) {
+            let stated = self
+                .generics
+                .iter()
+                .find(|generic| generic.at == forwarded.parameter)
+                .and_then(|generic| generic.stated_types.as_deref())
+                .unwrap_or_default();
+            if let Some(found) = unforwarded(None, stated, &forwarded.expected)
+                && let Some(report) = Fault::Mismatch(Some(Box::new(found.clone()))).report(
+                    forwarded.at,
+                    &forwarded.place,
+                    &forwarded.expected,
+                )
+                && !self.diagnostics.as_slice().contains(&report)
+            {
+                self.diagnostics.emit(report);
+            }
         }
     }
 

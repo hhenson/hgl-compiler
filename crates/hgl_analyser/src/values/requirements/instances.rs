@@ -463,8 +463,12 @@ pub(in crate::values) fn instances_hold(
                 || crate::type_values::has_instance_query(program, made.callee)
                 || defers_to_instances(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
-            // GEN-7 I9, I11: a type parameter this instance binds to `signal`.
-            let recheck_signals = crate::signals::binds_signal(&made.generics);
+            // GEN-7 I9, I11: a type parameter this instance binds to
+            // `signal` is read as a value it decides.
+            let recheck_told = recheck_indices
+                || recheck_values
+                || recheck_tests
+                || crate::signals::binds_signal(&made.generics);
             // CTRL-6: a label that names a generic value parameter
             // (CTRL-12) comes to the value this call passes only in the
             // instance (GEN-13); judge the labels there.
@@ -536,22 +540,11 @@ pub(in crate::values) fn instances_hold(
                 }
                 continue;
             }
-            // TYPE-10, TYPE-11: the sizes the body's types have in the
-            // instance, and GEN-7 I10 and I11: whether they are types there.
-            let mut size_reports = Diagnostics::new();
-            values::sizes::instance_sizes(program, made.callee, &made.generics, &mut size_reports);
-            if !size_reports.has_errors() {
-                values::instance_types::instance_types(
-                    program,
-                    made.callee,
-                    &made.generics,
-                    |ty| enclosing_packs.project(ty, &map).ok(),
-                    &mut size_reports,
-                );
-            }
-            if size_reports.has_errors() {
+            let type_reports =
+                written_type_reports(program, &made, |ty| enclosing_packs.project(ty, &map).ok());
+            if type_reports.has_errors() {
                 let paths = chain.paths(program, &root_calls);
-                for report in size_reports.as_slice() {
+                for report in type_reports.as_slice() {
                     emit_instance_report(report.clone(), &paths, diagnostics);
                 }
                 continue;
@@ -591,11 +584,8 @@ pub(in crate::values) fn instances_hold(
             let rechecked = recheck_graph
                 || recheck_endpoints
                 || recheck_results
-                || recheck_indices
-                || recheck_values
-                || recheck_tests
+                || recheck_told
                 || recheck_resultless
-                || recheck_signals
                 || recheck_labels;
             // TIME-12: a store operation the instance selects is read only
             // for the type it binds its key to. Nothing else is judged.
@@ -683,19 +673,10 @@ pub(in crate::values) fn instances_hold(
                     diagnostics,
                 );
             }
-            if (recheck_indices
-                || recheck_values
-                || recheck_tests
-                || recheck_resultless
-                || recheck_signals)
-                && !recheck_graph
-                && !recheck_endpoints
-            {
+            if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if (recheck_indices || recheck_values || recheck_tests || recheck_signals)
-                        && diagnostics.as_slice().contains(report)
-                    {
+                    if recheck_told && diagnostics.as_slice().contains(report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -1256,6 +1237,29 @@ impl InstanceChain<'_> {
             })
             .collect()
     }
+}
+
+/// What is wrong with the types the body writes in the instance `made`:
+/// the sizes they have there (TYPE-10, TYPE-11), or else whether they are
+/// types there (GEN-7 I10, I11). `project` puts the instance's arguments
+/// in a type.
+fn written_type_reports(
+    program: &Program,
+    made: &Made,
+    project: impl Fn(&Type) -> Option<Type>,
+) -> Diagnostics {
+    let mut reports = Diagnostics::new();
+    values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    if !reports.has_errors() {
+        values::instance_types::instance_types(
+            program,
+            made.callee,
+            &made.generics,
+            project,
+            &mut reports,
+        );
+    }
+    reports
 }
 
 /// Report the instance's rejection once at each outer making call.

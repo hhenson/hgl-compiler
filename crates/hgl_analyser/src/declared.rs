@@ -2253,6 +2253,58 @@ pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
     }
 }
 
+/// The type a generic value parameter may have that no value given to it
+/// lets stand at `expected`: EXPR-5 and GEN-13a hold a parameter passed
+/// on to the slot that receives it. `declared` is the type of its mark,
+/// `stated` those its declaration's `requires` lists for one with none
+/// (GEN-13b); each of these has to fit (GEN-7 D1).
+pub(crate) fn unforwarded<'a>(
+    declared: Option<&'a Type>,
+    stated: &'a [Type],
+    expected: &Type,
+) -> Option<&'a Type> {
+    match declared.filter(|ty| !crate::constant::unknown(ty)) {
+        Some(ty) => (!forwards(ty, expected)).then_some(ty),
+        None => stated.iter().find(|ty| !forwards(ty, expected)),
+    }
+}
+
+/// True when every value of type `ty` is one of `expected`, as far as
+/// their types are known. A list of an open size is no list of a fixed
+/// one (TYPE-10), and a struct with other generic arguments is another
+/// type (TYPE-1).
+fn forwards(ty: &Type, expected: &Type) -> bool {
+    match (ty, expected) {
+        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right),
+        (_, Type::Nullable(inner)) => forwards(ty, inner),
+        (
+            Type::List {
+                element,
+                size: None,
+            },
+            Type::List {
+                element: other,
+                size: Some(size),
+            },
+        ) => {
+            // A size the call has still to infer is that of the list.
+            !matches!(size.value, ConstantValue::Int(_)) && forwards(element, other)
+        }
+        (Type::List { element, .. }, Type::List { element: other, .. }) => {
+            crate::constant::fits(ty, expected) && forwards(element, other)
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| forwards(left, right))
+        }
+        (Type::Named { .. }, Type::Named { .. }) => same_type(ty, expected) != Some(false),
+        _ => crate::constant::fits(ty, expected),
+    }
+}
+
 /// GEN-6: a declared result contradicts its operator if a known part
 /// differs. An expected list extent that depends on an unresolved value
 /// leaves that extent open, even when the candidate writes no extent.
