@@ -408,15 +408,53 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
 }
 
 #[test]
+fn pairs_a_membership_admits_as_an_any_are_a_list() {
+    // GEN-5g, conditions 1, 5 and 8: the `any` only a membership names takes
+    // the pairs as a list, which is preferred to the dictionary.
+    let any = "each k in arg_keys(As) { As[k] in {any} }";
+    let dictionary = "each k in arg_keys(As) { As[k] in {dict<str, i64>} }";
+    for conditions in [[any, dictionary], [dictionary, any]] {
+        let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
+        let source = picking("pick", &conditions, call);
+        assert_eq!(
+            codes(&source),
+            ["warning/operator.sequence_reading"],
+            "{source}"
+        );
+    }
+    // GEN-5i, condition 1: the second candidate reads a list and a
+    // dictionary. The first can read no such pair, so it is not compared.
+    let first = "each k in arg_keys(As) { As[k] in {tuple<dict<str, i64>, dict<str, i64>>, \
+                 tuple<dict<str, i64>, list<tuple<str, i64>>>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let second = "each k in arg_keys(As) { As[k] in {tuple<any, dict<str, f64>>} }";
+    let call = "fn call() -> i64 => pick(id, ([\"x\": 1], [\"y\": 2]))\n";
+    let source = picking("pick", &[first, second], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
 fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
     // GEN-5j: `R != i64` is a condition on a type, so it counts with the
     // candidate's types, and it fails: the first candidate is not compared.
-    // One on an option is left to GEN-5i, and keeps the pairs' `i64`.
+    // One on an option is left to GEN-5i, and keeps the pairs' `i64`. A
+    // negation is told by the side that is, whatever its quantifier comes
+    // to (GEN-15), and not where only the quantifier would tell it.
     let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
     let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
     let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
-    let source = picking("pick", &[&format!("{types} && R != i64"), other], call);
-    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    let some = "any k in arg_keys(As) { As[k] == list<f64> }";
+    for condition in ["R != i64", &format!("!(R == i64 || {some})")] {
+        let source = picking("pick", &[&format!("{types} && {condition}"), other], call);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+    let quantified = format!("{types} && !(R != i64 || !{some})");
+    let source = picking("pick", &[&quantified, other], call);
+    assert_eq!(
+        codes(&source),
+        ["operator/operator.no_candidate"],
+        "{source}"
+    );
     let source = picking("pick", &[&format!("{types} && fast == true"), other], call).replacen(
         "impl fn pick<R, ...Ps, ...As>",
         "impl fn pick<R, ...Ps, ...As, const fast: bool = false>",

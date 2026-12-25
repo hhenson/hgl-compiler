@@ -51,16 +51,22 @@ pub(super) fn may_compete(
             .iter()
             .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
         && (names_type(candidates, given, wanted, alternative)
-            || candidates.iter().any(|&(module, declaration, _)| {
-                let candidate = &program.modules[module].declarations[declaration];
-                each_member_sets(program, module, candidate)
-                    .iter()
-                    .any(|sets| {
-                        sets.types
-                            .iter()
-                            .any(|ty| ty.any_part(&alternative, &|_| false))
-                    })
-            }))
+            || member_sets_name(program, candidates, alternative))
+}
+
+/// Whether a type that a candidate's `requires` admits for a pack's members
+/// has a part that `sought` accepts (GEN-17).
+fn member_sets_name(
+    program: &Program,
+    candidates: &[Candidate],
+    sought: fn(&Type) -> bool,
+) -> bool {
+    candidates.iter().any(|&(module, declaration, _)| {
+        let candidate = &program.modules[module].declarations[declaration];
+        (each_member_sets(program, module, candidate).iter())
+            .flat_map(|set| &set.types)
+            .any(|ty| ty.any_part(&sought, &|_| false))
+    })
 }
 
 /// Whether a candidate's parameter, an argument or the requested result has
@@ -146,23 +152,11 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     }
 
     /// Whether `ty` reads each sequence of `arg` as the selected
-    /// combination does (GEN-5i, condition 1). What `ty` takes as an `any`
-    /// is read as a list (GEN-5g, condition 8), whether or not the group
-    /// has such lists: only a membership may name the `any`.
+    /// combination does (GEN-5i, condition 1).
     pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
         let mut supplied = Vec::new();
         if let Some(node) = arg.operand(program) {
-            let mut sources = Vec::new();
-            unexpected(node, &mut sources);
-            let list = |source| Reading {
-                source,
-                ty: Type::List {
-                    element: Box::new(Type::Unknown),
-                    size: None,
-                },
-            };
-            let lists: Vec<_> = sources.into_iter().map(list).collect();
-            collect(node, ty, &lists, &mut supplied);
+            collect(node, ty, self.lists, &mut supplied);
         }
         compare(self.required, &supplied) == Specific::Same
     }
@@ -363,7 +357,9 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
     ) -> Vec<Reading> {
         let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
-        if !names_type(candidates, given, wanted, any) {
+        if !names_type(candidates, given, wanted, any)
+            && !member_sets_name(self.env.program, candidates, any)
+        {
             return Vec::new();
         }
         let mut sources = Vec::new();

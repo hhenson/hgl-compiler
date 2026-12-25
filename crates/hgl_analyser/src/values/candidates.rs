@@ -1825,37 +1825,45 @@ impl<'a> Typer<'a> {
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
     ) -> bool {
-        self.condition_refuses_beside(callee, generics, part, &|_| false)
+        self.condition_is(false, callee, generics, part, &|_| false)
     }
 
-    /// [`Typer::condition_refuses`], with each part that `untold` accepts
-    /// left untold as a quantifier is.
-    pub(super) fn condition_refuses_beside(
+    /// Whether `part` of the `requires` of `callee` is `value` whatever its
+    /// quantifiers, and each part that `untold` accepts, come to (GEN-15).
+    pub(super) fn condition_is(
         &mut self,
+        value: bool,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
         untold: &dyn Fn(&SourceUse) -> bool,
     ) -> bool {
         let part = part.condition_term();
-        // A part with no quantifier is judged as it is written.
+        // A part with nothing untold is judged as it is written.
         if part.operations().all(|node| node.quantifier().is_none()) && !untold(&part) {
-            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
+            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(value);
         }
-        let both = match part.predicate() {
-            Some(Predicate::And) => true,
-            Some(Predicate::Or) => false,
-            // A quantifier, or the negation of a part that has one.
+        // Either side makes a conjunction false or a disjunction true. The
+        // other value takes both.
+        let either = match part.predicate() {
+            Some(Predicate::And) => !value,
+            Some(Predicate::Or) => value,
+            Some(Predicate::Not) => {
+                return part.operand(Operand::Sole).is_some_and(|side| {
+                    self.condition_is(!value, callee, generics, &side, untold)
+                });
+            }
+            // A quantifier, or a relation that is untold.
             _ => return false,
         };
         let mut sides = [Operand::Left, Operand::Right]
             .into_iter()
             .filter_map(|slot| part.operand(slot));
-        // A conjunction is refused by either side, a disjunction by both.
-        if both {
-            sides.any(|side| self.condition_refuses_beside(callee, generics, &side, untold))
+        let mut is = |side| self.condition_is(value, callee, generics, &side, untold);
+        if either {
+            sides.any(&mut is)
         } else {
-            sides.all(|side| self.condition_refuses_beside(callee, generics, &side, untold))
+            sides.all(&mut is)
         }
     }
 

@@ -56,7 +56,8 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mark = self.mark();
-        let refuses = self.condition_refuses_beside(
+        let refuses = self.condition_is(
+            false,
             (search.module, search.declaration),
             (search.generics, type_packs),
             &condition,
