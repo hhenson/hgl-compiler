@@ -3527,6 +3527,75 @@ fn an_operators_false_requires_refuses_every_candidate_of_an_open_type() {
     );
 }
 
+/// GEN-3, GEN-5, GEN-7b, GEN-7c, GEN-16: no `list<U>` is an `i64` or a `str`,
+/// whatever U is. So a call of an operator that asks for one of them has no
+/// candidate where the body is declared, and a requirement that nothing
+/// answers it holds (#2783).
+#[test]
+fn a_type_built_from_the_bodys_parameter_is_told_apart_from_another() {
+    for asked in ["T in {i64, str}", "T == i64", "i64 == T"] {
+        let checked = module(&format!(
+            "operator mark<T>(v: T) -> i64 requires {asked}\n\
+             impl const fn mark<T>(v: T) -> i64 => 1\n\
+             const fn need<T>(v: T) -> i64 requires !(mark(T) -> i64) => 1\n\
+             const fn bare<U>(v: list<U>) -> i64 => mark(v)\n\
+             const fn relay<U>(v: list<U>) -> i64 => need(v)\n\
+             const fn used() -> i64 => relay([1])\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:40 operator/operator.no_candidate GEN-5"],
+            "{asked}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, GEN-7c: a relation is told false of a caller's type only where no
+/// instance makes the two one type: `delta<U>` and the delta of a window of U
+/// may each be an `i64` (TYPE-16), and a pack may hold any number of types
+/// (GEN-10, GEN-30) (#2783).
+#[test]
+fn a_type_that_an_instance_can_make_the_other_is_not_told_apart() {
+    let source = |other: &str, generics: &str, ty: &str| {
+        format!(
+            "const fn need<T>(v: T) -> i64 requires T != {other} => 1\n\
+             const fn relay<{generics}>(v: {ty}) -> i64 => need(v)\n"
+        )
+    };
+    for (other, generics, ty) in [
+        ("i64", "U", "U"),
+        ("i64", "U", "delta<U>"),
+        ("i64", "U", "delta<rolling_window<U, 5>>"),
+        ("list<i64>", "U", "list<U>"),
+        ("tuple<i64, str>", "U, V", "tuple<U, V>"),
+        ("tuple<i64, str>", "...Us", "tuple<...Us>"),
+        ("tuple<list<i64>, str>", "...Us", "tuple<...list<Us>>"),
+    ] {
+        let checked = module(&source(other, generics, ty));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["constraint/requires.unmet"],
+            "{ty} and {other}: {}",
+            checked.report
+        );
+    }
+    for (other, generics, ty) in [
+        ("i64", "U", "list<U>"),
+        ("i64", "U", "U?"),
+        ("i64", "U", "delta<set<U>>"),
+        ("list<i64>", "U", "list<list<U>>"),
+        ("tuple<i64, str>", "U", "tuple<bool, U>"),
+        ("list<i64>", "...Us", "tuple<...Us>"),
+    ] {
+        let checked = module(&source(other, generics, ty));
+        assert!(!checked.rejected, "{ty} and {other}: {}", checked.report);
+    }
+}
+
 /// GEN-3, GEN-16: a struct's operator requirement that waits for a
 /// candidate's own `requires` is told for each instance, and is not
 /// refused where the struct is applied with the body's parameter.

@@ -502,10 +502,11 @@ fn structs_named(program: &Program, condition: &SourceUse) -> Vec<Type> {
     found
 }
 
-/// What the equality or the membership `node` comes to by a `T is S` that the
-/// caller states of a type it names, `of_caller` reading each operand: under
-/// `T is Flat` no T is a `Round` that inherits from `Shape` alone (GEN-7c,
-/// condition 2).
+/// What the equality or the membership `node` comes to for a type that names a
+/// parameter of the caller, `of_caller` reading each operand: false where no
+/// instance makes the two one type, and by a `T is S` that the caller states:
+/// under `T is Flat` no T is a `Round` that inherits from `Shape` alone
+/// (GEN-7c, condition 2).
 pub(super) fn stated_equality(
     node: &SourceUse,
     program: &Program,
@@ -516,6 +517,10 @@ pub(super) fn stated_equality(
     let symbolic = |operand: &SourceUse| of_caller(operand).filter(names_parameter);
     let is = |ty: &Type, other: &SourceUse| {
         let other = of_caller(other)?;
+        // GEN-7c: no `list<U>` is an `i64`, whatever the instance gives U.
+        if !identity::types_may_meet(ty, &other, &|at| program.is_type_pack(at)) {
+            return Some(false);
+        }
         (whole(&other) && !names_parameter(&other))
             .then(|| Questions::new(program).answer(ty, &other, Question::Equal))?
     };
