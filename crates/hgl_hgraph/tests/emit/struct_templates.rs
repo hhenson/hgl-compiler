@@ -86,6 +86,44 @@ fn an_instance_of_a_named_constant_is_written() {
     }
 }
 
+/// TYPE-14, UNIT-13 (#2476): a constant declared `T?` is read at a value
+/// parameter of type `T?`, as the optional it is. One declared `T` is no
+/// optional in C++, and its read there is reported.
+#[test]
+fn a_named_constant_is_read_as_the_type_it_is_declared() {
+    let source = |given: &str| {
+        format!(
+            concat!(
+                "module m\n",
+                "struct Settings {{ width: i64 }}\n",
+                "const fn three() -> i64 => 3\n",
+                "const settings: Settings = Settings(width: 3)\n",
+                "const maybe: Settings? = Settings(width: 4)\n",
+                "const number: i64 = three()\n",
+                "const perhaps: i64? = three()\n",
+                "const fn present<const s: Settings?>() -> bool => s != null\n",
+                "const fn counts<const n: i64?>() -> bool => n != null\n",
+                "test t {{ assert {given}() }}\n",
+            ),
+            given = given
+        )
+    };
+    for exact in ["present<maybe>", "counts<perhaps>"] {
+        let emitted = emit(&[("m.hgl", &source(exact))]);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{exact}");
+    }
+    for (given, at) in [("present<settings>", "8:51"), ("counts<number>", "9:45")] {
+        let emitted = emit(&[("m.hgl", &source(given))]);
+        assert_eq!(
+            emitted.reported,
+            [format!(
+                "m.hgl:{at} the hgraph target does not write this expression yet"
+            )],
+            "{given}"
+        );
+    }
+}
+
 /// GEN-10, TYPE-3: a struct with a type pack is a C++ class template over a
 /// parameter pack, which a tuple field expands, and its concrete application
 /// names the pack's types in order (#1689), after the arguments of every other

@@ -984,10 +984,11 @@ impl Program {
                     .map(ExprKind::Tuple)
             }
             // UNIT-13: one held by its name is read from its declaration,
-            // and a field of one from what declares it.
+            // and a field of one from what declares it. The read is of the
+            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
             ConstantValue::Named { .. } | ConstantValue::Field(..) => {
                 let read = self.declared_constant(value, at)?;
-                (read.ty == *of).then_some(read.kind)
+                (read.ty == *ty).then_some(read.kind)
             }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),

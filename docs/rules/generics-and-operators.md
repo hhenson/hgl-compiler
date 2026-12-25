@@ -46,7 +46,8 @@ hgraph: partial
   struct templates. Keeps references to instances in the declaring module.
 - An instance whose value parameter is a constant held by its name, a struct or what a
   call computes, or a field of one, reads that constant (UNIT-13, #2476). Two names of
-  equal values are two instances.
+  equal values are two instances. One declared `T` and given to a `T?` parameter is
+  reported (TYPE-14).
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.

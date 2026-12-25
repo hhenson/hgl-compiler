@@ -115,15 +115,22 @@ const settings: Settings = Settings(width: 3)
 const same: Settings = Settings(width: 3)
 const outer: Outer = Outer(inner: Settings(width: 5))
 const both: list<Settings> = [settings, same]
+const maybe: Settings? = Settings(width: 4)
 const fn three() -> i64 => 3
 const computed: i64 = three()
+const perhaps: i64? = three()
 
 const fn width<const s: Settings>() -> i64 => s.width
 const fn total<const xs: list<Settings>>() -> i64 => xs[0].width + xs[1].width
 const fn count<const n: i64>() -> i64 => n
 const fn more<const s: Settings>() -> i64 => width<s>() + 1
+const fn held<const s: Settings?>() -> i64 => if s != null { s.width } else { 0 }
+const fn counted<const n: i64?>() -> i64 => if n != null { n } else { 0 }
 fn times<const s: Settings>(x: i64) -> i64 {
     when { return x * s.width }
+}
+fn scaled<const s: Settings?>(x: i64) -> i64 {
+    when { return if s != null { x * s.width } else { x } }
 }
 
 test a_struct { assert width<settings>() == 3 }
@@ -133,7 +140,10 @@ test a_list { assert total<both>() == 6 }
 test what_a_call_computes { assert count<computed>() == 3 }
 test passed_on { assert more<settings>() == 4 }
 test a_node { assert eval times<settings>([1, 2]) == [3, 6] }
+test a_nullable_struct { assert held<maybe>() == 4 }
+test a_nullable_number { assert counted<perhaps>() == 3 }
+test a_nullable_in_a_node { assert eval scaled<maybe>([1, 2]) == [4, 8] }
 "#,
-        7,
+        10,
     );
 }
