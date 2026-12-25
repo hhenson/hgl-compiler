@@ -1595,6 +1595,8 @@ fn a_scalar_pair_takes_the_atomic_candidate() {
             "sum_unless_null(T, T) <f64>",
             "same_operand(T) <f64>",
             "same_operand(T) <f64>",
+            "same_operand(T) <f64>",
+            "same_operand(T) <f64>",
         ]
     );
     let sum = first_called(&checked, &node);

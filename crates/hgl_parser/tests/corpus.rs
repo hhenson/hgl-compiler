@@ -101,6 +101,21 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
+        file: EXPRESSIONS,
+        opening: "module examples.slices",
+        reason: "EXPR-35: slices, `x[a:b:c]` (#2936)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "impl const fn slice{closed: ClosedEnds = .begin}(",
+        reason: "GEN-19f: a slice of a program's own type, `track[1:]` (#2936)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "module examples.composition_slices",
+        reason: "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
+    },
+    Pending {
         file: SOURCE_DOCS,
         opening: "/** Runs `started`. */",
         reason: "SDOC-1: a documentation comment before `application` (#2373)",
@@ -206,7 +221,7 @@ fn the_specification_corpus_parses_cleanly() {
         // LEX-23: standalone `0x8000_0000_0000_0000` without unary `-` is
         // checked semantically by `hgl_analyser`, not `hgl_parser`.
         if path == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
-            expected_parse.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+            expected_parse.retain(|(line, code)| !(*line == 598 && code == "number.integer_range"));
         }
         let actual: Option<Vec<(usize, String)>> = outcome
             .findings

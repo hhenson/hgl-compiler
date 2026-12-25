@@ -455,7 +455,6 @@ const ::std::size_t size = receive(open.data(), open.capacity());   // the autho
 - A copy of a `BufferPool` is the same pool, which lives until its last buffer is
   back, also where the run has ended.
 - A pool never refuses memory. A throw of `std::bad_alloc` says that the system has none.
-- Until core declares `BufferPool` (hgl_core#825), no program has such an option.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the

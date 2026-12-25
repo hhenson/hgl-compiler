@@ -254,3 +254,28 @@ test a_value_after_the_name {
     assert priced<3>(5) == 15
     assert priced(5, rate: 3) == 15
 }
+
+test collections_in_value_code {
+    let sizes = [1, 2]
+    let more = [3]
+    assert len(sizes) == 2
+    assert sizes + more == [1, 2, 3]
+    assert map(mul_, sizes, 2) == [2, 4]
+    assert reduce(add_, sizes, 0) == 3
+
+    let book = {"a": 1, "b": 2}
+    let late = {"b": 3}
+    assert has(book, "a")
+    assert book + late == {"a": 1, "b": 3}
+    assert book - late == {"a": 1}
+    var next = book
+    remove(next, "a")
+    assert next == {"b": 2}
+}
+
+test numbers_as_bytes {
+    let data = convert<bytes>{size: 2, invalid: .fail}(258)
+    assert convert<i64>{invalid: .fail}(data) == 258
+    assert convert<i64>{order: .little, invalid: .fail}(data) == 513
+    assert contiguous(data + data).is_contiguous
+}

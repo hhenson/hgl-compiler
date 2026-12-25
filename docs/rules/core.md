@@ -363,7 +363,7 @@ hgraph: partial
 
 hgraph: planned
 
-- The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
+- The operators of tuples, part by part, are core's HGL, which runs as any. Those of structs: core declares none yet (hgl_core#753).
 
 ## OPS-16
 
@@ -1331,7 +1331,7 @@ hgraph: partial
 
 hgraph: planned
 
-- `map` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## RED-1
 
@@ -1397,7 +1397,7 @@ hgraph: planned
 
 hgraph: planned
 
-- `reduce` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## SET-1
 
@@ -1674,13 +1674,13 @@ hgraph: done
 
 hgraph: planned
 
-- `+` of two lists, sets or dictionaries, and of a list or set and an entry. Core declares none yet (hgl_core#751).
+- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-9
 
 hgraph: planned
 
-- `-` of two sets or dictionaries, and of a set and a member. Core declares none yet (hgl_core#751).
+- `-` of two dictionaries is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-10
 

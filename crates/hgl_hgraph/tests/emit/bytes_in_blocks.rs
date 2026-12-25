@@ -1,34 +1,14 @@
 //! `bytes` in blocks as they are written: `+=` where the place is (TYPE-1,
 //! EXPR-3), `is_contiguous`, and a constant in one block (TYPE-24).
-//!
-//! The pinned core has no `+` of two `bytes` yet (hgl_core#821). These tests
-//! read core with that one line put into it.
 
 use hgl_diagnostics::render;
 
 use crate::{read_program, transpile_for};
 
-/// Core's line for `str`, and the one for `bytes` that is to follow it.
-const TEXT_ADD: &str = "native impl const fn add_(lhs: str, rhs: str) -> str\n";
-const BYTES_ADD: &str = "native impl const fn add_(lhs: bytes, rhs: bytes) -> bytes\n";
-
 /// The C++ of module `m`, whose text is `source`.
 #[track_caller]
 fn written(source: &str) -> String {
-    let core = hgl_analyser::CORE_FILES.map(|(name, text)| {
-        let text = text.replace("\r\n", "\n");
-        // Nothing is added once core has it.
-        if text.contains(BYTES_ADD) {
-            return (name, text);
-        }
-        (
-            name,
-            text.replace(TEXT_ADD, &format!("{TEXT_ADD}{BYTES_ADD}")),
-        )
-    });
-    assert!(core.iter().any(|(_, text)| text.contains(BYTES_ADD)));
-    let files = std::iter::once(("m.hgl", source))
-        .chain(core.iter().map(|(name, text)| (*name, text.as_str())));
+    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES);
     let (sources, program, mut diagnostics) = read_program(files);
     assert!(
         !diagnostics.has_errors(),

@@ -69,6 +69,21 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
     (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "module examples.slices",
+        "EXPR-35: slices, `x[a:b:c]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "impl const fn slice{closed: ClosedEnds = .begin}(",
+        "GEN-19f: a slice of a program's own type, `track[1:]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.composition_slices",
+        "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
+    ),
+    (
         "hgl_spec/spec/language/source-documentation.md",
         "/** Runs `started`. */",
         "SDOC-1: a documentation comment before `application` (#2373)",
@@ -89,7 +104,7 @@ fn expected_parse_errors(name: &str, text: &str) -> Vec<(usize, String)> {
         })
         .collect();
     if name == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
-        expected.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+        expected.retain(|(line, code)| !(*line == 598 && code == "number.integer_range"));
     }
     expected
 }

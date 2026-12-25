@@ -168,7 +168,7 @@ fn an_identity_sum_admits_one_operand() {
     assert!(!caller.contains("lifted (FN-6)"), "{caller}");
     let core = text(&identity, "modules/mod-core.cpp");
     let name = core
-        .find("static constexpr auto name = \"core::add_[i64_i64_core__InvalidInputPolicy_identity]\"")
+        .find("static constexpr auto name = \"core::sum_of_atomic[i64_i64_i64]\"")
         .unwrap_or_else(|| panic!("{core}"));
     let mut node = &core[name..];
     // Each in the order the rule gives the cases.
