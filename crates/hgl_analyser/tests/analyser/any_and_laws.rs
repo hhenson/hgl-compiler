@@ -457,6 +457,99 @@ fn a_law_default_is_last_of_what_a_call_leaves_open() {
 }
 
 #[test]
+fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows() {
+    // GEN-7, GEN-8d, GEN-18b condition 5: `wrap(x)` has a type in each
+    // instance alone, a value function's too and inside a tuple or a list.
+    // GEN-3: a law that an equality makes follow another parameter waits for
+    // whatever may still settle that one.
+    let declared = "module m\n\
+        struct Box<const b: bool> { x: i64 }\n\
+        operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n\
+        impl const fn plus(a: i64, b: i64) -> i64 => a + b\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+        impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n";
+    let law = "const law: bool = associative(f)";
+    let plain = "f: const fn(i64, i64) -> i64";
+    let member = format!("outer<T>({plain}, x: T) -> bool requires T in {{i64, str}}");
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for kind in ["const fn", "fn"] {
+        let late =
+            |given: &str| format!("{kind} late<{law}>({plain}, b: {given}) -> bool => law\n");
+        let outer = format!("{kind} {member}");
+        for (given, call) in [
+            ("Box<law>", "late(f, wrap(x))"),
+            ("tuple<i64, Box<law>>", "late(f, (1, wrap(x)))"),
+            ("list<Box<law>>", "late(f, [wrap(x)])"),
+        ] {
+            accepted.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+        accepted.push(format!(
+            "{kind} follows<const k: bool, {law}>({plain}, b: Box<k>) -> bool requires law == k => law\n\
+             {outer} => follows(f, wrap(x))\n"
+        ));
+        // These wait for no instance: their place alone types them.
+        for (given, call) in [
+            ("list<Box<law>>", "late(f, [])"),
+            ("tuple<i64, list<Box<law>>>", "late(f, (1, []))"),
+            ("Box<law>?", "late(f, null)"),
+        ] {
+            rejected.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+    }
+    // The argument settles the law where the place never does.
+    accepted.push(format!(
+        "const fn late<{law}>({plain}, b: list<Box<law>>) -> Box<law> => b[0]\n\
+         const fn {} => tell(late(f, [wrap(x)]), late(f, [wrap(x)])) == 1\n",
+        member
+    ));
+    accepted.push(format!(
+        "const fn both<K, const law1: bool = associative(g), const law2: bool = associative(f)>(g: const fn(i64, i64) -> i64, {plain}, b: list<K>) -> tuple<bool, list<K>> requires law2 == law1 => (law2, b)\n\
+         const fn outer({plain}) -> i64 => tell(both(plus, f, []), (true, [1]))\n"
+    ));
+    for (more, condition) in [
+        ("", "law == k"),
+        ("", "k == law"),
+        ("", "law == !k"),
+        ("const j: bool, ", "law == j && j == k"),
+    ] {
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, []), (Box<true>(x: 1), [1]))\n"
+        ));
+    }
+    accepted.push(format!(
+        "const fn spread<T, const k: bool, {law}, ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<k>, xs: ...{{Ts}}) -> bool requires law == k => law\n\
+         const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool => spread(f, a, ...{{for k in arg_keys(Ts): xs[k]}})\n"
+    ));
+    // An equality of another parameter settles nothing of the law.
+    rejected.push(format!(
+        "const fn apart<K, const k: bool = true, {law}>({plain}, y: list<K>) -> tuple<Box<k>, list<K>> requires k == true => (Box<k>(x: 1), y)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f, []), (Box<true>(x: 1), [1]))\n"
+    ));
+    for source in accepted {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        assert!(!checked.rejected, "{source}: {}", checked.report);
+    }
+    for source in rejected {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+    }
+}
+
+#[test]
 fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
     // GEN-9, GEN-18: one clause supplies both operand types. EXPR-5
     // admits the integer literal where the identity must be an f64.

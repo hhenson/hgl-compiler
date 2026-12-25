@@ -1802,13 +1802,13 @@ impl<'a> Typer<'a> {
                 *found = None;
             }
         }
-        let unstated = self.unstated_left(
-            (module, declaration),
-            signature,
-            &arguments,
-            (&defaulted, &found, &fallback),
-            (late, computed),
-        );
+        let unstated = self.unstated_laws((module, declaration), signature, &arguments, &defaulted);
+        // What was inferred, before a call that waits puts its defaults aside.
+        let inferred = if unstated.is_empty() {
+            Vec::new()
+        } else {
+            found.clone()
+        };
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
@@ -1819,7 +1819,11 @@ impl<'a> Typer<'a> {
             }
             if computed && !faulty && self.results.diagnostics.len() == reported {
                 let callee = (module, declaration);
-                self.report_unstated_defaults(name, callee, signature, &arguments, &unstated);
+                let known = (&*found, &*inferred, &*fallback);
+                let laws = (&*unstated, &*defaulted);
+                let left =
+                    self.unstated_left(callee, signature, &arguments, laws, known, (late, true));
+                self.report_unstated_defaults(name, callee, signature, &arguments, &left);
             }
             return (unread_call_kind(arguments), Type::Unknown);
         }
@@ -2035,6 +2039,29 @@ impl<'a> Typer<'a> {
             }
         }
 
+        // GEN-18b, condition 5: a law that an instance may yet settle keeps
+        // its default, whose value is not known, as the arguments read with it
+        // do. One that the place alone may settle has no value until it does.
+        let left = |typer: &Self, found: &[Option<Argument>], late| {
+            typer.unstated_left(
+                (module, declaration),
+                signature,
+                &arguments,
+                (&unstated, &defaulted),
+                (found, &inferred, &fallback),
+                (late, false),
+            )
+        };
+        if !unstated.is_empty() && !(wait_for_pack || wait_for_values) {
+            let without_place = left(self, &found, false);
+            for &index in &unstated {
+                if found[index].is_none() && !without_place.contains(&index) {
+                    found[index] = inferred[index].clone();
+                }
+            }
+        }
+        let left = left(self, &found, late);
+
         // GEN-8: "A call rejects when it leaves a generic parameter
         // unresolved." Not where something else was reported, or an
         // argument is not known: what would have said what the
@@ -2071,7 +2098,7 @@ impl<'a> Typer<'a> {
         let judged = unreported && !unknown && !wait_for_pack;
         if unreported && !judged {
             let callee = (module, declaration);
-            self.report_unstated_defaults(name, callee, signature, &arguments, &unstated);
+            self.report_unstated_defaults(name, callee, signature, &arguments, &left);
         }
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
@@ -3519,63 +3546,92 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.emit(report);
     }
 
-    /// GEN-18b, condition 5: which of the generic parameters `defaulted` the
-    /// call leaves to a law the body does not state, and nothing still to be
-    /// known can settle. A default is last of all (GEN-8d), so one is left
-    /// out that an equality of the callee's `requires` settles, or that is
-    /// named by the result where the place is not known, by an argument a
-    /// graph's instance has yet to type, or by what a spread still `computed`
-    /// may give.
+    /// GEN-18b, condition 5: which of the generic parameters `defaulted` have
+    /// a default that asks a law the body does not state.
+    fn unstated_laws(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        defaulted: &[usize],
+    ) -> Vec<usize> {
+        let given = |parameter: usize| given_value(arguments, parameter);
+        defaulted
+            .iter()
+            .copied()
+            .filter(|&index| self.default_unstated(callee, signature, index, &given))
+            .collect()
+    }
+
+    /// GEN-18b, condition 5: which of [`Self::unstated_laws`] the call leaves
+    /// so for good. A default is last of all (GEN-8d), so one is left out
+    /// that an equality of the callee's `requires` settles, or that something
+    /// still to be known may settle: the place, where the result names the
+    /// parameter; an argument that waits for the types of an instance, or
+    /// that a spread still `computed` may give, where its pattern does; or a
+    /// parameter so open that an equality makes it follow.
     fn unstated_left(
         &self,
         callee: (usize, usize),
         signature: &Signature,
         arguments: &[hir::Argument],
-        (defaulted, found, fallback): (&[usize], &[Option<Argument>], &[bool]),
+        (unstated, defaulted): (&[usize], &[usize]),
+        (found, inferred, fallback): (&[Option<Argument>], &[Option<Argument>], &[bool]),
         (place_unknown, computed): (bool, bool),
     ) -> Vec<usize> {
-        let given = |parameter: usize| given_value(arguments, parameter);
-        let mut unstated: Vec<_> = defaulted
+        if unstated.is_empty() {
+            return Vec::new();
+        }
+        let generics = &signature.generics;
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+        let mut found: Vec<_> = found
+            .iter()
+            .zip(inferred)
+            .map(|(found, inferred)| found.clone().or_else(|| inferred.clone()))
+            .collect();
+        let mut fallback = fallback.to_vec();
+        let taken: Vec<_> = defaulted
             .iter()
             .copied()
-            .filter(|&index| self.default_unstated(callee, signature, index, &given))
+            .filter(|&index| fallback[index])
             .collect();
-        if unstated.is_empty() {
-            return unstated;
-        }
-        let (mut found, mut fallback) = (found.to_vec(), fallback.to_vec());
-        for &index in unstated.iter().filter(|&&index| fallback[index]) {
-            found[index] = None;
-        }
-        self.generic_value_equalities(
-            &self.env.program.modules[callee.0].declarations[callee.1],
-            &signature.generics,
-            &mut found,
-            &mut fallback,
-        );
-        let instance_types = self.modes.graph() && !self.env.signature.generics.is_empty();
+        self.function_law_defaults(callee, signature, arguments, &taken, &mut found);
+        self.generic_value_equalities(declaration, generics, &mut found, &mut fallback);
+        let in_instance = !self.env.signature.generics.is_empty();
         let late = |slot: usize| {
             let mut given = arguments
                 .iter()
                 .filter(|argument| argument.parameter == Some(slot))
                 .peekable();
             computed && (signature.parameters[slot].pack.is_some() || given.peek().is_none())
-                || (computed || instance_types) && given.any(|argument| open(&argument.value.ty))
+                || given.any(|argument| {
+                    computed && open(&argument.value.ty)
+                        || in_instance && waiting_for_part(self, &argument.value)
+                })
         };
-        unstated.retain(|&index| {
-            let own = [signature.generics[index].at];
-            let by_place = place_unknown
-                && signature
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| mentions(result, &own));
-            let by_argument = || {
+        let mut unsettled: Vec<bool> = generics
+            .iter()
+            .map(|generic| {
+                let own = [generic.at];
+                let result = signature.result.as_ref();
                 let mut parameters = signature.parameters.iter().enumerate();
-                parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
-            };
-            found[index].is_none() && !by_place && !by_argument()
-        });
+                place_unknown && result.is_some_and(|result| mentions(result, &own))
+                    || parameters
+                        .any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
+            })
+            .collect();
+        let equated = self.equated_parameters(declaration, generics);
+        // Each pass settles one more link of a chain, `law == k && k == j`.
+        for _ in 0..equated.len() {
+            for (follows, sources) in &equated {
+                unsettled[*follows] |= sources.iter().any(|&source| unsettled[source]);
+            }
+        }
         unstated
+            .iter()
+            .copied()
+            .filter(|&index| found[index].is_none() && !unsettled[index])
+            .collect()
     }
 
     /// GEN-18b, condition 5: a law the body does not state has no value,
