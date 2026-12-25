@@ -231,6 +231,338 @@ const LAWS: &str = concat!(
 );
 
 #[test]
+fn a_law_is_asked_of_the_operands_and_not_of_the_configuration() {
+    // GEN-18 condition 2, FN-18: an option of the operator, or of its
+    // candidate alone, is no operand of the function given (#2270).
+    let asks = "const fn asks<T>(f: const fn(T, T) -> T, a: T) -> T requires associative(f) => f(a, a)\n\
+                const fn lacks<T>(f: const fn(T, T) -> T, a: T) -> T requires !associative(f) => f(a, a)\n";
+    for (option, candidate) in [
+        ("{hi: bool = true}", "{hi: bool}"),
+        ("", "{hi: bool = true}"),
+    ] {
+        let source = format!(
+            "module m\n\
+             operator pick<T>{option}(a: T, b: T) -> T properties<i64> {{ associative }}\n\
+             impl const fn pick{candidate}(a: i64, b: i64) -> i64 => a + b\n\
+             {asks}"
+        );
+        let accepted = check(&[(
+            "m.hgl",
+            &format!("{source}const fn good() -> i64 => asks(pick, 2)\n"),
+        )]);
+        assert!(!accepted.rejected, "{candidate}: {}", accepted.report);
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{source}const fn bad() -> i64 => lacks(pick, 2)\n"),
+        )]);
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .any(|finding| finding.code == "constraint/requires.unmet"),
+            "{candidate}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
+    // GEN-7b condition 2, GEN-18b condition 1: a candidate that asks a law
+    // the body does not state, or its absence, is not admitted there, and
+    // one that takes every function is (#2274).
+    let generic = "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n";
+    let plain = "operator red(f: const fn(i64, i64) -> i64, a: i64) -> str\n";
+    let any = "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n";
+    let law = |asked: &str| {
+        format!(
+            "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires {asked} => \"law\"\n"
+        )
+    };
+    let relay = "const fn relay(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n";
+    let other =
+        "const fn relay<X>(f: const fn(i64, i64) -> i64, a: i64, x: X) -> str => red(f, a)\n";
+    for (operator, body) in [(generic, relay), (generic, other), (plain, relay)] {
+        for asked in ["associative(f)", "!associative(f)", "!(commutative(f))"] {
+            let source = format!("module m\n{operator}{any}{}{body}", law(asked));
+            let accepted = check(&[("m.hgl", &source)]);
+            assert!(!accepted.rejected, "{source}: {}", accepted.report);
+        }
+    }
+    // Between them the last two take every function, and neither takes
+    // every one (GEN-18b condition 3).
+    let both = law("associative(f)") + &law("!associative(f)");
+    for candidates in [law("associative(f)"), law("!associative(f)"), both] {
+        for body in [relay, other] {
+            let source = format!("module m\n{generic}{candidates}{body}");
+            let rejected = check(&[("m.hgl", &source)]);
+            assert!(
+                rejected
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "operator/operator.no_candidate"),
+                "{source}: {}",
+                rejected.report
+            );
+        }
+    }
+}
+
+#[test]
+fn a_law_default_has_no_value_where_the_body_states_no_law() {
+    // GEN-18b condition 5: an operator's call rejects, also where a
+    // candidate takes every value of the parameter, and so does a
+    // function's (#2407). The report names the ways out.
+    let declared = "module m\n\
+        operator red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str\n\
+        impl const fn red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n\
+        impl const fn red<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, a: i64) -> str requires law => \"law\"\n\
+        const fn inner<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool => law\n";
+    let no_candidate = "operator/operator.no_candidate";
+    let unresolved = "type/generic.unresolved";
+    let plain = "(f: const fn(i64, i64) -> i64, a: i64)";
+    let generic = "<T>(f: const fn(T, T) -> T, a: T)";
+    let pack = "<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let spread = "inner(f, a, ...{for k in arg_keys(Ts): xs[k]})";
+    for (head, result, call, code) in [
+        (plain, "str", "red(f, a)", no_candidate),
+        (generic, "str", "red(f, a)", no_candidate),
+        (plain, "bool", "inner(f, a)", unresolved),
+        (generic, "bool", "inner(f, a)", unresolved),
+        (pack, "bool", spread, unresolved),
+    ] {
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{declared}const fn bare{head} -> {result} => {call}\n"),
+        )]);
+        let codes: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{head} {call}: {}", rejected.report);
+        assert!(
+            rejected.report.contains("state the law or its absence"),
+            "{head} {call}: {}",
+            rejected.report
+        );
+        for stated in ["associative(f)", "!associative(f)"] {
+            let accepted = check(&[(
+                "m.hgl",
+                &format!("{declared}const fn told{head} -> {result} requires {stated} => {call}\n"),
+            )]);
+            assert!(
+                !accepted.rejected,
+                "{head} {stated}: {call}: {}",
+                accepted.report
+            );
+        }
+        let given = check(&[(
+            "m.hgl",
+            &format!(
+                "{declared}const fn gives{head} -> {result} => {}\n",
+                call.replacen('(', "{law: false}(", 1)
+            ),
+        )]);
+        assert!(!given.rejected, "{head} {call}: {}", given.report);
+    }
+}
+
+#[test]
+fn a_member_no_candidate_takes_names_the_ways_out_of_a_law_default() {
+    // GEN-3, GEN-7, GEN-18b condition 5: a call judged for each member of a
+    // stated membership rejects with the same note (#2407).
+    let declared = "module m\n\
+        operator red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str\n\
+        impl const fn red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n\
+        const fn relay<T>(f: const fn(T, T) -> T, a: T) -> str requires T in {i64, f64}";
+    let rejected = check(&[("m.hgl", &format!("{declared} => red(f, a)\n"))]);
+    let codes: Vec<_> = rejected
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        rejected.report
+    );
+    for part in [
+        "state the law or its absence",
+        "which the declaration's `requires` admits",
+    ] {
+        assert!(rejected.report.contains(part), "{}", rejected.report);
+    }
+}
+
+#[test]
+fn a_law_default_is_last_of_what_a_call_leaves_open() {
+    // GEN-8d, GEN-18b condition 5: a default is last of all. The place, an
+    // argument an instance types, a spread or an equality of the `requires`
+    // may still settle the parameter, and the call does not reject before.
+    let declared = "module m\n\
+        struct Box<const b: bool> { x: i64 }\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+        impl const fn wrap(x: str) -> Box<true> => Box<true>(x: 2)\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+        const fn inner<T, K, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<law>, list<K>> => (Box<law>(x: 1), y)\n\
+        const fn boxed<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<law>, xs: ...{Ts}) -> bool => law\n\
+        const fn equal<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool requires law == true => law\n\
+        const fn follows<T, const k: bool = true, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool requires law == k => law\n\
+        const fn plain<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool => law\n\
+        const fn entries<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T, b: list<Box<law>>) -> bool => law\n\
+        fn late<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, b: Box<law>) -> bool => law\n\
+        fn other<K, const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, b: K) -> bool => law\n";
+    let value = "const fn outer(f: const fn(i64, i64) -> i64, a: i64)";
+    let generic = "const fn outer<T>(f: const fn(T, T) -> T, a: T)";
+    let pack = "const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let graph = "fn outer<T>(f: const fn(i64, i64) -> i64, x: T)";
+    let spread = "...{for k in arg_keys(Ts): xs[k]}";
+    let member = "bool requires T in {i64, str}";
+    let placed = "tell(inner(f, a, []), (Box<true>(x: 1), [1]))";
+    for (head, result, call) in [
+        (value, "i64", placed.to_string()),
+        (generic, "i64", placed.to_string()),
+        (pack, "bool", format!("boxed(f, a, {spread})")),
+        (pack, "bool", format!("equal(f, a, {spread})")),
+        (pack, "bool", format!("follows(f, a, {spread})")),
+        (graph, member, "late(f, wrap(x))".to_string()),
+    ] {
+        let source = format!("{declared}{head} -> {result} => {call}\n");
+        let accepted = check(&[("m.hgl", &source)]);
+        assert!(!accepted.rejected, "{call}: {}", accepted.report);
+    }
+    // Nothing still open names the parameter in these.
+    for (head, result, call) in [
+        (value, "bool", "entries(f, a, [])".to_string()),
+        (pack, "bool", format!("plain(f, a, {spread})")),
+        (graph, member, "other(f, wrap(x))".to_string()),
+    ] {
+        let source = format!("{declared}{head} -> {result} => {call}\n");
+        let rejected = check(&[("m.hgl", &source)]);
+        let codes: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{call}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows() {
+    // GEN-7, GEN-8d, GEN-18b condition 5: `wrap(x)` has a type in each
+    // instance alone, a value function's too and inside a tuple or a list.
+    // GEN-3: a law that an equality makes follow another parameter waits for
+    // whatever may still settle that one.
+    let declared = "module m\n\
+        struct Box<const b: bool> { x: i64 }\n\
+        operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n\
+        impl const fn plus(a: i64, b: i64) -> i64 => a + b\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+        impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n";
+    let law = "const law: bool = associative(f)";
+    let plain = "f: const fn(i64, i64) -> i64";
+    let member = format!("outer<T>({plain}, x: T) -> bool requires T in {{i64, str}}");
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for kind in ["const fn", "fn"] {
+        let late =
+            |given: &str| format!("{kind} late<{law}>({plain}, b: {given}) -> bool => law\n");
+        let outer = format!("{kind} {member}");
+        for (given, call) in [
+            ("Box<law>", "late(f, wrap(x))"),
+            ("tuple<i64, Box<law>>", "late(f, (1, wrap(x)))"),
+            ("list<Box<law>>", "late(f, [wrap(x)])"),
+        ] {
+            accepted.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+        accepted.push(format!(
+            "{kind} follows<const k: bool, {law}>({plain}, b: Box<k>) -> bool requires law == k => law\n\
+             {outer} => follows(f, wrap(x))\n"
+        ));
+        // These wait for no instance: their place alone types them.
+        for (given, call) in [
+            ("list<Box<law>>", "late(f, [])"),
+            ("tuple<i64, list<Box<law>>>", "late(f, (1, []))"),
+            ("Box<law>?", "late(f, null)"),
+        ] {
+            rejected.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+    }
+    // The argument settles the law where the place never does.
+    accepted.push(format!(
+        "const fn late<{law}>({plain}, b: list<Box<law>>) -> Box<law> => b[0]\n\
+         const fn {} => tell(late(f, [wrap(x)]), late(f, [wrap(x)])) == 1\n",
+        member
+    ));
+    accepted.push(format!(
+        "const fn both<K, const law1: bool = associative(g), const law2: bool = associative(f)>(g: const fn(i64, i64) -> i64, {plain}, b: list<K>) -> tuple<bool, list<K>> requires law2 == law1 => (law2, b)\n\
+         const fn outer({plain}) -> i64 => tell(both(plus, f, []), (true, [1]))\n"
+    ));
+    for (more, condition) in [
+        ("", "law == k"),
+        ("", "k == law"),
+        ("", "law == !k"),
+        ("const j: bool, ", "law == j && j == k"),
+    ] {
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, []), (Box<true>(x: 1), [1]))\n"
+        ));
+        // The same where each argument has its type and the place alone waits.
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, [1]), (Box<true>(x: 1), [1]))\n"
+        ));
+        accepted.push(format!(
+            "const fn by_place<T, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T) -> Box<k> requires {condition} => Box<k>(x: 1)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a), Box<true>(x: 1))\n"
+        ));
+    }
+    accepted.push(format!(
+        "const fn spread<T, const k: bool, {law}, ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<k>, xs: ...{{Ts}}) -> bool requires law == k => law\n\
+         const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool => spread(f, a, ...{{for k in arg_keys(Ts): xs[k]}})\n"
+    ));
+    // An equality of another parameter settles nothing of the law.
+    rejected.push(format!(
+        "const fn apart<const k: bool, {law}>({plain}) -> Box<k> requires k == true => Box<k>(x: 1)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f), Box<true>(x: 1))\n"
+    ));
+    rejected.push(format!(
+        "const fn apart<K, const k: bool = true, {law}>({plain}, y: list<K>) -> tuple<Box<k>, list<K>> requires k == true => (Box<k>(x: 1), y)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f, []), (Box<true>(x: 1), [1]))\n"
+    ));
+    for source in accepted {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        assert!(!checked.rejected, "{source}: {}", checked.report);
+    }
+    for source in rejected {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+    }
+}
+
+#[test]
 fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
     // GEN-9, GEN-18: one clause supplies both operand types. EXPR-5
     // admits the integer literal where the identity must be an f64.
