@@ -2867,12 +2867,27 @@ fn a_misread_header_leaves_no_statement() {
             "{text}: {outline}"
         );
     }
-    // An error in the header itself, or a body read whole, drops nothing.
-    let outcome = run(
-        Entry::Statements,
+    // An error in a header itself, the first or an `else if`'s, drops
+    // nothing.
+    for text in [
         "let x = if type(delta<A>) == b { 1 } else { 2 } + 1",
-    );
-    assert!(outcome.outline().contains("IfExpr"), "{}", outcome.report);
+        "let x = if a { 1 } else if type(delta<A>) == b { 2 } else { 3 } + 1",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.outline().contains("IfExpr"), "{}", outcome.report);
+    }
+    // EXPR-10: a `{` after an `if` in an expression can be the configuration
+    // of a call, and nothing is misread.
+    for text in [
+        "let x = if c { 1 } else { 2 }{k: 1}(3)",
+        "let x = if c { 1 }{k: 1}(3)",
+        "return if a { f } else if b { g } else { h }{k: 1}(3)",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.findings.is_empty(), "{text}: {}", outcome.report);
+        assert!(!outcome.has_error_node(), "{text}: {}", outcome.outline());
+        assert!(outcome.outline().contains("IfExpr"), "{text}");
+    }
     // A statement whose body goes on over lines keeps what was read.
     let outcome = run(
         Entry::Statements,

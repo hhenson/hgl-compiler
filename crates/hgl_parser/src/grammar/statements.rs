@@ -255,7 +255,8 @@ impl Parser<'_> {
         self.header_read(&mut start);
         self.body_block();
         self.finish();
-        self.drop_misread_header(&start);
+        self.block_read(&mut start);
+        self.drop_misread_header(&start, true);
     }
 
     /// The expression between `if`, `for ... in`, `switch`, `when` or
@@ -300,7 +301,8 @@ impl Parser<'_> {
         self.header_read(&mut start);
         self.body_block();
         self.finish();
-        self.drop_misread_header(&start);
+        self.block_read(&mut start);
+        self.drop_misread_header(&start, true);
     }
 
     /// ```text
@@ -501,7 +503,8 @@ impl Parser<'_> {
         });
         self.leave();
         self.finish();
-        self.drop_misread_header(&start);
+        self.block_read(&mut start);
+        self.drop_misread_header(&start, true);
     }
 
     /// True at `case`, or at `default` followed by `:`.

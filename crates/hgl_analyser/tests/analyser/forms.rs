@@ -1466,3 +1466,20 @@ fn a_misread_header_has_the_parsers_report_alone() {
         assert!(checked.findings.is_empty(), "{}", checked.report);
     }
 }
+
+/// FN-7, EXPR-10: the value of an `if` is no function, and a call of one
+/// with a configuration says so.
+#[test]
+fn a_configured_call_of_an_if_is_judged() {
+    let checked = module(
+        "const fn f(c: bool) -> i64 {\n    let x = if c { 1 } else { 2 }{k: 1}(3)\n    return 0\n}\n",
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}

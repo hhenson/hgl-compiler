@@ -172,6 +172,10 @@ pub(crate) struct HeaderStart {
     events: usize,
     runs: usize,
     errors: usize,
+    /// The errors reported before the block being read.
+    before_block: usize,
+    /// True once a block of the statement held an error.
+    misread: bool,
 }
 
 /// Everything a probe may change, saved so it can be put back.
@@ -1223,13 +1227,21 @@ impl<'a> Parser<'a> {
             events: self.events.len(),
             runs: self.runs.len(),
             errors: self.errors,
+            before_block: self.errors,
+            misread: false,
         }
     }
 
-    /// The header that began at `start` is read, up to the `{`. An error in it
-    /// is of the header itself, and does not say that the `{` was misread.
+    /// A header of the statement that began at `start` is read, up to its
+    /// `{`. An error in it is of the header itself, and does not say that
+    /// the `{` was misread.
     pub(crate) fn header_read(&self, start: &mut HeaderStart) {
-        start.errors = self.errors;
+        start.before_block = self.errors;
+    }
+
+    /// The block after the last [`Parser::header_read`] is read.
+    pub(crate) fn block_read(&self, start: &mut HeaderStart) {
+        start.misread |= self.errors != start.before_block;
     }
 
     /// CTRL-9: "the first `{` outside parentheses, brackets, and operator
@@ -1240,7 +1252,12 @@ impl<'a> Parser<'a> {
     /// stands. What was read since `start` is not the header and body meant,
     /// and becomes one `Error` node, so that no later stage judges it. A
     /// statement of several lines keeps what was read.
-    pub(crate) fn drop_misread_header(&mut self, start: &HeaderStart) {
+    ///
+    /// Nothing is dropped with no error reported (ERR-9): a `{` after a
+    /// statement is one, which [`Parser::lines`] reports, and `statement`
+    /// says that this is one. After an `if` in an expression it can be the
+    /// configuration of a call, `if c { f } else { g }{k: 1}(3)` (EXPR-10).
+    pub(crate) fn drop_misread_header(&mut self, start: &HeaderStart, statement: bool) {
         let goes_on = !self.at_line_start()
             && !matches!(
                 self.current(),
@@ -1249,7 +1266,8 @@ impl<'a> Parser<'a> {
             && !is_closer(self.current());
         let one_line =
             || (start.position + 1..=self.position).all(|at| !self.input.line_break_before(at));
-        let misread = self.errors != start.errors || self.at(SyntaxKind::LBrace);
+        let reported = statement || self.errors != start.errors;
+        let misread = start.misread || reported && self.at(SyntaxKind::LBrace);
         if self.probing > 0 || !misread || !goes_on || !one_line() {
             return;
         }

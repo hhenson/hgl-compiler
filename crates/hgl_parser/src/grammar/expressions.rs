@@ -1188,17 +1188,18 @@ impl Parser<'_> {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
                 }
-                if open == 1 {
-                    parser.header_read(&mut start);
-                }
+                parser.header_read(&mut start);
                 parser.body_block();
+                parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
                 if !parser.at(KwElse) || parser.nl() {
                     break;
                 }
                 parser.bump();
                 if !(parser.at(KwIf) && !parser.cut()) {
+                    parser.header_read(&mut start);
                     parser.body_block();
+                    parser.block_read(&mut start);
                     break;
                 }
             }
@@ -1206,7 +1207,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
-        self.drop_misread_header(&start);
+        self.drop_misread_header(&start, false);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is
