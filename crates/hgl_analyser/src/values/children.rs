@@ -35,7 +35,8 @@ use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::member_calls::MemberName;
 use super::read_state::{
-    ChildOrigin, ChildPath, EntryKey, LiftedChild, Step, WrittenStep, may_admit,
+    ChildOrigin, ChildPath, EntryKey, Length, LengthConstraints, LengthTerm, LiftedChild, Step,
+    WrittenStep, may_admit,
 };
 use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
@@ -915,11 +916,102 @@ impl<'a> Typer<'a> {
             _ => false,
         };
         entry_matches
-            && guarded
-                .steps
-                .iter()
-                .zip(&target.steps)
-                .all(|(g, t)| g.may_match(t))
+            && (guarded.steps == target.steps
+                || guarded
+                    .steps
+                    .iter()
+                    .zip(&target.steps)
+                    .all(|(g, t)| g.may_match(t))
+                    && self.lengths_can_meet(guarded, target))
+    }
+
+    /// GEN-7a: true where one instance can give every collection along the
+    /// path the length at which `guarded` and `target` name one child. On
+    /// `xs: list<list<i64, N>, N>`, `xs[1][2]` and `xs[-2][-2]` would need an
+    /// N that is both 3 and 4.
+    fn lengths_can_meet(&self, guarded: &ChildPath, target: &ChildPath) -> bool {
+        let key = match &target.entry {
+            Some(EntryKey::Key(key)) if self.env.inputs.pack_inputs.is_some() => Some(key),
+            _ => None,
+        };
+        let mut of = self.packed_input_type(target.input, key).cloned();
+        let mut constraints = LengthConstraints::default();
+        for (guard, read) in guarded.steps.iter().zip(&target.steps) {
+            // Where a shape is not known here, the instance checks the rest.
+            let Some(ty) = of else { break };
+            if let (Step::DependentPosition(guard), Step::DependentPosition(read)) = (guard, read)
+                && let Some(length) = self.dependent_length(&ty)
+            {
+                constraints.same_element(&length, *guard, *read);
+            }
+            of = self.stepped_type(&ty, read);
+        }
+        constraints.can_hold(&|term| {
+            let (minimum, maximum) = match term {
+                LengthTerm::Pack(at) => {
+                    super::pack_lengths::pack_lengths(self.env.program, *at).unwrap_or((0, None))
+                }
+                LengthTerm::Constant(_) => return (i64::MIN.into(), i64::MAX.into()),
+            };
+            (minimum.into(), maximum.map_or(i64::MAX.into(), i128::from))
+        })
+    }
+
+    /// The length of the fixed list or tuple `ty`, as a sum of what the
+    /// instance gives it.
+    fn dependent_length(&self, ty: &Type) -> Option<Length> {
+        match ty {
+            Type::List {
+                size: Some(size), ..
+            } => Length::of(&size.value),
+            Type::Tuple(elements) => {
+                let mut length = Length::default();
+                for element in elements {
+                    let pack = match element {
+                        Type::Parameter { at, .. } => Some(*at),
+                        Type::Expansion { pack, .. } => Some(*pack),
+                        _ => None,
+                    }
+                    .filter(|&at| {
+                        super::pack_lengths::pack_lengths(self.env.program, at).is_some()
+                    });
+                    match pack {
+                        Some(pack) => length.add_pack(pack),
+                        None => length.add_one(),
+                    }
+                }
+                Some(length)
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of the child that `step` names in a collection of type `ty`.
+    fn stepped_type(&self, ty: &Type, step: &Step) -> Option<Type> {
+        match (ty, step) {
+            (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
+                super::pack_lengths::tuple_element(self.env.program, elements, *at)
+            }
+            (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
+                Some(child.as_ref().clone())
+            }
+            (_, Step::Field(member)) => self
+                .env
+                .program
+                .field_types(ty)
+                .and_then(|fields| fields.get(*member).cloned()),
+            _ => None,
+        }
+    }
+
+    /// True where a guard that holds here can admit the child `path`: one of
+    /// `all_valid` of it, where `all_valid`, or else of `valid` of it.
+    fn guard_may_admit(&self, path: &ChildPath, all_valid: bool) -> bool {
+        self.flow.present().iter().any(|fact| match fact {
+            Fact::AllValid(guarded) if all_valid => self.path_may_admit(guarded, path),
+            Fact::ChildValid(guarded) if !all_valid => self.path_may_admit(guarded, path),
+            _ => false,
+        })
     }
 
     /// Reports the read of the child `path`, written at `node` and
@@ -932,10 +1024,7 @@ impl<'a> Typer<'a> {
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
         let written = node.text().to_string();
         if whole {
-            if self.flow.present().iter().any(|fact| match fact {
-                Fact::AllValid(guarded) => self.path_may_admit(guarded, &path),
-                _ => false,
-            }) {
+            if self.guard_may_admit(&path, true) {
                 return;
             }
             let all_valid_parent = all_valid_parent(
@@ -963,13 +1052,7 @@ impl<'a> Typer<'a> {
                 .prove([Fact::ChildValid(path.clone()), Fact::AllValid(path)]);
             return;
         }
-        let parent = path.parent();
-        let admitted = self.flow.present().iter().any(|fact| match fact {
-            Fact::ChildValid(guarded) => self.path_may_admit(guarded, &path),
-            Fact::AllValid(guarded) => self.path_may_admit(guarded, &parent),
-            _ => false,
-        });
-        if admitted {
+        if self.guard_may_admit(&path, false) || self.guard_may_admit(&path.parent(), true) {
             return;
         }
         // GEN-7: all_valid of an entry whose key needs the instance can
@@ -1442,16 +1525,16 @@ impl<'a> Typer<'a> {
             return true;
         }
         let all_valid = [
-            Fact::AllValid(ChildPath::pack_entry(pack, key.clone())),
             all_valid_fact(pack),
             Fact::DeferredPackGuard {
                 pack,
                 all_valid: true,
             },
         ];
-        if all_valid
-            .iter()
-            .any(|fact| self.flow.present().contains(fact))
+        if self.guard_may_admit(&ChildPath::pack_entry(pack, key.clone()), true)
+            || all_valid
+                .iter()
+                .any(|fact| self.flow.present().contains(fact))
         {
             return false;
         }
@@ -1833,11 +1916,11 @@ impl<'a> Typer<'a> {
     pub(super) fn pack_input_read(
         &mut self,
         pack: LocalId,
-        key: Option<hir::PackKey>,
+        key: Option<EntryKey>,
         written: super::Written<'_>,
         needs_all_valid: bool,
     ) {
-        self.input_payload_read(
+        self.admitted_payload_read(
             pack,
             written.at(),
             needs_all_valid,
@@ -1859,6 +1942,19 @@ impl<'a> Typer<'a> {
         at: Location,
         needs_all_valid: bool,
         packed: Option<(Option<hir::PackKey>, String)>,
+    ) {
+        let packed = packed.map(|(key, name)| (key.map(EntryKey::Key), name));
+        self.admitted_payload_read(local, at, needs_all_valid, packed);
+    }
+
+    /// [`Typer::input_payload_read`] of an entry that can still be named from
+    /// the pack's end (FN-19).
+    fn admitted_payload_read(
+        &mut self,
+        local: LocalId,
+        at: Location,
+        needs_all_valid: bool,
+        packed: Option<(Option<EntryKey>, String)>,
     ) {
         let is_packed = packed.is_some();
         let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals()[local].name.clone()));
@@ -1919,16 +2015,25 @@ impl<'a> Typer<'a> {
             // The instance resolves its selector before it checks this read.
             return;
         }
-        let pack_path = key.map(|key| ChildPath::pack_entry(local, EntryKey::Key(key)));
+        // An entry named from the pack's end can be one a guard names from
+        // its start (FN-19, TIME-4).
+        let pack_path = key.map(|key| ChildPath::pack_entry(local, key));
+        let guarded = |all_valid| {
+            pack_path
+                .as_ref()
+                .is_some_and(|path| self.guard_may_admit(path, all_valid))
+        };
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));
-        let is_valid = self.flow.present().contains(&valid)
+        let is_valid = guarded(false)
+            || self.flow.present().contains(&valid)
             || self.flow.present().contains(&Fact::Valid(local));
         if needs_all_valid {
             let direct = children::all_valid_fact(local);
+            let is_all_valid = guarded(true);
             let all_valid = pack_path.map_or_else(|| direct.clone(), Fact::AllValid);
-            if self.flow.present().contains(&all_valid) || self.flow.present().contains(&direct) {
+            if is_all_valid || self.flow.present().contains(&direct) {
                 return;
             }
             let given = if is_valid {

@@ -26,6 +26,7 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::null_tests::proof_binding;
+use super::read_state::EntryKey;
 use super::{Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
@@ -788,13 +789,10 @@ impl<'a> Typer<'a> {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
                 // TIME-4, TIME-5) as a non-packed input.
+                // Before fitting, a position from the pack's end stays so.
                 let key = match &kind {
-                    ExprKind::PackEntry { key, .. } => Some(key.clone()),
-                    _ => self.endpoint_key(node),
-                };
-                let entry_key = match &key {
-                    Some(key) => Some(super::read_state::EntryKey::Key(key.clone())),
-                    None => self.entry_key(pack, node),
+                    ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                    _ => self.entry_key(pack, node),
                 };
                 // Check entry admission even when the shape is unfitted. A
                 // guard on a child of that entry decides the projection's
@@ -802,7 +800,7 @@ impl<'a> Typer<'a> {
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
-                    && self.deferred_child_read(node, pack, entry_key.as_ref());
+                    && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection

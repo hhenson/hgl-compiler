@@ -702,6 +702,12 @@ fn dependent_positions_need_one_length_that_meets_every_step() {
         "fn whole<const N: i64>(xs: list<list<list<i64, 2>, N>, N>) -> i64 {\n",
         "    when all_valid(xs[1][2]) { return xs[-2][-2][0] }\n",
         "}\n",
+        "fn summed<const N: i64, const M: i64>(xs: list<list<i64, N + M>, M + N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn packed<const N: i64>(xs: ...list<list<i64, N>, N>) -> i64 {\n",
+        "    when valid(xs[0][1][2]) && valid([]) { return xs[-1][-2][-2] }\n",
+        "}\n",
         "const fn one<T>(value: T) -> i64 => 1\n",
     ));
     assert_eq!(
@@ -714,6 +720,8 @@ fn dependent_positions_need_one_length_that_meets_every_step() {
             "m.hgl:15:35 phase/payload.unguarded TIME-1",
             "m.hgl:18:35 phase/payload.unguarded TIME-1",
             "m.hgl:21:39 phase/payload.unguarded TIME-1",
+            "m.hgl:24:35 phase/payload.unguarded TIME-1",
+            "m.hgl:27:51 phase/payload.unguarded TIME-1",
         ],
         "{}",
         rejected.report
