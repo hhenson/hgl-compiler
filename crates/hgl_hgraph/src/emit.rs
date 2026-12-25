@@ -70,6 +70,7 @@ mod keyed;
 mod lifecycle;
 mod lifting;
 mod lists;
+mod losses;
 mod mapping;
 mod names;
 mod natives;

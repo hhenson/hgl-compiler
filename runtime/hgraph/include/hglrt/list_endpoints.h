@@ -556,6 +556,10 @@ void invalidated(const O& child) {
 /// `removed` does not name it (TIME-7).
 void renewed(const hgraph::TSOutputView& part);
 
+/// Whether a growing list in the struct, tuple or fixed list `part` has
+/// positions and a value in none of them (TYPE-16).
+[[nodiscard]] bool keeps_size(const hgraph::TSOutputView& part);
+
 /// The same of a child of any form: one with parts by its schema, through its
 /// `base()`; a scalar's or a reference's, which has none, by its value alone.
 template <class O>
@@ -566,6 +570,82 @@ void renewed_child(const O& child) {
         invalidated(child);
     }
 }
+
+/// `invalidate` of the part `part` of an output, a child of any form. One that is
+/// not valid has no value to lose (END-4), but a growing list that lost every value
+/// still has its size, which goes. A delta's `removed` leaves such a one alone
+/// (TYPE-16h).
+template <class O>
+void cleared_child(const O& part) {
+    if (fn_valid(part)) {
+        invalidated(part);
+    } else {
+        renewed_child(part);
+    }
+}
+
+/// Adds to `place` the positions that `path` names below an endpoint of the
+/// schema `S` that is not there, a position past a growing list's end: its lists
+/// that grow hold none, and an index outside a list fails as it does in one that
+/// is there (EXPR-3, EXPR-7).
+template <class S>
+void place_vacant(std::span<const i64> path, std::vector<i64>& place, std::source_location where) {
+    if constexpr (has_parts<S>) {
+        if (!path.empty()) {
+            parts<S>::vacant(path.front(), where, [&]<class Part>(i64 position, std::type_identity<Part>) {
+                place.push_back(position);
+                place_vacant<Part>(path.subspan(1), place, where);
+            });
+        }
+    }
+}
+
+template <class E>
+void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64>& place,
+                   std::source_location where) {
+    using S = schema_of<E>;
+    if constexpr (has_parts<S>) {
+        if (!path.empty()) {
+            const bool held = fn_valid(endpoint);
+            parts<S>::at(endpoint, path.front(), where, [&]<class Part>(i64 position, const Part& part) {
+                place.push_back(position);
+                if (part.present()) {
+                    invalidate_at(part.view(), path.subspan(1), place, where);
+                } else {
+                    place_vacant<schema_of<Part>>(path.subspan(1), place, where);
+                }
+            });
+            if (held && !fn_valid(endpoint)) {
+                parts<S>::emptied(endpoint);
+            }
+            return;
+        }
+    }
+    cleared_child(endpoint);
+}
+
+/// A list's parts are its positions (`child`).
+template <class C, auto N>
+struct parts<hgraph::TSL<C, N>> {
+    static constexpr bool by_position = true;
+
+    template <class E, class F>
+    static void at(const E& view, i64 index, std::source_location where, F act) {
+        const auto part = child(view, index, where);
+        act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
+    }
+
+    template <class F>
+    static void vacant(i64 index, std::source_location where, F act) {
+        using Shape = list_schema<hgraph::TSL<C, N>>;
+        const bool counted = !Shape::growing || index < 0;
+        act(counted ? static_cast<i64>(list_position(index, Shape::size, where)) : index, std::type_identity<C>{});
+    }
+
+    /// TYPE-16: a list whose every position lost its value keeps its positions.
+    template <class E>
+    static void emptied(const E&) {}
+};
 
 /// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
 /// position that a smaller size drops until the cycle ends, and gives the same
@@ -788,6 +868,30 @@ struct gives_value<hgraph::TSL<C, N>> {
             return left == 0;
         } else {
             return true;
+        }
+    }
+
+    /// Whether `value` gives the part of the list at `place` a value
+    /// (`detail::supplies`): a delta an entry for its position, and a whole
+    /// value an element there.
+    template <class E, class V>
+    static bool part(const E& endpoint, const V& value, std::span<const i64> place) {
+        const i64 position = place.front();
+        const auto given = [&](const auto& element) {
+            if constexpr (!std::is_same_v<E, not_held>) {
+                if (position >= 0 && static_cast<std::size_t>(position) < endpoint.size()) {
+                    return detail::supplies<C>(endpoint[static_cast<std::size_t>(position)], element,
+                                               place.subspan(1));
+                }
+            }
+            return detail::supplies<C>(not_held{}, element, place.subspan(1));
+        };
+        if constexpr (std::is_same_v<V, typename endpoint_read<hgraph::TSL<C, N>>::delta_type>) {
+            const auto entry = value.updated.find(position);
+            return entry != value.updated.end() && given(entry->second);
+        } else {
+            return position >= 0 && static_cast<std::size_t>(position) < value.size() &&
+                   given(static_cast<const typename V::value_type&>(value[static_cast<std::size_t>(position)]));
         }
     }
 };

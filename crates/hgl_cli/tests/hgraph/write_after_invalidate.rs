@@ -357,6 +357,97 @@ test an_entry_of_a_pack_passed_on_fails_where_it_received_a_value {
     assert eval first_of(clear: [false], a: [[1]], b: [[2]]) == [[1]]
     assert raises("value.write_after_invalidate") { eval first_of(clear: [true], a: [[1]], b: [[2]]) }
 }
+
+# END-4, END-11: a part of the result alone (hgl-compiler#2024).
+fn one_part(step: i64) -> Quote {
+    inject out
+    when {
+        if step == 1 { out = Quote(bid: 1.0, ask: 2.0) } else { invalidate(out.ask) }
+        if step == 2 { out.bid = 3.0 }
+        if step == 3 { out.ask = 3.0 }
+        if step == 4 { out = Quote(bid: 4.0, ask: 4.0) }
+        if step == 5 { out = delta<Quote>(ask: 5.0) }
+        if step == 6 { out = delta<Quote>(bid: 6.0) }
+    }
+}
+
+test a_write_fails_where_it_gives_an_invalidated_part_a_value {
+    assert eval one_part(step: [1, 2]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 3.0, removed: ["ask"])]
+    assert eval one_part(step: [1, 6]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 6.0, removed: ["ask"])]
+    assert raises("value.write_after_invalidate") { eval one_part(step: [1, 3]) }
+    assert raises("value.write_after_invalidate") { eval one_part(step: [1, 4]) }
+    assert raises("value.write_after_invalidate") { eval one_part(step: [1, 5]) }
+}
+
+# At an index that only the run knows, and one counted from the end.
+fn element(step: i64, at: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 1 { out = [1, 2, 3] } else {
+            invalidate(out[at])
+            out = delta<list<i64>>(updated: [step: 7])
+        }
+    }
+}
+
+test a_write_fails_where_it_gives_an_invalidated_position_a_value {
+    assert eval element(step: [1, 2], at: [0]) == [[1, 2, 3], delta<list<i64>>(updated: [2: 7], removed: [0])]
+    assert raises("value.write_after_invalidate") { eval element(step: [1, 2], at: [2]) }
+    assert raises("value.write_after_invalidate") { eval element(step: [1, 2], at: [-1]) }
+}
+
+# A whole list that grows is not told until it is written.
+fn replaced_whole(step: i64, at: i64) -> list<i64> {
+    inject out
+    when {
+        invalidate(out[at])
+        out = [step]
+    }
+}
+
+fn replaced_first(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 1 { out = [1] } else {
+            invalidate(out[0])
+            out = [7]
+        }
+    }
+}
+
+test a_whole_list_fails_where_it_gives_an_invalidated_position_a_value {
+    assert raises("value.write_after_invalidate") { eval replaced_first(step: [1, 2]) }
+    assert raises("value.write_after_invalidate") { eval replaced_whole(step: [7], at: [0]) }
+    assert eval replaced_whole(step: [7], at: [1]) == [[7]]
+}
+
+# Below a position that the list does not have yet: the place is the one that
+# the index names, and an index outside the inner list fails (EXPR-3, EXPR-7).
+fn vacant(i: i64, j: i64) -> list<list<i64, 2>> {
+    inject out
+    when {
+        invalidate(out[i][j])
+        out = [[1, 2]]
+    }
+}
+
+test a_place_below_a_vacant_position_is_told {
+    assert eval vacant(i: [1], j: [0]) == [[[1, 2]]]
+    assert raises("value.write_after_invalidate") { eval vacant(i: [0], j: [-1]) }
+    assert raises("value.index_out_of_range") { eval vacant(i: [0], j: [2]) }
+}
+
+# In a later handler.
+fn later(clear: bool, step: f64) -> Quote {
+    inject out
+    when modified(clear) { if clear { invalidate(out.ask) } }
+    when modified(step) { out = Quote(bid: step, ask: step) }
+}
+
+test a_write_of_a_part_in_a_later_handler_fails {
+    assert eval later(clear: [false, true], step: [1.0]) == [Quote(bid: 1.0, ask: 1.0), delta<Quote>(removed: ["ask"])]
+    assert raises("value.write_after_invalidate") { eval later(clear: [false, true], step: [1.0, 2.0]) }
+}
 "#;
 
 /// TIME-7: "Any other violation fails at the write as the program runs".
@@ -372,7 +463,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 16 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -461,6 +461,7 @@ if(BUILD_TESTING)
         tests/connector_dict_run_tests.cpp
         tests/connector_calls_run_tests.cpp
         tests/connector_run_tests.cpp
+        tests/replay_writer_tests.cpp
         tests/services_integration_tests.cpp
         tests/timing_run_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)

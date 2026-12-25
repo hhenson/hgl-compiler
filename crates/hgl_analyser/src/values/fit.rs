@@ -24,8 +24,8 @@ use crate::declared::{
     agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
 };
 use crate::hir::{
-    BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
-    Value, ValueCategory,
+    Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
+    ExprKind, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -238,7 +238,7 @@ impl<'a> Typer<'a> {
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }
-        let mut value = self.endpoint_read_form(value, expected);
+        let value = self.endpoint_read_form(value, expected);
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             let mut widened = Expr {
@@ -287,6 +287,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
+        let mut value = as_tuple_delta(value, expected);
         mark_widened(&mut value, expected);
         self.conforms(&value.ty, expected, value.at, what);
         value
@@ -632,6 +633,11 @@ impl<'a> Typer<'a> {
                     Type::Nullable(payload) => self.admits(payload, ty),
                     _ => false,
                 },
+                // TYPE-16d: "A held tuple must already have that type", the
+                // one of the delta's `updated`.
+                Type::Tuple(positions) => {
+                    matches!(ty, Type::Tuple(_)) && agree(&Type::updated_positions(positions), ty)
+                }
                 _ => false,
             },
             _ => false,
@@ -1053,7 +1059,8 @@ pub(super) fn nullable(ty: Type) -> Type {
 }
 
 /// TYPE-16: a contextual literal in a nullable delta is read as the
-/// non-null delta. An atomic payload publishes the value itself.
+/// non-null delta. An atomic payload publishes the value itself. One in a
+/// tuple's delta is its `updated` (TYPE-16d).
 pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     let Type::Delta(of) = ty else { return None };
     match of.as_ref() {
@@ -1062,7 +1069,52 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
             Type::Nullable(payload) => Some((**payload).clone()),
             _ => None,
         },
+        Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
+    }
+}
+
+/// The tuple's delta that a tuple of the type `ty` is widened to where
+/// `expected` is, the delta of that tuple or of its nullable, under a `?` or
+/// not (TYPE-16d, GEN-5d).
+pub(super) fn tuple_delta(expected: &Type, ty: &Type) -> Option<Type> {
+    if !matches!(ty, Type::Tuple(_)) {
+        return None;
+    }
+    match expected {
+        Type::Nullable(inner) => tuple_delta(inner, ty),
+        Type::Delta(of) => match &**of {
+            Type::Nullable(payload) => tuple_delta(&Type::delta((**payload).clone()), ty),
+            Type::Tuple(positions) if agree(&Type::updated_positions(positions), ty) => {
+                Some(expected.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `value` where the place expects `expected`: a tuple that widens to a
+/// tuple's delta is written as that delta, with the tuple as its `updated`
+/// and nothing removed, so that no later stage compares types to find the
+/// widening (TYPE-16d).
+pub(super) fn as_tuple_delta(value: Expr, expected: &Type) -> Expr {
+    let Some(ty) = tuple_delta(expected, &value.ty) else {
+        return value;
+    };
+    let at = value.at;
+    Expr {
+        kind: ExprKind::Delta {
+            arguments: vec![Operand {
+                parameter: Some(0),
+                pack: None,
+                value,
+            }],
+        },
+        ty,
+        at,
+        category: ValueCategory::Unsettled,
+        widened: false,
     }
 }
 
@@ -1424,6 +1476,18 @@ impl<'a> Typer<'a> {
 /// Each block on the way is marked too: a selection reads a branch
 /// through one block less than the branch is written in.
 pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+    // TYPE-16d: a tuple beside the delta it widens to becomes that delta.
+    if let Some(delta) = tuple_delta(ty, &branch.ty) {
+        if let ExprKind::Block {
+            value: Some(tail), ..
+        } = &mut branch.kind
+        {
+            widen_tail(tail, ty);
+            branch.ty = delta;
+        } else {
+            *branch = as_tuple_delta(branch.clone(), ty);
+        }
+    }
     mark_widened(branch, ty);
     if let ExprKind::Block {
         value: Some(tail), ..
