@@ -1,0 +1,134 @@
+// What an input lost in the present cycle (TIME-3, END-4): timing.h's
+// `lost_in_cycle`, by hgraph's record of the cycle's changes.
+
+#include <hglrt/timing.h>
+
+#include <hgraph/types/time_series/ts_data/dict_view.h>
+#include <hgraph/types/time_series/ts_data/indexed_view.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+
+namespace hglrt {
+
+namespace {
+
+/// `fn_valid` by the schema (END-7): hgraph takes a struct or a tuple for
+/// valid once a write reached it, whether or not a part of it holds a value,
+/// and so a list of them.
+bool holds_value(const hgraph::TSDataView& data) {
+    if (!data.valid() || !data.has_current_value()) {
+        return false;
+    }
+    const auto kind = data.schema()->kind;
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+        return true;
+    }
+    const auto count = data.indexed_child_count();
+    for (std::size_t index = 0; index < count; ++index) {
+        if (holds_value(data.indexed_child_at(index))) {
+            return true;
+        }
+    }
+    // A published one that has no part is a value: an empty list, `tuple<>`,
+    // a struct with no field.
+    return count == 0;
+}
+
+/// Whether `data`, which holds no value, held one before the cycle `now`.
+/// Nothing where the data does not say: a list cleared in the cycle no longer
+/// tells whether one of its positions held a value. `empty` answers for a list
+/// of no positions that was given some, which was empty, a value, or held none.
+std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime now, bool empty) {
+    if (!data.valid()) {
+        return false;
+    }
+    const bool cleared = data.tracking().cleared_at(now);
+    const auto kind = data.schema()->kind;
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+        return cleared;
+    }
+    // hgraph also marks a struct, a tuple or a list with no value as cleared,
+    // so that mark is not asked: the parts say whether it held one (END-7).
+    std::optional<bool> had{false};
+    auto count = data.indexed_child_count();
+    if (data.schema()->is_unbounded_tsl()) {
+        const auto list = data.as_list();
+        const auto before = list.previous_size(now);
+        if (cleared) {
+            return std::nullopt;
+        }
+        if (before == 0 && count != 0) {
+            return empty;
+        }
+        // A position cut off keeps its value to the cycle's end.
+        for (const auto& [index, child] : list.removed_items(now)) {
+            const auto part = holds_value(child) ? std::optional{true} : had_value(child, now, empty);
+            if (part == true) {
+                return true;
+            }
+            if (!part.has_value()) {
+                had = std::nullopt;
+            }
+        }
+        // One added in the cycle held nothing before it.
+        count = std::min(count, before);
+    } else if (count == 0) {
+        // A fixed list of size zero, `tuple<>` or a struct with no field has no
+        // part to ask.
+        return cleared;
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto part = had_value(data.indexed_child_at(index), now, empty);
+        if (part == true) {
+            return true;
+        }
+        if (!part.has_value()) {
+            had = std::nullopt;
+        }
+    }
+    return had;
+}
+
+} // namespace
+
+std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
+    const auto now = input.evaluation_time();
+    const auto endpoint = input.input_data_view();
+    const auto* link = hgraph::detail::target_link_storage(endpoint);
+    if (link != nullptr && link->structural_transition_active() && link->structural_transition_time() == now) {
+        const auto before = link->previous_target_view();
+        if (!before.valid()) {
+            return std::nullopt;
+        }
+        if (!holds_value(before)) {
+            return had_value(before, now, empty);
+        }
+        // One that published in this cycle may have had no value before it.
+        return before.last_modified_time() == now ? std::nullopt : std::optional{true};
+    }
+    const auto& data = input.data_view();
+    const auto* schema = input.schema();
+    if (schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
+                              (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()))) {
+        // A struct or a fixed list can be made of parts, each with a binding
+        // of its own.
+        std::optional<bool> lost{false};
+        const auto count = data.valid() ? data.indexed_child_count() : 0;
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto child = lost_in_cycle(input.indexed_child_at(index), empty);
+            if (child == true) {
+                return true;
+            }
+            if (!child.has_value()) {
+                lost = std::nullopt;
+            }
+        }
+        return lost;
+    }
+    return data.valid() ? had_value(data, now, empty) : std::nullopt;
+}
+
+} // namespace hglrt

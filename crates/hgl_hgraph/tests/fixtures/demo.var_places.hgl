@@ -292,7 +292,8 @@ test list_bool_failures_and_order {
             true
         })
     }
-    assert seen == 0
+    # FN-15: the place is looked up once every argument is evaluated.
+    assert seen == 1
 
     var replaced = [false]
     set_flag_with(replaced[0], {

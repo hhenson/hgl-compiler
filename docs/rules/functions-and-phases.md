@@ -78,7 +78,7 @@ analyser: partial
 - The selected definition checks the call's signature
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
-- Left: When a graph calls a scalar callback parameter beside a contextual anonymous callback, the unused temporal definition can cause a requirement failure in the value call (#666).
+- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666).
 
 ## FN-5
 
@@ -143,7 +143,8 @@ hgraph: partial
   in each instance (GEN-2) (#1884). A direct call in a hook is given the
   child it reads, `q.bid`, as an input of its own, where the hook has
   admitted it, and not the whole input, which `all_valid` alone admits
-  (TIME-1). A graph's direct call, and one waiting for pack inputs
+  (TIME-1). A child that its dictionary or unsized list may not hold is read
+  in the body, where a failure or a null is the read's own (#2423). A graph's direct call, and one waiting for pack inputs
   (CTRL-16), is not closed and is declined.
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 

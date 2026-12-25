@@ -114,8 +114,9 @@ fn on_window_wake(w: rolling_window<i64, 3, 2>) -> bool {
 }
 fn active_window(action: i64) -> bool => on_window_wake(owned_window(action))
 
-# END-4: active subscribers see a transition to invalid exactly once.
+# END-4, END-5: active subscribers see a transition to invalid exactly once. A
+# window written and withdrawn in one evaluation that was not valid before is none.
 test only_a_real_withdrawal_notifies_an_active_subscriber {
-    assert eval active_window(action: [-2, -1, 1, -1, -1, 2]) == [false, _, true, false, _, true]
+    assert eval active_window(action: [-2, -1, 1, -1, -1, 2]) == [_, _, true, false, _, true]
 }
 # eval-run: compiler, 6 tests: baseline 2026-12-24

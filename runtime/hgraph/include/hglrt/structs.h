@@ -284,11 +284,12 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     using delta_type = delta_t<detail::bundle_origin_t<T>>;
 
     /// END-7: a collection with no valid children has no value. hgraph
-    /// may have allocated its bundle for a delta with no fields.
+    /// may have allocated its bundle for a delta with no fields. A struct
+    /// with no field is valid once published.
     template <class E>
     static bool valid(const E& view) {
         return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (fn_valid(child<I>(view)) || ...);
+            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
         }(std::index_sequence_for<F...>{});
     }
 
@@ -368,11 +369,12 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     using value_type = schema_value_t<schema>;
     using delta_type = std::tuple<std::optional<typename endpoint_read<typename F::schema>::delta_type>...>;
 
-    /// END-7: a tuple with no valid position has no value.
+    /// END-7: a tuple with no valid position has no value, and one with no
+    /// position is valid once published.
     template <class E>
     static bool valid(const E& view) {
         return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (fn_valid(child<I>(view)) || ...);
+            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
         }(std::index_sequence_for<F...>{});
     }
 
@@ -1507,8 +1509,15 @@ struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {}
 
 namespace hglrt::detail {
 
-/// Pack and read a keyed field as hgraph's ordinary Set or Map (TYPE-9).
-/// The emitter admits only scalar keys and scalar or enum map entries.
+/// `value`, a part of a field, as hgraph's value of its `schema`, and back
+/// (below).
+template <class T>
+hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaData& schema);
+template <class T>
+T list_member_read(const hgraph::ValueView& view);
+
+/// Pack and read a keyed field as hgraph's ordinary Set or Map (TYPE-9): a
+/// key as hgraph's value of its C++ type, an entry as its own value schema.
 template <class T>
 struct keyed_member;
 
@@ -1538,7 +1547,7 @@ struct keyed_member<dict<K, V>> {
         auto& plans = hgraph::ValuePlanFactory::instance();
         hgraph::MapBuilder builder{plans.type_for(schema.key_type), plans.type_for(schema.element_type)};
         for (const auto& [key, entry] : value) {
-            builder.set_item(hgraph::Value{key}.view(), hgraph::Value{entry}.view());
+            builder.set_item(hgraph::Value{key}.view(), list_member_element<V>(entry, *schema.element_type).view());
         }
         return builder.build();
     }
@@ -1546,7 +1555,7 @@ struct keyed_member<dict<K, V>> {
     static dict<K, V> read(const hgraph::ValueView& value) {
         dict<K, V> result;
         for (const auto& [key, entry] : value.as_map()) {
-            result.emplace(key.template checked_as<K>(), entry.template checked_as<V>());
+            result.emplace(key.template checked_as<K>(), list_member_read<V>(entry));
         }
         return result;
     }
@@ -1605,9 +1614,6 @@ template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema) {
     return list_member_value(value, schema, hgraph::ValuePlanFactory::instance().type_for(&schema));
 }
-
-template <class T>
-T list_member_read(const hgraph::ValueView& view);
 
 /// The list `view`, unpacked into its C++ value.
 template <class T>
@@ -1722,8 +1728,7 @@ namespace hgraph::static_schema_detail {
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
 // a standard container and the schema marker it maps to compare equal. The
 // runtime's own containers and list schema are not standard ones, so their
-// canonical spellings are given here (TYPE-9). The emitter guards structural
-// keyed children separately, in `structs.rs::part_schema`.
+// canonical spellings are given here (TYPE-9).
 
 /// An ordinary keyed member: hgraph's Set or Map of its parts.
 template <class K>

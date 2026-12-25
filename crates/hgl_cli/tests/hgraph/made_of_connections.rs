@@ -29,7 +29,7 @@ fn values_made_of_connections_run_on_the_sdk() {
     runs(
         "made_of_connections",
         include_str!("../fixtures/demo.made_of_connections.hgl"),
-        36,
+        39,
     );
 }
 

@@ -43,6 +43,7 @@ const fn saved_alias() -> str {
     return text
 }
 
+# EXPR-18: the append is to what `text` holds once its right operand has run.
 const fn mutating_rhs() -> str {
     var text = "old"
     text += {
@@ -81,7 +82,7 @@ test values {
     assert joined("x", false) == "base:xx!base:xx!**0123456789"
     assert aliases() == "abaa"
     assert saved_alias() == "aba"
-    assert mutating_rhs() == "old!"
+    assert mutating_rhs() == "new!"
 }
 
 test nested {

@@ -6,7 +6,7 @@ module demo.atomic_collection_fields
 struct WithSet { members: set<i64> }
 struct WithDict { members: dict<str, i64> }
 struct Basket { members: list<i64> }
-struct WithPairs { members: dict<str, tuple<i64, i64>> }
+struct WithPairs { members: dict<str, list<tuple<i64, i64>>> }
 
 const fn count_of(value: WithSet) -> i64 {
     var count: i64 = 0
@@ -36,7 +36,7 @@ test an_atomic_struct_with_a_list {
     assert eval list_field(basket: [Basket(members: [4, 5])]) == [4]
 }
 test an_atomic_struct_with_an_unsupported_dictionary {
-    assert eval pairs_field(value: [WithPairs(members: ["a": (1, 2)])]) == [true]
+    assert eval pairs_field(value: [WithPairs(members: ["a": [(1, 2)]])]) == [true]
 }
 test a_scalar_in_the_same_module {
     assert eval scalar(value: [7]) == [8]

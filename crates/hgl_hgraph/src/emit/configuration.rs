@@ -8,7 +8,8 @@
 //! of its type registry for T, with `std::hash` and `==`, which its
 //! interning of identical nodes asks of it. It has one for its own
 //! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
-//! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`); the
+//! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
+//! holds no `result`, which has no `std::hash` (`bundle`); the
 //! runtime library registers an enum, an unsized list of a value it names,
 //! and a nullable of a value it names that `std::hash` also hashes (`hashed`:
 //! no tuple or fixed list). These are held as they are (`direct`). A name
@@ -28,7 +29,7 @@
 //! `tuple<set<i64>?, i64>`.
 //!
 //! Every other value, a set or a dictionary on its own, a struct hgraph does
-//! not hold as a bundle, an empty tuple or fixed list and one with an
+//! not hold as a bundle or cannot hash, an empty tuple or fixed list and one with an
 //! unsupported part among them, is held as `::hglrt::configured<T>`
 //! (`values.h`): the value whole, an atomic of hgraph's under the name of its
 //! C++ type, with the hash and the
@@ -57,7 +58,7 @@ use crate::runtime;
 /// True where hgraph holds a value of `ty` as configuration as the value
 /// itself, a scalar or native value of its own or a scalar the runtime
 /// library registers: a scalar, `error`, an enum, a struct hgraph holds as a
-/// nominal bundle (`structs::bundled`, hgraph#1834), a native tuple or fixed
+/// nominal bundle and can hash (`bundle`, hgraph#1834), a native tuple or fixed
 /// list (`native`) and a nullable of one, an unsized list of a value the
 /// library names (`named`), and a nullable of one that `std::hash` also
 /// hashes (`hashed`). The library registers such a list and nullable under
@@ -66,9 +67,7 @@ pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
         Type::Error => true,
-        Type::Named { .. } => {
-            is_enum(program, ty) || super::structs::bundled(program, ty).is_some()
-        }
+        Type::Named { .. } => is_enum(program, ty) || bundle(program, ty),
         Type::List { element, size } if fixed_list_size(size.as_ref()).is_none() => {
             named(program, element)
         }
@@ -146,6 +145,38 @@ fn hashed(ty: &Type) -> bool {
         Type::List { size, .. } => fixed_list_size(size.as_ref()).is_none(),
         Type::Scalar(_) | Type::Error | Type::Set(_) | Type::Dict { .. } | Type::Named { .. } => {
             true
+        }
+        _ => false,
+    }
+}
+
+/// True where `ty` is a struct that hgraph holds as a nominal bundle
+/// (`structs::bundled`) and can hash as a node's configuration. hgraph hashes
+/// a bundle through its parts, and has no hash of a result, which the library
+/// registers without one (`std::expected`, capture.h).
+pub(super) fn bundle(program: &Program, ty: &Type) -> bool {
+    super::structs::bundled(program, ty).is_some() && !holds_result(program, ty, &mut Vec::new())
+}
+
+/// True where a value of `ty`, a struct hgraph holds as a bundle or a part of
+/// one, holds a result at any depth. `seen` has the structs already walked,
+/// so each is walked once.
+fn holds_result(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+    match ty {
+        Type::Result { .. } => true,
+        Type::Tuple(positions) => positions.iter().any(|ty| holds_result(program, ty, seen)),
+        Type::List { element: part, .. }
+        | Type::RollingWindow { value: part, .. }
+        | Type::Set(part)
+        | Type::Nullable(part)
+        | Type::Atomic(part) => holds_result(program, part, seen),
+        Type::Dict { key, value } => {
+            holds_result(program, key, seen) || holds_result(program, value, seen)
+        }
+        Type::Named { .. } if !seen.contains(ty) => {
+            seen.push(ty.clone());
+            hgl_lower::types::fields_of(program, ty)
+                .is_some_and(|fields| fields.iter().any(|(_, ty)| holds_result(program, ty, seen)))
         }
         _ => false,
     }

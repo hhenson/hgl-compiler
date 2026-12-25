@@ -84,13 +84,16 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
         [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::hgraph::Str{"with input"}, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{4}, ::hgraph::Str{"alone"}, false);
@@ -98,11 +101,12 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 29 (TIME-3)
         if (timer_woke_)
         {
@@ -194,13 +198,16 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
         [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::hgraph::Str{"with input"}, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{4}, ::hgraph::Str{"alone"}, false);
@@ -208,11 +215,12 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 50 (TIME-3)
         if (timer_woke_)
         {
@@ -402,23 +410,27 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
         ::hglrt::DroppedWakes dropped_wakes_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, ::hglrt::DroppedWakeLog::bind<state_type_, &state_type_::dropped_wakes_>(wake_node_)};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 90 (TIME-3)
         if (timer_woke_)
         {
@@ -506,24 +518,28 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::start};
         ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{2});
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 111 (TIME-3)
         if (timer_woke_)
         {
@@ -642,24 +658,28 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::start};
         ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{3});
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 134 (TIME-3)
         if (timer_woke_)
         {
@@ -710,27 +730,31 @@ struct impl_
     struct state_type_
     {
         ::hgraph::Bool asked_hgl{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
     {
         state_.set(state_type_{});
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& asked_hgl = kept_.asked_hgl;
+        kept_.start_time_ = start_now_;
         asked_hgl = false;
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_02_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& asked_hgl = kept_.asked_hgl;
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_02_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 141 (TIME-3)
         if (timer_woke_)
         {
@@ -785,22 +809,26 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
+        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
         // when, line 153 (TIME-3)
         if (timer_woke_)
         {

@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::forms::received_type;
+use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
 use super::slots::Takes;
@@ -45,6 +45,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
     let ExprKind::CheckedChild {
         read,
         result: false,
+        admitted,
     } = &value.kind
     else {
         return None;
@@ -53,6 +54,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
         kind: ExprKind::CheckedChild {
             read: read.clone(),
             result: true,
+            admitted: *admitted,
         },
         ty: Type::Result {
             value: Box::new(value.ty.clone()),
@@ -256,6 +258,24 @@ impl<'a> Typer<'a> {
         // its form from the place (ERR-15) ... and a `T?` where a T is
         // expected is read (ERR-12)."
         if let Some(taken) = self.taken(expected, &value.ty) {
+            // ERR-15: a connection of `result<T?, error>` gives a `T?` "a
+            // success's value, a null included; null for a failure", where an
+            // ordinary value of that type raises the failure.
+            let taken = match (taken, &value.ty) {
+                (
+                    Taken::Value,
+                    Type::Result {
+                        value: success,
+                        error,
+                    },
+                ) if matches!(**success, Type::Nullable(_))
+                    && **error == Type::Error
+                    && self.composes(&value) =>
+                {
+                    Taken::Nullable
+                }
+                _ => taken,
+            };
             return self.take_with(value, taken, context);
         }
         // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
@@ -335,12 +355,30 @@ impl<'a> Typer<'a> {
             },
             _ => return value,
         };
+        let taken = nullable && self.takes_nullable_form(&value);
+        let value = self.checked_read(value, result_type, nullable);
+        if taken {
+            self.take(value, Taken::Nullable)
+        } else {
+            value
+        }
+    }
+
+    /// ERR-14: the checked temporal read `value` as the result it gives, of
+    /// type `result`; `nullable` where the place then takes that result as
+    /// its `T?`. Any other value is given back as it is.
+    pub(super) fn checked_read(&self, value: Expr, result: Type, nullable: bool) -> Expr {
         let at = value.at;
         let kind = match value.kind {
             ExprKind::CheckedChild {
                 read,
                 result: false,
-            } => ExprKind::CheckedChild { read, result: true },
+                admitted,
+            } => ExprKind::CheckedChild {
+                read,
+                result: true,
+                admitted,
+            },
             _ if self.window_read(&value) => ExprKind::CheckedWindow(Box::new(value)),
             _ if self.checked_whole_read(&value) => ExprKind::CheckedWhole(Box::new(value)),
             _ if reads_delta(&value) || (!nullable && reads_cycle(self.env.program, &value)) => {
@@ -348,17 +386,12 @@ impl<'a> Typer<'a> {
             }
             _ => return value,
         };
-        let result = Expr {
+        Expr {
             kind,
-            ty: result_type,
+            ty: result,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
-        };
-        if nullable {
-            self.take(result, super::forms::Taken::Nullable)
-        } else {
-            result
         }
     }
 

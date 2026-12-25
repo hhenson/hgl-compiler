@@ -27,3 +27,4 @@ mod repeated_variables;
 mod requirements;
 mod reserved_function_names;
 mod selections;
+mod written_selection;
