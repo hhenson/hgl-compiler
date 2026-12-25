@@ -578,6 +578,63 @@ fn a_position_after_the_function_is_the_functions_own() {
     }
 }
 
+/// FN-18, FN-19b: a call that gives a pack on after the function leaves a
+/// parameter with nothing whatever the pack holds, so it is rejected where
+/// it is written, once, with an instance (#2782) or without.
+#[test]
+fn a_forwarding_call_reports_what_no_entry_can_reach() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn need<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+        "const fn may<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+    );
+    let relay = |role: &str, call: &str| {
+        format!(
+            "{declared}{role} relay<R, ...Ps, ...As>(\n    \
+             f: const fn(...{{Ps}}) -> R, args: ...{{As for f}},\n\
+             ) -> R =>\n    {call}\n"
+        )
+    };
+    let used = "const fn used() -> i64 => relay(leaf, 5, 2)\n";
+    for call in [
+        "need(f, 1, ...args)",
+        "need(f, t: 1, ...args)",
+        "need(f, ...args)",
+        "need(f: f, ...args)",
+        "need(f, 1, ...{for k in arg_keys(As): args[k]})",
+    ] {
+        for (role, rest) in [("const fn", ""), ("const fn", used), ("fn", "")] {
+            let checked = module(&format!("{}{rest}", relay(role, call)));
+            let [found] = checked.findings.as_slice() else {
+                panic!("{call}: {}", checked.report);
+            };
+            assert_eq!(found.at, "m.hgl:12:5", "{call}");
+            assert_eq!(found.code, "type/argument.missing", "{call}");
+            assert_eq!(found.rule, "EXPR-2", "{call}");
+        }
+    }
+    // Given before the function or in the braces it is not missing, nor is
+    // one that may be omitted.
+    for call in [
+        "need(t: 1, f: f, ...args)",
+        "need{t: 1}(f, ...args)",
+        "may(f, ...args)",
+    ] {
+        let checked = module(&format!("{}{used}", relay("const fn", call)));
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+    }
+    // A pack that may itself hold the function is judged in the instance.
+    let open = module(&format!(
+        "{declared}const fn open<...Ts>(xs: ...Ts) -> i64 => need{{t: 1}}(...xs)\n\
+         const fn late<...Ts>(xs: ...Ts) -> i64 => need(...xs)\n"
+    ));
+    assert!(open.findings.is_empty(), "{}", open.report);
+}
+
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes
 /// after the function. No position in the parentheses is kept for it, as
 /// those after the function are the function's own.

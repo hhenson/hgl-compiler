@@ -7,10 +7,11 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
+use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
 use super::inference::pack_bounds;
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, must_be_given};
 use super::unification::type_pack;
 use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
@@ -528,6 +529,67 @@ impl Typer<'_> {
         }
         packs.sort_by_key(|pack| pack.parameter);
         (packs, rejected, (deferred, owned))
+    }
+
+    /// FN-18, FN-19b: a call that gives on a pack is checked once an
+    /// instance supplies the pack's entries. Where the call writes the
+    /// function, every other argument of the parentheses that follows,
+    /// the pack's entries among them, is the function's own. So a
+    /// parameter that must be given and is not given by then is left with
+    /// nothing whatever the pack holds, and is reported where it is
+    /// written, as the instance would report it (EXPR-2).
+    pub(super) fn check_unreached_parameters(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) {
+        let unit = &self.env.program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+            return;
+        };
+        let Some((_, Some(function))) = pack_and_callback(unit, signature) else {
+            return;
+        };
+        let parameters = &signature.parameters;
+        let mut filled = vec![false; parameters.len()];
+        // Whether the parentheses have given the function.
+        let mut function_given = false;
+        for (brace, written, _) in self.call_entries(list) {
+            let slot = match &written {
+                Some(written) => parameters.iter().position(|parameter| {
+                    parameter.pack.is_none()
+                        && (brace || !parameter.configuration)
+                        && parameter.name == written.text.as_ref()
+                }),
+                None => signature
+                    .positional_parameters()
+                    .map(|(index, _)| index)
+                    .find(|&index| !filled[index]),
+            };
+            if let Some(slot) = slot {
+                filled[slot] = true;
+                function_given = !brace && slot == function;
+            }
+            if function_given {
+                break;
+            }
+        }
+        // Otherwise the pack may still fill the parameters left.
+        if !function_given {
+            return;
+        }
+        for (index, parameter) in signature.positional_parameters() {
+            if !filled[index] && must_be_given(parameter) {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::ARGUMENT_MISSING,
+                    Location::new(self.env.file, name.span),
+                    given_none(name, &parameter.name, Takes::Parameters.noun()),
+                    "EXPR-2",
+                ));
+            }
+        }
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a
