@@ -484,7 +484,7 @@ hgraph: done
 
 analyser: done
 
-- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). Each instantiation a call, a `serves` or a `bind` gives is tested.
+- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578). Each instantiation a call, a `serves` or a `bind` gives is tested.
 
 ## SVC-42
 
