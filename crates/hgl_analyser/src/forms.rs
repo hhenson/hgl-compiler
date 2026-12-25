@@ -24,12 +24,12 @@ use hgl_source::{FileId, Span};
 use crate::body::terms::{
     Head, Hook, Literal, Operand, Passing, Policy, Primitive, Role, TypeConstructor,
 };
-use crate::body::walk::{extras, own, reached, roots, written};
+use crate::body::walk::{extras, own, reached, roots, written, written_short_of};
 use crate::body::{
     BodyStore, ForbiddenWord, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
 };
 use crate::program::{DeclarationKind, Program, Role as CallableRole};
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 /// Checks every declaration of the program.
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
@@ -54,6 +54,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 hooks(body, file, role, diagnostics);
             }
             integer_range(body, roots(body), file, diagnostics);
+            slices(body, roots(body), file, diagnostics);
             cardinalities(body, file, diagnostics);
         }
         for test in &module.tests {
@@ -61,16 +62,21 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let body = store.owner(test.owner);
             // The test's statements: its block's.
             integer_range(body, body.root(Slot::Body), file, diagnostics);
+            slices(body, body.root(Slot::Body), file, diagnostics);
         }
         for (file, owner) in &module.instantiations {
             let body = store.owner(*owner);
-            integer_range(body, roots(body), module.files[*file].file, diagnostics);
+            let file = module.files[*file].file;
+            integer_range(body, roots(body), file, diagnostics);
+            slices(body, roots(body), file, diagnostics);
         }
         // RUN-1: an application's run statement is read as a test's
         // block is, and its literals are held to the same.
         if let Some(run) = &module.run {
             let body = store.owner(run.owner);
-            integer_range(body, roots(body), module.files[run.file].file, diagnostics);
+            let file = module.files[run.file].file;
+            integer_range(body, roots(body), file, diagnostics);
+            slices(body, roots(body), file, diagnostics);
         }
         // UNIT-14: and so are the statements that set its store.
         let statements = module.store.iter().map(|store| (store.owner, store.file));
@@ -78,7 +84,9 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
         let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
         for (owner, file) in statements.chain(binds) {
             let body = store.owner(owner);
-            integer_range(body, roots(body), module.files[file].file, diagnostics);
+            let file = module.files[file].file;
+            integer_range(body, roots(body), file, diagnostics);
+            slices(body, roots(body), file, diagnostics);
         }
     }
 }
@@ -207,6 +215,28 @@ fn cardinalities(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) 
                 Location::new(file, upper_token.span),
                 format!("a pack holds from {lower} to {upper}: the upper bound is below the lower"),
                 "GEN-10",
+            ));
+        }
+    }
+}
+
+/// EXPR-35: reports each slice below `roots`, since no pass reads one yet
+/// (#2936). What an `Error` node holds has been reported by the parser.
+fn slices(
+    body: &OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    for slice in written_short_of(body, roots, |form| form == WrittenForm::Error) {
+        let origin = body.origin(slice.site);
+        if origin.form == WrittenForm::Slice {
+            diagnostics.emit(local_error(
+                Category::Type,
+                codes::local::SLICE_UNSUPPORTED,
+                Location::new(file, origin.span),
+                "a slice is not supported yet".to_string(),
+                "EXPR-35",
             ));
         }
     }

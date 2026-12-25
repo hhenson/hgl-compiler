@@ -15,6 +15,9 @@ const BRACE_BEFORE_BODY: &str =
 const STR_CONVERSION: &str = "a conversion is written `convert<str>(value)`";
 const BYTES_CONVERSION: &str = "a conversion is written `convert<bytes>(value)`";
 
+/// The note on a third colon in a slice's brackets (EXPR-35).
+const SLICE_PARTS: &str = "a slice is `x[a:b:c]`: a begin, an end and a step";
+
 /// The precedence tier of `+` and `-`: where the grammar's `additive_expr`
 /// starts. A list size and a constraint operand are `additive_expr`.
 pub(crate) const ADDITIVE: u8 = 5;
@@ -317,7 +320,7 @@ impl Parser<'_> {
     /// ```text
     /// postfix_expr = primary_expr, { call_suffix | index_suffix | member_suffix | "?" } ;
     /// call_suffix = [ operator_configuration ], "(", [ arguments ], ")" ;
-    /// index_suffix = "[", expression, "]" ;
+    /// index_suffix = "[", ( expression | slice ), "]" ;
     /// member_suffix = ".", member_name ;
     /// ```
     ///
@@ -388,7 +391,7 @@ impl Parser<'_> {
             return false;
         }
         while self.comparison_end != Some(self.position) {
-            let kind = match self.current() {
+            let mut kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
                 // apply to. On a later line they begin a statement of
                 // their own (LEX-5); apart on the same line they are
@@ -414,7 +417,9 @@ impl Parser<'_> {
                 CallExpr => self.call_suffix(),
                 IndexExpr => {
                     self.attached(Bracket::Index);
-                    self.index_suffix();
+                    if self.index_suffix().is_some() {
+                        kind = SliceExpr;
+                    }
                 }
                 _ => self.member_suffix(),
             }
@@ -423,13 +428,45 @@ impl Parser<'_> {
         bare_fn
     }
 
-    /// `index_suffix = "[", expression, "]" ;` with the cursor on the `[`.
-    pub(crate) fn index_suffix(&mut self) {
+    /// ```text
+    /// index_suffix = "[", ( expression | slice ), "]" ;
+    /// slice = [ expression ], ":", [ expression ], [ ":", [ expression ] ]
+    ///       | [ expression ], "::", [ expression ] ;
+    /// ```
+    ///
+    /// The cursor is on the `[`. Of a slice (EXPR-35) this gives the
+    /// position of its first colon, for a report where one has no place.
+    pub(crate) fn index_suffix(&mut self) -> Option<usize> {
         self.bump();
-        self.nested(Context::PLAIN, |parser| {
-            parser.expression();
+        self.nested(Context::INDEX, |parser| {
+            if !matches!(parser.current(), Colon | ColonColon) {
+                parser.expression();
+            }
+            let mut slice = None;
+            if matches!(parser.current(), Colon | ColonColon) {
+                slice = Some(parser.position);
+                // LEX-17: `::` is one token, and leaves the end out.
+                let end = parser.at(Colon);
+                parser.bump();
+                parser.slice_part();
+                if end && parser.eat(Colon) {
+                    parser.slice_part();
+                }
+                if matches!(parser.current(), Colon | ColonColon) {
+                    parser.expected_with("`]`", Some("EXPR-35"), Some(SLICE_PARTS));
+                }
+            }
             parser.close(RBracket);
-        });
+            slice
+        })
+    }
+
+    /// The end or the step of a slice, which may be left out (EXPR-35,
+    /// condition 1).
+    fn slice_part(&mut self) {
+        if !matches!(self.current(), Colon | ColonColon | RBracket) {
+            self.expression();
+        }
     }
 
     /// `member_suffix = ".", member_name ;` with the cursor on the `.`.
@@ -708,9 +745,16 @@ impl Parser<'_> {
             self.expected("a call");
             return;
         }
+        // The name goes on to the `(` of its call, so no `::` before that
+        // is a slice's.
+        self.nested(self.context.within_slice_part(), Self::run_call);
+    }
+
+    /// The call that is the target of a run, with the cursor on its name.
+    fn run_call(&mut self) {
         let mark = self.mark();
         // Where the name ends: after one token, or three when qualified.
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         // GEN-14: after the name of the function a target calls, `<`
         // opens its generic arguments: a target is a call, never a
@@ -734,9 +778,10 @@ impl Parser<'_> {
     /// `qualified_name = IDENTIFIER, "::", import_name ;`
     ///
     /// The cursor is on the identifier. A plain name is left as a bare
-    /// token; a qualified one gets a node.
+    /// token; a qualified one gets a node. Of `a::b` that is a slice in
+    /// brackets (EXPR-35) the name is `a` alone.
     pub(crate) fn name(&mut self) {
-        if self.nth(1) == ColonColon && !self.nl_at(1) {
+        if self.nth(1) == ColonColon && !self.nl_at(1) && !self.slice_after_name() {
             self.start(QualifiedName);
             self.bump();
             self.bump();
@@ -755,7 +800,7 @@ impl Parser<'_> {
     /// ```
     fn name_expr(&mut self) {
         // Where the name ends: after one token, or three when qualified.
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         if self.nth(after) == Lt && !self.nl_at(after) && self.no_generic_at != Some(self.position)
         {
@@ -809,6 +854,18 @@ impl Parser<'_> {
         Verdict::Yes
     }
 
+    /// As [`Parser::name`], for the name of a type. A type is no value, so
+    /// no slice begins at one: `xs[x is a::T]` has a qualified name whatever
+    /// `a` is. `xs[x is T::2]` is a slice still, with no name after its
+    /// `::` (EXPR-35, condition 9).
+    pub(crate) fn type_name(&mut self) {
+        if self.nth(2) == Ident {
+            self.nested(self.context.within_slice_part(), Self::name);
+        } else {
+            self.name();
+        }
+    }
+
     /// Answers whether `name<...>(...)` starts at the cursor, and whether
     /// the same tokens also read as comparisons.
     ///
@@ -825,6 +882,8 @@ impl Parser<'_> {
     ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
+    /// * `xs[a<b::c>(d)]`, with `b` no import alias: the `::` is a
+    ///   slice's (EXPR-35), and `a` begins a comparison. `No`.
     fn probe_constructor(&mut self) -> Verdict {
         let start = self.position;
         let snapshot = self.snapshot();
@@ -882,6 +941,17 @@ impl Parser<'_> {
             self.bump();
         }
         self.expression();
+        if self.position < end && self.at(ColonColon) && self.context.slice {
+            // EXPR-35, condition 9: the constructor took `b::c` for a name
+            // and this reading did not. `xs[a<b::c>(d)]` is the slice from
+            // `a<b` on, every `c>(d)`-th, where that reads.
+            self.bump();
+            self.expression();
+            if self.position == end && !self.errors_between(first_report, end) {
+                return Verdict::No;
+            }
+            return Verdict::Yes;
+        }
         // Errors past `end` are in what follows, under either reading.
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
@@ -952,7 +1022,7 @@ impl Parser<'_> {
         if !self.at(Ident) {
             return false;
         }
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         if self.nth(after) != Lt || !self.adjacent_at(after) {
             return false;
