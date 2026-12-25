@@ -1458,6 +1458,10 @@ fn tail<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[-1]
 fn pick<const L: i64, const I: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[I]
 fn maybe_km<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
 fn wrap_km<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<K, M>(x, y)
+fn wrap_mod_neg<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(K % (-2)), M>(x, y)
+fn wrap_mod_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(K % 2), M>(x, y)
+fn wrap_div_neg<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<((K // (-2)) + 1), M>(x, y)
+fn wrap_div_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<((K // 2) + 1), M>(x, y)
 ";
     for (body, cyclic_call) in [
         (
@@ -1505,6 +1509,45 @@ fn wrap_km<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<K, M>(
         (
             "    let first = maybe_km<0, N + 1>(echo_sent(), y)\n    return ask(maybe_km<1, N + 1>(echo_sent(), y)).request + first",
             Some("ask(maybe_km<1, N + 1>(echo_sent(), y))"),
+        ),
+        // NUM-1, SVC-39: `%` and `//` with negative and positive divisors
+        // follow HGL floor division / divisor-sign modulo when forwarded
+        // alongside an unknown generic argument (PR #3073).
+        (
+            "    return ask(wrap_mod_neg<1, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_mod_neg<-1, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_mod_pos<-1, N + 1>(echo_sent(), y)).request",
+            Some("ask(wrap_mod_pos<-1, N + 1>(echo_sent(), y))"),
+        ),
+        (
+            "    return ask(wrap_mod_pos<1, N + 1>(echo_sent(), y)).request",
+            Some("ask(wrap_mod_pos<1, N + 1>(echo_sent(), y))"),
+        ),
+        (
+            "    return ask(wrap_mod_pos<2, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_div_neg<1, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_div_neg<-1, N + 1>(echo_sent(), y)).request",
+            Some("ask(wrap_div_neg<-1, N + 1>(echo_sent(), y))"),
+        ),
+        (
+            "    return ask(wrap_div_pos<-1, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_div_pos<1, N + 1>(echo_sent(), y)).request",
+            Some("ask(wrap_div_pos<1, N + 1>(echo_sent(), y))"),
         ),
     ] {
         let source = format!("{}{list_helpers}", spied(body));

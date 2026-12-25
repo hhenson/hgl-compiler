@@ -217,11 +217,12 @@ impl Generics {
     }
 }
 
-/// Folds a unary constant operator over a resolved operand.
+/// Folds a unary constant operator over a resolved operand using HGL's
+/// arithmetic rules (NUM-1, NUM-2).
 fn fold_unary(operator: UnaryOperator, operand: ConstantValue) -> Option<ConstantValue> {
     match (operator, operand) {
         (UnaryOperator::Negate, ConstantValue::Int(value)) => {
-            value.checked_neg().map(ConstantValue::Int)
+            hgl_value_rules::negate(value).ok().map(ConstantValue::Int)
         }
         (UnaryOperator::Negate, ConstantValue::Float(value)) => Some(ConstantValue::Float(-value)),
         (UnaryOperator::Not, ConstantValue::Bool(value)) => Some(ConstantValue::Bool(!value)),
@@ -229,27 +230,52 @@ fn fold_unary(operator: UnaryOperator, operand: ConstantValue) -> Option<Constan
     }
 }
 
-/// Folds a binary constant operator over two resolved operands.
+/// Folds a binary constant operator over two resolved operands using HGL's
+/// arithmetic rules (NUM-1, NUM-2, NUM-3, NUM-12).
 fn fold_binary(
     operator: BinaryOperator,
     left: ConstantValue,
     right: ConstantValue,
 ) -> Option<ConstantValue> {
+    let finite_or_inf = |value: f64| (!value.is_nan()).then_some(ConstantValue::Float(value));
     match (operator, left, right) {
         (BinaryOperator::Add, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            a.checked_add(b).map(ConstantValue::Int)
+            hgl_value_rules::add(a, b).ok().map(ConstantValue::Int)
         }
         (BinaryOperator::Subtract, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            a.checked_sub(b).map(ConstantValue::Int)
+            hgl_value_rules::subtract(a, b).ok().map(ConstantValue::Int)
         }
         (BinaryOperator::Multiply, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            a.checked_mul(b).map(ConstantValue::Int)
+            hgl_value_rules::multiply(a, b).ok().map(ConstantValue::Int)
         }
-        (BinaryOperator::FloorDivide, ConstantValue::Int(a), ConstantValue::Int(b)) if b != 0 => {
-            a.checked_div_euclid(b).map(ConstantValue::Int)
+        (BinaryOperator::Divide, ConstantValue::Int(a), ConstantValue::Int(b)) => {
+            finite_or_inf(hgl_value_rules::divide(a, b))
         }
-        (BinaryOperator::Modulo, ConstantValue::Int(a), ConstantValue::Int(b)) if b != 0 => {
-            a.checked_rem_euclid(b).map(ConstantValue::Int)
+        (BinaryOperator::FloorDivide, ConstantValue::Int(a), ConstantValue::Int(b)) => {
+            hgl_value_rules::floor_divide(a, b)
+                .ok()
+                .map(ConstantValue::Int)
+        }
+        (BinaryOperator::Modulo, ConstantValue::Int(a), ConstantValue::Int(b)) => {
+            hgl_value_rules::modulo(a, b).ok().map(ConstantValue::Int)
+        }
+        (BinaryOperator::Add, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(a + b)
+        }
+        (BinaryOperator::Subtract, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(a - b)
+        }
+        (BinaryOperator::Multiply, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(a * b)
+        }
+        (BinaryOperator::Divide, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(a / b)
+        }
+        (BinaryOperator::FloorDivide, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(hgl_value_rules::floor_divide_f64(a, b))
+        }
+        (BinaryOperator::Modulo, ConstantValue::Float(a), ConstantValue::Float(b)) => {
+            finite_or_inf(hgl_value_rules::modulo_f64(a, b))
         }
         (BinaryOperator::Equal, ConstantValue::Int(a), ConstantValue::Int(b)) => {
             Some(ConstantValue::Bool(a == b))
