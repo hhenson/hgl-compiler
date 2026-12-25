@@ -166,3 +166,71 @@ fn the_log_of_a_run_warns_once_for_each_literal_on_the_sdk() {
     let log = run("demo.left_out.unzoned");
     assert!(lines(&log, "zone data").is_empty(), "{log}");
 }
+
+/// TYPE-2, LEX-12: a `zoned_datetime`'s text keeps non-zero offset seconds
+/// (such as early local mean time, `-04:56:02`) and keeps `±HH:MM` when the
+/// offset is whole minutes (#2563).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn sub_minute_offsets_keep_their_seconds_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("sub-minute-offsets");
+    let file = write(
+        &root,
+        "src/demo/lmt.hgl",
+        concat!(
+            "module demo.lmt\n",
+            "fn shifted(at: zoned_datetime, by: duration) -> zoned_datetime {\n",
+            "    when { return at + by }\n",
+            "}\n",
+            "fn echo(value: zoned_datetime) -> zoned_datetime => value\n",
+            "const ny_standard: zoned_datetime = @1884-01-01T00:00-05:00[America/New_York]\n",
+            "const tokyo_standard: zoned_datetime = @1888-01-02T00:00+09:00[Asia/Tokyo]\n",
+            "const utc_ref: zoned_datetime = @2026-09-03T08:30+00:00[UTC]\n",
+            "test early_new_york {\n",
+            "    assert eval shifted(at: [ny_standard], by: [0s - 60d]) == [ny_standard]\n",
+            "}\n",
+            "test early_london {\n",
+            "    assert eval echo([@1847-11-01T12:00[Europe/London]]) == [utc_ref]\n",
+            "}\n",
+            "test early_tokyo {\n",
+            "    assert eval shifted(at: [tokyo_standard], by: [0s - 2d]) == [tokyo_standard]\n",
+            "}\n",
+            "test whole_minute_offset {\n",
+            "    assert eval echo([ny_standard]) == [utc_ref]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let (out, err) = (text(&output.stdout), text(&output.stderr));
+    for (test, expected_text) in [
+        (
+            "early_new_york",
+            "@1883-11-02T00:03:58-04:56:02[America/New_York]",
+        ),
+        (
+            "early_london",
+            "@1847-11-01T12:00:00-00:01:15[Europe/London]",
+        ),
+        ("early_tokyo", "@1887-12-31T00:18:59+09:18:59[Asia/Tokyo]"),
+        (
+            "whole_minute_offset",
+            "@1884-01-01T00:00:00-05:00[America/New_York]",
+        ),
+    ] {
+        let header = format!("FAILED   executable  demo.lmt::{test}");
+        let start = out
+            .find(&header)
+            .unwrap_or_else(|| panic!("{header}\n{out}\n{err}"));
+        let section = &out[start..];
+        let next = section[header.len()..]
+            .find("\nFAILED   ")
+            .map_or(section.len(), |offset| header.len() + offset);
+        assert!(
+            section[..next].contains(expected_text),
+            "missing {expected_text} in {test}\n{out}\n{err}"
+        );
+    }
+}
