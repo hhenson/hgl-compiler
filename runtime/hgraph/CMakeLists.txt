@@ -283,6 +283,11 @@ target_sources(hglrt PRIVATE $<TARGET_OBJECTS:hglrt_abseil>)
 target_include_directories(hglrt SYSTEM PRIVATE "${abseil}")
 # What Abseil's headers define inline is hidden as its files are.
 set_source_files_properties(src/bytes.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+# With the address sanitizer, which HGL_CPP_FLAGS may ask for as well as HGLRT_SANITIZE, Abseil hides a Cord's octets
+# before they have a value. An optimising GCC takes that for a read of them.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE src/bytes.cpp APPEND PROPERTY COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+endif()
 target_link_libraries(hglrt PRIVATE Threads::Threads)
 if(APPLE)
     target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")

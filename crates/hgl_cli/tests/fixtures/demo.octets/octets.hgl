@@ -1,4 +1,5 @@
 # `bytes` in several blocks, which only C++ makes yet, in each place a program has for a value (TYPE-1).
+# eval-run: compiler, 13 tests: values in several blocks, which a C++ provider makes for them
 module demo.octets
 
 /** Each character of `text` 600 times, in a block of its own. */
@@ -64,13 +65,13 @@ fn oldest(w: rolling_window<bytes, 3, 1>) -> bytes {
 
 fn first_of(x: bytes) -> bytes => oldest(window(x))
 
-fn part(x: bytes) -> Part {
+fn as_part(x: bytes) -> Part {
     when modified(x) {
         return Part(name: "n", data: x)
     }
 }
 
-fn whole_part(x: bytes) -> atomic<Part> {
+fn as_atomic(x: bytes) -> atomic<Part> {
     when modified(x) {
         return Part(name: "n", data: x)
     }
@@ -152,8 +153,8 @@ test in_a_window {
 }
 
 test in_a_struct {
-    assert eval part([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
-    assert eval whole_part([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
+    assert eval as_part([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
+    assert eval as_atomic([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
 }
 
 test in_a_list {
