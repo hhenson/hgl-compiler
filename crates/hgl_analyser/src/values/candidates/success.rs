@@ -75,6 +75,7 @@ fn reflected_member(
         pack: pack.at,
         name: pack.name.clone(),
         key,
+        by_position: false,
     })
 }
 

@@ -329,16 +329,17 @@ fn a_typed_input_keeps_its_binding_beside_a_contextual_argument() {
     }
 }
 
-/// GEN-7 admits generic-dependent literals. The unrelated fully concrete
-/// call inside a generic declaration retains its existing request.
+/// GEN-5, GEN-6, GEN-7: a literal in a generic declaration's body takes the
+/// selected candidate's type, in a generic-dependent call and in a fully
+/// concrete one, with or without a defaulted option (#3065).
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn generic_literal_calls_are_admitted_without_changing_concrete_body_calls() {
-    for (index, body) in [
+fn literal_calls_in_generic_bodies_are_admitted_with_or_without_an_option() {
+    for body in [
         "const fn observed<V>(items: list<V>, seed: V) -> V requires V in {i64, f64} => op(items, seed) + op(items, 1)",
         "fn observed<V>(items: list<V>, seed: V) -> V requires V in {i64, f64} => op(items, seed) + op(items, 1)",
         "const fn observed<V>(unused: V) { let picked = op([1.5, 2.0], 1) }",
-    ].into_iter().enumerate() {
+    ] {
         for option in [false, true] {
             let generic = if option {
                 ", const on: bool = true"
@@ -350,21 +351,7 @@ fn generic_literal_calls_are_admitted_without_changing_concrete_body_calls() {
                 "module m\noperator op<L, C{generic}>(items: C, zero: L? = null) -> L\nimpl const fn op<V{generic}>(items: list<V>, zero: V? = null) -> V{requires} => items[0]\n{body}\n"
             );
             let checked = check(&[("m.hgl", &source)]);
-            assert_eq!(
-                checked.rejected, option && index == 2,
-                "{body}/{option}: {}",
-                checked.report
-            );
-            if option && index == 2 {
-                assert!(
-                    checked
-                        .findings
-                        .iter()
-                        .any(|f| f.code == "operator/operator.no_candidate"),
-                    "{}",
-                    checked.report
-                );
-            }
+            assert!(!checked.rejected, "{body}/{option}: {}", checked.report);
         }
     }
 }
@@ -898,4 +885,288 @@ fn a_literal_beside_a_callback_takes_the_candidates_type() {
         "{declared}const fn given() -> i64 => ta(add_, [1, 2], 1.5)\n"
     ));
     assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+}
+
+/// GEN-2b, GEN-5, GEN-7, EXPR-5, FN-17: a concrete-typed call with an integer
+/// literal inside a generic declaration body does not turn the literal's
+/// preliminary `i64` into a public output request, even when the operator has
+/// a defaulted generic value parameter (such as `core::reduce`) (#3065).
+#[test]
+fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
+    let declared = concat!(
+        "operator ta<V, C, const exact: bool = false>(f: fn(V, V) -> V, items: C, zero: V? = null) -> V\n",
+        "impl const fn ta<V, const exact: bool = false>(f: const fn(V, V) -> V, items: list<V>, zero: V? = null) -> V =>\n",
+        "    if zero == null { items[0] } else { f(items[0], zero) }\n",
+        "operator zip_opt<V, C, const exact: bool = false>(f: fn(V, V) -> V, items: C, defaults: list<V>) -> V\n",
+        "impl const fn zip_opt<V, const exact: bool = false>(f: const fn(V, V) -> V, items: list<V>, defaults: list<V>) -> V =>\n",
+        "    f(items[0], defaults[0])\n",
+        "const fn plus<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
+    );
+    let one = |text: &str, expected: &[&str]| {
+        let checked = module(&format!("{declared}{text}\n"));
+        assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
+    };
+    for (callback, reduce_opts) in [
+        ("add_", ""),
+        ("plus", "{associative: true}"),
+        ("fn(a, b) => a + b", "{associative: true}"),
+    ] {
+        // Reproducer 1a: core::reduce inside a generic temporal function.
+        one(
+            &format!(
+                "fn sum_in_generic<T>(unused: T, items: list<f64, 2>) -> f64 {{\n\
+                     let r = reduce{reduce_opts}({callback}, items, 1)\n\
+                     return r\n\
+                 }}"
+            ),
+            &NONE,
+        );
+        // Negative integer literal in generic body too.
+        one(
+            &format!(
+                "fn sum_neg_in_generic<T>(unused: T, items: list<f64, 2>) -> f64 {{\n\
+                     let r = reduce{reduce_opts}({callback}, items, -1)\n\
+                     return r\n\
+                 }}"
+            ),
+            &NONE,
+        );
+        // Reproducer 1b: const fn wrapper<T> with defaulted public generic value parameter.
+        one(
+            &format!(
+                "const fn wrapper<T>(unused: T) -> f64 {{\n\
+                     let r = ta({callback}, [1.5, 2.0], 1)\n\
+                     return r\n\
+                 }}"
+            ),
+            &NONE,
+        );
+        // Aggregate literal of integer literals inside a generic body with defaulted option.
+        one(
+            &format!(
+                "fn zip_in_generic<T>(unused: T, items: list<f64, 2>) -> f64 {{\n\
+                     let r = zip_opt({callback}, items, [1])\n\
+                     return r\n\
+                 }}"
+            ),
+            &NONE,
+        );
+        // Generic-dependent items with aggregate literal of integer literals and defaulted option.
+        one(
+            &format!(
+                "const fn zip_generic<T>(items: list<T, 2>) -> T requires T in {{i64, f64}} {{\n\
+                     let r = zip_opt({callback}, items, [1])\n\
+                     return r\n\
+                 }}"
+            ),
+            &NONE,
+        );
+    }
+    // Negative controls: incompatible result type or non-literal i64 argument still reject.
+    let bad_return = module(&format!(
+        "{declared}fn bad_return<T>(unused: T, items: list<f64, 2>) -> i64 {{\n\
+             let r = reduce(add_, items, 1)\n\
+             return r\n\
+         }}\n"
+    ));
+    assert_eq!(
+        bad_return.summary(),
+        ["m.hgl:11:8 type/type.mismatch EXPR-5"],
+        "{}",
+        bad_return.report
+    );
+    let bad_arg = module(&format!(
+        "{declared}const fn bad_arg<T>(unused: T, zero: i64) -> f64 {{\n\
+             let r = ta(add_, [1.5, 2.0], zero)\n\
+             return r\n\
+         }}\n"
+    ));
+    assert_eq!(
+        bad_arg.summary(),
+        ["m.hgl:10:9 operator/operator.no_candidate GEN-5"],
+        "{}",
+        bad_arg.report
+    );
+}
+
+/// GEN-2b, GEN-6, EXPR-5, EXPR-9, FN-17: aggregate literals whose element or
+/// value types come solely from untyped integer literals defer callback
+/// template inference just like bare integer literals, while non-literal
+/// arguments and incompatible types still constrain callbacks and reject (#3065).
+#[test]
+fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
+    let declared = concat!(
+        "operator zip_fold<V, C>(f: fn(V, V) -> V, items: C, defaults: list<V>) -> V\n",
+        "impl const fn zip_fold<V>(f: const fn(V, V) -> V, items: list<V>, defaults: list<V>) -> V =>\n",
+        "    f(items[0], defaults[0])\n",
+        "operator zip_first<V, C>(f: fn(V, V) -> V, defaults: list<V>, items: C) -> V\n",
+        "impl const fn zip_first<V>(f: const fn(V, V) -> V, defaults: list<V>, items: list<V>) -> V =>\n",
+        "    f(items[0], defaults[0])\n",
+        "operator pair_fold<V, C>(f: fn(V, V) -> V, items: C, pair: tuple<V, V>) -> V\n",
+        "impl const fn pair_fold<V>(f: const fn(V, V) -> V, items: list<V>, pair: tuple<V, V>) -> V =>\n",
+        "    f(items[0], pair[0])\n",
+        "operator nested_fold<V, C>(f: fn(V, V) -> V, items: C, grid: list<list<V>>) -> V\n",
+        "impl const fn nested_fold<V>(f: const fn(V, V) -> V, items: list<V>, grid: list<list<V>>) -> V =>\n",
+        "    f(items[0], grid[0][0])\n",
+        "operator tuple_list_fold<V, C>(f: fn(V, V) -> V, items: C, pairs: list<tuple<V, V>>) -> V\n",
+        "impl const fn tuple_list_fold<V>(f: const fn(V, V) -> V, items: list<V>, pairs: list<tuple<V, V>>) -> V =>\n",
+        "    f(items[0], pairs[0][0])\n",
+        "operator dict_fold<K, V, C>(f: fn(V, V) -> V, items: C, defaults: dict<K, V>) -> V\n",
+        "impl const fn dict_fold<K, V>(f: const fn(V, V) -> V, items: list<V>, defaults: dict<K, V>) -> V =>\n",
+        "    f(items[0], items[1])\n",
+        "operator str_dict_fold<V, C>(f: fn(V, V) -> V, items: C, defaults: dict<str, V>) -> V\n",
+        "impl const fn str_dict_fold<V>(f: const fn(V, V) -> V, items: list<V>, defaults: dict<str, V>) -> V =>\n",
+        "    f(items[0], items[1])\n",
+        "operator set_fold<V, C>(f: fn(V, V) -> V, items: C, defaults: set<V>) -> V\n",
+        "impl const fn set_fold<V>(f: const fn(V, V) -> V, items: list<V>, defaults: set<V>) -> V =>\n",
+        "    f(items[0], items[1])\n",
+        "operator keyed_fold<K, V, C>(f: fn(V, V) -> V, items: C, entry: tuple<K, V>) -> V\n",
+        "impl const fn keyed_fold<K, V>(f: const fn(V, V) -> V, items: list<V>, entry: tuple<K, V>) -> V =>\n",
+        "    f(items[0], entry[1])\n",
+        "const fn plus<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
+    );
+    let one = |text: &str, expected: &[&str]| {
+        let checked = module(&format!("{declared}{text}\n"));
+        assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
+    };
+    for callback in ["add_", "plus", "fn(a, b) => a + b"] {
+        for call in [
+            format!("zip_fold({callback}, [1.5, 2.0], [1]) == 2.5"),
+            format!("zip_fold({callback}, [1.5, 2.0], [-1]) == 0.5"),
+            format!("zip_fold({callback}, [1, 2], [1]) == 2"),
+            format!("pair_fold({callback}, [1.5, 2.0], (1, 2)) == 2.5"),
+            format!("pair_fold({callback}, [1.5, 2.0], (-1, 2)) == 0.5"),
+            format!("nested_fold({callback}, [1.5, 2.0], [[1], [2, -3]]) == 2.5"),
+            format!("nested_fold({callback}, [1.5, 2.0], [[1], []]) == 2.5"),
+            format!("tuple_list_fold({callback}, [1.5, 2.0], [(1, 2), (3, 4)]) == 2.5"),
+            format!("dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
+            format!("str_dict_fold({callback}, [1.5, 2.0], [\"a\": 1]) == 3.5"),
+            format!("str_dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
+            format!("set_fold({callback}, [1, 2], {{1, 2}}) == 3"),
+            format!("keyed_fold({callback}, [1.5, 2.0], (\"x\", 1)) == 2.5"),
+            format!("zip_first({callback}, [1], [1, 2]) == 2"),
+        ] {
+            one(&format!("test t {{ assert {call} }}"), &NONE);
+        }
+        // `{1, 2}` defers `V` to the candidate too: `items` decides `V = f64`,
+        // which then reports `type/key.unstable` on `set<f64>` (TYPE-1) rather
+        // than locking `add_` to `i64`.
+        one(
+            &format!("test t {{ assert set_fold({callback}, [1.5, 2.0], {{1, 2}}) == 3.5 }}"),
+            &["m.hgl:30:17 type/key.unstable TYPE-1"],
+        );
+        // GEN-2b: when the aggregate literal's parameter precedes `items` in
+        // declared order and no expected place says `f64`, it decides `i64`.
+        one(
+            &format!("test t {{ let x = zip_first({callback}, [1], [1.5, 2.0]) }}"),
+            &["m.hgl:30:18 operator/operator.no_candidate GEN-5"],
+        );
+        // When the call's place expects `f64`, it decides `V` first.
+        one(
+            &format!("const fn placed() -> f64 => zip_first({callback}, [1], [1.5, 2.0])"),
+            &NONE,
+        );
+    }
+    // Negative controls: non-literal list<i64>, mixed typed local + literal,
+    // incompatible element types, and place mismatch still reject cleanly.
+    for (body, expected) in [
+        (
+            "test t { let ints: list<i64, 1> = [1]\n let x = zip_fold(add_, [1.5, 2.0], ints) }",
+            "m.hgl:31:10 operator/operator.no_candidate GEN-5",
+        ),
+        (
+            "test t { let v: i64 = 1\n let x = zip_fold(add_, [1.5, 2.0], [v, 1]) }",
+            "m.hgl:31:10 operator/operator.no_candidate GEN-5",
+        ),
+        (
+            "test t { let v: i64 = 1\n let x = pair_fold(add_, [1.5, 2.0], (v, 1)) }",
+            "m.hgl:31:10 operator/operator.no_candidate GEN-5",
+        ),
+        (
+            "test t { let x = zip_fold(add_, [1.5, 2.0], [\"a\"]) }",
+            "m.hgl:30:18 operator/operator.no_candidate GEN-5",
+        ),
+        (
+            "const fn bad() -> i64 => zip_fold(add_, [1, 2], [1.5])",
+            "m.hgl:30:26 operator/operator.no_candidate GEN-5",
+        ),
+    ] {
+        one(body, &[expected]);
+    }
+}
+
+/// CTRL-10, GEN-2b, FN-17: an `if` that may be null is a `T?` beside a
+/// callback, whether its null is written or is the `else` it leaves out, and
+/// wherever it stands in an aggregate. The guard refuses the `i64` that its
+/// other branch is alone (#3065).
+#[test]
+fn a_conditional_beside_a_callback_keeps_its_null_branch() {
+    let declared = concat!(
+        "operator probe<T>(f: const fn(T) -> bool, x: T) -> bool\n",
+        "impl const fn probe<T>(f: const fn(T) -> bool, x: T) -> bool requires !(T == i64) => f(x)\n",
+        "operator each<T>(f: const fn(T) -> bool, x: list<T>) -> bool\n",
+        "impl const fn each<T>(f: const fn(T) -> bool, x: list<T>) -> bool requires !(T == i64) => f(x[0])\n",
+    );
+    for (call, admitted) in [
+        ("probe(fn(a) => true, if c { v })", true),
+        ("probe(fn(a) => true, if c { v } else { null })", true),
+        ("probe(fn(a) => true, if c { null } else { v })", true),
+        ("probe(fn(a) => true, if c { v } else if !c { 1 })", true),
+        ("probe(fn(a) => true, if c { 1 })", true),
+        ("probe(fn(a) => true, if c { 1 } else { null })", true),
+        ("each(fn(a) => true, [if c { v }])", true),
+        // Neither branch is null: `T` is `i64`, which the guard refuses.
+        ("probe(fn(a) => true, if c { v } else { 1 })", false),
+        ("each(fn(a) => true, [if c { v } else { 1 }])", false),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn use_it(c: bool, v: i64) -> bool => {call}\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-2b, EXPR-5, TYPE-14: a later argument types an earlier one's integer
+/// literals and leaves the rest of its type, so a `T?` it decided is no `T`
+/// for the `T` that follows (#3065).
+#[test]
+fn a_later_argument_types_literals_without_dropping_their_null() {
+    let declared = concat!(
+        "operator pair<T>(f: const fn(T) -> bool, x: T, y: T) -> bool\n",
+        "impl const fn pair<T>(f: const fn(T) -> bool, x: T, y: T) -> bool => f(x)\n",
+        "operator seeded<T>(f: const fn(T) -> bool, x: list<T>, y: T) -> bool\n",
+        "impl const fn seeded<T>(f: const fn(T) -> bool, x: list<T>, y: T) -> bool => f(y)\n",
+    );
+    for (call, admitted) in [
+        ("pair(fn(a) => true, if c { 1 } else { null }, v)", true),
+        ("pair(fn(a) => true, [1, null], [v])", true),
+        (
+            "pair(fn(a) => true, (if c { 1 } else { null }, \"a\"), (v, \"b\"))",
+            true,
+        ),
+        ("seeded(fn(a) => true, [1, null], v)", true),
+        // The literal takes the decided `f64`, bare or beside a `?`.
+        ("pair(fn(a) => true, [1], [w])", true),
+        ("pair(fn(a) => true, if c { 1 }, if c { w })", true),
+        // An `i64?` takes no `f64`.
+        ("pair(fn(a) => true, if c { 1 }, w)", false),
+        ("seeded(fn(a) => true, [1, null], w)", false),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn use_it(c: bool, v: i64, w: f64) -> bool => {call}\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
+    }
 }

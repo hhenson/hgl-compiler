@@ -23,7 +23,8 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
+    AnonymousFlow, ChildPath, EntryKey, ImmediateBindings, NullableTies, PairPhases, Readings,
+    WrittenStep,
 };
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
@@ -717,7 +718,7 @@ pub(super) enum Fact {
     /// admission (TIME-4, GEN-7).
     DeferredChildGuard {
         pack: LocalId,
-        key: hir::PackKey,
+        key: EntryKey,
         path: Vec<WrittenStep>,
     },
 }

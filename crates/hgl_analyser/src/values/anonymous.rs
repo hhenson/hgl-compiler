@@ -575,6 +575,7 @@ fn close(
         }
     };
     let mut endpoints = HashSet::new();
+    let mut asks_entry = false;
     let mut captured = |local: LocalId| {
         if local < first && !captures.contains(&local) {
             captures.push(local);
@@ -602,10 +603,28 @@ fn close(
                     endpoints.extend(inputs.filter(|&&local| local < first));
                 }
             }
+            // FN-14, TIME-9: an operation that names an entry of a pack asks
+            // the endpoint of each of its inputs.
+            ExprKind::PackedEndpoint { inputs, .. } if value => {
+                for input in inputs {
+                    match &input.kind {
+                        ExprKind::EndpointOf(local) if *local < first && Some(*local) != out => {
+                            endpoints.insert(*local);
+                        }
+                        ExprKind::PackEntry { pack, key } => {
+                            asks_entry = true;
+                            capture_entry(*pack, key, &Type::Endpoint(Box::new(input.ty.clone())));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             // ERR-14: a child bound in the helper, or a read checked where
             // it is made, of a child or of a whole value, needs the endpoint
             // of the captured parent. An ordinary snapshot loses validity.
-            ExprKind::ChildEndpointOf(child)
+            // So does an operation on a child (TIME-9).
+            ExprKind::ChildEndpoint { child, .. }
+            | ExprKind::ChildEndpointOf(child)
             | ExprKind::CheckedChild { read: child, .. }
             | ExprKind::CheckedWhole(child)
             | ExprKind::CheckedWindow(child)
@@ -646,18 +665,44 @@ fn close(
             }
         }
     });
-    if !endpoints.is_empty() {
+    if asks_entry || !endpoints.is_empty() {
         read_as_endpoints(&mut body, &endpoints, stopping);
     }
     let ordinary_locals = body.locals.len();
     let ordinary_captures = captures.len();
     let pack_captures = materialize_pack_captures(&mut body, &mut captures, &packed);
+    inputs_first(
+        &mut body,
+        (first, parameters, ordinary_locals),
+        lifted,
+        &captures[..ordinary_captures],
+        &endpoints,
+    );
+    AnonymousDefinition {
+        body,
+        captures,
+        pack_captures,
+        lifted: lifted.to_vec(),
+    }
+}
+
+/// Orders the locals of `body` as its callers give them: the `parameters`
+/// from `first`, the children `lifted`, the captures of whole bindings and
+/// those of pack entries, whose locals start at `ordinary_locals`, and then
+/// its own. A capture in `endpoints` is declared as one (FN-14, TIME-1).
+fn inputs_first(
+    body: &mut Body,
+    (first, parameters, ordinary_locals): (LocalId, usize, usize),
+    lifted: &[LiftedChild],
+    captures: &[LocalId],
+    endpoints: &HashSet<LocalId>,
+) {
     let mut remapped = vec![0; body.locals.len()];
     // TIME-1: the children a direct call is given follow its parameters.
     let given = |local: &LocalId| lifted.iter().any(|child| child.input == *local);
     let order = (first..first + parameters)
         .chain(lifted.iter().map(|child| child.input))
-        .chain(captures[..ordinary_captures].iter().copied())
+        .chain(captures.iter().copied())
         .chain(ordinary_locals..body.locals.len())
         .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
     body.locals = order
@@ -671,13 +716,7 @@ fn close(
             local
         })
         .collect();
-    remap_locals(&mut body, &remapped);
-    AnonymousDefinition {
-        body,
-        captures,
-        pack_captures,
-        lifted: lifted.to_vec(),
-    }
+    remap_locals(body, &remapped);
 }
 
 /// Reads each captured input of `endpoints` in `body` as an endpoint: an
@@ -686,21 +725,45 @@ fn close(
 fn read_as_endpoints(body: &mut Body, endpoints: &HashSet<LocalId>, stopping: bool) {
     let locals = &body.locals;
     walk_statements_mut(&mut body.statements, &mut |expression| {
-        if let ExprKind::Endpoint {
-            operation,
-            inputs: Some(inputs),
-        } = &expression.kind
-            && !inputs.is_empty()
-            && inputs.iter().all(|input| endpoints.contains(input))
+        let asked = match &expression.kind {
+            ExprKind::Endpoint {
+                operation,
+                inputs: Some(inputs),
+            } => inputs
+                .iter()
+                .map(|local| {
+                    endpoints
+                        .contains(local)
+                        .then(|| bound(locals, *local, expression))
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|children| (*operation, children)),
+            // An entry is given its own local, bound to its endpoint, once
+            // the captures are known (`materialize_pack_captures`).
+            ExprKind::PackedEndpoint { operation, inputs } => inputs
+                .iter()
+                .map(|input| match &input.kind {
+                    ExprKind::EndpointOf(local) => endpoints
+                        .contains(local)
+                        .then(|| bound(locals, *local, input)),
+                    ExprKind::PackEntry { .. } => Some(input.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|children| (*operation, children)),
+            _ => None,
+        };
+        if let Some((operation, children)) = asked
+            && !children.is_empty()
         {
-            *expression = if stopping && *operation == EndpointOperation::IsActive {
+            *expression = if stopping && operation == EndpointOperation::IsActive {
                 // TIME-5: "Every input is passive in `stop`".
                 Expr {
                     kind: ExprKind::Literal(Value::Bool(false)),
                     ..expression.clone()
                 }
             } else {
-                captured_operation(locals, *operation, inputs, expression)
+                captured_operation(operation, children, expression)
             };
         }
         match expression.kind {
@@ -736,19 +799,14 @@ fn bound(locals: &[crate::hir::Local], local: LocalId, whole: &Expr) -> Expr {
     }
 }
 
-/// `operation` on `inputs`, some of them captured, as `whole` has it, asked of
-/// each endpoint in turn (FN-14, TIME-9). TIME-3: `modified(a, b)` is true
+/// `operation` on the captured endpoints `children`, as `whole` has it, asked of
+/// each in turn (FN-14, TIME-9). TIME-3: `modified(a, b)` is true
 /// where one of them is modified, and any other test where each one holds.
-fn captured_operation(
-    locals: &[crate::hir::Local],
-    operation: EndpointOperation,
-    inputs: &[LocalId],
-    whole: &Expr,
-) -> Expr {
-    let asked = |local: LocalId| Expr {
+fn captured_operation(operation: EndpointOperation, children: Vec<Expr>, whole: &Expr) -> Expr {
+    let asked = |child: Expr| Expr {
         kind: ExprKind::ChildEndpoint {
             operation,
-            child: Box::new(bound(locals, local, whole)),
+            child: Box::new(child),
         },
         ..whole.clone()
     };
@@ -756,9 +814,9 @@ fn captured_operation(
         EndpointOperation::Modified => BinaryOperator::Or,
         _ => BinaryOperator::And,
     };
-    inputs
-        .iter()
-        .map(|&local| asked(local))
+    children
+        .into_iter()
+        .map(asked)
         .reduce(|left, right| Expr {
             kind: ExprKind::Binary {
                 operator: joined,

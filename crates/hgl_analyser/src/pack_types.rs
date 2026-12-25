@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
-use crate::declared::{expand_pattern, substitute_storage, weight};
+use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
 use crate::types::{
@@ -16,6 +16,9 @@ use crate::types::{
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
     packs: Vec<(Location, &'p TypePackArgument)>,
+    /// Parallel to `packs`: true where the pack was declared by position
+    /// (GEN-17a, condition 5), so negative indices count from the end.
+    positional: Vec<bool>,
     heaviest: usize,
     sequence_weight: usize,
 }
@@ -28,11 +31,17 @@ impl<'p> PackTypes<'p> {
 
     /// Match resolved packs to their declarations, by generic slot.
     pub(crate) fn new(generics: &[GenericParameter], packs: &'p [TypePackArgument]) -> Self {
+        let mut bound = Vec::new();
+        let mut positional = Vec::new();
+        for pack in packs {
+            if let Some(generic) = generics.get(pack.parameter) {
+                bound.push((generic.at, pack));
+                positional.push(!generic.keyed_by_name);
+            }
+        }
         Self {
-            packs: packs
-                .iter()
-                .filter_map(|pack| Some((generics.get(pack.parameter)?.at, pack)))
-                .collect(),
+            packs: bound,
+            positional,
             heaviest: packs
                 .iter()
                 .flat_map(|pack| &pack.types)
@@ -171,14 +180,29 @@ impl<'p> PackTypes<'p> {
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
-        let member = |at, name: &str, key: &Constant| {
+        let member = |at, name: &str, key: &Constant, by_position: bool| {
             if unresolved.contains(&at) {
                 return Some(Type::Unknown);
             }
-            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
+            let (index, (_, pack)) = self
+                .packs
+                .iter()
+                .enumerate()
+                .find(|(_, (declared, _))| *declared == at)?;
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
-                    if let Some(ty) = pack.member(&key.value) {
+                    let found = if by_position {
+                        let negative = matches!(key.value, ConstantValue::Int(pos) if pos < 0);
+                        if negative && pack.forwarded_from.is_some() {
+                            None
+                        } else {
+                            pack.positional_element(&key.value)
+                        }
+                    } else {
+                        let positional = self.positional[index] && pack.forwarded_from.is_none();
+                        pack.member_at(&key.value, positional)
+                    };
+                    if let Some(ty) = found {
                         return Some(ty.clone());
                     }
                     if pack.forwarded_from.is_some() {
@@ -265,7 +289,8 @@ impl<'p> PackTypes<'p> {
         } else {
             self.heaviest
         };
-        let ty = substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
+        let ty =
+            substitute_storage_members(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         let ty = if untold_sequence.get() {
             Type::Unknown
         } else {

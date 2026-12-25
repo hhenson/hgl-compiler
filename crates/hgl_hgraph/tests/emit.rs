@@ -67,6 +67,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/negative_indices.rs"]
+mod negative_indices;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/omitted_defaults.rs"]
