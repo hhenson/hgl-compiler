@@ -5520,7 +5520,7 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
 }
 
 /// EXPR-5: integer literals under a sign or grouping take their place.
-fn is_integer_written(node: &SourceUse) -> bool {
+pub(super) fn is_integer_written(node: &SourceUse) -> bool {
     match node.term() {
         Term::Atom(Literal::Integer(_)) => true,
         // EXPR-10: a configured operator is not a literal sign.

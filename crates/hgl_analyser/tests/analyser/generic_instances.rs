@@ -6,6 +6,7 @@
 //! rule.
 
 mod admitted_uses;
+mod late_arguments;
 mod pack_replay;
 mod struct_widening;
 mod value_checks;
@@ -4876,7 +4877,9 @@ fn settled_pack_fits_the_second_tuple_to_the_first() {
         checked.report
     );
     assert!(
-        checked.report.contains("parameter `b`"),
+        checked
+            .report
+            .contains("this element of the tuple is `i64`"),
         "{}",
         checked.report
     );
