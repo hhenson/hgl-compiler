@@ -61,6 +61,14 @@ impl Emitter<'_> {
         {
             return written;
         }
+        // END-11: a part of `out`, whatever forms the way to it has.
+        if let ExprKind::ChildEndpoint {
+            operation: hgl_analyser::hir::EndpointOperation::Invalidate,
+            child,
+        } = &value.kind
+        {
+            return self.invalidated_part(scope, child);
+        }
         if let Some(written) = self.form_expression(scope, value) {
             return written;
         }

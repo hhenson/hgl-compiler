@@ -13,6 +13,7 @@
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
 //! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
+//! | `invalidate(out.bid)`, `invalidate(out[i])` (END-11) | `::hglrt::invalidate_part(out_, {0}, where)`, the field or position at each step, or `invalidated_.part(...)` where a handler also writes `out` |
 //! | `is_active(a)`, an `endpoint<T>` argument of a native (TIME-9, TYPE-12) | `::hglrt::fn_is_active(a)`: the view itself, which the natives take as it is |
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
@@ -105,6 +106,38 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let at = self.source_location(endpoint.at);
         self.endpoint_view(scope, endpoint, &mut None, &at)
+    }
+
+    /// `invalidate` of `place`, a part of the node's `out` (END-11).
+    pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
+        let Some(path) = self.part_path(scope, place) else {
+            return self.missing(place.at, "`invalidate` of a dictionary's entry");
+        };
+        scope.acted = true;
+        let at = self.source_location(place.at);
+        self.invalidate_part(&path, &at)
+    }
+
+    /// The field, or the position as C++ gives it, at each step from the node's
+    /// `out` to `place`; none through a dictionary's entry.
+    fn part_path(&mut self, scope: &mut Scope, place: &Expr) -> Option<Vec<String>> {
+        let (base, step) = match &place.kind {
+            ExprKind::Field { base, member } => (base, Ok(*member)),
+            ExprKind::Index { base, index } => (base, Err(index)),
+            _ => {
+                return place
+                    .local_read()
+                    .is_some_and(|local| self.role(local) == Role::Out)
+                    .then(Vec::new);
+            }
+        };
+        let mut path = self.part_path(scope, base)?;
+        path.push(match (step, &base.ty) {
+            (Ok(member), _) => member.to_string(),
+            (Err(index), Type::List { .. } | Type::Tuple(_)) => self.expression(scope, index),
+            _ => return None,
+        });
+        Some(path)
     }
 
     /// Walk an endpoint path. At a binding every variable position or
@@ -468,6 +501,10 @@ impl Family for Endpoints {
             value @ Expr {
                 kind:
                     ExprKind::Endpoint {
+                        operation: EndpointOperation::Invalidate,
+                        ..
+                    }
+                    | ExprKind::ChildEndpoint {
                         operation: EndpointOperation::Invalidate,
                         ..
                     },

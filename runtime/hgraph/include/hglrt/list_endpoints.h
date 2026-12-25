@@ -571,6 +571,58 @@ void renewed_child(const O& child) {
     }
 }
 
+/// The part `part` of an output, a child of any form, loses its value. One that
+/// is not valid is ignored (TYPE-16h), but for the size of a growing list that
+/// lost every value.
+template <class O>
+void cleared_child(const O& part) {
+    if (fn_valid(part)) {
+        invalidated(part);
+    } else {
+        renewed_child(part);
+    }
+}
+
+template <class E>
+void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64>& place,
+                   std::source_location where) {
+    using S = schema_of<E>;
+    if constexpr (has_parts<S>) {
+        if (!path.empty()) {
+            const bool held = fn_valid(endpoint);
+            parts<S>::at(endpoint, path.front(), where, [&](i64 position, const auto& part) {
+                place.push_back(position);
+                if (part.present()) {
+                    invalidate_at(part.view(), path.subspan(1), place, where);
+                } else {
+                    place.insert(place.end(), path.begin() + 1, path.end());
+                }
+            });
+            if (held && !fn_valid(endpoint)) {
+                parts<S>::emptied(endpoint);
+            }
+            return;
+        }
+    }
+    cleared_child(endpoint);
+}
+
+/// A list's parts are its positions (`child`).
+template <class C, auto N>
+struct parts<hgraph::TSL<C, N>> {
+    static constexpr bool by_position = true;
+
+    template <class E, class F>
+    static void at(const E& view, i64 index, std::source_location where, F act) {
+        const auto part = child(view, index, where);
+        act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
+    }
+
+    /// TYPE-16: a list whose every position lost its value keeps its positions.
+    template <class E>
+    static void emptied(const E&) {}
+};
+
 /// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
 /// position that a smaller size drops until the cycle ends, and gives the same
 /// child back, with what it held, where the list grows over it again.
@@ -765,6 +817,30 @@ struct gives_value<hgraph::TSL<C, N>> {
             return left == 0;
         } else {
             return true;
+        }
+    }
+
+    /// Whether `value` gives the part of the list at `place` a value
+    /// (`detail::supplies`): a delta an entry for its position, and a whole
+    /// value an element there.
+    template <class E, class V>
+    static bool part(const E& endpoint, const V& value, std::span<const i64> place) {
+        const i64 position = place.front();
+        const auto given = [&](const auto& element) {
+            if constexpr (!std::is_same_v<E, not_held>) {
+                if (position >= 0 && static_cast<std::size_t>(position) < endpoint.size()) {
+                    return detail::supplies<C>(endpoint[static_cast<std::size_t>(position)], element,
+                                               place.subspan(1));
+                }
+            }
+            return detail::supplies<C>(not_held{}, element, place.subspan(1));
+        };
+        if constexpr (std::is_same_v<V, typename endpoint_read<hgraph::TSL<C, N>>::delta_type>) {
+            const auto entry = value.updated.find(position);
+            return entry != value.updated.end() && given(entry->second);
+        } else {
+            return position >= 0 && static_cast<std::size_t>(position) < value.size() &&
+                   given(static_cast<const typename V::value_type&>(value[static_cast<std::size_t>(position)]));
         }
     }
 };

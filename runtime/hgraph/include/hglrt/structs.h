@@ -510,6 +510,42 @@ auto whole_value(const E& view, std::source_location where = std::source_locatio
     return Read::value(view);
 }
 
+namespace detail {
+
+/// A struct's parts are its fields, and a tuple's its positions, each by its
+/// place in the type.
+template <class S>
+    requires bundle<S>
+struct parts<S> {
+    static constexpr bool by_position = true;
+
+    template <class E, class F>
+    static void at(const E& view, i64 index, std::source_location, F act) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    if (index == static_cast<i64>(I)) {
+                        act(index, Child<decltype(child<I>(view))>{child<I>(view)});
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<field_count<S>>{});
+    }
+
+    /// END-7: with no valid part left it has lost its value, which hgraph tells
+    /// what holds it of the whole alone (END-4). That would clear the size that
+    /// a list in it keeps (TYPE-16), so one with such a list is left as where
+    /// the list lost its last value (#2026).
+    template <class E>
+    static void emptied(const E& view) {
+        if (!keeps_size(view.base())) {
+            fn_invalidate(view);
+        }
+    }
+};
+
+} // namespace detail
+
 /// `return value` and `out = value` of a struct or a tuple (TIME-7): "take
 /// a complete value of the result's type T, published whole, or a
 /// `delta<T>` (TYPE-16), published as that change". A whole value publishes
@@ -540,6 +576,7 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
         static_assert(std::is_same_v<V, typename Read::delta_type>,
                       "hglrt::publish: a whole value of the result's type, or its delta");
         detail::check_removed(value, where);
+        const bool held = fn_valid(out);
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -548,32 +585,17 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
                     }
                 }(),
                 ...);
-            bool lost = false;
             (
                 [&] {
-                    if (!detail::removes_part<I>(value)) {
-                        return;
-                    }
-                    const auto part = child<I>(out);
-                    if (fn_valid(part)) {
-                        detail::invalidated(part);
-                        lost = true;
-                    } else {
-                        // TYPE-16h: one that is not valid is ignored, but for
-                        // the size of a growing list that lost every value.
-                        detail::renewed_child(part);
+                    if (detail::removes_part<I>(value)) {
+                        detail::cleared_child(child<I>(out));
                     }
                 }(),
                 ...);
-            // END-7: where that was its last valid part it has lost its value,
-            // which hgraph tells what holds it of the whole alone (END-4).
-            // That would clear the size that a list in it keeps (TYPE-16), so
-            // one with such a list is left as where the list lost its last
-            // value (#2026).
-            if (lost && !fn_valid(out) && !detail::keeps_size(out.base())) {
-                fn_invalidate(out);
-            }
         }(std::make_index_sequence<count>{});
+        if (held && !fn_valid(out)) {
+            detail::parts<S>::emptied(out);
+        }
     }
 }
 
@@ -635,6 +657,38 @@ struct gives_value<S> {
         } else {
             return true;
         }
+    }
+
+    /// Whether `value` gives the part of it at `place` a value
+    /// (`detail::supplies`): a delta the update of its field or position, and a
+    /// whole value every one.
+    template <class E, class V>
+    static bool part(const E& endpoint, const V& value, std::span<const i64> place) {
+        constexpr std::size_t count = detail::field_count<S>;
+        const auto given = [&]<std::size_t At>(const auto& part, std::integral_constant<std::size_t, At>) {
+            using Part = typename detail::field_of<At, S>::schema;
+            if constexpr (std::is_same_v<E, not_held>) {
+                return detail::supplies<Part>(endpoint, part, place.subspan(1));
+            } else {
+                return detail::supplies<Part>(child<At>(endpoint), part, place.subspan(1));
+            }
+        };
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                if (place.front() != static_cast<i64>(I)) {
+                    return false;
+                }
+                constexpr std::integral_constant<std::size_t, I> at{};
+                if constexpr (std::is_same_v<V, typename endpoint_read<S>::delta_type>) {
+                    const auto& part = detail::part_of<I>(value);
+                    return part.has_value() && given(*part, at);
+                } else if constexpr (detail::is_tuple<V>::value) {
+                    return given(std::get<I>(value), at);
+                } else {
+                    return given(value.*std::get<I>(detail::members_of<V>), at);
+                }
+            }() || ...);
+        }(std::make_index_sequence<count>{});
     }
 };
 
