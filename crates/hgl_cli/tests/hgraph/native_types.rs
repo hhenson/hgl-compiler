@@ -8,12 +8,39 @@ use std::process::Command;
 
 use super::{scratch, sdk_named, text, write};
 
+/// A module of the fixture's `alone`, with its name and its provider.
+macro_rules! alone {
+    ($name:literal) => {
+        (
+            $name,
+            include_str!(concat!(
+                "../fixtures/demo.native_types/alone/",
+                $name,
+                ".hgl"
+            )),
+            include_str!(concat!(
+                "../fixtures/demo.native_types/alone/",
+                $name,
+                ".cpp"
+            )),
+        )
+    };
+}
+
 const WIRES: &str = include_str!("../fixtures/demo.native_types/wires.hgl");
 const WIRES_CPP: &str = include_str!("../fixtures/demo.native_types/wires.cpp");
 const USERS: &str = include_str!("../fixtures/demo.native_types/users.hgl");
 const FORMS: &str = include_str!("../fixtures/demo.native_types/forms.hgl");
 const STRUCTS: &str = include_str!("../fixtures/demo.native_types/structs.hgl");
 const FAILING: &str = include_str!("../fixtures/demo.native_types/failing.hgl");
+/// Modules with nothing beside what each tries: the name, the module and its
+/// provider.
+const ALONE: [(&str, &str, &str); 4] = [
+    alone!("peers"),
+    alone!("outcomes"),
+    alone!("replies"),
+    alone!("sides"),
+];
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
 
 /// Runs `hgl` in `project`: its status, and all it says.
@@ -98,4 +125,35 @@ fn a_function_a_native_type_lacks_is_named() {
         assert!(said.contains(&wanted), "{wanted} in {said}");
         assert!(said.contains(prototype), "{prototype} in {said}");
     }
+}
+
+/// NATIVE-6, NATIVE-7, EXPR-2 (#2868): a module with no adaptor and one
+/// conversion or one `result` builds, as each header brings what it names. A
+/// provider's failure in a property comes before that of a later argument.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_module_with_one_native_type_builds_alone() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("native-types-alone");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    for (name, module, _) in ALONE {
+        write(&root, &format!("src/{name}.hgl"), module);
+    }
+    let (status, said) = hgl(&root, &["prepare"]);
+    assert_eq!(status, Some(0), "{said}");
+    for (name, _, provider) in ALONE {
+        write(&root, &format!("native/hgraph/demo/{name}.cpp"), provider);
+    }
+    let (status, said) = hgl(&root, &["test", "--target", "hgraph"]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("3 passed, 4 failed, 0 not run"), "{said}");
+    let member = "a provider's value has an enum value that is none of its members";
+    assert_eq!(said.matches(member).count(), 3, "{said}");
+    assert_eq!(
+        said.matches("value.index_out_of_range").count(),
+        1,
+        "{said}"
+    );
 }

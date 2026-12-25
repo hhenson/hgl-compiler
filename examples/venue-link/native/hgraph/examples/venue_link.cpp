@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstddef>
 #include <memory>
 #include <semaphore>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -13,15 +13,14 @@ namespace hgl_native::examples_hgl::venue_link_hgl::n_
 {
 namespace
 {
-/// How many quotes the program may have that it is not done with. The reader of
-/// a socket would read no more while it has as many.
-constexpr ::std::ptrdiff_t window = 2;
-
 /// A venue played by a thread, as a socket's reader would be one.
 class Venue final : public simulated_venue_hgl
 {
   public:
-    Venue(const options& given, connector& out) : given_{given}, out_{out} {}
+    Venue(const options& given, connector& out)
+        : given_{given}, out_{out}, room_{::std::make_shared<::std::counting_semaphore<>>(given.max_ahead_hgl)}
+    {
+    }
     ~Venue() override
     {
         if (reader_.joinable()) { reader_.join(); }
@@ -75,13 +74,19 @@ class Venue final : public simulated_venue_hgl
     const options given_;
     connector& out_;
     ::std::atomic<bool> stopped_{false};
-    ::std::shared_ptr<::std::counting_semaphore<>> room_{::std::make_shared<::std::counting_semaphore<>>(window)};
+    /// Room for the quotes that the program may have and not be done with:
+    /// `max_ahead` of them. The reader of a socket would read no more while it
+    /// has as many.
+    ::std::shared_ptr<::std::counting_semaphore<>> room_;
     ::std::thread reader_;
 };
 }
 
 ::std::unique_ptr<simulated_venue_hgl> simulated_venue_hgl::make(const options& given, connector& out)
 {
+    // The options hold for the whole run, so a wrong one is told here, before
+    // the run starts. With no room the venue would never send a quote.
+    if (given.max_ahead_hgl <= 0) { throw ::std::invalid_argument{"`max_ahead` is more than zero"}; }
     return ::std::make_unique<Venue>(given, out);
 }
 }

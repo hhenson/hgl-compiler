@@ -411,6 +411,7 @@ impl Family for Endpoints {
                 // NATIVE-6: a type of the program's own is its provider's.
                 if Some(*module) != emitter.program.core() {
                     let read = emitter.expression(scope, base);
+                    scope.acted = true;
                     return Some(emitter.native_property_read(&base.ty, *member, &read, value.at));
                 }
                 capability_type(emitter.program, *module, *declaration)?;
