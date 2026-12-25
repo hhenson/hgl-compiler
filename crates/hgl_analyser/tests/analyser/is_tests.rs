@@ -101,6 +101,17 @@ fn the_types_of_a_branch_are_judged_however_the_instance_is_reached() {
     );
 }
 
+/// CTRL-16, GEN-7j: so they are where the instance's arguments alone select no
+/// branch: a condition that is no constant judges both, one on a pass judges
+/// what each pass selects, and a request takes its defaults (GEN-2d) (#3057).
+#[test]
+fn the_branches_of_an_undecided_condition_are_judged() {
+    as_annotated(
+        "is_tests.undecided.hgl",
+        include_str!("fixtures/is_tests.undecided.hgl"),
+    );
+}
+
 /// UNIT-13, CTRL-16: a constant depends on what the selected branch reads, and
 /// on nothing in the other (#3057).
 #[test]
