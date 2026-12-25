@@ -148,7 +148,7 @@ fn entry_form(ty: &Type) -> bool {
                 kind: NamedKind::Struct | NamedKind::Enum | NamedKind::Native,
                 ..
             }
-    ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
+    ) || matches!(ty, Type::Tuple(positions) if positions.iter().all(entry_form))
         || super::nullables::entry(ty)
         || matches!(ty, Type::Atomic(_))
 }

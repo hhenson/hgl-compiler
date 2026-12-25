@@ -144,10 +144,9 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::Constant(constant) => bundle_value_argument(&constant.value),
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
-        !fields.is_empty()
-            && fields
-                .iter()
-                .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
+        fields
+            .iter()
+            .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
     });
     if supported {
         checked.push((ty.clone(), depth));
@@ -227,13 +226,11 @@ fn bundle_field(
         }
         // TYPE-9: a tuple field is held as the value of its temporal form,
         // hgraph's structural bundle of its positions (`hglrt::tuple_value`).
-        // Its form refuses an atomic position, and an empty tuple endpoint
-        // is #1173's.
+        // Its form refuses an atomic position.
         Type::Tuple(positions)
-            if !positions.is_empty()
-                && !positions
-                    .iter()
-                    .any(|position| matches!(position, Type::Atomic(_))) =>
+            if !positions
+                .iter()
+                .any(|position| matches!(position, Type::Atomic(_))) =>
         {
             let parts = positions
                 .iter()
@@ -483,18 +480,6 @@ fn held_in_tuple(program: &Program, field: &Type) -> bool {
     }
 }
 
-/// Whether a tuple constant would need to publish an empty tuple endpoint
-/// (#1173). Tuples and lists expose their members as child endpoints (TYPE-9).
-fn has_empty_tuple_endpoint(ty: &Type) -> bool {
-    match ty {
-        Type::Tuple(positions) => {
-            positions.is_empty() || positions.iter().any(has_empty_tuple_endpoint)
-        }
-        Type::List { element, .. } => has_empty_tuple_endpoint(element),
-        _ => false,
-    }
-}
-
 /// The C++ type of a temporal form of this family, and which it is.
 enum Form {
     /// A struct, `NativeTSB<S>` or `NominalTSB<S, ...>`.
@@ -610,9 +595,17 @@ impl Family for Structs {
     // endpoint (TYPE-9).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         let (written, schema) = match ty {
-            Type::Tuple(_) if !has_empty_tuple_endpoint(ty) => {
+            Type::Tuple(_) => {
                 let schema = self.schema(emitter, ty)?;
                 (emitter.named_type(ty)?, schema)
+            }
+            // A struct publishes each field through that field's form, one
+            // left null among them (TYPE-5).
+            Type::Named { .. } => {
+                let Form::Struct(written) = form(emitter, ty)? else {
+                    return None;
+                };
+                (written, self.schema(emitter, ty)?)
             }
             Type::Atomic(_) => {
                 let Form::Atomic(written) = form(emitter, ty)? else {
@@ -717,6 +710,11 @@ impl Family for Structs {
         // (`trace_types`), a window's position its arrival.
         let types = emitter.held_and_delta(ty, written.clone(), value.at)?;
         let made = emitter.expression(scope, value);
+        // TYPE-16: the delta of `tuple<>` is `tuple<>`: a cell of it is one
+        // value, whole and delta alike.
+        if matches!(ty, Type::Tuple(positions) if positions.is_empty()) {
+            return Some(made);
+        }
         if !publication.is_delta() {
             Some(format!(
                 "{testing}::Cell<{types}>{{{testing}::Whole<{written}>{{{made}}}}}"
@@ -1017,9 +1015,17 @@ impl Emitter<'_> {
         at: Location,
         save_parent: bool,
     ) -> Option<String> {
+        let ns = runtime::NAMESPACE;
+        // TYPE-9: an atomic tuple is one endpoint of the whole tuple.
+        if self.held_tuple(parent) {
+            let port = printer.projection_parent(self, scope, of);
+            let schema = self.temporal_schema(ty, at)?;
+            return Some(format!(
+                "::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})"
+            ));
+        }
         let form = form(self, parent)?;
         let port = printer.projection_parent(self, scope, of);
-        let ns = runtime::NAMESPACE;
         Some(match form {
             Form::Atomic(_) => {
                 let schema = self.temporal_schema(ty, at)?;
@@ -1066,10 +1072,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index)
-            || read.members.is_empty()
-            || !bundle_generics(&read.generics)
-        {
+        if inherited(program, self.module, index) || !bundle_generics(&read.generics) {
             return String::new();
         }
         let generic = !parameters.is_empty();
@@ -1101,7 +1104,7 @@ impl Emitter<'_> {
                 return String::new();
             };
             fields.push(format!(
-                "::hgraph::Field<{}, {field}>",
+                ", ::hgraph::Field<{}, {field}>",
                 names::string(&member.name)
             ));
         }
@@ -1143,9 +1146,9 @@ impl Emitter<'_> {
             (names::string(name), arguments)
         };
         let schema = format!(
-            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>, {}>",
+            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>{}>",
             names::string(namespace),
-            fields.join(", ")
+            fields.concat()
         );
         let mut text = format!(
             "// TYPE-9: `{name}` as hgraph's nominal bundle, its fields as `fields` names them.\n\
@@ -1181,10 +1184,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index)
-            || read.members.is_empty()
-            || !bundle_generics(&read.generics)
-        {
+        if inherited(program, self.module, index) || !bundle_generics(&read.generics) {
             return String::new();
         }
         let declaration = &declared.declarations[index];

@@ -15,6 +15,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::fit::{not_null, open, whole};
+use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
 use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
@@ -645,7 +646,7 @@ impl<'a> Typer<'a> {
         written: Option<Written<'_>>,
         report: bool,
     ) -> Type {
-        let Type::Tuple(elements) = base else {
+        let Type::Tuple(elements) = atomic_payload(base) else {
             return Type::Unknown;
         };
         match self.constant_index(index, written) {

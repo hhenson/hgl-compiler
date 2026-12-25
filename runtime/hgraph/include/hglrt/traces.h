@@ -840,7 +840,9 @@ class Publisher<std::tuple<V...>> {
     Publisher() = default;
     explicit Publisher(std::size_t) {}
 
-    delta_t<std::tuple<V...>> operator()(const Cell<std::tuple<V...>>& cell) {
+    delta_t<std::tuple<V...>> operator()(const Cell<std::tuple<V...>>& cell)
+        requires(sizeof...(V) != 0)
+    {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             if (cell.index() == 0) {
                 const delta_t<std::tuple<V...>>& delta = std::get<0>(cell);
@@ -856,6 +858,13 @@ class Publisher<std::tuple<V...>> {
             const std::tuple<V...>& whole = std::get<1>(cell).value;
             return delta_t<std::tuple<V...>>{whole_part(std::get<I>(positions_), std::get<I>(whole))...};
         }(std::index_sequence_for<V...>{});
+    }
+
+    /// `tuple<>` is its own delta (TYPE-16), and has one value.
+    std::tuple<> operator()(const std::tuple<>& cell)
+        requires(sizeof...(V) == 0)
+    {
+        return cell;
     }
 
   private:

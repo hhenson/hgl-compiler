@@ -9,6 +9,7 @@
 //! | A read of it in a hook (TIME-1) | `hglrt::checked_value(x)` |
 //! | `return [1, 2]` for it (TIME-7) | `out.set(...)` |
 //! | `delta_value(x)` (TYPE-16) | `hglrt::fn_delta_value(x)`: the whole collection |
+//! | `pair[0]`, `items[1]` of one in a graph (EXPR-7) | `hglrt::atomic_field<0, S>(wiring_, port)`, `hglrt::atomic_element<S>(wiring_, port, 1)`: a node that publishes the part at each whole publication |
 //! | A trace of it (TST-5) | cells of `hglrt::atomic_trace<::hglrt::list<Int>>` |
 //!
 //! An atomic of a nullable composite, `atomic<Quote?>` or
@@ -23,6 +24,7 @@
 
 use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{NamedKind, Type};
+use hgl_diagnostics::Location;
 
 use super::Emitter;
 use super::forms::Family;
@@ -67,6 +69,29 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// True where `ty` is an atomic of a nullable composite.
 fn optional(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
+}
+
+impl Emitter<'_> {
+    /// EXPR-7, TYPE-9: the schema of an element of the list that `parent`, an
+    /// `atomic<list<V>>` or `atomic<list<V, N>>`, holds whole: the form of V.
+    /// `None` for any other type.
+    pub(super) fn held_element(&mut self, parent: &Type, at: Location) -> Option<String> {
+        held(self, parent)?;
+        let Type::Atomic(payload) = parent else {
+            return None;
+        };
+        let Type::List { element, .. } = &**payload else {
+            return None;
+        };
+        self.temporal_schema(element, at)
+    }
+
+    /// True where `ty` is an atomic tuple, whose positions a graph reads of
+    /// its whole value (TYPE-9).
+    pub(super) fn held_tuple(&mut self, ty: &Type) -> bool {
+        matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Tuple(_)))
+            && held(self, ty).is_some()
+    }
 }
 
 impl Family for Wholes {

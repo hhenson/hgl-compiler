@@ -19,7 +19,7 @@ use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
-use super::forms::{index_collection, index_result, received_type};
+use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
 use super::read_state::BoundPack;
 use super::unification::type_pack;
@@ -722,7 +722,7 @@ impl<'a> Typer<'a> {
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
-        let ty = if matches!(base.ty, Type::Tuple(_)) {
+        let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
             self.check_list_index(&base.ty, &value, Some(index));
@@ -751,7 +751,7 @@ impl<'a> Typer<'a> {
             return value;
         };
         let received = received_type(&value.ty, |_| false);
-        if matches!(collection, Type::Dict { .. })
+        if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()
             && self.modes.hook().is_none()
             && matches!(received.omission_removed(), Type::Atomic(payload)
@@ -1003,7 +1003,7 @@ fn named_key(value: &ConstantValue) -> bool {
 
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
-    match ty {
+    match atomic_payload(ty) {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),

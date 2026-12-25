@@ -14,7 +14,7 @@ use super::control::{
     comprehension_extent_error, duplicate_switch_label, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
-use super::forms::{index_collection, indexed_payload, iterates, tagged_side};
+use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
     iteration_types, record, record_with, resolve_contextual_tail,
@@ -113,7 +113,10 @@ impl GraphDestinations {
             }
             if let ExprKind::Index { base, index } = &value.kind
                 && !whole(&base.ty)
-                && !matches!(indexed_payload(&base.ty), Type::Tuple(_) | Type::Set(_))
+                && !matches!(
+                    atomic_payload(indexed_payload(&base.ty)),
+                    Type::Tuple(_) | Type::Set(_)
+                )
             {
                 // Source already checked a known tuple's position or
                 // rejected a set, even with unknown element types.
@@ -123,7 +126,7 @@ impl GraphDestinations {
                 replay_source |= index_uses_generic_value(index);
             }
             if let ExprKind::Index { base, index } = &value.kind
-                && matches!(indexed_payload(&base.ty), Type::Tuple(_))
+                && matches!(atomic_payload(indexed_payload(&base.ty)), Type::Tuple(_))
                 && index.category == ValueCategory::Unsettled
             {
                 unsettled_tuple_indices.insert(value.at);
@@ -775,7 +778,7 @@ impl GraphDestinations {
         }
         if (base_kind_pending || category_pending)
             && whole(&index.ty)
-            && matches!(base.ty, Type::Tuple(_))
+            && matches!(atomic_payload(&base.ty), Type::Tuple(_))
         {
             typer.tuple_index(&base.ty, index, None, true);
         } else if base_kind_pending && whole(&index.ty) {
