@@ -1,11 +1,11 @@
 # Scale: the four known costs of hgraph, budgets for `hgl-rust`, and a prototype
 
 **Proposed, 25 Dec 2026. Nothing here is agreed.** hgraph code read only as `git show 2fbf6ec83:PATH` (the clone's HEAD is older; six of the references below were read
-again that way); hgraph measured through the compiled tool with SDK 0.9.41. Prototype: the study's bench (kept outside the repository) (one file, `rustc -O`; `scale-v1.rs` is it before
+again that way); hgraph measured through the compiled tool with SDK 0.9.41. Prototype: the study's bench, kept outside the repository (one file, `rustc -O`; `scale-v1.rs` is it before
 the 64-bit mode), outputs and hgraph runs are kept with the study's bench, outside the repository. Host: 128 cores, load average 155-300 in every run: times ±30%
 and more, worst cycles are the host's. Bytes and allocation counts do not depend on load. Section numbers are kept: engine-core.md version 2 cites them.
 
-Owner: "a user's graphs can take many minutes just to start up ... the cost of starting and stopping map elements has hurt": so **time to first tick** and **key churn**.
+The owner's concern: large graphs in use take many minutes to start, and starting and stopping the elements of a `map` has been costly. So **time to first tick** and **key churn**.
 
 ## 1. Where the four costs come from in hgraph
 Measured here: compiled HGL, `-O2`, one cycle then stop (construction + first tick + teardown; not separable).
@@ -20,12 +20,12 @@ Measured here: compiled HGL, `-O2`, one cycle then stop (construction + first ti
 
 Fit: **10 us and 1.5 KB a node, plus 34 us and 4.5 KB a child**: 10 million nodes need two minutes and 15-20 GB before the first tick. That is the "many minutes".
 
-Measured in another C++ prototype:
+Measured in another C++ prototype (17 October 2026: idle core, 250,000 inner graphs of 5 nodes in chained and nested maps, 500 updates a cycle):
 
 | Engine, all nodes C++ | Population | RSS | Ordinary cycle p50 | All 250,000 due | Remove / restore 475 graphs |
 | --- | --- | --- | --- | --- | --- |
 | hgraph, then current | 4.23 s = 16.9 us a graph | 1.50 GB = 6.0 KB a graph | 4.16 ms = 8.3 us an update | 0.78 s = 3.1 us a graph | 5.6 / 15.8 ms |
-| His another C++ prototype | 0.89 s = 3.6 us | 0.22 GB = 0.9 KB | 1.10 ms = 2.2 us | 0.19 s = 0.74 us | 1.6 / 5.8 ms |
+| That prototype | 0.89 s = 3.6 us | 0.22 GB = 0.9 KB | 1.10 ms = 2.2 us | 0.19 s = 0.74 us | 1.6 / 5.8 ms |
 
 His hgraph figures per node are 3-4 times below mine (other release, other path, idle host): unexplained, both kept. His reasons taken over: measure by phase (wiring,
 construction, population, cycles, stop) and by class of cycle, through public interfaces, with a checksum, memory per inner graph with all the engine adds; a child has
@@ -158,7 +158,7 @@ All from slice 1: they fix layouts that generated code relies on. Version 2's an
 6. **Reduce**: level arrays; "a tree of `f` instances" only as blocks in those arrays. [Taken.]
 7. **"Sched keeps the live instances in start order"**: a list entry a child and work at every stop. [Now `start_no`.]
 8. **Links**: a template's links are relative and no step binds a child. [Taken.]
-9. **Its section 8**: a user's benchmark (250,000 inner graphs, his checksum, his phases and cycle classes) as the acceptance run of the `map` slice. [Not yet there.]
+9. **Its section 8**: a user's benchmark (250,000 inner graphs, its checksum, its phases and cycle classes) as the acceptance run of the `map` slice. [Not yet there.]
 
 Limits as tests that count and fail, in the engine's suite from slice 1:
 - **Allocations** (a counting allocator, as in the prototype): a tick 0; a quiet cycle 0; a start into a slab with room 0; a stop 0; S starts and stops at constant
