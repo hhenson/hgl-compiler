@@ -156,6 +156,11 @@ impl Reader<'_> {
             // GEN-10d, condition 5: one type is written on each side of a
             // relation, as a member of its set and as an argument of an
             // operator requirement, and a type pack is no type.
+            // EXPR-34: outside a `requires` each side of `is` is a type as a
+            // local's is: every argument written, and no value or pack.
+            Holds::Relation if body.parents.root(used.term) != Some(Slot::Requires) => {
+                Position::PLAIN
+            }
             Holds::Relation | Holds::Set | Holds::PredicateCall => Position::OPERAND,
             _ => Position::OPEN,
         }

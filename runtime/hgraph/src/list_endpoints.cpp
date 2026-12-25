@@ -139,6 +139,19 @@ void detail::renewed(const hgraph::TSOutputView& part) {
     }
 }
 
+bool detail::keeps_size(const hgraph::TSOutputView& part) {
+    const auto size = part.data_view().indexed_child_count();
+    for (std::size_t index = 0; index < size; ++index) {
+        const auto child = part.indexed_child_at(index);
+        if (is_fixed_composite(child) ? keeps_size(child)
+                                      : child.schema()->is_unbounded_tsl() && !child.valid() &&
+                                            child.data_view().indexed_child_count() != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void detail::refused_delta(std::string message, std::source_location where) {
     fail_uncoded(std::move(message), where);
 }

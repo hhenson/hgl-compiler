@@ -16,6 +16,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `map{join: .outer}(sum, bids, asks)` | Keys in any; `.left` in the first | `.inner`: in all | [MAP-5][map] |
+| `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)` | The parameter that takes the key | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary | the function's, as `add_` has | [RED-3][map], [RED-4][map] |
@@ -74,7 +75,10 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape` | Any type that is a `Shape`: in the body a `T` goes where a `Shape` does, and the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
+| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are | [EXPR-9][expr], [GEN-2][gen] |
+| `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
+| `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
@@ -87,6 +91,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
 | `delta<Quote>(ask: 3)` | A change, written out | [TYPE-16][types] |
+| `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
+| `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |
 | `result<i64, error>` | `ok(3)` or `err(error(message: "no"))`; `is_ok(r)` asks | [ERR-2][err] |
 | `let n: i64 = lots(300)`, `let p: i64? = lots(250)` | A `result` in value code: a failure is raised for `T`, `null` for `T?` | [ERR-15][err] |
@@ -109,7 +115,9 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
+| `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field | [TIME-7][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
+| `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
@@ -120,10 +128,12 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
+| `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
+| `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |
 | `switch side { case .buy: { return a } default: { return b } }` | A statement: the arm that matches runs.<br>There is no `match` | [CTRL-6][ctrl] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
-| `default: { return b }` | Any other; with none, fails: `switch.unmatched` | [CTRL-6][ctrl] |
+| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
 
 ## Loops
 
@@ -133,6 +143,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
 | `[for size in sizes: size + offset]` | In a graph, over a `const sizes: list<T>`: an entry for each, as the graph is built | [EXPR-17][expr] |
+| `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 
@@ -155,7 +166,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | **Not yet** in value code ([core 752][c752]) | [MAP-11][map], [RED-8][map] |
-| `const fn sum(bid: i64?, ask: i64?) -> i64` | A function of `T?` in a `map`: its run is **not yet** ([1562][i1562]) | [MAP-2][map], [MAP-8][map] |
+| `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 
@@ -190,8 +201,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 [c752]: https://github.com/hhenson/hgl_core/issues/752
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1286]: https://github.com/hhenson/hgl-compiler/issues/1286
-[i1562]: https://github.com/hhenson/hgl-compiler/issues/1562
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2279]: https://github.com/hhenson/hgl-compiler/issues/2279
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
+[i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
 [s1]: https://github.com/hhenson/hgl_std/issues/1

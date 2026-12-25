@@ -551,6 +551,98 @@ fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
     results
 }
 
+/// EXPR-16, EXPR-17, GEN-8c (#2605): a range with a bound that is no
+/// compile-time constant, a local or a `const` parameter among them, has a
+/// count known only when the graph is built, so the loop gives `list<T>`.
+/// A generic value parameter and a module constant keep the count.
+#[test]
+fn composition_ranges_counted_when_built_give_unsized_lists() {
+    let checked = module(concat!(
+        "const fn two() -> i64 => 2\n",
+        "const K: i64 = 2\n",
+        "fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]\n",
+        "fn lower(offset: i64, const n: i64) -> list<i64> => [for i in n..<9: offset + i]\n",
+        "fn local(offset: i64) -> list<i64> {\n",
+        "    let n = 3\n",
+        "    return [for i in 0..<n: offset + i]\n",
+        "}\n",
+        "fn called(offset: i64) -> list<i64> => [for i in 0..<two(): offset + i]\n",
+        "fn ordinary(x: i64) -> i64 {\n",
+        "    let n = 3\n",
+        "    let _xs = [for i in 0..<n: i]\n",
+        "    return x\n",
+        "}\n",
+        "fn nested(x: i64, const n: i64) -> i64 {\n",
+        "    for i in 0..<n { let _row = [for j in 0..<i: x + j] }\n",
+        "    return x\n",
+        "}\n",
+        "fn named(offset: i64) -> list<i64, 2> => [for i in 0..<K: offset + i]\n",
+        "fn fitted<const N: i64>(offset: i64) -> list<i64, N> => [for i in 0..<N: offset + i]\n",
+        "fn at_two(offset: i64) -> list<i64, 2> => fitted<2>(offset)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, ty, category) in [
+        ("ladder", "list<i64>", ValueCategory::Connection),
+        ("lower", "list<i64>", ValueCategory::Connection),
+        ("local", "list<i64>", ValueCategory::Connection),
+        ("called", "list<i64>", ValueCategory::Connection),
+        ("ordinary", "list<i64>", ValueCategory::Value),
+        ("nested", "list<i64>", ValueCategory::Connection),
+        ("named", "list<i64, 2>", ValueCategory::Connection),
+    ] {
+        assert_eq!(
+            comprehension_results(body(&checked, function)),
+            [(ty.to_string(), category)],
+            "{function}"
+        );
+    }
+}
+
+/// EXPR-16, EXPR-17, TYPE-10, CTRL-16 (#2605): a place that takes
+/// `list<T, N>` rejects a range counted when the graph is built, whatever
+/// the initializer of its bound. A connection is no bound (FN-3). The name
+/// of a pass over a compile-time range is a constant, which gives no
+/// `list<T>`: that count is not worked out yet, and is reported alone.
+#[test]
+fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
+    let checked = module(concat!(
+        "fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]\n",
+        "fn argument(offset: i64) -> i64 {\n",
+        "    let n = 3\n",
+        "    return first_fixed([for i in 0..<n: i + offset])\n",
+        "}\n",
+        "fn sized(offset: i64, const n: i64) -> list<i64, 3> => [for i in 0..<n: offset + i]\n",
+        "fn live(x: i64, n: i64) -> list<i64> => [for i in 0..<n: x + i]\n",
+        "fn inner(x: i64) -> i64 {\n",
+        "    for i in 0..<3 { let _row = [for j in 0..<i: x + j] }\n",
+        "    return x\n",
+        "}\n",
+        "fn packed<...Ps, ...As>(const n: i64, f: const fn(...{Ps}) -> f64, args: ...{As for f}) -> f64 {\n",
+        "    var out = 0.0\n",
+        "    for i in 0..<n {\n",
+        "        out = f(...{for key in arg_keys(Ps): if i == 0 { args[key] } else { 1.0 }})\n",
+        "    }\n",
+        "    return out\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("[for i in 0..<n: i + offset]", "type/type.mismatch"),
+            ("[for i in 0..<n: offset + i]", "type/type.mismatch"),
+            ("n", "phase/connection.as_constant"),
+            ("0..<i", "type/list.size"),
+            ("i == 0", "type/type.mismatch"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7, EXPR-17, ERR-12: an iterable that awaits selection is counted
 /// in the instance. A call that selects a value candidate gives a count
 /// known only when the graph is built, so `list<T>`; a temporal candidate

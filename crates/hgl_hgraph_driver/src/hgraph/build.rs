@@ -22,7 +22,7 @@
 
 mod progress;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead as _, Read as _, Write as _};
@@ -40,7 +40,7 @@ use super::{
     DEBUG_SOURCES,
     application::Stop,
     sdk::{Description, last_lines},
-    stamp::Stamp,
+    stamp::{Stamp, file_digest},
 };
 
 /// The first line of the program manifest this compiler writes.
@@ -563,6 +563,12 @@ impl Workspace {
     /// Builds `targets`. Where any of the providers at `chosen` is among
     /// what they need, every object is compiled first, and each provider's
     /// is held to its header before anything is linked (NATIVE-7).
+    ///
+    /// Records every newly-created or modified object and compiler side
+    /// product matching the planned object stems in `.hgl-previous-build.json`
+    /// even if Ninja fails, so provider scanning distinguishes real compiler
+    /// products (including arbitrary flag dumps such as `-fdump-rtl-final`)
+    /// from user files under `obj/` (#2800).
     fn build_checked(
         &self,
         ninja: &Path,
@@ -572,21 +578,29 @@ impl Workspace {
         jobs: Option<&str>,
         interrupt: &Interrupt,
     ) -> Result<(), String> {
-        let mut counted = objects(artifacts);
-        if !chosen.is_empty() {
-            let compiled: Vec<_> = artifacts
-                .iter()
-                .filter(|artifact| artifact.starts_with("obj/"))
-                .cloned()
-                .collect();
-            self.build_targets(ninja, &compiled, counted, jobs, interrupt)
-                .map_err(|reason| providers.explain(reason))?;
-            interrupt.check()?;
-            providers.check_objects(chosen, |source| self.directory.join(object(source)))?;
-            // They have been counted: only links are left.
-            counted = 0;
-        }
-        self.build_targets(ninja, targets, counted, jobs, interrupt)
+        let prefixes = object_prefixes(artifacts);
+        let before = snapshot_object_outputs(&self.directory, &prefixes);
+        let result = (|| {
+            let mut counted = objects(artifacts);
+            if !chosen.is_empty() {
+                let compiled: Vec<_> = artifacts
+                    .iter()
+                    .filter(|artifact| artifact.starts_with("obj/"))
+                    .cloned()
+                    .collect();
+                self.build_targets(ninja, &compiled, counted, jobs, interrupt)
+                    .map_err(|reason| providers.explain(reason))?;
+                interrupt.check()?;
+                providers.check_objects(chosen, |source| self.directory.join(object(source)))?;
+                // They have been counted: only links are left.
+                counted = 0;
+            }
+            self.build_targets(ninja, targets, counted, jobs, interrupt)
+        })();
+        let written = changed_object_outputs(&self.directory, &prefixes, &before);
+        let recorded = Stamp::record_previous_optional(self, &written);
+        result?;
+        recorded
     }
 
     /// Runs Ninja for every requested artifact. A failed build is never stamped.
@@ -906,9 +920,83 @@ fn object(source: &str) -> String {
     format!("obj/{}.o", source.trim_end_matches(".cpp"))
 }
 
+/// Workspace subdirectories where the C++ compiler writes objects and side
+/// products (such as `-fdump-*`, `-gsplit-dwarf`, coverage, or `-save-temps`).
+const OBJECT_DIRS: [&str; 3] = ["obj/modules", "obj/tests", "obj/applications"];
+
+/// The `<dir>/<stem>.` prefixes of every object planned for this build.
+fn object_prefixes(artifacts: &[String]) -> Vec<String> {
+    artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let stem = artifact.strip_suffix(".o")?;
+            OBJECT_DIRS
+                .iter()
+                .any(|dir| stem.starts_with(&format!("{dir}/")))
+                .then(|| format!("{stem}."))
+        })
+        .collect()
+}
+
+/// Digests of regular files in [`OBJECT_DIRS`] whose relative paths start with
+/// one of `prefixes`.
+fn snapshot_object_outputs(
+    directory: &Path,
+    prefixes: &[String],
+) -> BTreeMap<String, Option<blake3::Hash>> {
+    let mut found = BTreeMap::new();
+    if prefixes.is_empty() {
+        return found;
+    }
+    for dir in OBJECT_DIRS {
+        let Ok(entries) = fs::read_dir(directory.join(dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let relative = format!("{dir}/{name}");
+            if prefixes.iter().any(|prefix| relative.starts_with(prefix)) {
+                found.insert(relative, file_digest(&entry.path()).ok());
+            }
+        }
+    }
+    found
+}
+
+/// Relative paths of files matching `prefixes` that were created or whose
+/// bytes changed since `before`.
+fn changed_object_outputs(
+    directory: &Path,
+    prefixes: &[String],
+    before: &BTreeMap<String, Option<blake3::Hash>>,
+) -> Vec<String> {
+    snapshot_object_outputs(directory, prefixes)
+        .into_iter()
+        .filter(|(path, digest)| before.get(path) != Some(digest))
+        .map(|(path, _)| path)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ninja_path, quoted};
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::{
+        Workspace, changed_object_outputs, ninja_path, object_prefixes, quoted,
+        snapshot_object_outputs,
+    };
+    use crate::hgraph::stamp::{PreviousBuild, Stamp};
 
     #[test]
     fn a_word_is_quoted_only_where_it_needs_to_be() {
@@ -921,5 +1009,55 @@ mod tests {
     fn a_path_is_escaped_for_ninja() {
         assert_eq!(ninja_path("bin/a b:c$"), "bin/a$ b$:c$$");
         assert_eq!(ninja_path("/a|b/$c"), "/a${pipe}b/$$c");
+    }
+
+    /// NATIVE-7, #2800: recording object outputs captures arbitrary compiler
+    /// side products written beside planned objects (such as GCC's
+    /// `-fdump-rtl-final` dumps) while leaving pre-existing user files and
+    /// colliding names for non-existent modules unrecorded.
+    #[test]
+    fn records_only_written_outputs_of_planned_objects() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        fs::create_dir_all(root.join("obj/modules")).unwrap();
+        // Pre-existing user files: directly under obj/, colliding prefix+suffix
+        // for a module that is not in this build, and an untouched file sharing
+        // a real module's stem.
+        fs::write(root.join("obj/value.hpp"), "#define PICKED 2\n").unwrap();
+        fs::write(root.join("obj/modules/mod-options.i"), "#define PICKED 2\n").unwrap();
+        fs::write(
+            root.join("obj/modules/mod-demo-twice.i"),
+            "#define PICKED 2\n",
+        )
+        .unwrap();
+
+        let artifacts = vec!["obj/modules/mod-demo-twice.o".to_string()];
+        let prefixes = object_prefixes(&artifacts);
+        let before = snapshot_object_outputs(root, &prefixes);
+
+        // Simulated compiler run with `-fdump-rtl-final`.
+        fs::write(root.join("obj/modules/mod-demo-twice.o"), "obj bytes").unwrap();
+        fs::write(
+            root.join("obj/modules/mod-demo-twice.cpp.364r.final"),
+            "rtl dump",
+        )
+        .unwrap();
+
+        let written = changed_object_outputs(root, &prefixes, &before);
+        assert_eq!(
+            written,
+            vec![
+                "obj/modules/mod-demo-twice.cpp.364r.final",
+                "obj/modules/mod-demo-twice.o",
+            ]
+        );
+        Stamp::record_previous_optional(&workspace, &written).unwrap();
+        let previous = PreviousBuild::read_dir(root).unwrap();
+        assert!(previous.matches_artifact(root, "obj/modules/mod-demo-twice.o"));
+        assert!(previous.matches_artifact(root, "obj/modules/mod-demo-twice.cpp.364r.final"));
+        assert!(!previous.matches_artifact(root, "obj/value.hpp"));
+        assert!(!previous.matches_artifact(root, "obj/modules/mod-options.i"));
+        assert!(!previous.matches_artifact(root, "obj/modules/mod-demo-twice.i"));
     }
 }

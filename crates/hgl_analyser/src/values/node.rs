@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::endpoint_argument;
 use super::control::ValueUse;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open, whole};
 use super::held::ordinary_place;
 use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
@@ -523,7 +523,13 @@ impl<'a> Typer<'a> {
         };
         // Each hook is run from its beginning: nothing has returned.
         self.flow.begin_path();
-        self.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        let read = |typer: &mut Self, node: &SourceUse| {
+            typer.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        };
+        self.name_pack_tests(node, |typer, node| {
+            read(typer, node);
+        });
+        read(self, node)
     }
 
     fn read_hook(&mut self, node: &SourceUse, hook: Hook) -> Stmt {
@@ -915,6 +921,9 @@ impl<'a> Typer<'a> {
                 return (value, Publication::Whole);
             }
             if given_delta {
+                // TYPE-16d: a held tuple of the type of `updated` is no
+                // tuple of the result, and is taken as its delta.
+                let value = as_tuple_delta(value, &delta);
                 let form = change(result, &value.ty);
                 return (value, form);
             }
@@ -937,6 +946,7 @@ impl<'a> Typer<'a> {
             }
             self.take_back(mark, false);
             let value = self.expression(node, Some(&whole));
+            let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }
         (self.fit(value, &whole, what), Publication::Whole)

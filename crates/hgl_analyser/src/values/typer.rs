@@ -23,7 +23,7 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings,
+    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
 };
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
@@ -88,6 +88,11 @@ pub(super) struct Typer<'a> {
     pub(super) constants: crate::constant::Constants,
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
+    /// EXPR-34: the types that a test of a type compares, by where each is
+    /// written, as the last reading of the test resolved them: a
+    /// `type(...)` query answered (TYPE-18), and a pack's member that of the
+    /// present pass (GEN-17b).
+    pub(super) tested_types: HashMap<crate::body::TermKey, Type>,
     pub(super) type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
     /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
     /// calls, by where each is called, one for each typed reading made
@@ -189,6 +194,7 @@ impl<'a> Typer<'a> {
             selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
+            tested_types: HashMap::new(),
         }
     }
 
@@ -672,6 +678,10 @@ pub(super) enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
+    /// It is an S, or of a struct that inherits from it: `shape is Round`
+    /// (EXPR-34). The last one of a binding is the closest: a test proves a
+    /// struct only where that inherits from the one proved before.
+    Struct(LocalId, Type),
     /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(ChildPath),
@@ -680,7 +690,12 @@ pub(super) enum Fact {
     ChildValid(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
-    /// A guard names a child of this entry before its shape is fitted.
-    /// The instance still checks the child's own admission (TIME-4, GEN-7).
-    DeferredChildGuard { pack: LocalId, key: hir::PackKey },
+    /// A guard names a child of this entry before its shape is fitted, by
+    /// the written `path` from it. The instance still checks the child's own
+    /// admission (TIME-4, GEN-7).
+    DeferredChildGuard {
+        pack: LocalId,
+        key: hir::PackKey,
+        path: Vec<WrittenStep>,
+    },
 }

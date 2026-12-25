@@ -503,7 +503,7 @@ TEST_CASE("deltas, derived containers and unsupported parts stay in Stored<V> (C
         CHECK(state.view().get("key").try_as<hglrt::detail::Stored<V>>() != nullptr);
         CHECK(hglrt::get_GlobalState_str<V>(store, "key") == value);
     };
-    kept_whole(tuple_delta{i64{1}, std::nullopt});
+    kept_whole(tuple_delta{{i64{1}, std::nullopt}});
     list_delta change;
     change.updated.emplace(1, i64{7});
     kept_whole(change);

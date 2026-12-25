@@ -1124,6 +1124,46 @@ impl Program {
         owner.defaults.get(operator.1)?.get(index)?.as_ref()
     }
 
+    /// GEN-4c, GEN-6g: the operator's default that a call of the candidate
+    /// `callee` gives its parameter at `slot` where it is left out: a
+    /// configuration parameter's, and that of a parameter in the
+    /// parentheses the candidate writes no default for and which admits it.
+    /// A `var` parameter admits none (FN-15), and `null` only a `signal`
+    /// (TYPE-12) or one written `T?`, which has that of itself (UNIT-8).
+    /// [`Program::inherited_default`] holds it to the type the call gives.
+    pub(crate) fn operators_default(&self, callee: &Callee, slot: usize) -> Option<&DefaultExpr> {
+        if let Some(default) = self.inherited_configuration_default(callee, slot) {
+            return Some(default);
+        }
+        let Callee::Candidate {
+            operator,
+            module,
+            declaration,
+            ..
+        } = callee
+        else {
+            return None;
+        };
+        let owner = self.modules.get(operator.0)?;
+        let Detail::Callable(public) = owner.details.get(operator.1)? else {
+            return None;
+        };
+        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
+        else {
+            return None;
+        };
+        let taken = candidate.parameters.get(slot)?;
+        if taken.configuration || taken.has_default || taken.var {
+            return None;
+        }
+        let index = public
+            .candidate_parameters(candidate)
+            .position(|index| index == Some(slot))?;
+        let default = owner.defaults.get(operator.1)?.get(index)?.as_ref()?;
+        let null = matches!(default.value.kind, ExprKind::Literal(Value::Null));
+        (!null || taken.ty == Type::Signal).then_some(default)
+    }
+
     /// GEN-6/10/17: inherited defaults use the public operator's packs,
     /// preserving reflected keys and falling back to positional tuple arguments.
     /// This applies even when the selected candidate has no generics.

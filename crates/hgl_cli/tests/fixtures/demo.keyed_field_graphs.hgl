@@ -83,8 +83,9 @@ test a_field_of_an_entry {
     assert eval one(step: [0, 1, 2]) == [_, "a", "b"]
 }
 
+# TYPE-16i: the entry given again has no `id`, which the one removed had.
 test a_restored_entry {
-    assert eval all(step: [3, 4]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(id: 2, last: "c")])), delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(last: "z")]))]
+    assert eval all(step: [3, 4]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(id: 2, last: "c")])), delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(last: "z", removed: ["id"])]))]
 }
 
 test a_branch_over_one {

@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -42,6 +43,7 @@
 #include <optional>
 #include <set>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -123,6 +125,14 @@ struct set : std::unordered_set<K, key_hash, key_equal> {
         }
         return true;
     }
+};
+
+/// The delta of a struct (TYPE-16i): a property for each field, which `fields`
+/// names, and `removed_`, the names of the fields that lost their value. No
+/// field's C++ name ends in `_`, so a field called `removed` is another member.
+template <class D>
+concept struct_change = requires(const D& change) {
+    { change.removed_ } -> std::same_as<const set<str>&>;
 };
 
 /// `dict<K, V>` (TYPE-14, TYPE-16): a value for each of its keys, in no order
@@ -309,6 +319,18 @@ set<i64> removed_of(const list_delta<L, D>& change) {
     return {change.removed.begin(), change.removed.end()};
 }
 
+/// `change.removed` of a tuple's delta (TYPE-16c), as of a list's.
+template <class T, class... D>
+set<i64> removed_of(const tuple_delta<T, D...>& change) {
+    return {change.removed.begin(), change.removed.end()};
+}
+
+/// `delta<tuple<A, B>>(updated: ..., removed: ...)`, `C` its type (TYPE-16d).
+template <class C>
+C tuple_delta_of(typename C::updated_type updated, const set<i64>& removed) {
+    return C{std::move(updated), {removed.begin(), removed.end()}};
+}
+
 /// `delta<list<V>>(updated: ..., removed: ..., size_modified: ...)`, the
 /// list's type `L` and a position's delta `D` (TYPE-16, `list_delta`): a
 /// property left out is empty, or null for `size_modified`.
@@ -321,6 +343,12 @@ list_delta<L, D> list_delta_of(const dict<i64, D>& updated, const set<i64>& remo
     made.size_modified = size_modified;
     return made;
 }
+
+namespace detail {
+/// Fails where `removed` holds a position that a tuple of `positions` does not
+/// have (TYPE-16i, `value.index_out_of_range`).
+void no_strangers(const std::set<i64>& removed, std::size_t positions, std::source_location where);
+} // namespace detail
 
 /// The order of two values of the struct `S`, each held by a value of one
 /// abstract struct (core's OPS-14). Defined in parent_order.h.
@@ -353,6 +381,8 @@ struct held_value {
     [[nodiscard]] virtual bool holds_f64_() const = 0;
     /// True when the concrete struct held contains an `any` holding an `f64` (TYPE-1).
     [[nodiscard]] virtual bool holds_unstable_any_() const = 0;
+    /// The held concrete struct as the language writes it (TYPE-3, TST-4).
+    [[nodiscard]] virtual std::string text_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -378,6 +408,13 @@ struct held_as : Interface {
     }
     [[nodiscard]] bool holds_f64_() const final { return detail::value_holds_f64(held_); }
     [[nodiscard]] bool holds_unstable_any_() const final { return detail::has_unstable_any(held_); }
+    [[nodiscard]] std::string text_() const final {
+        if constexpr (detail::can_text<S>::value) {
+            return ::hglrt::text_of(held_);
+        } else {
+            return "a value";
+        }
+    }
 };
 
 /// What `held`, the pointer of a value of an abstract struct, points to, as
@@ -444,13 +481,17 @@ inline std::size_t mixed(std::uint64_t hash) {
     return static_cast<std::size_t>(hash ^ (hash >> 31U));
 }
 
-/// The hash of a `written_struct` through `fields<T>::members`, in order.
+/// The hash of a `written_struct` through `fields<T>::members`, in order, and
+/// of what a struct's delta removes, which `members` leaves out.
 template <written_struct T>
 std::size_t fields_hash(const T& value) {
     std::size_t seed = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
     std::apply(
         [&](const auto... member) { ((seed = detail::combined(seed, ::hglrt::hash_of(value.*member))), ...); },
         fields<T>::members);
+    if constexpr (struct_change<T>) {
+        seed = detail::combined(seed, ::hglrt::hash_of(value.removed_));
+    }
     return seed;
 }
 
@@ -476,6 +517,10 @@ template <class K>
 std::string set_text(const set<K>& members) {
     return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
 }
+
+/// Fails with `value.no_field` where `removed`, of a struct's delta that is
+/// published, names what is none of the struct's `fields` (TYPE-16i).
+void no_strangers(const set<str>& removed, std::span<const std::string_view> fields, std::source_location where);
 
 /// A dictionary's entries as the language writes them.
 template <class K, class V>
@@ -563,7 +608,20 @@ struct value_form<T> {
         if constexpr (written_struct<T>) {
             return detail::fields_hash(value);
         } else {
-            return value.held_->hash_();
+            return value.held_ ? value.held_->hash_() : 0;
+        }
+    }
+
+    static std::string text(const T& value)
+        requires abstract_value<T>
+    {
+        if (value.held_) {
+            return value.held_->text_();
+        }
+        if constexpr (detail::has_hgl_name<T>::value) {
+            return "a value of " + name();
+        } else {
+            return "a value";
         }
     }
 
@@ -575,6 +633,14 @@ struct value_form<T> {
             fields<T>::members;
         }
     {
+        const auto field_text = [](const auto& item) -> std::string {
+            using V = std::remove_cvref_t<decltype(item)>;
+            if constexpr (detail::can_text<V>::value) {
+                return hglrt::text_of(item);
+            } else {
+                return "a value";
+            }
+        };
         std::string parts;
         const auto& members = fields<T>::members;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -586,15 +652,24 @@ struct value_form<T> {
                             return;
                         }
                         parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(*field);
+                                 field_text(*field);
                     } else {
                         parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(field);
+                                 field_text(field);
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
-        return name() + "(" + parts + ")";
+        if constexpr (struct_change<T>) {
+            if (!value.removed_.empty()) {
+                parts += (parts.empty() ? "" : ", ") + std::string{"removed: "} + detail::set_text(value.removed_);
+            }
+        }
+        if constexpr (detail::has_hgl_name<T>::value) {
+            return name() + "(" + parts + ")";
+        } else {
+            return "a value";
+        }
     }
 };
 
@@ -625,6 +700,16 @@ struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
         return hglrt::detail::named_scalar_meta<hglrt::dict<K, V>>();
+    }
+};
+
+/// TYPE-3, TYPE-9: an abstract struct is registered with hgraph as an atomic
+/// value, holding any concrete struct that inherits from it.
+template <hglrt::abstract_value A>
+struct hgraph::scalar_descriptor<A> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<A>();
     }
 };
 
