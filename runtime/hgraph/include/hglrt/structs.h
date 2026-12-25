@@ -284,11 +284,12 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     using delta_type = delta_t<detail::bundle_origin_t<T>>;
 
     /// END-7: a collection with no valid children has no value. hgraph
-    /// may have allocated its bundle for a delta with no fields.
+    /// may have allocated its bundle for a delta with no fields. A struct
+    /// with no field is valid once published.
     template <class E>
     static bool valid(const E& view) {
         return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (fn_valid(child<I>(view)) || ...);
+            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
         }(std::index_sequence_for<F...>{});
     }
 
@@ -368,11 +369,12 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     using value_type = schema_value_t<schema>;
     using delta_type = std::tuple<std::optional<typename endpoint_read<typename F::schema>::delta_type>...>;
 
-    /// END-7: a tuple with no valid position has no value.
+    /// END-7: a tuple with no valid position has no value, and one with no
+    /// position is valid once published.
     template <class E>
     static bool valid(const E& view) {
         return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (fn_valid(child<I>(view)) || ...);
+            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
         }(std::index_sequence_for<F...>{});
     }
 
