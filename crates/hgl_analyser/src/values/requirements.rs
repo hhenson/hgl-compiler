@@ -1384,7 +1384,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Positive equality and membership constrain a GEN-17 member's
-    /// type. An `each` over the same pack's keys constrains every member.
+    /// type. An `each` over the same pack's keys or types constrains every
+    /// member (GEN-10).
     fn stated_pack_members(&self) -> Vec<StatedPackMember> {
         if !self
             .env
@@ -1420,7 +1421,8 @@ impl<'a> Typer<'a> {
             ) else {
                 continue;
             };
-            if view.bare_name() != Some("arg_keys") {
+            let of_types = view.bare_name() == Some("types");
+            if self.binding(&view).is_some() {
                 continue;
             }
             let Some(Binding::Local { at, .. }) = self.binding(&name) else {
@@ -1439,6 +1441,16 @@ impl<'a> Typer<'a> {
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
             for relation in relations {
+                // GEN-10: the name bound over `types(Ts)` is each member's type.
+                if of_types {
+                    let types = self.stated_element_bound(&relation, bound);
+                    members.extend(types.map(|types| StatedPackMember {
+                        pack: pack.at,
+                        key: StatedPackKey::Every(bound),
+                        types,
+                    }));
+                    continue;
+                }
                 let Some(mut member) = self.stated_member_bound(&relation) else {
                     continue;
                 };
@@ -1478,6 +1490,39 @@ impl<'a> Typer<'a> {
             key: StatedPackKey::One(key.clone()),
             types: StatedMemberTypes::Equal(given.clone()),
         })
+    }
+
+    /// The types one GEN-3 relation states for the name that a quantifier
+    /// over `types(Ts)` binds at `bound`: `T == i64`, `T in {i64, str}`.
+    fn stated_element_bound(
+        &self,
+        relation: &SourceUse,
+        bound: Location,
+    ) -> Option<StatedMemberTypes> {
+        let (left, right) = relation.predicate_pair()?;
+        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+        let element = |node: &SourceUse| matches!(written(node), Some(Type::Parameter { at, .. }) if *at == bound);
+        // A type that names a member, of this pack or another, reads neither.
+        let readable = |node: &SourceUse| {
+            written(node)
+                .filter(|ty| whole(ty) && !mentions(ty, &[bound]))
+                .filter(|ty| {
+                    !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                })
+                .cloned()
+        };
+        match relation.predicate()? {
+            Predicate::Equal if element(&left) => readable(&right).map(StatedMemberTypes::Equal),
+            Predicate::Equal if element(&right) => readable(&left).map(StatedMemberTypes::Equal),
+            Predicate::Membership if element(&left) && right.constraint_set() => {
+                let types: Vec<_> = right
+                    .parts()
+                    .map(|ty| readable(&ty))
+                    .collect::<Option<_>>()?;
+                (!types.is_empty()).then_some(StatedMemberTypes::Alternatives(types))
+            }
+            _ => None,
+        }
     }
 
     /// Ordinary parameters that supply a reflected member's stated type
