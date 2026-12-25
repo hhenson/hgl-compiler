@@ -6064,9 +6064,10 @@ test applied_bundle_schemas {
 /// GEN-10, TYPE-3: a struct with a type pack is a C++ class template over a
 /// parameter pack, which a tuple field expands, and its concrete application
 /// names the pack's types in order (#1689), after the arguments of every other
-/// parameter, one declared after the pack among them (#2368). A
-/// second pack, one a parent or a layout query goes with,
-/// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
+/// parameter, one declared after the pack among them (#2368). Such a struct
+/// has parents and is one, and passes its pack on inside a parent's own
+/// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
+/// on past its parent's own pack, or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
 /// and none is held as a temporal bundle.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
@@ -6083,6 +6084,24 @@ struct Mixed<T, ...Ts> {
 }
 
 struct Front<...Ts, T> { cells: tuple<T, ...Ts> }
+
+abstract struct Open<...Ts, T> {
+    cells: tuple<...Ts>
+    last: T
+}
+
+struct Sub : Open<i64, str, f64> { }
+
+struct Forwarding<...Us> : Open<...Us, f64> { }
+
+const fn open(sub: Sub) -> Open<i64, str, f64> => sub
+
+test inherited {
+    let sub = Sub(cells: (1, "a"), last: 0.5)
+    assert open(sub).last == 0.5
+    let forwarding = Forwarding<i64, str>(cells: (1, "a"), last: 0.5)
+    assert forwarding.cells[1] == "a"
+}
 
 test concrete {
     let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
@@ -6124,6 +6143,10 @@ test concrete {
         "{module}"
     );
     assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
+    // A parent and an abstract struct's class are written in that order too.
+    assert!(types.contains("template <class T_p_, class... Ts_p_>\nclass Open_hgl\n{"));
+    assert!(types.contains("Open_hgl<::hgraph::Float, ::hgraph::Int, ::hgraph::Str>"));
+    assert!(types.contains("Open_hgl<::hgraph::Float, Us_p_...>"));
     // C++ takes the pack last; the schema and the name keep HGL's order.
     assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Front_hgl\n{"));
     assert!(module.contains("Front_hgl<::hgraph::Str, ::hgraph::Int, ::hgraph::Bool>"));
@@ -6137,8 +6160,6 @@ test concrete {
         concat!(
             "module m\n",
             "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "abstract struct Base { id: i64 }\n",
-            "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
             "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
             "struct Token<const K: Type> { n: i64 }\n",
             "const fn empty<T>() -> list<T> => []\n",
@@ -6148,8 +6169,8 @@ test concrete {
             "    cells: tuple<...Ts>\n",
             "}\n",
             "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
-            "struct Sub : Open<i64> { extra: i64 }\n",
-            "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
+            "abstract struct Ended<...Ts, T> { last: T }\n",
+            "struct Split<...Ts> : Ended<...Ts> { cells: tuple<...Ts> }\n",
             "struct Box<T> { value: T }\n",
             "struct Wrapped<...Ts> { inner: Box<tuple<...Ts>> }\n",
             "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
@@ -6163,13 +6184,11 @@ test concrete {
         refused.reported,
         [
             format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:4:8 {kind}"),
-            format!("m.hgl:5:8 {kind}"),
-            format!("m.hgl:8:8 {kind}"),
-            format!("m.hgl:13:17 {kind}"),
-            "m.hgl:14:8 the hgraph target does not write the type `Open<i64>` yet".to_string(),
+            format!("m.hgl:3:8 {kind}"),
+            format!("m.hgl:6:8 {kind}"),
+            // `Split`, whose pack can give `Ended` its `T`.
+            "m.hgl:12:35 the hgraph target does not write the type `_` yet".to_string(),
             format!("m.hgl:15:8 {kind}"),
-            format!("m.hgl:17:8 {kind}"),
         ]
     );
 }

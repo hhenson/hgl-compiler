@@ -62,6 +62,8 @@ hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
   generic arguments, a type pack among them, written last (`template <class... Ts_>`, #1689).
+  A struct with a pack is a parent and has parents, and passes its pack on inside a
+  parent's own pack (GEN-10).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
@@ -70,7 +72,7 @@ hgraph: partial
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
-  struct pack other than a last one that fields name as a tuple's position (GEN-10).
+  second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
 
 ## TYPE-4
 

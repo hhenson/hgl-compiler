@@ -108,7 +108,7 @@ pub(super) fn struct_delta_type(
 
 /// `<A, B>` of a struct's generic `arguments`, or nothing for a struct
 /// with no generic parameters. `None` where one is not written yet, and
-/// where the struct takes a pack the target does not write (`pack_of`).
+/// where the struct takes a pack the target does not write (`pack_shape`).
 /// Each is written in the template's order (`template_order`), the pack's
 /// types after the others (GEN-10). `delta` where they are the arguments of
 /// the struct's delta ([`delta_argument`]).
@@ -126,7 +126,7 @@ fn template_arguments(
     if read.generics.is_empty() {
         return Some(String::new());
     }
-    let shape = pack_shape(program, struct_of, read);
+    let shape = pack_shape(read);
     let fixed = read.generics.len() - usize::from(shape == PackShape::One);
     if shape == PackShape::Unsupported
         || (shape == PackShape::One && arguments.len() < fixed)
@@ -135,11 +135,14 @@ fn template_arguments(
     {
         return None;
     }
-    if !template_keeps(program, struct_of, arguments, &mut Vec::new()) {
+    if program.splits_pack(read, arguments)
+        || !template_keeps(program, struct_of, arguments, &mut Vec::new())
+    {
         return None;
     }
     // Each of a pack's arguments is a C++ template argument, written as
-    // the pack's own parameter would be.
+    // the pack's own parameter would be, and one that is a pack the
+    // template passes on is all its types.
     let written: Option<Vec<String>> = template_order(&read.generics)
         .flat_map(|slot| {
             arguments[read.taken(slot, arguments.len())]
@@ -147,8 +150,18 @@ fn template_arguments(
                 .map(move |argument| (&read.generics[slot], argument))
         })
         .map(|(generic, argument)| match argument {
-            GenericArgument::Type(ty) if delta => delta_argument(program, ty, within),
-            GenericArgument::Type(ty) => cpp_type_in(program, ty, within),
+            GenericArgument::Type(ty) => {
+                let written = if delta {
+                    delta_argument(program, ty, within)
+                } else {
+                    cpp_type_in(program, ty, within)
+                }?;
+                Some(if within.is_some() && names_pack(program, ty) {
+                    format!("{written}...")
+                } else {
+                    written
+                })
+            }
             GenericArgument::NoResult => None,
             GenericArgument::Constant(constant) => constant_argument(
                 program,
@@ -423,18 +436,25 @@ fn template_keeps(
             }
         });
     }
-    let bindings = read.single_arguments(arguments);
     nested.into_iter().all(|(of, given)| {
-        let given: Vec<GenericArgument> = given
+        let given: Option<Vec<GenericArgument>> = given
             .iter()
-            .map(|argument| match argument {
-                GenericArgument::Type(ty) => {
-                    GenericArgument::Type(program.checked_layout_type(ty, &bindings))
+            .flat_map(|argument| match argument {
+                // The struct's own pack passed on whole, `Base<...Ts>`.
+                GenericArgument::Type(Type::Parameter { at, .. }) => {
+                    given_to(*at).iter().cloned().map(Some).collect()
                 }
-                GenericArgument::Constant(_) | GenericArgument::NoResult => argument.clone(),
+                GenericArgument::Type(ty) => vec![
+                    program
+                        .checked_struct_type(read, arguments, ty)
+                        .map(GenericArgument::Type),
+                ],
+                GenericArgument::Constant(_) | GenericArgument::NoResult => {
+                    vec![Some(argument.clone())]
+                }
             })
             .collect();
-        template_keeps(program, of, &given, seen)
+        given.is_some_and(|given| template_keeps(program, of, &given, seen))
     })
 }
 
@@ -772,6 +792,7 @@ fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Ty
             ..
         } = &parent
         else {
+            found.push(parent);
             continue;
         };
         if found.contains(&parent) {
@@ -781,15 +802,13 @@ fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Ty
             .details
             .get(*parent_declaration)
         {
-            let bindings: Vec<_> = above
-                .generics
-                .iter()
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
-            for grand in &above.parents {
-                next.push(program.checked_layout_type(grand, &bindings));
-            }
+            // One whose arguments are not known is no type the target
+            // writes, and is refused as the struct's parent.
+            next.extend(above.parents.iter().map(|grand| {
+                program
+                    .checked_struct_type(above, arguments, grand)
+                    .unwrap_or(Type::Unknown)
+            }));
         }
         found.push(parent);
     }
@@ -812,15 +831,13 @@ pub(in crate::emit) fn inherits(program: &Program, ty: &Type, ancestor: &Type) -
     let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
         return false;
     };
-    let bindings: Vec<_> = read
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(arguments)
-        .collect();
     ancestors(program, (*module, *declaration))
         .iter()
-        .any(|parent| program.checked_layout_type(parent, &bindings) == *ancestor)
+        .any(|parent| {
+            program
+                .checked_struct_type(read, arguments, parent)
+                .is_some_and(|parent| parent == *ancestor)
+        })
 }
 
 /// How a struct's generic parameters take a type pack (GEN-10).
@@ -830,14 +847,14 @@ enum PackShape {
     Plain,
     /// One pack, C++'s `class... Ts_`, written after the other parameters
     /// (`template_order`), which the struct's fields name only as a position
-    /// of a tuple.
+    /// of a tuple, and its parents so or as an argument passed on whole.
     One,
     /// Any other use of a pack, which the target does not write yet.
     Unsupported,
 }
 
-/// The [`PackShape`] of the struct `read`, the struct `of` of the program.
-fn pack_shape(program: &Program, of: (usize, usize), read: &hgl_analyser::StructType) -> PackShape {
+/// The [`PackShape`] of the struct `read`.
+fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
     let packs: Vec<_> = read
         .generics
         .iter()
@@ -846,12 +863,18 @@ fn pack_shape(program: &Program, of: (usize, usize), read: &hgl_analyser::Struct
     let Some(&pack) = packs.first() else {
         return PackShape::Plain;
     };
-    // A struct with a pack has no parent, and none inherits from it: the
-    // parent mapping and an abstract struct's class are written for
-    // plain parameters alone.
+    let passed_on = |parent: &Type| {
+        matches!(parent, Type::Named { arguments, .. } if arguments.iter().all(|argument| {
+            match argument {
+                GenericArgument::Type(ty) => {
+                    matches!(ty, Type::Parameter { .. }) || pack_only_in_tuples(ty, pack.at)
+                }
+                GenericArgument::Constant(_) | GenericArgument::NoResult => true,
+            }
+        }))
+    };
     if packs.len() > 1
-        || !read.parents.is_empty()
-        || inherited(program, of.0, of.1)
+        || !read.parents.iter().all(passed_on)
         || !read
             .members
             .iter()
@@ -1062,9 +1085,8 @@ impl Emitter<'_> {
         }
         let queries = layout_queries(program, (self.module, index));
         let Some((template, arguments, parameters)) =
-            template_head(program, &read.generics, &queries).filter(|_| {
-                pack_shape(program, (self.module, index), read) != PackShape::Unsupported
-            })
+            template_head(program, &read.generics, &queries)
+                .filter(|_| pack_shape(read) != PackShape::Unsupported)
         else {
             self.refuse(at, &reasons::STRUCT_GENERIC_PARAMETER);
             return;
