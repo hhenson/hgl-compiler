@@ -16,6 +16,7 @@ mod instance_literals;
 mod instances;
 mod invalid_requests;
 mod pack_expansion;
+mod pack_member_facts;
 mod requires_is;
 mod shared_packs;
 mod struct_categories;

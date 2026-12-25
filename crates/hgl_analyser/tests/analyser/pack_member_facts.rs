@@ -1,0 +1,316 @@
+//! What a `requires` over a type pack says of the pack and of its members in
+//! the body, and of a call that passes the pack on (GEN-7, GEN-10, #2665).
+
+use crate::common::check;
+
+fn accepts(source: &str) {
+    let checked = check(&[("m.hgl", source)]);
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+fn rejects(source: &str, code: &str) {
+    let checked = check(&[("m.hgl", source)]);
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| &finding.code)
+        .collect();
+    assert_eq!(found, [code], "{source}\n{}", checked.report);
+}
+
+/// GEN-10a, EXPR-7: an `any` over no type does not hold, so one that must
+/// hold gives the pack a first member. It is not said which member it holds
+/// for: `value[1]` is an `i64` in the second call.
+#[test]
+fn an_any_that_must_hold_gives_the_pack_a_member() {
+    accepts(
+        r#"module m
+struct Label { text: str }
+const fn has_one<...Ts>(value: tuple<i64, ...Ts>) -> bool
+    requires any T in types(Ts) { T in struct } {
+    let selected = value[1]
+    return true
+}
+const fn not_all<...Ts>(value: tuple<i64, ...Ts>) -> bool
+    requires !each T in types(Ts) { T == i64 } {
+    let selected = value[1]
+    return true
+}
+const fn at_least<...Ts{1:*}>(value: tuple<...Ts>) -> i64 => 1
+const fn keyed<...Us>(value: tuple<...Us>) -> i64
+    requires any k in arg_keys(Us) { k == 0 } => at_least(value)
+test t {
+    assert has_one((1, Label(text: "a")))
+    assert has_one((1, 2, Label(text: "b")))
+}
+"#,
+    );
+}
+
+/// GEN-7: what does not rule out the empty pack proves no member, and an
+/// `any` proves neither a second member nor what the first one is.
+#[test]
+fn a_condition_that_the_empty_pack_meets_gives_no_member() {
+    for (condition, index) in [
+        ("each T in types(Ts) { T in struct }", 1),
+        ("!any T in types(Ts) { T in struct }", 1),
+        (
+            "any T in types(Ts) { T in struct } || each T in types(Ts) { T == i64 }",
+            1,
+        ),
+        ("any U in types(Us) { U in struct }", 1),
+        ("any T in types(Ts) { T in struct }", 2),
+    ] {
+        rejects(
+            &format!(
+                "module m\nconst fn f<...Ts, ...Us>(value: tuple<i64, ...Ts>, other: tuple<...Us>) -> bool\n    \
+                 requires {condition} {{\n    let selected = value[{index}]\n    return true\n}}\n"
+            ),
+            "type/tuple.index",
+        );
+    }
+    rejects(
+        r#"module m
+const fn needs<T>(x: T) -> i64 requires T in struct => 1
+const fn f<...Ts>(value: tuple<...Ts>) -> i64
+    requires any T in types(Ts) { T in struct } => needs(value[0])
+"#,
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-10a, GEN-3: a call that gives the pack nothing is held to the
+/// `requires`, and not to a cardinality that nobody wrote.
+#[test]
+fn a_call_with_an_empty_pack_is_held_to_the_requires() {
+    rejects(
+        r#"module m
+const fn has_text<...Ts>(items: ...Ts) -> i64 requires any T in types(Ts) { T == str } => 2
+test t { assert has_text() == 2 }
+"#,
+        "constraint/requires.unmet",
+    );
+}
+
+const FIRST_ONLY: &str = "module m
+const fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) { k == 0 } => 1
+";
+
+/// GEN-7c: a pack passed on has the keys that its bounds give it, and a
+/// wrapper that states the callee's condition of its own pack meets it.
+#[test]
+fn a_condition_on_the_keys_of_a_pack_passed_on_is_met_where_it_is_stated() {
+    accepts(&format!(
+        "{FIRST_ONLY}{}",
+        r#"const fn stated<...Us>(x: tuple<...Us>) -> i64
+    requires each j in arg_keys(Us) { j == 0 } => inner(x)
+const fn one<...Us{1}>(x: tuple<...Us>) -> i64 => inner(x)
+const fn second<...Ts>(x: tuple<...Ts>) -> i64 requires any k in arg_keys(Ts) { k == 1 } => 1
+const fn two<...Us{2:*}>(x: tuple<...Us>) -> i64 => second(x)
+const fn structs<...Ts>(x: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) { Ts[k] in struct } => 1
+const fn by_type<...Us>(x: tuple<...Us>) -> i64 requires each U in types(Us) { U in struct } => structs(x)
+const fn by_key<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { Us[j] in struct } => structs(x)
+"#
+    ));
+}
+
+/// GEN-7c: with no such statement the wrapper rejects where it is declared,
+/// with no call of it (#693).
+#[test]
+fn a_condition_on_the_keys_of_a_pack_passed_on_rejects_where_it_is_not_stated() {
+    for wrapper in [
+        "<...Us>(x: tuple<...Us>) -> i64",
+        "<...Us{2}>(x: tuple<...Us>) -> i64",
+        "<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { j == 1 }",
+        "<...Us>(x: tuple<...Us>) -> i64 requires any j in arg_keys(Us) { j == 0 }",
+        "<...Us>(x: tuple<i64, ...Us>) -> i64 requires each j in arg_keys(Us) { j == 0 }",
+        "<...Us, ...Vs>(x: tuple<...Us>, y: tuple<...Vs>) -> i64 requires each j in arg_keys(Vs) { j == 0 }",
+    ] {
+        rejects(
+            &format!("{FIRST_ONLY}const fn outer{wrapper} => inner(x)\n"),
+            "constraint/requires.unmet",
+        );
+    }
+}
+
+/// GEN-3, GEN-17a: a key is a constant, and may be sought in a set of them
+/// (#2788).
+#[test]
+fn a_key_is_sought_in_a_set_of_constants() {
+    for (quantifier, given, unmet) in [
+        ("each", "a: 1", "a: 1, c: 2"),
+        ("any", "a: 1, c: 2", "c: 1"),
+    ] {
+        let source = |arguments| {
+            format!(
+                "module m\nconst fn one<...Ps>(args: ...{{Ps}}) -> i64\n    \
+                 requires {quantifier} k in arg_keys(Ps) {{ k in {{\"a\", \"b\"}} }} => 1\n\
+                 const fn used() -> i64 => one({arguments})\n"
+            )
+        };
+        accepts(&source(given));
+        rejects(&source(unmet), "constraint/requires.unmet");
+    }
+}
+
+const ALLOWED: &str = "module m
+const fn allowed<T>(x: T) -> i64 requires T in {list<i64>, list<str>, f64} => 1
+";
+
+/// GEN-3, GEN-7c: `list<U>` in a set is a list of each type that U can be,
+/// and T and U are tried in the pairs that the set admits (#618).
+#[test]
+fn an_alternative_written_with_a_bounded_parameter_has_its_types() {
+    accepts(&format!(
+        "{ALLOWED}{}",
+        r#"const fn fwd<T, U>(x: T, y: U) -> i64 requires T in {list<U>, f64} && U in {i64, str} => allowed<T>(x)
+const fn paired<T, U>(x: T, y: U) -> i64 requires T in {list<U>, f64} && U in {i64, str} => 1
+const fn both<T, U>(x: T, y: U) -> i64 requires T in {list<U>, f64} && U in {i64, str} => paired(x, y)
+const fn deep<T, U, V>(x: T, y: U, z: V) -> i64
+    requires T in {list<U>, f64} && U in {V, str} && V in {i64} => allowed(x)
+const fn narrowed<T, U>(x: T, y: U) -> i64
+    requires T in {list<U>, bool} && U in {i64, str} && T != bool => allowed(x)
+operator size_of<T>(x: T) -> i64
+impl const fn size_of(x: list<i64>) -> i64 => 1
+impl const fn size_of(x: list<str>) -> i64 => 2
+const fn sized<T, U>(x: T, y: U) -> i64 requires T in {list<U>} && U in {i64, str} => size_of(x)
+test t { assert fwd([1], 2) == 1 }
+"#
+    ));
+    for condition in [
+        "T in {list<U>, f64} && U in {i64, bool}",
+        "T in {list<U>, f64}",
+        "T in {list<U>, bool} && U in {i64, str}",
+        "T in {list<U>, f64} && (U in {i64, str} || U == bool)",
+    ] {
+        rejects(
+            &format!(
+                "{ALLOWED}const fn fwd<T, U>(x: T, y: U) -> i64 requires {condition} => allowed<T>(x)\n"
+            ),
+            "constraint/requires.unmet",
+        );
+    }
+}
+
+const DESCRIBE: &str = r#"module m
+operator describe<T>(value: T) -> str
+impl const fn describe(value: i64) -> str => "i64"
+impl const fn describe(value: str) -> str => "str"
+operator allowed<T>(x: T) -> bool
+impl const fn allowed(x: i64) -> bool => true
+const fn inner<T>(x: T) -> bool requires allowed(T) -> bool => true
+"#;
+
+/// GEN-7b, GEN-7c, GEN-10: an `each` over the types states of a member that
+/// the pack must have what it states of all: the types it may be, and the
+/// operators that take it (#723).
+#[test]
+fn an_each_over_the_types_speaks_for_a_guaranteed_member() {
+    accepts(&format!(
+        "{DESCRIBE}{}",
+        r#"const fn first<...Us{1:*}>(value: tuple<...Us>) -> str
+    requires each U in types(Us) { U in {i64, str} } => describe(value[0])
+const fn last<...Us>(value: tuple<...Us>) -> str
+    requires any V in types(Us) { V == str } && each U in types(Us) { U in {i64, str} } => describe(value[0])
+const fn second<...Us{2:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool && U != bool } => inner(x[1])
+test t {
+    assert first(("x", 1)) == "str"
+    assert second((1, 2))
+}
+"#
+    ));
+}
+
+/// GEN-7, GEN-10: a member the pack may not have, another pack's, and what
+/// an `any`, a disjunction or a negation leaves open are not proved, and two
+/// members are not one type.
+#[test]
+fn an_each_over_the_types_proves_no_more_than_it_states() {
+    let unmet = "constraint/requires.unmet";
+    let refused = "operator/operator.no_candidate";
+    for (wrapper, code) in [
+        (
+            "<...Us>(x: tuple<...Us>) -> str requires each U in types(Us) { U in {i64, str} } => describe(x[0])",
+            "type/tuple.index",
+        ),
+        (
+            "<...Us{1:*}>(x: tuple<...Us>) -> str requires any U in types(Us) { U in {i64, str} } => describe(x[0])",
+            refused,
+        ),
+        (
+            "<...Us{1:*}>(x: tuple<...Us>) -> str requires each U in types(Us) { U in {i64, bool} } => describe(x[0])",
+            refused,
+        ),
+        (
+            "<...Us{1:*}, ...Vs{1:*}>(x: tuple<...Us>, y: tuple<...Vs>) -> str requires each U in types(Vs) { U in {i64, str} } => describe(x[0])",
+            refused,
+        ),
+        (
+            "<...Us{1:*}>(x: tuple<...Us>) -> bool requires any U in types(Us) { allowed(U) -> bool } => inner(x[0])",
+            unmet,
+        ),
+        (
+            "<...Us{1:*}>(x: tuple<...Us>) -> bool requires each U in types(Us) { allowed(U) -> bool || U == str } => inner(x[0])",
+            unmet,
+        ),
+        (
+            "<...Us{1:*}, ...Vs{1:*}>(x: tuple<...Us>, y: tuple<...Vs>) -> bool requires each U in types(Vs) { allowed(U) -> bool } => inner(x[0])",
+            unmet,
+        ),
+        (
+            "<...Us{1:*}>(x: tuple<...Us>) -> bool requires !each U in types(Us) { allowed(U) -> bool } => inner(x[0])",
+            unmet,
+        ),
+    ] {
+        rejects(&format!("{DESCRIBE}const fn outer{wrapper}\n"), code);
+    }
+    rejects(
+        &format!(
+            "{DESCRIBE}const fn same<T>(a: T, b: T) -> i64 => 1\nconst fn outer<...Us{{2:*}}>(x: tuple<...Us>) -> i64\n    \
+             requires each U in types(Us) {{ U in {{i64, str}} }} => same(x[0], x[1])\n"
+        ),
+        "type/type.mismatch",
+    );
+}
+
+/// GEN-7b, GEN-7c: a function and an operator's candidate whose condition of
+/// every type is the one that the body states take the whole pack.
+#[test]
+fn a_whole_pack_meets_the_condition_that_the_body_states_of_it() {
+    let shared = format!(
+        "{DESCRIBE}{}",
+        r#"const fn whole<...Ts>(x: tuple<...Ts>) -> i64
+    requires each T in types(Ts) { allowed(T) -> bool || T in {bool} } => 1
+operator shown<T>(x: T) -> str
+impl const fn shown<...Ts{2:*}>(x: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {bool} || allowed(T) -> bool } => "tuple"
+"#
+    );
+    accepts(&format!(
+        "{shared}{}",
+        r#"const fn on<...Us>(x: tuple<...Us>) -> i64
+    requires each U in types(Us) { allowed(U) -> bool || U in {bool} } => whole(x)
+const fn pick<...Us{2:*}>(x: tuple<...Us>) -> str
+    requires each U in types(Us) { U in {bool} || allowed(U) -> bool } => shown(x)
+test t {
+    assert on((1, true)) == 1
+    assert pick((1, true)) == "tuple"
+}
+"#
+    ));
+    rejects(
+        &format!(
+            "{shared}const fn on<...Us>(x: tuple<...Us>) -> i64\n    \
+             requires each U in types(Us) {{ allowed(U) -> bool || U in {{str}} }} => whole(x)\n"
+        ),
+        "constraint/requires.unmet",
+    );
+    rejects(
+        &format!(
+            "{shared}const fn pick<...Us{{2:*}}>(x: tuple<...Us>) -> str\n    \
+             requires each U in types(Us) {{ U in {{str}} || allowed(U) -> bool }} => shown(x)\n"
+        ),
+        "operator/operator.no_candidate",
+    );
+}
