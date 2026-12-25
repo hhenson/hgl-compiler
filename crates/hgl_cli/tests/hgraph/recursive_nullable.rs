@@ -58,3 +58,114 @@ fn a_nullable_recursive_struct_runs_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TYPE-6, TYPE-4 (#2974): a one-field struct holding itself keeps its nested
+/// value whether constructed directly or through a `let`, and forwards a
+/// nullable value or `null` without losing or duplicating the nesting.
+const ONE_FIELD_SOURCE: &str = concat!(
+    "module audit.one_field_recursive\n",
+    "struct Link { tail: Link? = null }\n",
+    "const fn direct() -> bool => Link(tail: Link()).tail != null\n",
+    "const fn via_let() -> bool {\n",
+    "    let inner = Link()\n",
+    "    return Link(tail: inner).tail != null\n",
+    "}\n",
+    "const fn nested_depth() -> bool {\n",
+    "    let two = Link(tail: Link(tail: Link()))\n",
+    "    let first = two.tail\n",
+    "    if first == null { return false }\n",
+    "    let second = first.tail\n",
+    "    if second == null { return false }\n",
+    "    return second.tail == null\n",
+    "}\n",
+    "const fn forward(maybe: Link?) -> bool => Link(tail: maybe).tail != null\n",
+    "test single { assert direct() && via_let() && nested_depth() }\n",
+    "test forwarding { assert !forward(null) && forward(Link()) && Link(tail: null).tail == null }\n",
+);
+
+/// TYPE-6, TYPE-4 (#2974): runs the one-field self-holding struct cases on the
+/// hgraph SDK so C++ aggregate initialisation is verified end to end.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn one_field_recursive_struct_keeps_its_nested_value_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("one-field-recursive-sdk");
+    let source = write(&root, "audit.one_field_recursive.hgl", ONE_FIELD_SOURCE);
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-3, TYPE-6 (#3013): a concrete struct (direct, via `let`, or via an
+/// optional subtype) given for a nullable field of its self-holding abstract
+/// parent compiles and keeps the nested value.
+const ABSTRACT_RECURSIVE_SOURCE: &str = concat!(
+    "module audit.abstract_recursive\n",
+    "abstract struct Chain { next: Chain? = null }\n",
+    "abstract struct Mid: Chain { mid: Mid? = null }\n",
+    "struct Ended: Chain { rest: Ended? = null }\n",
+    "struct Sub: Mid { sub: Sub? = null }\n",
+    "struct Holder {\n",
+    "    head: Chain? = Ended()\n",
+    "    own: Holder? = null\n",
+    "}\n",
+    "const fn ended(chain: Chain) -> bool => chain.next == null\n",
+    "const fn via_let() -> bool {\n",
+    "    let inner = Ended()\n",
+    "    return !ended(Ended(next: inner))\n",
+    "}\n",
+    "const fn from_mid(m: Mid) -> bool => !ended(Ended(next: m))\n",
+    "const fn from_chain_opt(c: Chain?) -> bool => !ended(Ended(next: c))\n",
+    "const fn from_ended_opt(e: Ended?) -> bool => !ended(Ended(next: e))\n",
+    "const fn from_mid_opt(m: Mid?) -> bool => !ended(Ended(next: m))\n",
+    "test concrete_direct { assert ended(Ended()) && !ended(Ended(next: Ended())) && via_let() }\n",
+    "test sub_abstract { assert from_mid(Sub()) && !ended(Sub(next: Sub())) }\n",
+    "test optional_forwarding {\n",
+    "    let chain_val: Chain = Ended()\n",
+    "    let mid_val: Mid = Sub()\n",
+    "    assert !from_chain_opt(null) && from_chain_opt(chain_val)\n",
+    "    assert from_chain_opt(Ended(next: Ended()).next)\n",
+    "    assert !from_ended_opt(null) && from_ended_opt(Ended())\n",
+    "    assert !from_mid_opt(null) && from_mid_opt(mid_val)\n",
+    "    assert Holder().head != null\n",
+    "}\n",
+);
+
+/// TYPE-3, TYPE-6 (#3013): runs concrete-to-abstract recursive field
+/// construction and optional-subtype forwarding on the hgraph SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn concrete_subtype_for_abstract_recursive_field_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("abstract-recursive-sdk");
+    let source = write(
+        &root,
+        "audit.abstract_recursive.hgl",
+        ABSTRACT_RECURSIVE_SOURCE,
+    );
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

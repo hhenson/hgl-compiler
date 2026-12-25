@@ -73,6 +73,8 @@ mod part_equality;
 mod private_natives;
 #[path = "emit/providers.rs"]
 mod providers;
+#[path = "emit/recursive_construction.rs"]
+mod recursive_construction;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
 #[path = "emit/returning_values.rs"]
