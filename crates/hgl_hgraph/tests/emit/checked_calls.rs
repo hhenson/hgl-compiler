@@ -50,6 +50,149 @@ fn lifted(x: i64, y: i64) -> i64 => pick(x, y)
     assert!(!text.contains("1.5"), "{text}");
 }
 
+/// GEN-6g, UNIT-8, EXPR-5: inherited operator aggregate-literal defaults
+/// specialize against the selected candidate's concrete parameter type across
+/// generic, non-generic, nullable, non-nullable, and generic-candidate forms,
+/// while an incompatible nullable candidate still emits `null` (#3058).
+#[test]
+fn an_inherited_aggregate_default_specializes_against_the_candidate() {
+    let text = module(emit(&[(
+        "m.hgl",
+        "module m
+const fn wrap<W>(x: W) -> W => x
+operator pick_list<T, C>(value: T, by: C? = [1]) -> i64
+impl const fn pick_list(value: i64, by: list<f64>?) -> i64 => if by == null { 0 } else { 10 }
+impl const fn pick_list(value: str, by: str?) -> i64 => if by == null { 0 } else { 10 }
+operator empty_list<T, C>(value: T, by: C? = []) -> i64
+impl const fn empty_list(value: i64, by: list<i64>?) -> i64 => if by == null { 0 } else { 10 }
+operator pick_required<T, C>(value: T, by: C = [1]) -> i64
+impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10
+# Known validation limit (#812, GEN-6b.2): `main` currently accepts narrowing
+# `any?` to `list<f64>?`; this checks non-generic default emission only.
+operator pick_any(value: i64, by: any? = [1]) -> i64
+impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { 0 } else { 10 }
+operator pick_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64
+impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { 0 } else { 10 }
+const fn c_pick_list() -> i64 => pick_list(7)
+const fn c_empty_list() -> i64 => empty_list(7)
+const fn c_pick_required() -> i64 => pick_required(7)
+const fn c_pick_any() -> i64 => pick_any(7)
+const fn c_pick_generic() -> i64 => pick_generic(1.5)
+const fn c_pick_null() -> i64 => pick_list(\"hi\")
+fn g_pick_list(x: i64) -> i64 => pick_list(x)
+fn g_empty_list(x: i64) -> i64 => empty_list(x)
+fn g_pick_generic(x: f64, y: list<f64>) -> i64 => pick_generic(x, y)
+",
+    )]));
+    let body_of = |name: &str| {
+        let marker = format!("::hgraph::Int {name}_hgl()");
+        let start = text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker}:\n{text}"));
+        let end = text[start..].find("\n}").unwrap();
+        &text[start..start + end]
+    };
+    for name in [
+        "c_pick_list",
+        "c_empty_list",
+        "c_pick_required",
+        "c_pick_any",
+        "c_pick_generic",
+    ] {
+        let body = body_of(name);
+        assert!(
+            !body.contains("::std::nullopt"),
+            "{name} must specialize its inherited default instead of falling back to null:\n{body}"
+        );
+    }
+    let float_list = "::hglrt::list<::hgraph::Float>{static_cast<::hgraph::Float>(1)}";
+    assert!(
+        body_of("c_pick_list").contains(float_list),
+        "c_pick_list should construct a list<f64>:\n{}",
+        body_of("c_pick_list")
+    );
+    assert!(
+        body_of("c_empty_list").contains("::hglrt::list<::hgraph::Int>{}"),
+        "c_empty_list should construct a typed list<i64>:\n{}",
+        body_of("c_empty_list")
+    );
+    assert!(
+        body_of("c_pick_required").contains(float_list),
+        "c_pick_required should construct a list<f64>:\n{}",
+        body_of("c_pick_required")
+    );
+    assert!(
+        body_of("c_pick_any").contains(float_list),
+        "c_pick_any should construct a list<f64>:\n{}",
+        body_of("c_pick_any")
+    );
+    assert!(
+        body_of("c_pick_generic")
+            .contains("i_::wrap_hgl::of_f64_hgl(static_cast<::hgraph::Float>(1))"),
+        "c_pick_generic should call wrap<f64>(1.0):\n{}",
+        body_of("c_pick_generic")
+    );
+    assert!(
+        body_of("c_pick_null").contains("::std::nullopt"),
+        "c_pick_null should fall back to null:\n{}",
+        body_of("c_pick_null")
+    );
+}
+
+/// GEN-6b.4, TYPE-8, EXPR-5: a candidate taking `any` or `any?` preserves the
+/// operator's concrete aggregate type when emitting inherited defaults, rather
+/// than erasing `[]` to `Unknown` or re-inferring `[1]` as `list<i64>` (#3058).
+#[test]
+fn a_boxing_candidate_keeps_its_operators_aggregate_default() {
+    let text = module(emit(&[(
+        "m.hgl",
+        "module m
+operator box_empty(value: i64, by: list<i64> = []) -> i64
+impl const fn box_empty(value: i64, by: any) -> i64 => value
+operator box_empty_opt(value: i64, by: list<i64> = []) -> i64
+impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value
+operator box_floats(value: i64, by: list<f64> = [1]) -> i64
+impl const fn box_floats(value: i64, by: any) -> i64 => value
+operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64
+impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value
+operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64
+impl const fn box_gen_empty(value: i64, by: any) -> i64 => value
+operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64
+impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10
+const fn c_empty() -> i64 => box_empty(7)
+const fn c_empty_opt() -> i64 => box_empty_opt(7)
+const fn c_floats() -> i64 => box_floats(7)
+const fn c_floats_opt() -> i64 => box_floats_opt(7)
+const fn c_gen_empty() -> i64 => box_gen_empty(7)
+const fn c_gen_floats() -> i64 => box_gen_floats(1.5)
+",
+    )]));
+    let body_of = |name: &str| {
+        let marker = format!("::hgraph::Int {name}_hgl()");
+        let start = text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker}:\n{text}"));
+        let end = text[start..].find("\n}").unwrap();
+        &text[start..start + end]
+    };
+    let empty_ints = "::hglrt::list<::hgraph::Int>{}";
+    let float_list = "::hglrt::list<::hgraph::Float>{static_cast<::hgraph::Float>(1)}";
+    for name in ["c_empty", "c_empty_opt", "c_gen_empty"] {
+        let body = body_of(name);
+        assert!(
+            !body.contains("::std::nullopt") && body.contains(empty_ints),
+            "{name} should box a typed empty list<i64>:\n{body}"
+        );
+    }
+    for name in ["c_floats", "c_floats_opt", "c_gen_floats"] {
+        let body = body_of(name);
+        assert!(
+            !body.contains("::std::nullopt") && body.contains(float_list),
+            "{name} should box list<f64> [1.0] rather than list<i64>:\n{body}"
+        );
+    }
+}
+
 /// FN-11: the instance a default calls is written where a lifted call's input
 /// is given, as the default stands for one that is not valid (#2887).
 #[test]
