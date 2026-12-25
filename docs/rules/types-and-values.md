@@ -8,17 +8,23 @@ analyser: partial
 
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
 optimiser: done
 
 - Splits a string append's `+` chain into ordered pieces where their reads are independent of the destination and evaluation order is preserved (EXPR-3).
+- Plans `+=` of a `bytes` in place, in a `var`, a `state`, a `cache`, a `var` parameter or a part of one, and says which constant expressions may make a `bytes` (TYPE-24, #2824).
 
 hgraph: partial
 
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
+- `bytes` is the runtime library's own type, in one block or several that its copies share: equal, ordered and hashed by its octets, however they are cut (#2823).
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
+- `data += piece` of a `bytes` writes to the place where it is. A short piece is copied into its last block, which starts small and grows; a long one shares its blocks; a value taken before is unchanged (EXPR-3, #2824).
+- The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). So it is of a constant expression that value code or a hook gives to a `const` parameter (FN-1). Tests: `bytes_in_blocks`, `demo.octets`.
+- Pending the pins: TYPE-24 itself, core's `+` of two `bytes` (OPS-1) and `contiguous` (OPS-16). The runtime library has `add__bytes_bytes` and `fn_contiguous`; until core declares them a program has no `+` or `+=` of `bytes` (#2824).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
@@ -56,21 +62,29 @@ analyser: partial
 lowering: partial
 
 - Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
-  generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
+  generic arguments, a type pack among them, written last (`template <class... Ts_>`, #1689).
+  A struct with a pack is a parent and has parents, and passes its pack on inside a
+  parent's own pack (GEN-10).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
-- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
+- Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
+  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
+  with hgraph as an atomic value and converting `atomic<Child>` connections with
+  `hglrt::atomic_parent` (#2778 part 1).
+- Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
+  structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
-  struct pack other than a last one that fields name as a tuple's position (GEN-10).
+  second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
 
 ## TYPE-4
 
@@ -91,7 +105,7 @@ analyser: partial
 - A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
 - A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
-- A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance of a generic declaration that binds a parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
+- A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds the parameter to `signal` rejects at the call that makes it (GEN-7, I11).
 
 hgraph: partial
 
@@ -224,7 +238,7 @@ analyser: partial
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
-- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -249,7 +263,10 @@ hgraph: partial
   fields and a source-located diagnostic for an unsupported dictionary field.
 - Writes an atomic of a list, a set or a dictionary, `atomic<list<i64>>`, as one
   endpoint of the whole collection (`emit/wholes.rs`), which a `burst` gives
-  (SVC-16).
+  (SVC-16). hgraph registers it by its name, so a concrete struct in it is
+  named (`hglrt::type_named`) whether or not it has a nominal bundle, and one
+  that has none is a scalar of hgraph's, as a position of an atomic tuple
+  must be (#2906).
 - Writes an atomic of a tuple, and of a nullable composite, `atomic<Quote?>` and
   `atomic<list<i64>?>`, as one endpoint of the whole value or a null, whose
   delta is that optional (TYPE-16) (#2562).
@@ -308,9 +325,13 @@ hgraph: partial
   struct connection whose field is a `TS<Optional<Order>>` child, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
-- Left: Reports abstract temporal structs, structs with unsupported generic value
+- Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
+  a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
+  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
+  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+- Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
-  value), a tuple field with no position (#1173) or an atomic one, a tuple as a
+  value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
   bundles with unsupported field or type argument schemas, atomic children of
   tuples, a nullable list, set or
@@ -322,8 +343,7 @@ hgraph: partial
   such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
   nullable tuple with a collection or an atomic position is reported, and so is
   a delta published to one, a key that is a set, a dictionary, a fixed list or
-  a nullable, or a tuple or list of one, and a trace of a list or a dictionary that holds an
-  atomic (TST-5, #1429). The family dispatch
+  a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -342,14 +362,20 @@ analyser: partial
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
   a parameter's default (GEN-5d, #2376).
+- A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
+  a node, a graph or a lifted value function, and at a `T` or `T?` that the
+  call writes, its place expects, or a function type gives as such a list. An
+  input an earlier argument decided takes no other size (GEN-2b), and a result
+  and a typed `let` are held to their own type.
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an
   operator candidate over `list<T, N>` is not admitted for an unsized list.
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
-- Left: A fixed-size connection is rejected at an unsized input of a node, a
-  graph or a lifted value function (#1045, #1047). An unsized pattern does not
+- Left: A temporal candidate over `list<T>` does not take a fixed-size
+  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
   (#1046). A live
   local list extent can pass source checking (#929).
@@ -366,8 +392,14 @@ hgraph: partial
   list uses hgraph's native `TSL<S, 0>` and an empty `std::array`. Its bundle
   field keeps the zero extent. A comprehension or map whose fixed result has
   no position is wired as a constant.
+- A size worked out from a struct's own generic value parameter, `list<i64, N + 1>`
+  or the argument of `Box<N + 1>`, by `+`, `-`, `*`, `//`, `%` and negation, is a C++
+  constant expression of the struct's template (#2459).
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
+  A lifted call waits until every position of its connection is valid (FN-12).
+- Left: a fixed-size connection given to an unsized input of a node or a graph
+  is reported (`WIRE_FIXED_LIST`, #1045).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
@@ -417,7 +449,7 @@ hgraph: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an empty tuple field, #1173, say) are declined. A generic
+  bundle is declined (an atomic tuple position, say) are declined. A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
@@ -434,7 +466,7 @@ parser: done
 
 - `endpoint<T>` is a type of one argument; `ref` starts no type, so `ref<f64>`, `list<ref<f64>>` and `ref<ref<f64>>` are syntax errors
 
-analyser: done
+analyser: partial
 
 - Native value declarations accept an endpoint as the element of a positional or named endpoint pack under FN-8. Endpoint types in ordinary storage and results reject.
 
@@ -443,7 +475,10 @@ analyser: done
 - In a graph a temporal operator candidate's `signal` parameter, an option among them, takes a connection of any type, as a function's does: it is matched and bound so (GEN-5, GEN-6)
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
+- An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
+- A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
+- Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
 
 lowering: partial
 
@@ -487,8 +522,7 @@ analyser: partial
   including when the binding leaves its type unwritten (CTRL-10). An `any` gives
   `any?` (#2073).
 - A `null` is no value of an `any`, written alone or as what a block or an `if`
-  comes to (CTRL-10, TYPE-8, #2121). Left: the null branch of an `if` whose other
-  branch has a value, `if c { 1 } else { null }`, which only the target refuses.
+  comes to, whatever its other branch is (CTRL-10, TYPE-8, #2121, #1293).
 
 lowering: partial
 
@@ -528,6 +562,11 @@ hgraph: partial
   the library publishes a delta that gives
   every position as the whole value, one that gives none as no tick, and
   fails on one that gives some (TYPE-16, #1777).
+- A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
+  is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
+  validity, so an optional field with no value could not be told from a null one. The library fails
+  without a code on one that only the run gives, where the nullable has a value. From a null it
+  takes nothing (TYPE-16h, TYPE-16i).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), and a
@@ -582,19 +621,18 @@ hgraph: partial
 
 analyser: partial
 
-- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), a tuple of each position's delta under a `?`, and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary and a struct
+- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
-- Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field; none is assigned (`binding.immutable`)
+- Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field and `removed` (`set<str>`), but where a field has that name, a tuple's `updated` (a tuple of each position's delta under a `?`) and `removed` (`set<i64>`); none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)
 - A generic graph instance fills inferred types inside a retained `delta<T>` wrapper, derives a property's type from its settled base and fits a constructor's property value (GEN-7, EXPR-5, EXPR-7).
-- A delta that is another type the language has, a scalar's, a tuple's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
+- A delta that is another type the language has, a scalar's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
-- Left: nonempty tuple deltas still use a tuple of nullable entries.
-  Implement `updated`, the contextual tuple literal and constructor, and
-  `removed` on tuple and struct deltas (TYPE-16i).
+- A tuple of the type of `updated`, written out or held, is taken where the tuple's delta is expected, with nothing removed: a widening (GEN-5d). A `tuple<A, B>` itself is not (TYPE-16d)
+- A constant name in a struct's `removed` that is no field is `member.unknown`, a constant position in a tuple's outside it `delta.index_bounds`, and either beside a value that cannot be null `delta.overlap` (TYPE-16i). One that a generic value parameter gives is judged in each instance (GEN-7)
 
 lowering: partial
 
@@ -605,7 +643,7 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
-- Left: report and apply struct and tuple child removals (TYPE-16i, END-3).
+- Publishing a struct's or a tuple's delta takes the value of each part in `removed`. A name that is no field fails with `value.no_field`, and a position outside the tuple with `value.index_out_of_range` (TYPE-16i). One that is not valid is left as it is (TYPE-16h). What a read of one names is under END-3.
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
@@ -659,8 +697,7 @@ hgraph: partial
 - Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). Limits: a `str` is written with Rust's `Debug` escapes, which are not HGL's literal writer (U+0000 is `\0`, #1667), in the key and in the text.
 - Ordinary structs holding Type retain their value layout and omit auxiliary delta layouts under the proposed TYPE-16 rule. Storage dependencies are computed once after fields resolve and reused across emitted modules. Indexed dependencies retain their source keys and use concrete generic/pack projection at each application; unselected Type members do not count as stored. The existing GEN-13 instance/type-size bounds produce a checked limit result and a source diagnostic or clean target decline.
 - Enum generic arguments use their declared enum name in text; qualified identity remains separate, including inside compound constant arguments.
-- Left: Type-containing connections (#907), primitive type-call operands left untyped
-  by their checker stub (#874), and unresolved anonymous-function query operands (#906)
+- Left: Type-containing connections (#907) and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
   reject at source against its enclosing `Type` result (#906).
 

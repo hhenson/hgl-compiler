@@ -29,6 +29,7 @@ fn the_tick_of_a_nodes_own_result_is_not_read() {
         ("dict<i64, i64>", "modified(out[at])", 18),
         ("dict<i64, i64>", "delta_value(out[1])", 21),
         ("Quote", "modified(out.bid)", 18),
+        ("Quote", "modified(getattr_(out, \"bid\"))", 18),
         ("Quote", "delta_value(out.bid)", 21),
         ("Quote", "modified(out.sizes[at])", 18),
         ("Quote", "delta_value(out.prices)", 21),

@@ -21,6 +21,7 @@ mod phases;
 mod recursive_graphs;
 mod scheduled_admission;
 mod scheduler_and_alarm;
+mod signal_arguments;
 mod signal_options;
 mod signal_positions;
 mod sources;

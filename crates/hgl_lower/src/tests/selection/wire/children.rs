@@ -1,6 +1,6 @@
 //! Inspect the flat graph runs for child reads, construction and rebinding.
 
-use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, steps, wire};
+use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
@@ -244,6 +244,41 @@ fn positions_and_keys_have_distinct_selection_rules() {
             ..
         }
     ));
+}
+
+/// EXPR-7, TYPE-9 (#1404): a position of an atomic tuple and an ordinary index
+/// into an atomic list, whose list has no children to follow, are each a child
+/// of the one endpoint. A live index into such a list and an entry of an
+/// atomic dictionary are not lowered.
+#[test]
+fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "fn price(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]\n",
+            "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[0]\n",
+            "fn last(xs: atomic<list<i64>>) -> i64 => xs[-1]\n",
+            "fn live(xs: atomic<list<i64>>, i: i64) -> i64 => xs[i]\n",
+            "fn entry(book: atomic<dict<str, i64>>) -> i64 => book[\"a\"]\n",
+        ),
+    )]);
+    let run = steps(&program, "price");
+    assert_eq!(run.len(), 1);
+    assert!(matches!(
+        child(&run[0]).1,
+        Selector::Member { index: 0, .. }
+    ));
+    for name in ["first", "last"] {
+        let run = steps(&program, name);
+        assert_eq!(run.len(), 1, "{name}");
+        assert!(matches!(child(&run[0]).1, Selector::At { .. }), "{name}");
+    }
+    for name in ["live", "entry"] {
+        let at = At::new(&program, name, 0);
+        let lowered = crate::tests::value(&at.site(false, true), returned(at.body));
+        assert!(lowered.is_err(), "{name}");
+    }
 }
 
 /// EXPR-2, CTRL-14: a later list entry can capture the connection bound

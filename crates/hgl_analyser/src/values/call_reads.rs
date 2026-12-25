@@ -12,20 +12,20 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
-use super::calls::unread_call_kind;
+use super::calls::{function_pair, unread_call_kind};
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, open, removes, whole};
 use super::lifting::{join_categories, preferred_call_role};
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes};
+use super::slots::{Slot, Takes, takes_any_size};
 use super::{Fact, Read, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
     self, Callee, EndpointOperation, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Program, Role};
+use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Role};
 use crate::types::{CallArguments, Detail, FunctionType, GenericKind, NamedKind, Signature, Type};
 use crate::{codes, error, local_error};
 
@@ -263,6 +263,7 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
         Fact::Present(local) | Fact::Valid(local) | Fact::Success(local) | Fact::Failure(local) => {
             Some(local)
         }
+        Fact::Struct(local, _) => Some(local),
         Fact::AllValid(_)
         | Fact::ChildValid(_)
         | Fact::DeferredChildGuard { .. }
@@ -516,15 +517,32 @@ impl<'a> Typer<'a> {
         {
             return self.endpoint(operation, &name, &list);
         }
-        // GEN-19: with a constant name, core's `getattr_` is the read
-        // `x.name`, whatever candidates the operator has.
-        if let Some(read) = self.constant_member_read(
-            self.env.program.operand_use(node.owner, node.used),
-            (module, declarations),
-        ) {
+        self.written_call(&name, &list, (module, declarations), expected, None)
+    }
+
+    /// A call written with its callee's name, its generic arguments written
+    /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
+    /// the read `x.name`, whatever candidates the operator has.
+    /// GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
+    /// tuple is the read `x[k]`.
+    pub(super) fn written_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        let call = self.env.program.operand_use(list.owner, list.used);
+        if let Some(read) = self.constant_member_read(call, name, found, generics) {
             return read;
         }
-        self.call_named(&name, &list, (module, declarations), expected, None)
+        if generics.is_none()
+            && let Some(read) = self.written_index_read(call, found)
+        {
+            return read;
+        }
+        self.call_named(name, list, found, expected, generics)
     }
 
     /// A call of what `name` is bound to: `declarations` of a module.
@@ -625,7 +643,7 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             };
-            let settled = !expected.is_some_and(open);
+            let settled = !expected.is_some_and(|ty| self.place_settles_late(ty));
             return self.construct(name, list, module, declaration, given, settled);
         }
         // TYPE-7: "A call of the enum's name constructs a member."
@@ -1062,6 +1080,8 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
+                any_size: takes_any_size(&parameter.ty),
             })
             .collect();
         let options: Vec<_> = signature
@@ -1283,10 +1303,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
-        let result = match &self.env.program.modules[module].details[declaration] {
-            Detail::Callable(signature) => signature.result.as_ref(),
-            _ => None,
-        };
         let target = &self.env.program.modules[module].declarations[declaration];
         let reads_activity = Some(module) == self.env.program.core()
             && target.kind == DeclarationKind::NativeFunction(Role::Value)
@@ -1300,19 +1316,9 @@ impl<'a> Typer<'a> {
         {
             return query;
         }
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            let evaluating = typer.modes.take_eval();
-            typer
-                .call_function_with(
-                    name,
-                    list,
-                    (module, declaration),
-                    expected,
-                    given,
-                    (evaluating, false),
-                )
-                .0
-        }) {
+        if let Some(call) =
+            self.defer_function_call(name, list, (module, declaration), expected, given)
+        {
             return call;
         }
         // TIME-9: "`removed_value` of a window that is `out` or a place in it
@@ -1423,29 +1429,4 @@ impl<'a> Typer<'a> {
         }
         (kind, ty)
     }
-}
-
-/// The value and temporal definitions of one name, where declared.
-fn function_pair(
-    program: &Program,
-    module: usize,
-    declarations: &[usize],
-) -> (Option<usize>, Option<usize>) {
-    let mut value = None;
-    let mut temporal = None;
-    for &index in declarations {
-        match program.modules[module].declarations[index].kind {
-            DeclarationKind::Function(Role::Value)
-            | DeclarationKind::NativeFunction(Role::Value) => {
-                value.get_or_insert(index);
-            }
-            DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::NativeFunction(Role::Temporal)
-            | DeclarationKind::Interface(_) => {
-                temporal.get_or_insert(index);
-            }
-            _ => {}
-        }
-    }
-    (value, temporal)
 }

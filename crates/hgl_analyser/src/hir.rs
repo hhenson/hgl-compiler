@@ -1013,7 +1013,8 @@ pub enum ExprKind {
     /// instance that supplies the pack's keys (GEN-7, GEN-17). Each
     /// instance rereads the body and unrolls one pass per key.
     DeferredPackKeyLoop,
-    /// A membership test or branch awaiting its instance's pack keys (CTRL-16).
+    /// A membership test, a test of a type, or a branch on one, awaiting its
+    /// instance's pack keys or types (CTRL-16, EXPR-34).
     DeferredPackCondition,
     /// An immutable graph binding read where a null test proved its
     /// presence, before the instance has determined its ordinary type (ERR-12).
@@ -1037,9 +1038,11 @@ pub enum ExprKind {
     /// endpoint whether or not it is valid, and is named, not read:
     /// `child` is the [`ExprKind::Index`] or [`ExprKind::Field`] a read
     /// of it is written as, rooted at the input's [`ExprKind::Local`].
+    /// `invalidate(out.bid)` is one of a place in the node's own `out`
+    /// (END-11).
     ChildEndpoint {
         /// The operation: `valid`, `all_valid`, `modified`,
-        /// `delta_value` or `last_modified`.
+        /// `delta_value`, `last_modified` or `invalidate`.
         operation: EndpointOperation,
         /// The child.
         child: Box<Expr>,
@@ -1133,11 +1136,14 @@ pub enum ExprKind {
         /// The operand.
         operand: Box<Expr>,
     },
-    /// A unary minus awaiting its operand's type in a graph.
+    /// A unary minus, or a configured `!`, awaiting its operand's type in
+    /// a graph.
     DeferredNegation {
+        /// The unary form written in source.
+        operator: UnaryOperator,
         /// The operator this symbol binds.
         identity: OperatorRef,
-        /// The source location of the minus itself.
+        /// The source location of the symbol itself.
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
@@ -1258,8 +1264,9 @@ pub enum ExprKind {
     /// The expression's type is already the enum it constructs (TYPE-7).
     DeferredEnumFrom(Box<Expr>),
     /// A field of a struct value, `quote.bid`; a property of a native
-    /// value, `clock.now`; or a property of a delta that is a type of
-    /// its own, `change.added` (TYPE-16).
+    /// value, `clock.now`; a property of a delta that is a type of
+    /// its own, `change.added` (TYPE-16); or [`IS_CONTIGUOUS`] of a
+    /// `bytes`, its one member, at 0 (TYPE-24).
     Field {
         /// The value.
         base: Box<Expr>,
@@ -1271,7 +1278,9 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A graph member read awaiting the base type of a selected instance.
+    /// A member read awaiting a selected instance: the base type of a
+    /// graph's, or the name of one in a hook that a generic value
+    /// parameter gives (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,
@@ -1316,6 +1325,16 @@ pub enum ExprKind {
         success: bool,
         /// The result tested.
         value: Box<Expr>,
+    },
+    /// `x is S`: a bool, whether the value given is an S, or of a struct
+    /// that inherits from it (EXPR-34).
+    StructTest {
+        /// The value tested, as it is: a `T?` is not read for its T.
+        value: Box<Expr>,
+        /// S, the type asked for.
+        of: Type,
+        /// True where a test that holds proves the binding tested an S.
+        proves: bool,
     },
     /// `binding.value` or `binding.error`: the payload of a result that
     /// a guard has proved a success, or a failure (ERR-3).
@@ -1391,6 +1410,10 @@ pub enum ExprKind {
     /// alias is present (ERR-12). The inner read retains its endpoint
     /// admission and failure checks (ERR-14, TIME-1).
     PresentChild(Box<Expr>),
+    /// A read of an immutable binding as the struct that a test has proved
+    /// it holds (EXPR-34): the read has that struct's type, and the read
+    /// inside it the binding's own.
+    ProvedStruct(Box<Expr>),
     /// `capture(callable, args...)`: a temporal error boundary around
     /// the call it holds (ERR-7).
     Capture(Box<Expr>),
@@ -1508,6 +1531,10 @@ pub enum ErrorPart {
 /// where it holds null (ERR-12; the catalogue's `value.null`).
 pub const NULL_READ_CODE: &str = "value.null";
 
+/// TYPE-24: the one member of a `bytes`, a read-only `bool`: whether its
+/// octets are in one block.
+pub const IS_CONTIGUOUS: &str = "is_contiguous";
+
 /// Where a failure raised by a place is raised (ERR-5: "This rule says
 /// what raised means"), for a result given where its T is expected
 /// ([`ExprKind::Raised`]) and a null read where a T is expected
@@ -1622,6 +1649,10 @@ pub struct ContextualArgument {
     /// The type it has with nothing expected of it, once its graph values
     /// settle: what it says of the callee's generic parameters (GEN-2).
     pub offers: Option<Type>,
+    /// True where it says so only of what no other argument decides: a list
+    /// whose entries differ, though they fit the first, has no type where one
+    /// may yet be expected of it (EXPR-9).
+    pub last: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
@@ -2032,6 +2063,10 @@ pub struct TypePackArgument {
     pub reflected: Option<ReflectedInputs>,
     /// Each type's name or position in the same order (GEN-17).
     pub keys: Vec<PackKey>,
+    /// The types are one pack of the enclosing declaration's, whole, and the
+    /// call gives on the function that names its entries: this pack has the
+    /// same keys as that one (GEN-17a).
+    pub keys_forwarded: bool,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2060,6 +2095,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 
@@ -2075,6 +2111,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 
@@ -2521,11 +2558,13 @@ impl Expr {
             | ExprKind::DeferredMember { base: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
             | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }
@@ -2713,11 +2752,13 @@ impl Expr {
             | ExprKind::DeferredMember { base: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
             | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }

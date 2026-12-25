@@ -402,6 +402,8 @@ fn split_lines(text: &str) -> Vec<&str> {
 fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     let lines = split_lines(text);
     let starts = |line: &str| {
+        // A declaration of the test scope is indented in its block.
+        let line = line.trim_start();
         let line = line.strip_prefix("export ").unwrap_or(line);
         [
             "fn ",

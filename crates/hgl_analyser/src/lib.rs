@@ -108,6 +108,7 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+mod ordinary;
 pub mod pack_slots;
 mod pack_types;
 mod phases;
@@ -143,6 +144,7 @@ pub use pipeline::{
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
+mod warnings;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
@@ -259,6 +261,13 @@ pub mod codes {
     pub const NAME_RESERVED: &str = "name.reserved";
     /// A function-typed binding hides a function or operator (UNIT-12).
     pub const NAME_HIDES_FUNCTION: &str = "name.hides_function";
+    /// A local hides a module, imported or prelude name (UNIT-12).
+    pub const NAME_HIDES_DECLARATION: &str = "name.hides_declaration";
+    /// `@suppress_warning` names no warning of the catalogue (ERR-10).
+    pub const WARNING_UNKNOWN: &str = "warning.unknown";
+    /// An expression statement without a call, an assignment or a `return`
+    /// (ERR-10).
+    pub const STATEMENT_NO_EFFECT: &str = "statement.no_effect";
     /// A generic type's name stands before a `<` that does not open its
     /// arguments (GEN-14).
     pub const GENERIC_INVALID_APPLICATION: &str = "generic.invalid_application";
@@ -318,7 +327,8 @@ pub mod codes {
     /// the execution code `schedule.non_positive_duration`.
     pub const SCHEDULE_DURATION_BOUNDS: &str = "schedule.duration_bounds";
     /// `endpoint<T>` other than as the whole type of a native value
-    /// function's parameter (TYPE-12).
+    /// function's parameter (TYPE-12), so that source has no place to keep a
+    /// borrow past its call (core's LIFT-23).
     pub const ENDPOINT_POSITION: &str = "endpoint.position";
     /// A node's construct inside a block of a temporal function
     /// (TIME-3, TIME-5).
@@ -427,7 +437,8 @@ pub mod codes {
     /// The catalogue row is proposed.
     pub const CONSTANT_FAILURE: &str = "constant.failure";
     /// An endpoint operation given what is no temporal input of its
-    /// function and not `out` (TIME-9).
+    /// function and not `out` (TIME-9; core's LIFT-15: a value held is no
+    /// endpoint to borrow).
     pub const ENDPOINT_ARGUMENT: &str = "endpoint.argument";
     /// A payload read under manual admission that no guard dominates
     /// (TIME-4).
@@ -556,6 +567,14 @@ pub mod codes {
     /// A function is called, or a struct applied, with generic
     /// arguments its `requires` does not hold for (GEN-3, GEN-16).
     pub const REQUIRES_UNMET: &str = "requires.unmet";
+    /// A type or a value that a membership lists and every call rejects
+    /// (GEN-16i).
+    pub const REQUIRES_EXCLUDED: &str = "requires.excluded";
+    /// A use whose options the requirement that states it does not name
+    /// (GEN-16i).
+    pub const REQUIRES_INCOMPLETE: &str = "requires.incomplete";
+    /// A requirement that states no use in the body (GEN-16i).
+    pub const REQUIRES_UNUSED: &str = "requires.unused";
     /// A test of a requirement that comes, with a negation on the way,
     /// to a candidate whose `requires` it is already testing with the
     /// same types (GEN-16). The catalogue's row is proposed.
@@ -645,6 +664,12 @@ pub mod codes {
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";
 
+    /// GEN-37 (proposed): a candidate of `getattr_` or `setattr_` for a type
+    /// whose members are the language's own.
+    pub const IMPL_MEMBER: &str = "impl.member";
+    /// GEN-38 (proposed): a candidate of `getitem_` or `setitem_` for a type
+    /// whose brackets are the language's own.
+    pub const IMPL_INDEX: &str = "impl.index";
     /// GEN-6: a call can match two declared candidates equally.
     pub const OPERATOR_CANDIDATES_TIE: &str = "operator.candidates_tie";
     /// A sequence literal admits list and set readings at an operator call (GEN-5).

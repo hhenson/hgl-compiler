@@ -46,7 +46,7 @@ fn pair(price: i64) -> tuple<i64, rolling_window<i64, 3>> {
 }
 
 fn pair_arrivals(pair: tuple<i64, rolling_window<i64, 3>>) -> tuple<i64?, i64?> {
-    when modified(pair) { return delta_value(pair) }
+    when modified(pair) { return delta_value(pair).updated }
 }
 
 fn pair_changes(price: i64) -> tuple<i64?, i64?> => pair_arrivals(pair(price))

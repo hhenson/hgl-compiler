@@ -810,3 +810,74 @@ fn an_atomic_of_another_type_is_no_index() {
         checked.report
     );
 }
+
+/// EXPR-7, EXPR-5, FN-3 (#2067): an atomic is indexed as its payload is, so
+/// its element's type, its index's and a tuple's bounds are the payload's.
+#[test]
+fn an_atomic_is_indexed_as_its_payload() {
+    let rejected = module(concat!(
+        "fn wrong(pair: atomic<tuple<i64, str>>) -> bool => pair[0]\n",
+        "fn field(pair: atomic<tuple<i64, str>>) -> i64 => pair[1]\n",
+        "fn position(pair: atomic<tuple<i64, str>>) -> i64 => pair[2]\n",
+        "fn below(pair: atomic<tuple<i64, str>>) -> i64 => pair[-1]\n",
+        "fn live(pair: atomic<tuple<i64, str>>, i: i64) -> i64 => pair[i]\n",
+        "fn wrong_fixed(xs: atomic<list<i64, 2>>) -> str => xs[0]\n",
+        "fn wrong_index(xs: atomic<list<i64, 2>>) -> i64 => xs[\"a\"]\n",
+        "fn wrong_book(xs: atomic<dict<str, i64>>) -> str => xs[\"a\"]\n",
+        "fn wrong_key(xs: atomic<dict<str, i64>>) -> i64 => xs[4]\n",
+        "fn past(xs: atomic<list<i64, 2>>) -> i64 => xs[2]\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:2:52 type/type.mismatch EXPR-5",
+            "m.hgl:3:51 type/type.mismatch EXPR-5",
+            "m.hgl:4:59 type/tuple.index EXPR-7",
+            "m.hgl:5:56 type/tuple.index EXPR-7",
+            "m.hgl:6:63 phase/connection.as_constant FN-3",
+            "m.hgl:7:52 type/type.mismatch EXPR-5",
+            "m.hgl:8:55 type/type.mismatch EXPR-5",
+            "m.hgl:9:53 type/type.mismatch EXPR-5",
+            "m.hgl:10:55 type/type.mismatch EXPR-5",
+            "m.hgl:11:48 type/list.index EXPR-7",
+        ],
+        "{}",
+        rejected.report
+    );
+    let accepted = module(concat!(
+        "fn price(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]\n",
+        "fn field(pair: atomic<tuple<i64, str>>) -> str => pair[1]\n",
+        "fn plus(pair: atomic<tuple<i64, str>>) -> str => pair[0 + 1]\n",
+        "fn last(xs: atomic<list<i64, 2>>) -> i64 => xs[-1]\n",
+        "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[-2]\n",
+        "fn live(xs: atomic<list<i64, 2>>, i: i64) -> i64 => xs[i]\n",
+        "fn amount(xs: atomic<dict<str, i64>>) -> i64 => xs[\"a\"]\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+}
+
+/// EXPR-7, GEN-7 (#2067): the same where the atomic settles in an instance.
+#[test]
+fn an_atomic_that_settles_is_indexed_as_its_payload() {
+    let checked = module(concat!(
+        "fn first<T>(value: T) -> i64 => value[0]\n",
+        "fn third<T>(value: T) -> i64 => value[2]\n",
+        "fn entry<T>(value: T) -> i64 => value[\"a\"]\n",
+        "fn good(pair: atomic<tuple<i64, str>>) -> i64 => first(pair)\n",
+        "fn listed(xs: atomic<list<i64>>) -> i64 => third(xs)\n",
+        "fn keyed(xs: atomic<dict<str, i64>>) -> i64 => entry(xs)\n",
+        "fn outside(pair: atomic<tuple<i64, str>>) -> i64 => third(pair)\n",
+        "fn mistyped(pair: atomic<tuple<str, i64>>) -> i64 => first(pair)\n",
+        "fn no_key(xs: atomic<list<i64>>) -> i64 => entry(xs)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:53 type/tuple.index EXPR-7",
+            "m.hgl:9:54 type/type.mismatch EXPR-5",
+            "m.hgl:10:44 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

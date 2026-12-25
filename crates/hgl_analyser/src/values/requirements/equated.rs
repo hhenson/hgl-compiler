@@ -6,7 +6,7 @@ use hgl_diagnostics::Location;
 
 use super::conjoined_relations;
 use crate::body::terms::Predicate;
-use crate::program::Binding;
+use crate::program::{Binding, Declaration};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
 };
@@ -28,6 +28,45 @@ impl Typer<'_> {
             .generics
             .iter()
             .find(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+    }
+
+    /// GEN-3: what each positive equality of the `requires` of `declaration`,
+    /// whose parameters are `generics`, lets settle: a value parameter that is
+    /// one side of it, with the parameters that the other side names.
+    pub(in crate::values) fn equated_parameters(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+    ) -> Vec<(usize, Vec<usize>)> {
+        let mut conjuncts = Vec::new();
+        if let Some(condition) = declaration.written_condition(self.env.program) {
+            super::super::quantifiers::positive(&condition, &mut conjuncts);
+        }
+        let parameter = |operand: &SourceUse| match self.binding(operand)? {
+            Binding::Local { at, .. } => generics.iter().position(|generic| generic.at == *at),
+            Binding::Declarations { .. } => None,
+        };
+        let mut equated = Vec::new();
+        for relation in conjuncts {
+            if relation.predicate() != Some(Predicate::Equal) {
+                continue;
+            }
+            let Some((left, right)) = relation.predicate_pair() else {
+                continue;
+            };
+            for (follows, other) in [(&left, &right), (&right, &left)] {
+                let Some(index) = follows.named_type().then(|| parameter(follows)).flatten() else {
+                    continue;
+                };
+                let mut sources = Vec::new();
+                other.visit(|part| {
+                    sources.extend(parameter(part));
+                    true
+                });
+                equated.push((index, sources));
+            }
+        }
+        equated
     }
 
     /// Gives the parameters of the declaration being read what its

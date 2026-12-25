@@ -364,7 +364,7 @@ fn a_generic_part_is_judged_where_its_types_are_known() {
         "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
         "const fn used(a: Grade, b: Grade) -> bool => both(a, b) && held(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
     let tied = module(concat!(
         "struct Grade {\n",
         "    rank: i64\n",
@@ -464,6 +464,30 @@ fn a_type_held_in_many_places_is_judged_once() {
     text.push_str("const fn same(x: S24, y: S24) -> bool => (x, 1) == (y, 1)\n");
     let checked = module(&text);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// OPS-2, GEN-13: a comparison of a type 64 structs deep, whose parts are
+/// 128 types, leaves the answer for `S0` that a comparison of it alone has,
+/// whichever is declared first (#1767).
+#[test]
+fn a_deep_comparison_leaves_a_shallow_one_its_answer() {
+    let mut types = String::from("struct S0 {\n    v: i64\n}\n");
+    for level in 1..=64 {
+        let below = level - 1;
+        types.push_str(&format!(
+            "struct S{level} {{\n    a: S{below}\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    for order in [[64, 0], [0, 64]] {
+        let mut text = types.clone();
+        for level in order {
+            text.push_str(&format!(
+                "const fn same{level}(x: S{level}, y: S{level}) -> bool => (x, 1) == (y, 1)\n"
+            ));
+        }
+        let checked = module(&text);
+        assert_eq!(checked.summary(), NONE, "{order:?}: {}", checked.report);
+    }
 }
 
 /// GEN-5, EXPR-19: `a != b` of two `Grade?` is the call of `ne_`, and
@@ -782,7 +806,7 @@ fn a_rejected_callback_reports_no_part_beside_its_rejection() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -813,7 +837,7 @@ fn a_part_reached_by_two_requirements_is_reported_once() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -872,7 +896,7 @@ fn a_part_two_compared_types_hold_is_reported_once() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -909,7 +933,7 @@ fn an_open_result_callback_tests_its_requires_before_its_parts() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -929,7 +953,7 @@ fn an_open_result_callback_tests_its_requires_before_its_parts() {
             "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
         ),
     ));
-    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    assert_eq!(declared.judged(), NONE, "{}", declared.report);
 }
 
 /// GEN-17, OPS-2: a callback read against a reflected template waits
@@ -2412,7 +2436,7 @@ fn a_function_with_a_type_pack_checks_its_requirements_parts() {
             "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
         ),
     ));
-    let mut summary = unmet.summary();
+    let mut summary = unmet.judged();
     summary.retain(|line| !line.contains("candidates_tie"));
     assert_eq!(
         summary,
@@ -2433,7 +2457,7 @@ const PACK_GRADE: &str = "struct Grade { rank: i64 }\n\
 
 /// The summary of `checked` without the crossed candidates' ties.
 fn without_ties(checked: &common::Checked) -> Vec<String> {
-    let mut summary = checked.summary();
+    let mut summary = checked.judged();
     summary.retain(|line| !line.contains("candidates_tie"));
     summary
 }
@@ -2494,7 +2518,7 @@ fn a_member_requirement_not_required_of_every_member_is_not_answered() {
 fn a_rejected_type_pack_call_reports_no_part_beside_it() {
     let source = format!(
         "{PACK_GRADE}\
-         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ T in {{i64, str}} }} => a == b\n\
          const fn g<W>(x: tuple<Grade, Grade>, w: W) -> bool => splat(x, x, (w, 1))\n"
     );
     let checked = module(&source);
@@ -3331,4 +3355,24 @@ fn a_declared_candidate_takes_a_null_beside_a_plain_value() {
     for name in ["symbol", "named"] {
         assert_eq!(common::selected(&checked, name), ["eq_(P, i64?)"], "{name}");
     }
+}
+
+/// OPS-2, EXPR-9: a written list, set or dictionary beside a `T?` is read as
+/// its T, `[]` among them, on either side (#1756). Beside a value of another
+/// type an empty one still has no type.
+#[test]
+fn a_written_collection_beside_a_nullable_is_read_as_its_payload() {
+    let checked = module(concat!(
+        "const fn left(xs: list<i64>?) -> bool => xs == [] || xs != [1, 2]\n",
+        "const fn right(xs: list<i64>?) -> bool => [] == xs || [1, 2] != xs\n",
+        "const fn members(xs: set<i64>?) -> bool => xs == [] || [1] == xs\n",
+        "const fn entries(xs: dict<str, i64>?) -> bool => xs == [] || [\"a\": 1] == xs\n",
+        "const fn other(x: i64?) -> bool => x == []\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:41 type/sequence.context_type EXPR-9"],
+        "{}",
+        checked.report
+    );
 }

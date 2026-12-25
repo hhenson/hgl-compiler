@@ -57,6 +57,7 @@ fn verified(
     failing: &BTreeSet<&str>,
 ) -> Vec<String> {
     verify(
+        CoreTarget::Hgraph,
         suite,
         &directory(suite),
         discovered,
@@ -91,13 +92,15 @@ fn each_invocation_has_only_its_own_suite_root_and_no_integration_tier() {
         let mut suite_root = root.join("tests");
         suite_root.extend(suite.root.split('/'));
         let expected = vec![OsString::from("test"), suite_root.into_os_string()];
-        assert_eq!(suite_args(root, suite, false), expected);
+        assert_eq!(discovery_args(root, suite), expected);
+        let execution = [expected, vec!["--target".into(), "hgraph".into()]].concat();
+        let args = |records| execution_args(root, suite, CoreTarget::Hgraph, records);
+        assert_eq!(args(None), execution);
+        // Each suite's record is a file of its own (#3001).
+        let record = Path::new("records").join(format!("{}.txt", suite.module));
         assert_eq!(
-            suite_args(root, suite, true),
-            expected
-                .into_iter()
-                .chain(["--target".into(), "hgraph".into()])
-                .collect::<Vec<_>>(),
+            args(Some(Path::new("records"))),
+            [execution, vec!["--record".into(), record.into_os_string()]].concat(),
         );
     }
 }
@@ -263,14 +266,14 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
     };
     let expected = BTreeMap::from([("conformance.runtime::pending", "an eval")]);
     assert!(verified(RUNTIME, &inventory, &result, &expected, &BTreeSet::new()).is_empty());
-    assert_eq!(gaps_of(&result).unwrap(), expected);
+    assert_eq!(gaps_of(CoreTarget::Hgraph, &result).unwrap(), expected);
 
     let other = Run {
         status: 2,
         stdout: result.stdout.replace("hgraph target", "other target"),
     };
     assert!(!verified(RUNTIME, &inventory, &other, &expected, &BTreeSet::new()).is_empty());
-    assert!(gaps_of(&other).unwrap().is_empty());
+    assert!(gaps_of(CoreTarget::Hgraph, &other).unwrap().is_empty());
 }
 
 #[test]

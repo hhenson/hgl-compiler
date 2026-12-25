@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{check, check_broken};
+use common::{Checked, check, check_broken};
 
 /// What a check reports of a program it accepts.
 const NONE: [&str; 0] = [];
@@ -229,6 +229,338 @@ const LAWS: &str = concat!(
     "operator fold<V, const law: bool = associative(f)>(f: const fn(V, V) -> V, a: V, b: V) -> V\n",
     "impl const fn fold<V, const law: bool = associative(f)>(f: const fn(V, V) -> V, a: V, b: V) -> V requires law => f(a, b)\n",
 );
+
+#[test]
+fn a_law_is_asked_of_the_operands_and_not_of_the_configuration() {
+    // GEN-18 condition 2, FN-18: an option of the operator, or of its
+    // candidate alone, is no operand of the function given (#2270).
+    let asks = "const fn asks<T>(f: const fn(T, T) -> T, a: T) -> T requires associative(f) => f(a, a)\n\
+                const fn lacks<T>(f: const fn(T, T) -> T, a: T) -> T requires !associative(f) => f(a, a)\n";
+    for (option, candidate) in [
+        ("{hi: bool = true}", "{hi: bool}"),
+        ("", "{hi: bool = true}"),
+    ] {
+        let source = format!(
+            "module m\n\
+             operator pick<T>{option}(a: T, b: T) -> T properties<i64> {{ associative }}\n\
+             impl const fn pick{candidate}(a: i64, b: i64) -> i64 => a + b\n\
+             {asks}"
+        );
+        let accepted = check(&[(
+            "m.hgl",
+            &format!("{source}const fn good() -> i64 => asks(pick, 2)\n"),
+        )]);
+        assert!(!accepted.rejected, "{candidate}: {}", accepted.report);
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{source}const fn bad() -> i64 => lacks(pick, 2)\n"),
+        )]);
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .any(|finding| finding.code == "constraint/requires.unmet"),
+            "{candidate}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
+    // GEN-7b condition 2, GEN-18b condition 1: a candidate that asks a law
+    // the body does not state, or its absence, is not admitted there, and
+    // one that takes every function is (#2274).
+    let generic = "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n";
+    let plain = "operator red(f: const fn(i64, i64) -> i64, a: i64) -> str\n";
+    let any = "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n";
+    let law = |asked: &str| {
+        format!(
+            "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires {asked} => \"law\"\n"
+        )
+    };
+    let relay = "const fn relay(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n";
+    let other =
+        "const fn relay<X>(f: const fn(i64, i64) -> i64, a: i64, x: X) -> str => red(f, a)\n";
+    for (operator, body) in [(generic, relay), (generic, other), (plain, relay)] {
+        for asked in ["associative(f)", "!associative(f)", "!(commutative(f))"] {
+            let source = format!("module m\n{operator}{any}{}{body}", law(asked));
+            let accepted = check(&[("m.hgl", &source)]);
+            assert!(!accepted.rejected, "{source}: {}", accepted.report);
+        }
+    }
+    // Between them the last two take every function, and neither takes
+    // every one (GEN-18b condition 3).
+    let both = law("associative(f)") + &law("!associative(f)");
+    for candidates in [law("associative(f)"), law("!associative(f)"), both] {
+        for body in [relay, other] {
+            let source = format!("module m\n{generic}{candidates}{body}");
+            let rejected = check(&[("m.hgl", &source)]);
+            assert!(
+                rejected
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "operator/operator.no_candidate"),
+                "{source}: {}",
+                rejected.report
+            );
+        }
+    }
+}
+
+#[test]
+fn a_law_default_has_no_value_where_the_body_states_no_law() {
+    // GEN-18b condition 5: an operator's call rejects, also where a
+    // candidate takes every value of the parameter, and so does a
+    // function's (#2407). The report names the ways out.
+    let declared = "module m\n\
+        operator red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str\n\
+        impl const fn red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n\
+        impl const fn red<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, a: i64) -> str requires law => \"law\"\n\
+        const fn inner<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool => law\n";
+    let no_candidate = "operator/operator.no_candidate";
+    let unresolved = "type/generic.unresolved";
+    let plain = "(f: const fn(i64, i64) -> i64, a: i64)";
+    let generic = "<T>(f: const fn(T, T) -> T, a: T)";
+    let pack = "<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let spread = "inner(f, a, ...{for k in arg_keys(Ts): xs[k]})";
+    for (head, result, call, code) in [
+        (plain, "str", "red(f, a)", no_candidate),
+        (generic, "str", "red(f, a)", no_candidate),
+        (plain, "bool", "inner(f, a)", unresolved),
+        (generic, "bool", "inner(f, a)", unresolved),
+        (pack, "bool", spread, unresolved),
+    ] {
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{declared}const fn bare{head} -> {result} => {call}\n"),
+        )]);
+        let codes: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{head} {call}: {}", rejected.report);
+        assert!(
+            rejected.report.contains("state the law or its absence"),
+            "{head} {call}: {}",
+            rejected.report
+        );
+        for stated in ["associative(f)", "!associative(f)"] {
+            let accepted = check(&[(
+                "m.hgl",
+                &format!("{declared}const fn told{head} -> {result} requires {stated} => {call}\n"),
+            )]);
+            assert!(
+                !accepted.rejected,
+                "{head} {stated}: {call}: {}",
+                accepted.report
+            );
+        }
+        let given = check(&[(
+            "m.hgl",
+            &format!(
+                "{declared}const fn gives{head} -> {result} => {}\n",
+                call.replacen('(', "{law: false}(", 1)
+            ),
+        )]);
+        assert!(!given.rejected, "{head} {call}: {}", given.report);
+    }
+}
+
+#[test]
+fn a_member_no_candidate_takes_names_the_ways_out_of_a_law_default() {
+    // GEN-3, GEN-7, GEN-18b condition 5: a call judged for each member of a
+    // stated membership rejects with the same note (#2407).
+    let declared = "module m\n\
+        operator red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str\n\
+        impl const fn red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n\
+        const fn relay<T>(f: const fn(T, T) -> T, a: T) -> str requires T in {i64, f64}";
+    let rejected = check(&[("m.hgl", &format!("{declared} => red(f, a)\n"))]);
+    let codes: Vec<_> = rejected
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        rejected.report
+    );
+    for part in [
+        "state the law or its absence",
+        "which the declaration's `requires` admits",
+    ] {
+        assert!(rejected.report.contains(part), "{}", rejected.report);
+    }
+}
+
+#[test]
+fn a_law_default_is_last_of_what_a_call_leaves_open() {
+    // GEN-8d, GEN-18b condition 5: a default is last of all. The place, an
+    // argument an instance types, a spread or an equality of the `requires`
+    // may still settle the parameter, and the call does not reject before.
+    let declared = "module m\n\
+        struct Box<const b: bool> { x: i64 }\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+        impl const fn wrap(x: str) -> Box<true> => Box<true>(x: 2)\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+        const fn inner<T, K, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<law>, list<K>> => (Box<law>(x: 1), y)\n\
+        const fn boxed<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<law>, xs: ...{Ts}) -> bool => law\n\
+        const fn equal<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool requires law == true => law\n\
+        const fn follows<T, const k: bool = true, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool requires law == k => law\n\
+        const fn plain<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool => law\n\
+        const fn entries<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T, b: list<Box<law>>) -> bool => law\n\
+        fn late<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, b: Box<law>) -> bool => law\n\
+        fn other<K, const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, b: K) -> bool => law\n";
+    let value = "const fn outer(f: const fn(i64, i64) -> i64, a: i64)";
+    let generic = "const fn outer<T>(f: const fn(T, T) -> T, a: T)";
+    let pack = "const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let graph = "fn outer<T>(f: const fn(i64, i64) -> i64, x: T)";
+    let spread = "...{for k in arg_keys(Ts): xs[k]}";
+    let member = "bool requires T in {i64, str}";
+    let placed = "tell(inner(f, a, []), (Box<true>(x: 1), [1]))";
+    for (head, result, call) in [
+        (value, "i64", placed.to_string()),
+        (generic, "i64", placed.to_string()),
+        (pack, "bool", format!("boxed(f, a, {spread})")),
+        (pack, "bool", format!("equal(f, a, {spread})")),
+        (pack, "bool", format!("follows(f, a, {spread})")),
+        (graph, member, "late(f, wrap(x))".to_string()),
+    ] {
+        let source = format!("{declared}{head} -> {result} => {call}\n");
+        let accepted = check(&[("m.hgl", &source)]);
+        assert!(!accepted.rejected, "{call}: {}", accepted.report);
+    }
+    // Nothing still open names the parameter in these.
+    for (head, result, call) in [
+        (value, "bool", "entries(f, a, [])".to_string()),
+        (pack, "bool", format!("plain(f, a, {spread})")),
+        (graph, member, "other(f, wrap(x))".to_string()),
+    ] {
+        let source = format!("{declared}{head} -> {result} => {call}\n");
+        let rejected = check(&[("m.hgl", &source)]);
+        let codes: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{call}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows() {
+    // GEN-7, GEN-8d, GEN-18b condition 5: `wrap(x)` has a type in each
+    // instance alone, a value function's too and inside a tuple or a list.
+    // GEN-3: a law that an equality makes follow another parameter waits for
+    // whatever may still settle that one.
+    let declared = "module m\n\
+        struct Box<const b: bool> { x: i64 }\n\
+        operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n\
+        impl const fn plus(a: i64, b: i64) -> i64 => a + b\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+        impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n";
+    let law = "const law: bool = associative(f)";
+    let plain = "f: const fn(i64, i64) -> i64";
+    let member = format!("outer<T>({plain}, x: T) -> bool requires T in {{i64, str}}");
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for kind in ["const fn", "fn"] {
+        let late =
+            |given: &str| format!("{kind} late<{law}>({plain}, b: {given}) -> bool => law\n");
+        let outer = format!("{kind} {member}");
+        for (given, call) in [
+            ("Box<law>", "late(f, wrap(x))"),
+            ("tuple<i64, Box<law>>", "late(f, (1, wrap(x)))"),
+            ("list<Box<law>>", "late(f, [wrap(x)])"),
+        ] {
+            accepted.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+        accepted.push(format!(
+            "{kind} follows<const k: bool, {law}>({plain}, b: Box<k>) -> bool requires law == k => law\n\
+             {outer} => follows(f, wrap(x))\n"
+        ));
+        // These wait for no instance: their place alone types them.
+        for (given, call) in [
+            ("list<Box<law>>", "late(f, [])"),
+            ("tuple<i64, list<Box<law>>>", "late(f, (1, []))"),
+            ("Box<law>?", "late(f, null)"),
+        ] {
+            rejected.push(format!("{}{outer} => {call}\n", late(given)));
+        }
+    }
+    // The argument settles the law where the place never does.
+    accepted.push(format!(
+        "const fn late<{law}>({plain}, b: list<Box<law>>) -> Box<law> => b[0]\n\
+         const fn {} => tell(late(f, [wrap(x)]), late(f, [wrap(x)])) == 1\n",
+        member
+    ));
+    accepted.push(format!(
+        "const fn both<K, const law1: bool = associative(g), const law2: bool = associative(f)>(g: const fn(i64, i64) -> i64, {plain}, b: list<K>) -> tuple<bool, list<K>> requires law2 == law1 => (law2, b)\n\
+         const fn outer({plain}) -> i64 => tell(both(plus, f, []), (true, [1]))\n"
+    ));
+    for (more, condition) in [
+        ("", "law == k"),
+        ("", "k == law"),
+        ("", "law == !k"),
+        ("const j: bool, ", "law == j && j == k"),
+    ] {
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, []), (Box<true>(x: 1), [1]))\n"
+        ));
+        // The same where each argument has its type and the place alone waits.
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, [1]), (Box<true>(x: 1), [1]))\n"
+        ));
+        accepted.push(format!(
+            "const fn by_place<T, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T) -> Box<k> requires {condition} => Box<k>(x: 1)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a), Box<true>(x: 1))\n"
+        ));
+    }
+    accepted.push(format!(
+        "const fn spread<T, const k: bool, {law}, ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<k>, xs: ...{{Ts}}) -> bool requires law == k => law\n\
+         const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool => spread(f, a, ...{{for k in arg_keys(Ts): xs[k]}})\n"
+    ));
+    // An equality of another parameter settles nothing of the law.
+    rejected.push(format!(
+        "const fn apart<const k: bool, {law}>({plain}) -> Box<k> requires k == true => Box<k>(x: 1)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f), Box<true>(x: 1))\n"
+    ));
+    rejected.push(format!(
+        "const fn apart<K, const k: bool = true, {law}>({plain}, y: list<K>) -> tuple<Box<k>, list<K>> requires k == true => (Box<k>(x: 1), y)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f, []), (Box<true>(x: 1), [1]))\n"
+    ));
+    for source in accepted {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        assert!(!checked.rejected, "{source}: {}", checked.report);
+    }
+    for source in rejected {
+        let checked = check(&[("m.hgl", &format!("{declared}{source}"))]);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+    }
+}
 
 #[test]
 fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
@@ -1137,7 +1469,7 @@ fn a_function_given_on_has_its_law_judged_where_its_parameter_is_bound() {
             &given_on(asked, &format!("const fn top() -> i64 => {call}")),
         )]);
         assert_eq!(
-            accepted.summary(),
+            accepted.judged(),
             NONE,
             "{asked}: {call}: {}",
             accepted.report
@@ -1373,6 +1705,10 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
         (takes, takes),
         (takes, "associative(f) && T in {i64, f64}"),
         (lacks, "associative(f) && T in {bool}"),
+        // GEN-7c, condition 6: the body states nothing of what the callee
+        // asks of an operator, which each instance judges (GEN-7r).
+        (takes, "associative(f)"),
+        (lacks, "associative(f)"),
     ] {
         let accepted = check(&[("m.hgl", &law_relay(asked, stated))]);
         assert!(
@@ -1381,14 +1717,9 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
             accepted.report
         );
     }
-    for (asked, stated) in [
-        (takes, "T in {i64, f64}"),
-        (takes, "associative(f)"),
-        (lacks, "associative(f)"),
-        (lacks, "associative(f) && T in {bool, i64}"),
-    ] {
+    for (asked, stated) in [(takes, "T in {i64, f64}"), (lacks, "T in {bool}")] {
         let rejected = check(&[("m.hgl", &law_relay(asked, stated))]);
-        let summary = rejected.summary();
+        let summary = rejected.judged();
         assert!(
             matches!(&summary[..], [report] if report.starts_with("m.hgl:3:")
                 && report.ends_with("constraint/requires.unmet GEN-7")),
@@ -1399,19 +1730,422 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
 }
 
 #[test]
-fn a_negated_operator_requirement_is_not_met_beside_a_values_type() {
-    // GEN-7c, GEN-16: whether `add_` takes a bare `T` is not known, also
-    // where the body states the type of a value parameter (#2316).
+fn a_negated_operator_requirement_is_judged_in_each_instance() {
+    // GEN-7c, condition 6, GEN-7r: whether `add_` takes a `T` is asked of
+    // each instance, also where the body states the type of a value
+    // parameter (#2316, #2785).
     let rejected = check(&[(
         "m.hgl",
         "module m\n\
          const fn need<T, N>(v: T) -> i64 requires !(add_(T, T) -> T) && type(N) == i64 => 1\n\
-         const fn relay<T, N>(v: T) -> i64 requires type(N) == i64 => need<T, N>(v)\n",
+         const fn relay<T, const N: i64>(v: T) -> i64 requires type(N) == i64 => need<T, N>(v)\n\
+         const fn lacks() -> i64 => relay<bool, 1>(true)\n\
+         const fn takes() -> i64 => relay<i64, 1>(1)\n",
     )]);
     assert_eq!(
         rejected.summary(),
-        ["m.hgl:3:62 constraint/requires.unmet GEN-7"],
+        ["m.hgl:5:28 constraint/requires.unmet GEN-3"],
         "{}",
         rejected.report
     );
+}
+
+/// The code of each finding.
+fn codes(checked: &Checked) -> Vec<&str> {
+    let findings = checked.findings.iter();
+    findings.map(|finding| finding.code.as_str()).collect()
+}
+
+#[test]
+fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
+    // GEN-10, GEN-17c: `...Us` stands for as many types as the caller gives,
+    // so beside `...Ps`, which waits for the caller too, a position in it is
+    // not told false (#2786).
+    let source = |asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<R, ...Ts, ...Ps>(rest: tuple<...Ts>, f: const fn(...{{Ps}}) -> R) -> i64 \
+             requires associative(f) && {asked} => 1\n\
+             const fn relay<R, ...Us, ...Ps>(rest: tuple<...Us>, f: const fn(...{{Ps}}) -> R) -> i64 \
+             requires associative(f){stated} => need(rest, f)\n"
+        )
+    };
+    for (asked, stated) in [
+        ("1 in arg_keys(Ts)", " && 1 in arg_keys(Us)"),
+        ("1 in arg_keys(Ts)", ""),
+        ("!(0 in arg_keys(Ts))", " && !(0 in arg_keys(Us))"),
+        ("!(\"a\" in arg_keys(Ts))", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(asked, stated))]);
+        assert!(!accepted.rejected, "{asked}: {}", accepted.report);
+    }
+    // What no length of the pack makes true is false for every caller.
+    for (asked, stated) in [
+        ("\"a\" in arg_keys(Ts)", ""),
+        ("-1 in arg_keys(Ts)", ""),
+        ("1 in arg_keys(Ts)", " && !(1 in arg_keys(Us))"),
+    ] {
+        let rejected = check(&[("m.hgl", &source(asked, stated))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{asked}{stated}: {}",
+            rejected.report
+        );
+    }
+    // The program of #2786, with the call that gives both packs.
+    let issue = "module m\n\
+        const fn need<R, ...Ts, ...Ps, ...As>(rest: tuple<...Ts>, f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R \
+        requires associative(f) && 1 in arg_keys(Ts) => f(...args)\n\
+        const fn relay<R, ...Us, ...Ps, ...As>(rest: tuple<...Us>, f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R \
+        requires associative(f) && 1 in arg_keys(Us) => need(rest, f, ...args)\n\
+        const fn used() -> i64 => relay((1, 2), add_<i64>, 2, 3)\n";
+    let accepted = check(&[("m.hgl", issue)]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+}
+
+#[test]
+fn a_key_of_a_tuple_capture_is_judged_by_the_lengths_the_body_admits() {
+    // GEN-7c, GEN-10, GEN-17c: a capture that holds the caller's pack has a
+    // position where every length the body admits reaches it (#2786).
+    let source = |pack: &str, tuple: &str, asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<{pack}>(rest: tuple<{tuple}>) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    let has = "requires 1 in arg_keys(Us)";
+    let has_not = "requires !(1 in arg_keys(Us))";
+    for (pack, tuple, asked, stated) in [
+        ("...Us", "...Us", "1 in arg_keys(Ts)", has),
+        ("...Us", "...Us", "0 in arg_keys(Ts)", has),
+        ("...Us", "i64, ...Us", "2 in arg_keys(Ts)", has),
+        ("...Us", "...Us", "!(1 in arg_keys(Ts))", has_not),
+        ("...Us", "...Us, i64", "!(2 in arg_keys(Ts))", has_not),
+        ("...Us", "i64, ...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us", "...Us, i64", "0 in arg_keys(Ts)", ""),
+        ("...Us{1:*}", "...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us{1:2}", "...Us", "!(2 in arg_keys(Ts))", ""),
+        ("...Us", "...Us", "!(\"a\" in arg_keys(Ts))", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(pack, tuple, asked, stated))]);
+        assert!(
+            !accepted.rejected,
+            "{pack} {tuple} {asked} {stated}: {}",
+            accepted.report
+        );
+    }
+    for (pack, tuple, asked, stated) in [
+        // Only some of the lengths have the key.
+        ("...Us", "...Us", "1 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "!(1 in arg_keys(Ts))", ""),
+        ("...Us", "...Us, i64", "1 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "2 in arg_keys(Ts)", has),
+        ("...Us{1:2}", "...Us", "1 in arg_keys(Ts)", ""),
+        // None has it.
+        ("...Us{1:2}", "...Us", "2 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "1 in arg_keys(Ts)", has_not),
+        ("...Us", "...Us", "\"a\" in arg_keys(Ts)", ""),
+    ] {
+        let rejected = check(&[("m.hgl", &source(pack, tuple, asked, stated))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{pack} {tuple} {asked} {stated}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_position_a_named_pack_has_not_bounds_no_length() {
+    // GEN-17a, GEN-17c: entries under names have no position, and a tuple of
+    // the pack's types has one for each of them (#2786).
+    let source = "module m\n\
+        const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires !(1 in arg_keys(Ts)) => 1\n\
+        const fn relay<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64 \
+        requires !(1 in arg_keys(Us)) => need(rest)\n";
+    let rejected = check(&[("m.hgl", source)]);
+    assert_eq!(
+        codes(&rejected),
+        ["constraint/requires.unmet"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// Holds each program to the codes it is refused with, none where accepted.
+#[track_caller]
+fn each_is(programs: &[(String, bool)]) {
+    for (source, accepted) in programs {
+        let checked = check(&[("m.hgl", source)]);
+        let expected: &[&str] = if *accepted {
+            &[]
+        } else {
+            &["constraint/requires.unmet"]
+        };
+        assert_eq!(codes(&checked), expected, "{source}\n{}", checked.report);
+    }
+}
+
+#[test]
+fn a_named_pack_a_tuple_given_on_decides_has_the_keys_of_the_call() {
+    // GEN-17c, GEN-32: the call gives each of the types its key, so the keys
+    // are known though the types are the caller's.
+    let program = |length: &str, given: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{{Ks}}) -> bool requires {asked} => true\n\
+             const fn f<...Us{{{length}}}>(xs: tuple<...Us>) -> bool => named(xs, {given})\n"
+        )
+    };
+    let two = "size: xs[0], side: xs[1]";
+    each_is(&[
+        (
+            program("1", "side: xs[0]", "\"side\" in arg_keys(Ks)"),
+            true,
+        ),
+        (
+            program("1", "side: xs[0]", "!(\"other\" in arg_keys(Ks))"),
+            true,
+        ),
+        (program("1", "side: xs[0]", "!(0 in arg_keys(Ks))"), true),
+        (
+            program("1", "side: xs[0]", "\"other\" in arg_keys(Ks)"),
+            false,
+        ),
+        (program("1", "side: xs[0]", "0 in arg_keys(Ks)"), false),
+        (program("2", two, "\"size\" in arg_keys(Ks)"), true),
+        (program("2", two, "\"side\" in arg_keys(Ks)"), true),
+        (program("2", two, "!(\"other\" in arg_keys(Ks))"), true),
+        (program("2", two, "1 in arg_keys(Ks)"), false),
+    ]);
+}
+
+#[test]
+fn a_length_proves_no_position_where_a_function_may_name_the_entries() {
+    // GEN-7c, GEN-17a, GEN-17c: `f` gives the entries of `Ts` its names.
+    let program = |pack: &str, asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<{pack}>(rest: tuple<...Us>, f: const fn(...{{Us}}) -> i64) -> i64 {stated} => need(rest, f)\n"
+        )
+    };
+    let at_least = "...Us{2:*}";
+    let named = "\"a\" in arg_keys(Ts)";
+    each_is(&[
+        (program(at_least, "1 in arg_keys(Ts)", ""), false),
+        (program(at_least, named, ""), false),
+        (program(at_least, "!(\"a\" in arg_keys(Ts))", ""), false),
+        // What the body states of its own keys holds of the pack given on.
+        (
+            program("...Us", "0 in arg_keys(Ts)", "requires 0 in arg_keys(Us)"),
+            true,
+        ),
+        (
+            program("...Us", named, "requires \"a\" in arg_keys(Us)"),
+            true,
+        ),
+        (
+            program(
+                "...Us",
+                "!(0 in arg_keys(Ts))",
+                "requires !(0 in arg_keys(Us))",
+            ),
+            true,
+        ),
+        (
+            program("...Us", named, "requires !(\"a\" in arg_keys(Us))"),
+            false,
+        ),
+        // No name makes a position past the most entries.
+        (program("...Us{1:2}", "!(2 in arg_keys(Ts))", ""), true),
+    ]);
+}
+
+#[test]
+fn a_length_is_known_by_a_function_type_and_by_the_keys_stated() {
+    // GEN-7c, GEN-10, GEN-17: what gives `Us` a least or a most length.
+    let program = |inputs: &str, stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {inputs}) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    let reflected = |bounds: &str| format!("f: const fn(...{{Us}}{bounds}) -> i64");
+    let named = "named: ...{Us}";
+    let (first, second) = ("0 in arg_keys(Ts)", "1 in arg_keys(Ts)");
+    let a = "requires \"a\" in arg_keys(Us)";
+    let two = "requires \"a\" in arg_keys(Us) && \"b\" in arg_keys(Us)";
+    let twice = "requires \"a\" in arg_keys(Us) && \"a\" in arg_keys(Us)";
+    each_is(&[
+        (program(&reflected("{1:*}"), "", first), true),
+        (program(&reflected("{1:*}"), "", second), false),
+        (
+            program(&reflected("{1:2}"), "", "!(2 in arg_keys(Ts))"),
+            true,
+        ),
+        (program(&reflected(""), "", first), false),
+        (program(named, a, first), true),
+        (program(named, a, second), false),
+        (program(named, two, second), true),
+        (program(named, twice, second), false),
+        (
+            program("n: i64", "requires any T in types(Us) { T == i64 }", first),
+            true,
+        ),
+        (
+            program("n: i64", "requires any k in arg_keys(Us) { k == 0 }", first),
+            true,
+        ),
+        (
+            program("n: i64", "requires each T in types(Us) { T == i64 }", first),
+            false,
+        ),
+    ]);
+}
+
+#[test]
+fn a_key_of_another_pack_is_asked_of_a_pack_given_on() {
+    // GEN-7c, GEN-17c: the keys of `Ps` are known, and `Ts` is the caller's.
+    let program = |given: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ps, ...Ts>(ps: tuple<...Ps>, ts: tuple<...Ts>) -> i64 \
+             requires each k in arg_keys(Ps) {{ k in arg_keys(Ts) }} => 1\n\
+             const fn relay<...Us>(ts: tuple<...Us>) -> i64 {stated} => need({given}, ts)\n"
+        )
+    };
+    let has = "requires 1 in arg_keys(Us)";
+    each_is(&[
+        (program("(10, 20)", has), true),
+        (program("(10,)", has), true),
+        (program("(10, 20, 30)", has), false),
+        (program("(10,)", ""), false),
+        (program("ts", ""), true),
+    ]);
+}
+
+#[test]
+fn stated_keys_pass_on_only_with_the_function_that_names_them() {
+    // GEN-7c, GEN-17a, GEN-17c: the function given names the entries of `Ts`,
+    // and of two the first, so what the body states of the keys of `Us` holds
+    // of `Ts` only where the function that names `Us` is given on.
+    let program = |asked: &str, inputs: &str, stated: &str, given: &str| {
+        format!(
+            "module m\n\
+             const fn g(b: i64) -> i64 => b\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {inputs}) -> i64 requires {stated} => need(rest, {given})\n"
+        )
+    };
+    let f = "f: const fn(...{Us}) -> i64";
+    let two = "f: const fn(...{Us}) -> i64, h: const fn(...{Us}) -> i64";
+    let (has, not) = ("\"a\" in arg_keys(Ts)", "!(\"a\" in arg_keys(Ts))");
+    let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
+    each_is(&[
+        (program(has, f, states, "f"), true),
+        (program(not, f, denies, "f"), true),
+        (program(has, two, states, "f"), true),
+        (program(has, two, states, "h"), false),
+        (
+            program(has, "f: const fn(...{Us}) -> i64, ys: ...{Us}", states, "f"),
+            true,
+        ),
+    ]);
+    // GEN-7a.1 (#1776): the types in `rest` are not known, so `g` is not
+    // shown to take them, and is refused before its names are asked for.
+    for source in [
+        program(has, f, states, "g"),
+        program(not, f, denies, "g"),
+        program(has, "ys: ...{Us}", states, "g"),
+    ] {
+        let checked = check(&[("m.hgl", &source)]);
+        assert_eq!(
+            codes(&checked),
+            ["type/type.mismatch"],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+    // A fixed input of the function takes the first entry of its pack.
+    let fixed = |receives: &str, gives: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn({receives}...{{Ts}}) -> i64) -> i64 requires {has} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn({gives}...{{Us}}) -> i64) -> i64 requires {states} => need(rest, f)\n"
+        )
+    };
+    each_is(&[(fixed("i64, ", "i64, "), true)]);
+    let taken = check(&[("m.hgl", &fixed("i64, ", ""))]);
+    assert!(taken.rejected, "{}", taken.report);
+    // The first function names the pack at a call too.
+    let called = |functions: &str| {
+        format!(
+            "module m\n\
+             const fn a(a: i64) -> i64 => a\n\
+             const fn b(b: i64) -> i64 => b\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {two}) -> i64 requires {states} => 1\n\
+             const fn used() -> i64 => relay((1,), {functions})\n"
+        )
+    };
+    each_is(&[(called("a, b"), true), (called("b, a"), false)]);
+}
+
+#[test]
+fn a_stated_name_and_position_are_counted_once_each() {
+    // GEN-17a: `const fn(a: i64, i64)` has the keys `a` and 1, two entries.
+    let program = |stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}) -> i64) -> i64 requires {stated} => need(rest)\n"
+        )
+    };
+    let (a, one) = ("\"a\" in arg_keys(Us)", "1 in arg_keys(Us)");
+    let zero = "0 in arg_keys(Us)";
+    let (second, third) = ("1 in arg_keys(Ts)", "2 in arg_keys(Ts)");
+    each_is(&[
+        (program(&format!("{a} && {one}"), second), true),
+        (program(&format!("{a} && {one}"), third), false),
+        (program(&format!("{a} && {zero}"), second), true),
+        (program(&format!("{a} && {zero} && {one}"), third), true),
+        (program(&format!("{one} && {one}"), third), false),
+    ]);
+}
+
+#[test]
+fn a_pack_with_no_entry_has_no_key() {
+    // GEN-10, GEN-17c: the function type admits no entry, or none but those
+    // that the body states.
+    let program = |bounds: &str, stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
+        )
+    };
+    // GEN-7a.1 (#1776): a function type that settles every type, as `{0}`
+    // does, is refused after `rest`, so another parameter says it here.
+    let empty = |asked: &str| {
+        program("", "", asked).replace(
+            "(...{Us}) -> i64) -> i64  =>",
+            "(...{Us}) -> i64, none: const fn(...{Us}{0}) -> i64) -> i64 =>",
+        )
+    };
+    let not = "!(\"a\" in arg_keys(Ts))";
+    let b = "requires \"b\" in arg_keys(Us)";
+    each_is(&[
+        (empty(not), true),
+        (empty("!(0 in arg_keys(Ts))"), true),
+        (empty("\"a\" in arg_keys(Ts)"), false),
+        (program("{0:1}", "", not), false),
+        (program("{1}", b, not), true),
+        (program("{0:1}", b, not), true),
+        (program("{2}", b, not), false),
+    ]);
 }

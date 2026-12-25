@@ -68,7 +68,7 @@ impl Lower<'_> {
             K::FunctionType => self.function_type(node),
             K::ConstraintBinary => self.constraint_binary(node),
             K::ConstraintNot => self.predicate(node, Predicate::Not),
-            K::ConstraintRelation => self.relation(node),
+            K::ConstraintRelation | K::IsExpr => self.relation(node),
             K::ConstraintCall => self.constraint_call(node),
             K::ConstraintEach => self.quantifier(node, CollectionMode::All),
             K::ConstraintAny => self.quantifier(node, CollectionMode::Any),
@@ -218,12 +218,17 @@ impl Lower<'_> {
             // An expression where the type is due (`rolling_window<5s,
             // 0s>`): the parser found the type missing and read the
             // expression as the first extent, so the type's edge stays
-            // empty before it.
-            if slot < slots.types
-                && slots.types < slots.admitted
-                && kid.kind() != SyntaxKind::Error
-                && mode_of(&kid) == ReadMode::Value
-            {
+            // empty before it. So it does where the expression is itself
+            // malformed (`rolling_window<1 ..< 2, 0s>`) and an `Error`
+            // node holds it: the first extent keeps its place, and the
+            // one after the comma is the second (ERR-9).
+            let extent = if kid.kind() == SyntaxKind::Error {
+                kid.children()
+                    .any(|inner| mode_of(&inner) == ReadMode::Value)
+            } else {
+                mode_of(&kid) == ReadMode::Value
+            };
+            if slot < slots.types && slots.types < slots.admitted && extent {
                 slot = slots.types;
                 open_slot(&mut sites, slot, kid.span().start);
             }
@@ -491,7 +496,8 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15).
+    /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15), and the test
+    /// `shape is Round` of an expression (EXPR-34).
     fn relation(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let mut predicate = Predicate::Equal;
@@ -542,8 +548,8 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `comparable(T)` or `converts(A, B) -> C`: a predicate call, its
-    /// result an input to the callability check (GEN-10, GEN-16).
+    /// `comparable(T)`, `converts(A, B) -> C` or `eq_{abs: f64}(T, T)`: a
+    /// predicate call, its options configuration inputs and its result an input to the callability check (GEN-10, GEN-16).
     fn constraint_call(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
@@ -566,6 +572,11 @@ impl Lower<'_> {
             }
         };
         let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
+        // GEN-16h: options in braces, as a call's configuration is.
+        if let Some(options) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
+            inputs.extend(self.configuration(&options));
+        }
         let arguments = kids.all(|kid| kid.kind() != SyntaxKind::ReturnType);
         for argument in arguments {
             let mode = mode_of(&argument);

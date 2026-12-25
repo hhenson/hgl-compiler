@@ -1,0 +1,89 @@
+module sheet.nodes
+
+# What a node is written with, beside `state` and `out`.
+
+export fn costed(price: i64, lots: i64) -> i64 {
+    when modified(price) && valid(lots) { return price * lots }
+}
+fn told(price: i64) {
+    when { write("priced\n", .err, flush: true) }
+}
+fn priced(price: i64) -> i64 {
+    told(price)
+    return price
+}
+
+test wakes {
+    assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
+    assert eval priced(price: [2]) == [2]
+}
+
+/** The longest list so far: a `cache` is worked out again on a restart. */
+fn gathered(price: i64) -> list<i64> {
+    cache seen: list<i64> = []
+    start { append(seen, 0) }
+    when {
+        append(seen, price)
+        extend(seen, [price, price])
+        return seen
+    }
+    stop { write("done\n", .err) }
+}
+
+test kept {
+    assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
+}
+
+fn switched(enabled: bool, price: i64) -> i64 {
+    when {
+        if modified(enabled) {
+            if enabled { activate(price) } else { passivate(price) }
+        }
+        if is_active(price) { return price }
+    }
+}
+
+test activity {
+    assert eval switched(enabled: [true, false, _, true], price: [10, _, 20, _]) == [10, _, _, 20]
+}
+
+fn last_two(price: i64) -> rolling_window<i64, 2> {
+    when { return price }
+}
+fn dropped(prices: rolling_window<i64, 2>) -> i64 {
+    when modified(prices) {
+        let gone: result<i64, error> = removed_value(prices)
+        if is_ok(gone) { return gone.value }
+    }
+}
+fn left(price: i64) -> i64 => dropped(last_two(price))
+
+test leaves_a_window {
+    assert eval left(price: [1, 2, 3]) == [_, _, 1]
+}
+
+fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64 {
+    when modified(first) && valid(first) {
+        if first { return low }
+        return high
+    }
+}
+fn ticks(tick: signal) -> i64 {
+    state number: i64 = 0
+    when {
+        number += 1
+        return number
+    }
+}
+fn ticks_of(price: i64) -> i64 => ticks(price)
+
+test references_and_signals {
+    assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
+    assert eval ticks_of(price: [5, _, 5]) == [1, _, 2]
+}
+
+fn names(book: dict<str, i64>) -> set<str> => keys(book)
+
+test the_keys {
+    assert eval names(book: [["a": 1], ["a": 2]]) == [["a"], _]
+}

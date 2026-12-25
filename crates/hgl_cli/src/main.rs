@@ -308,6 +308,18 @@ struct TestArgs {
     #[arg(long, visible_alias = "out", value_name = "DIR", requires = "target")]
     keep: Option<PathBuf>,
 
+    /// Write what each run of a test published to this file, which
+    /// `hgl_build_tool compare-records` reads
+    /// (`docs/architecture/runner.md`).
+    #[arg(
+        long,
+        hide = true,
+        value_name = "FILE",
+        requires = "target",
+        conflicts_with = "debug_build"
+    )]
+    record: Option<PathBuf>,
+
     #[command(flatten)]
     limits: LimitArgs,
 }
@@ -1172,6 +1184,7 @@ fn test(arguments: TestArgs) -> ExitCode {
             roots: arguments.project.roots,
             debug_build: arguments.debug_build,
             keep: arguments.keep,
+            record: arguments.record,
             limits: arguments.limits.into(),
             jobs: arguments.jobs.jobs,
         };

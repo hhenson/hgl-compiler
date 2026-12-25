@@ -42,8 +42,18 @@ pub mod local {
     /// `bind` or of a call the run reaches (SVC-3 item 2, UNIT-13).
     pub const PATH_UNREAD: &str = "admission.path_unread";
 
+    /// An instance of an interface that may be another of the run, as a
+    /// generic value argument is a constant the compiler does not work out
+    /// (SVC-3b item 2, UNIT-13): which adaptor serves it is not known.
+    pub const ARGUMENTS_UNREAD: &str = "admission.arguments_unread";
+
+    /// A graph or an adaptor that the compiler makes no instance of, and
+    /// that may call a service (SVC-11 item 7): what the run calls is not
+    /// known.
+    pub const GRAPH_UNMADE: &str = "admission.graph_unmade";
+
     /// Every local code of this stage.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 12] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
@@ -54,5 +64,7 @@ pub mod local {
         CHILD_CYCLE,
         WIRED_TIMING,
         PATH_UNREAD,
+        ARGUMENTS_UNREAD,
+        GRAPH_UNMADE,
     ];
 }

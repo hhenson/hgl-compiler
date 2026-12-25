@@ -18,14 +18,13 @@
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
 //! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant lowering can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
-//! | An ordinary fixed list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
+//! | An ordinary list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
 //!
 //! A part is read and published through its own form (TYPE-9): a scalar,
 //! a result, an error, a nullable, a list, a window, a struct or a tuple (the
 //! `structs` family's), a set, a dictionary (`keyed`), and an atomic (`structs`,
-//! `wholes`). A trace of a list that holds an atomic is reported
-//! (hgl-compiler#1429). FN-11 gives a lifted helper a fixed list only where it
+//! `wholes`). FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
@@ -42,7 +41,6 @@ use super::nodes::{Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
-use super::wholes::holds_atomic;
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
@@ -492,7 +490,7 @@ impl Emitter<'_> {
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
-                    scope.body.locals[*local].ty,
+                    scope.body.locals[*local].ty.omission_removed(),
                     Type::RollingWindow { .. } | Type::Atomic(_)
                 )
         });
@@ -535,7 +533,7 @@ impl Emitter<'_> {
     /// node's result for `out`.
     fn endpoint_type(&self, scope: &Scope, local: usize) -> Option<Type> {
         match self.role(local) {
-            Role::Input => Some(scope.body.locals[local].ty.clone()),
+            Role::Input => Some(scope.body.locals[local].ty.omission_removed().clone()),
             Role::Out => self
                 .temporal
                 .as_ref()
@@ -571,17 +569,10 @@ impl Family for Lists {
         }
     }
 
-    // TST-5: a trace of a list of atomics ([`holds_atomic`]).
-    fn untraced(&self, emitter: &mut Emitter<'_>, ty: &Type) -> bool {
-        shape(ty).is_some() && holds_atomic(ty) && supported(emitter, ty)
-    }
-
-    // FN-3: a fixed list wired as a constant publishes its whole value
-    // once, through the list's own temporal shape (TIME-7).
+    // FN-3: a list wired as a constant publishes its whole value once,
+    // through the list's own temporal shape (TIME-7), an empty growing one
+    // among them, which is valid.
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
-        let Shape::Fixed(..) = shape(ty)? else {
-            return None;
-        };
         let schema = self.schema(emitter, ty)?;
         let written = super::types::cpp_type(emitter.program, ty)?;
         Some(format!(

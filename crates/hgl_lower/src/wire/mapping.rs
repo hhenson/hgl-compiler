@@ -384,10 +384,18 @@ impl Builder<'_, '_> {
             child.lift(&call, &given, &[], Some(&call.ty), None)
         } else {
             let positions: Vec<_> = (0..given.len()).collect();
+            // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.
+            let widened: Vec<_> = match &call.kind {
+                ExprKind::Call { arguments, .. } => (0..arguments.len())
+                    .filter(|&i| arguments[i].value.widened && given[i].1.is_some())
+                    .collect(),
+                _ => Vec::new(),
+            };
             child.call(
                 &call,
                 Held {
                     given: &positions,
+                    widened: &widened,
                     ..Held::default()
                 },
             )

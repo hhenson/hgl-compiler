@@ -163,7 +163,8 @@ pub(in crate::values) fn instances_hold(
             // UNIT-14: an application's sees the application's.
             let test_only = module.declarations[position].test_only;
             let scope = crate::TestCandidateScope::of(program, module, test_only);
-            for (at, ty) in program.owner_types(module.declarations[position].typing_owner()) {
+            for (at, ty) in unselected_types(program, module.declarations[position].typing_owner())
+            {
                 applied_in(ty, at, scope, &mut made);
             }
             if !declared.is_empty()
@@ -261,7 +262,7 @@ pub(in crate::values) fn instances_hold(
         let scope = crate::TestCandidateScope::of(program, module, true);
         // Its helpers have separate owners and check their own types.
         for test in &module.tests {
-            for (at, ty) in program.owner_types(test.owner) {
+            for (at, ty) in unselected_types(program, test.owner) {
                 applied_in(ty, at, scope, &mut given);
             }
         }
@@ -306,6 +307,7 @@ pub(in crate::values) fn instances_hold(
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
         .chain(values::sizes::instance_declarations(program))
+        .chain(values::instance_types::instance_declarations(program))
         .chain(deferring_declarations(program))
         .collect();
     loop {
@@ -339,7 +341,9 @@ pub(in crate::values) fn instances_hold(
         reaching.contains(&callee)
             || test_body(callee, test_candidates)
             || generics.contains(&Argument::NoResult)
+            || crate::signals::binds_signal(generics)
             || generic_value_labels.contains(&callee)
+            || has_graph_return_check(program, callee)
     };
     // The instances the calls that give every argument make, each once
     // with every call it is made from: two calls of `wrap<1>` are one
@@ -447,7 +451,8 @@ pub(in crate::values) fn instances_hold(
                 && (recheck_tests
                     || !selecting.is_empty()
                     || !made.answers.is_empty()
-                    || program.has_contextual_pack(made.callee));
+                    || program.has_contextual_pack(made.callee)
+                    || has_graph_return_check(program, made.callee));
             // GEN-7: a required call is of its selected candidate's
             // result in the instance, which its requirement may not say.
             let recheck_results = selecting.iter().any(|call| call.result.is_some())
@@ -461,6 +466,12 @@ pub(in crate::values) fn instances_hold(
                 || crate::type_values::has_instance_query(program, made.callee)
                 || defers_to_instances(program, made.callee);
             let recheck_resultless = made.generics.contains(&Argument::NoResult);
+            // GEN-7 I9, I11: a type parameter this instance binds to
+            // `signal` is read as a value it decides.
+            let recheck_told = recheck_indices
+                || recheck_values
+                || recheck_tests
+                || crate::signals::binds_signal(&made.generics);
             // CTRL-6: a label that names a generic value parameter
             // (CTRL-12) comes to the value this call passes only in the
             // instance (GEN-13); judge the labels there.
@@ -532,12 +543,11 @@ pub(in crate::values) fn instances_hold(
                 }
                 continue;
             }
-            // TYPE-10, TYPE-11: the sizes the body's types have in the instance.
-            let mut size_reports = Diagnostics::new();
-            values::sizes::instance_sizes(program, made.callee, &made.generics, &mut size_reports);
-            if size_reports.has_errors() {
+            let type_reports =
+                written_type_reports(program, &made, |ty| enclosing_packs.project(ty, &map).ok());
+            if type_reports.has_errors() {
                 let paths = chain.paths(program, &root_calls);
-                for report in size_reports.as_slice() {
+                for report in type_reports.as_slice() {
                     emit_instance_report(report.clone(), &paths, diagnostics);
                 }
                 continue;
@@ -577,9 +587,7 @@ pub(in crate::values) fn instances_hold(
             let rechecked = recheck_graph
                 || recheck_endpoints
                 || recheck_results
-                || recheck_indices
-                || recheck_values
-                || recheck_tests
+                || recheck_told
                 || recheck_resultless
                 || recheck_labels;
             // TIME-12: a store operation the instance selects is read only
@@ -619,15 +627,11 @@ pub(in crate::values) fn instances_hold(
                     continue;
                 }
             }
-            // CTRL-6: a `switch` label of the instance that repeats
-            // another's value rejects at the repeated label in the
-            // source, with the calls that made the instance noted. The
-            // generic pass reported a repeat of two labels it could
-            // judge itself, which is not reported again here. One
-            // instance made through two paths reports once: a report
-            // already emitted carries the first path's calls as
-            // related, so one is told by what it is, its code and its
-            // place.
+            // CTRL-6, GEN-7l: a `switch` label of the instance that
+            // repeats another's value rejects at the call that makes the
+            // instance (GEN-7p). The generic pass reported a repeat of
+            // two labels it could judge itself, at the label, which is
+            // not reported again here.
             if let Some(instance) = &instance
                 && !instance.label_reports.is_empty()
             {
@@ -638,7 +642,7 @@ pub(in crate::values) fn instances_hold(
                     }) {
                         continue;
                     }
-                    diagnostics.emit(line_reports::with_making_calls(report.clone(), &paths));
+                    emit_instance_report(report.clone(), &paths, diagnostics);
                 }
                 continue;
             }
@@ -672,15 +676,10 @@ pub(in crate::values) fn instances_hold(
                     diagnostics,
                 );
             }
-            if (recheck_indices || recheck_values || recheck_tests || recheck_resultless)
-                && !recheck_graph
-                && !recheck_endpoints
-            {
+            if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if (recheck_indices || recheck_values || recheck_tests)
-                        && diagnostics.as_slice().contains(report)
-                    {
+                    if recheck_told && diagnostics.as_slice().contains(report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -1243,6 +1242,29 @@ impl InstanceChain<'_> {
     }
 }
 
+/// What is wrong with the types the body writes in the instance `made`:
+/// the sizes they have there (TYPE-10, TYPE-11), or else whether they are
+/// types there (GEN-7 I10, I11). `project` puts the instance's arguments
+/// in a type.
+fn written_type_reports(
+    program: &Program,
+    made: &Made,
+    project: impl Fn(&Type) -> Option<Type>,
+) -> Diagnostics {
+    let mut reports = Diagnostics::new();
+    values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    if !reports.has_errors() {
+        values::instance_types::instance_types(
+            program,
+            made.callee,
+            &made.generics,
+            project,
+            &mut reports,
+        );
+    }
+    reports
+}
+
 /// Report the instance's rejection once at each outer making call.
 /// Keep the failing body location and the intermediate calls beside it.
 ///
@@ -1278,6 +1300,15 @@ pub(in crate::values) fn emit_instance_report(
     // the direct read of the same innermost call already told it.
     let mut untold = Vec::new();
     for path in paths {
+        // GEN-13, ERR-9: the bound that rejects the outermost call is told
+        // there once, though a callee in the instance passes it too.
+        if report.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+            && path
+                .last()
+                .is_some_and(|call| limit_reported(diagnostics, call.at))
+        {
+            continue;
+        }
         if path.len() > 1 {
             let Some(inner) = path.first() else {
                 continue;
@@ -1400,7 +1431,15 @@ impl InstanceCallRejections {
             }
             // GEN-7i: a bound that settles in a graph names the same
             // instances as a bound checked by rereading a value body.
-            if report.code == Code::Catalogued(codes::LIST_INDEX) {
+            // So does what a body does with a `signal` (GEN-7m, GEN-7o).
+            if [
+                codes::LIST_INDEX,
+                codes::SIGNAL_POSITION,
+                codes::DELTA_UNSUPPORTED_SHAPE,
+            ]
+            .map(Code::Catalogued)
+            .contains(&report.code)
+            {
                 emit_instance_report(
                     report.clone(),
                     &chain.paths(program, chain.from),
@@ -2061,6 +2100,15 @@ fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
     });
 }
 
+/// True where a generic graph deferred a tail `switch` return-coverage
+/// check to its instances (FN-7, CTRL-6).
+fn has_graph_return_check(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    program.modules[module]
+        .graph_return_checks
+        .get(declaration)
+        .is_some_and(Option::is_some)
+}
+
 /// True where a `switch` of the generic `body` has a label that names a
 /// generic value parameter (CTRL-12), itself or in a constant
 /// expression of it (GEN-8): what it comes to is only an instance's
@@ -2348,16 +2396,10 @@ pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>
 
 /// The instance a call, function reference, or struct construction makes.
 fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    if let Some((callee, constants)) = program.made_const_inputs(expression) {
+        make_call(callee, expression.at, constants, made);
+    }
     match &expression.kind {
-        ExprKind::Call {
-            callee, arguments, ..
-        } => make_call(
-            callee,
-            expression.at,
-            program.known_const_inputs(callee, arguments),
-            made,
-        ),
-        ExprKind::StaticCallable(callee) => made_callee(callee, expression.at, made),
         ExprKind::Construct {
             module,
             declaration,
@@ -2383,10 +2425,6 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
 
 /// Record the instance reached by a concrete call or static reference (GEN-7).
 /// A call exposed by forwarding carries the supplying call's location.
-fn made_callee(callee: &Callee, at: Location, made: &mut Vec<Made>) {
-    make_call(callee, at, ConstArguments::default(), made);
-}
-
 fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mut Vec<Made>) {
     match callee {
         Callee::Function {
@@ -2506,4 +2544,14 @@ fn answered_in(
             .unwrap_or(hir::Answer::Unread),
         hir::Answer::Unread => hir::Answer::Unread,
     }
+}
+
+/// The types that `owner` writes, but for those in a branch that only an
+/// instance selects (GEN-7j, condition 2), whose reading judges them.
+fn unselected_types(
+    program: &Program,
+    owner: crate::body::OwnerId,
+) -> impl Iterator<Item = (Location, &Type)> {
+    let branches = values::tables::unjudged_branches(program, owner);
+    program.owner_types(owner, branches)
 }

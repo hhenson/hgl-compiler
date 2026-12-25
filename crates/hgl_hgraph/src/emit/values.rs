@@ -26,6 +26,7 @@
 use hgl_analyser::hir::{Body, Expectations, ExprKind, Raise, walk_statements};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
 use super::expectations::{Guard, Raising};
@@ -311,6 +312,7 @@ impl Emitter<'_> {
             return;
         };
         let (namespace, name) = names::placed(program, self.module, index, None);
+        let source = &value.value;
         let body = value.clone().into_body();
         // UNIT-13, EXPR-5: the checked initializer has its own cold
         // locals. The ordinary block writer encloses their statements
@@ -326,6 +328,11 @@ impl Emitter<'_> {
         }
         let place = self.place_of(index);
         let comment = format!("// const {}: {ty} (UNIT-13), {place}\n", declaration.name);
+        let value = if constant_with_bytes(program, source) {
+            in_one_block(&written, &value)
+        } else {
+            value
+        };
         // The HGL file and line of the value, which a failure of it names.
         let init = format!("{INDENT}static const {written} value_ = {value};\n");
         let init = match self.line_directive(at) {
@@ -341,6 +348,16 @@ impl Emitter<'_> {
             &format!("{comment}const {written}& {name}()\n{{\n{init}{INDENT}return value_;\n}}\n"),
         );
     }
+}
+
+/// The constant expression `value`, of the C++ type `ty`, evaluated with each
+/// `bytes` in one block, and those it gives put into one (TYPE-24, conditions
+/// 3 and 5).
+pub(super) fn in_one_block(ty: &str, value: &str) -> String {
+    format!(
+        "::{}::constant_value<{ty}>([&]() -> {ty} {{ return {value}; }})",
+        runtime::NAMESPACE
+    )
 }
 
 /// How a parameter of type `ty`, written `written`, is taken: as it is

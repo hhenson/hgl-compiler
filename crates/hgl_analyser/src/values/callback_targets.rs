@@ -143,18 +143,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The phase of the declaration being read, `None` where a
-    /// stand-in body is read instead (a test's, an application's).
-    fn declaration_phase(&self) -> Option<Phase> {
-        let position = self
-            .env
-            .module
-            .declarations
-            .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
-        self.env.module.phases[position]
-    }
-
     /// FN-9: "A value function injects none", and FN-17 gives an
     /// anonymous function its kind from the function type it is given
     /// to: where a `const fn` is expected its body is value code. A
@@ -203,16 +191,16 @@ impl<'a> Typer<'a> {
         // function is a value function, and a value function injects
         // none. The phase pass judges the callbacks a node or a value
         // function holds; one written in composition is judged here.
-        // Composition is where the body being read composes — a
-        // graph's, a temporal callback's, the call an eval takes
-        // (TST-5) — or the declaration read is a graph: reading a
-        // value callback's body is no longer composition, so a
-        // callback nested in another callback must still see the
-        // graph's phase. A node's and a value function's callbacks
-        // the phase pass has already judged.
+        // Composition is where the body being read composes (a
+        // graph's, a temporal callback's, the call an eval takes,
+        // TST-5) or the declaration read is a graph or a stand-in for
+        // a body with no phase, a test's: reading a value callback's
+        // body is no longer composition, so a callback nested in
+        // another must still be judged by the body that holds both.
+        let phase = self.env.declaration_phase();
         if template.value
-            && (self.modes.graph() || self.declaration_phase() == Some(Phase::Graph))
-            && self.declaration_phase() != Some(Phase::Node)
+            && (self.modes.graph() || matches!(phase, None | Some(Phase::Graph)))
+            && phase != Some(Phase::Node)
             && !matches!(
                 self.env.declaration.kind,
                 DeclarationKind::Function(Role::Value)

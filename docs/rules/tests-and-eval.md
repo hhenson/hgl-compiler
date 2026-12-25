@@ -79,6 +79,8 @@ analyser: done
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known
+- A `signal`, a pack's entry and a generic argument that is one among them, takes a trace written out where it is given, of the literal `true` and `_`; any other cell and a bound trace are `type.mismatch`. It is replayed as a `bool` (#1286)
+- A `null` that leaves nothing out is no trace (`type.mismatch`, TYPE-14); one that leaves its input out is UNIT-8's (#1295)
 - A generic target's parameters are found from the cells, or from a trace an eval gave; a tuple that names one, `tuple<T, T>`, has its cells read as any tuple's once they are found
 - A trace is an argument of the eval's call and of no call inside it, which takes a value there (`type.mismatch`)
 - Its configuration, `eval{length: 4s} target(...)`, is read before the call, each entry a field of core's `RunConfig` (RUN-6)
@@ -106,9 +108,9 @@ hgraph: partial
 - A struct written whole keeps what each window field held from the cells
   before it, in a list, a tuple, a struct and a mapped list too. A whole
   `xs: []` after an arrival removes the position (TST-9, TIME-7, #2139).
-- Left: a trace of a list or a dictionary that holds an atomic, recorded, written out or
-  replayed, and an application's output of one (CRUN-8), is reported,
-  `a trace of ...` (TYPE-16, #1429).
+- A trace of a list or a dictionary that holds an atomic, recorded, written out or
+  replayed, and an application's output of one (CRUN-8), has the whole value as
+  the atomic's delta (TYPE-16, #1429).
 
 ## TST-6
 
@@ -290,28 +292,38 @@ runner: done
 
 ## TST-18
 
-runner: planned
+analyser: done
 
-- An annotation on a file's `module` line makes that file the owner of one rejection case, left out of surviving source and checked alongside it (#1594).
+- Checks an owner's file alongside the surviving source: its own declarations and `run` count are read, and the surviving modules and their importers stay as they are.
+
+runner: done
+
+- An annotation on a file's `module` line makes that file the owner of one rejection case, left out of the surviving source and checked alongside it. Every annotation and every lexical or syntax error in the file belongs to that case; its named tests are no executable cases.
 
 ## TST-19
 
-runner: planned
+runner: done
 
-- An annotated `application` line owns its file as a `module` line does (#1594).
+- An annotated `application` line owns its file as a `module` line does.
 
 ## TST-20
 
-analyser: planned
+analyser: done
 
-- Duplicate module, part or application-path errors involving a file-owned rejection case are reported once, at the owner's file (#1594).
+- `module.duplicate_unnamed`, `module.duplicate_part` and `application.duplicate_path` involving a file-owned rejection case are reported once, at the owner's file, whatever the order of the paths.
 
-runner: planned
+runner: done
 
-- Matches the single duplicate error on the file-owned rejection case (#1594).
+- Matches that one error on the file-owned case. Where every file of a path owns a case, none survives and each is checked without a duplicate.
 
 ## TST-21
 
-runner: planned
+runner: done
 
-- A file-owned rejection case is declaration-owned and identified by its file and module line (#1594).
+- A file-owned rejection case is declaration-owned, identified by its file and its `module` or `application` line. A `--test` selector still runs it, `--rejections-only` runs it and `--integration-only` leaves it out.
+
+## TST-22
+
+analyser: planned
+
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).

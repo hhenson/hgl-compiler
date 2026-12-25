@@ -177,7 +177,7 @@ fn only(lines: dict<requestor_id, str>) -> str {
 fn tagged(event: tuple<i64, rolling_window<i64, 3>>) -> str {
     when modified(event) {
         let change = delta_value(event)
-        return format("tag {} price {}", or_dash(change[0]), or_dash(change[1]))
+        return format("tag {} price {}", or_dash(change.updated[0]), or_dash(change.updated[1]))
     }
 }
 adaptor tagged_now serves now<tuple<i64, rolling_window<i64, 3>>>, line { line = only(map(tagged, now.event)) }

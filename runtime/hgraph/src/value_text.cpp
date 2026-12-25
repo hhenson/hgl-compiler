@@ -15,6 +15,20 @@
 
 namespace hglrt {
 
+namespace {
+/// Whether a value on this thread was written with no text of its own.
+thread_local bool missing = false;
+} // namespace
+
+std::string detail::without_text(std::string words) {
+    missing = true;
+    return words;
+}
+
+bool detail::text_was_missing() noexcept {
+    return std::exchange(missing, false);
+}
+
 std::string detail::scalar_text(i64 value) {
     return hglrt::detail::number_text(value);
 }
@@ -60,9 +74,13 @@ std::string detail::scalar_text(const str& value) {
 
 std::string detail::scalar_text(const bytes& value) {
     std::string text = "bytes(";
-    for (std::size_t at = 0; at < value.data.size(); ++at) {
-        text += std::format("{}{}", at == 0 ? "" : ", ", static_cast<unsigned char>(value.data[at]));
-    }
+    const char* before = "";
+    value.each_block([&](std::string_view block) {
+        for (const char octet : block) {
+            text += std::format("{}{}", before, static_cast<unsigned char>(octet));
+            before = ", ";
+        }
+    });
     return text + ")";
 }
 

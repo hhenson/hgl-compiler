@@ -31,6 +31,73 @@ pub(super) fn pattern_key(term: TermKey, arguments: &[Argument]) -> PatternKey {
 }
 
 impl Typer<'_> {
+    /// FMT-9: `{engine_time}` and `{wall_time}` are places of their own, and
+    /// each "is no name a call gives an argument under". A call of core's
+    /// `format` that gives one rejects at the name, `format.unused` ("An
+    /// argument no place takes"), and is read no further (ERR-9): core's
+    /// graph candidate would give the clock and the argument to one name.
+    pub(super) fn reserved_format_keys(
+        &mut self,
+        kind: &mut ExprKind,
+        sites: &[Option<Site>],
+    ) -> bool {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = kind
+        else {
+            return false;
+        };
+        let program = self.env.program;
+        let public = callee.declaration().is_some_and(|(module, declaration)| {
+            Some(module) == program.core()
+                && program.modules[module].declarations[declaration].name == "format"
+        });
+        if !public {
+            return false;
+        }
+        let mut reserved = false;
+        for (index, argument) in arguments.iter().enumerate() {
+            let Some(hir::PackKey::Name(name)) = &argument.pack else {
+                continue;
+            };
+            if !matches!(name.as_str(), "engine_time" | "wall_time") {
+                continue;
+            }
+            // A pack given on, `...kwargs`, writes no name here.
+            let at = self
+                .checked_operand(sites, index)
+                .and_then(|operand| operand.label())
+                .map_or(argument.value.at, |label| {
+                    Location::new(argument.value.at.file, label.span)
+                });
+            reserved = true;
+            self.results.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::FORMAT_UNUSED,
+                    at,
+                    format!(
+                        "`{name}` is reserved in a format string, and no argument is given \
+                         under it"
+                    ),
+                    "FMT-9",
+                )
+                .with_note(format!(
+                    "`{{{name}}}` asks for {}; give the argument another name",
+                    if name == "engine_time" {
+                        "the evaluation time of the cycle"
+                    } else {
+                        "the time of day of the machine"
+                    }
+                )),
+            );
+        }
+        if reserved {
+            *kind = super::calls::unread_call_kind(std::mem::take(arguments));
+        }
+        reserved
+    }
+
     /// Check the argument slots and each type's specifier (FMT-3).
     pub(super) fn format_arguments(&mut self, kind: &mut ExprKind, sites: &[Option<Site>]) {
         let ExprKind::Call {

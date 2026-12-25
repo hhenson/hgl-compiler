@@ -269,7 +269,8 @@ fn names(body: &OwnerBody, site: OriginId) -> impl Iterator<Item = &TokenSite> {
 
 /// The statements of a body's block, each by the use of its own node,
 /// in written order; none where the body is no block (an arrow body, or
-/// none written).
+/// none written). What the parser could not read it has reported, and is
+/// left out (ERR-9).
 fn statements(body: &OwnerBody) -> Option<Vec<Use>> {
     let root = own(body, body.root(Slot::Body)?);
     // CTRL-10: a body written as a block has statements, and one written
@@ -285,6 +286,7 @@ fn statements(body: &OwnerBody) -> Option<Vec<Use>> {
             .iter()
             .chain(tail)
             .map(|step| own(body, *step))
+            .filter(|step| !matches!(body.term(step.term), Term::Gap { .. }))
             .collect(),
     )
 }

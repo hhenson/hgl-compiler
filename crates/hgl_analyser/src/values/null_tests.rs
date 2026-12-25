@@ -22,7 +22,7 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
             ExprKind::BoundChild(local) => Some(*local),
             _ => None,
         },
-        ExprKind::PresentChild(read) => proof_binding(read),
+        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_binding(read),
         _ => value.named_local(),
     }
 }
@@ -53,9 +53,11 @@ impl<'a> Typer<'a> {
             Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
             ty => ty,
         };
+        // TYPE-14: a `?` that says an input may be left out is no nullable,
+        // so a test of `atomic<V?>?` proves nothing of that `?`.
         let refinable = |local: LocalId| {
             immutable(local)
-                && (matches!(payload(local), Type::Nullable(_))
+                && (matches!(payload(local).omission_removed(), Type::Nullable(_))
                     || matches!(payload(local), Type::Unknown) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary
@@ -93,6 +95,7 @@ impl<'a> Typer<'a> {
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
                 packed: &|entry| self.pack_endpoint_selection(entry),
+                within: &|ty, parent| self.is_or_stated(ty, parent),
             },
             &[],
         )
@@ -121,6 +124,9 @@ struct Proofs<'p> {
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
     /// Which direct pack entry a selector names (FN-19).
     packed: &'p dyn Fn(&Expr) -> Option<crate::hir::PackEndpointSelection>,
+    /// GEN-3e's relation, by which two paths that meet prove one struct
+    /// (EXPR-34).
+    within: &'p dyn Fn(&Type, &Type) -> bool,
 }
 
 /// What a condition proves: where it holds, and where it does not.
@@ -141,12 +147,10 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         packed,
+        within,
     } = proofs;
     let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        first
-            .into_iter()
-            .filter(|fact| second.contains(fact))
-            .collect()
+        super::fit::facts_met(*within, &[&first, &second])
     };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
         first.extend(second);
@@ -234,6 +238,18 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             } else {
                 (failure_where, success_where)
             }
+        }
+        // EXPR-34, condition 4: a binding "tested by its name, is an S where
+        // the test holds", and "whatever S is, a test that holds proves a
+        // nullable binding not null". "Where the test does not hold it
+        // proves nothing."
+        ExprKind::StructTest { value, of, proves } => {
+            let Some(local) = proof_binding(value) else {
+                return (Vec::new(), Vec::new());
+            };
+            let present = refinable(local).then_some(Fact::Present(local));
+            let proved = proves.then(|| Fact::Struct(local, of.clone()));
+            (present.into_iter().chain(proved).collect(), Vec::new())
         }
         ExprKind::Unary {
             operator: UnaryOperator::Not,

@@ -6,7 +6,7 @@ use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
-use crate::declared::{substitute_with_packs, substitute_within, weight};
+use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
@@ -1293,7 +1293,9 @@ impl Reader<'_> {
                         place.as_deref(),
                     )));
                 }
-            } else if let Some(found_name) = self.resolve_value_name(argument, want) {
+            } else if let Some(found_name) =
+                self.resolve_value_name(argument, want, type_slot.is_some())
+            {
                 // The parser reads a lone name as a type. One that names
                 // a value is a constant.
                 match (found_name, type_slot) {
@@ -1311,6 +1313,22 @@ impl Reader<'_> {
                             expected.as_ref(),
                             place.as_deref(),
                         )));
+                    }
+                    // GEN-14a, condition 4: a call holds its arguments to
+                    // their kinds once its callee is selected (FN-4), and
+                    // reports this one there (`generic_arguments`). It is no
+                    // failed constant too: a type parameter asks for none.
+                    (ValueNameKind::Constant(text), None)
+                        if target.is_none()
+                            && known_at.is_some_and(|at| {
+                                matches!(given.parameters[at].1, Kind::Type | Kind::Pack)
+                            })
+                            && self.runtime_name(argument) =>
+                    {
+                        arguments.push(Argument::Constant(Constant {
+                            text,
+                            value: ConstantValue::Unevaluated,
+                        }));
                     }
                     (ValueNameKind::Constant(text), None) => {
                         if defers && let Some(raw_type) = raw_expected {
@@ -1545,12 +1563,28 @@ impl Reader<'_> {
         );
     }
 
+    /// True for the lone name of a local or a parameter, which holds what
+    /// it does only when the program runs.
+    fn runtime_name(&self, node: Use) -> bool {
+        matches!(
+            self.binding(node),
+            Some(Binding::Local { kind, .. }) if *kind != LocalKind::GenericParameter
+        )
+    }
+
     /// Determines whether a lone `NamedType` names a value.
     ///
     /// GEN-14 checks constants and generic value parameters even where
     /// a type is required. TYPE-18 gives the contextual spelling `Type`
-    /// its descriptor reading in those slots.
-    fn resolve_value_name(&mut self, node: Use, want: Kind) -> Option<ValueNameKind> {
+    /// its descriptor reading in those slots. GEN-14a, condition 4: a
+    /// local or a parameter is a value too where every place the name may
+    /// take is a type's, `type_only`.
+    fn resolve_value_name(
+        &mut self,
+        node: Use,
+        want: Kind,
+        type_only: bool,
+    ) -> Option<ValueNameKind> {
         if !self.named_type(node) || self.specialized(node) {
             return None;
         }
@@ -1597,7 +1631,7 @@ impl Reader<'_> {
                     _ => return None,
                 }
             }
-            Binding::Local { .. } if !type_required => {}
+            Binding::Local { .. } if !type_required || type_only => {}
             Binding::Local { .. } => return None,
             // UNIT-13: a constant of a module is "a compile-time
             // constant where a generic value argument (GEN-8) ...
@@ -1778,7 +1812,13 @@ impl Reader<'_> {
                 }
             }
         }
-        let value = read.and_then(|read| crate::constant::fit(read, expected, self.program));
+        let forwarded = expected
+            .filter(|_| place.is_some())
+            .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
+        let value = match forwarded {
+            Some(found) => Err(Fault::Mismatch(Some(Box::new(found)))),
+            None => read.and_then(|read| crate::constant::fit(read, expected, self.program)),
+        };
         let value = match value {
             // TYPE-18, GEN-8: a constant depending on `type(e)` cannot be
             // judged until declaration signatures, struct fields and body
@@ -1849,6 +1889,22 @@ impl Reader<'_> {
             text: self.text(node),
             value,
         }
+    }
+
+    /// EXPR-5, GEN-13a: the type for which a generic value parameter of
+    /// this declaration, passed on as `read`, is no value of `expected`:
+    /// that of its mark, or one its `requires` states (GEN-13b). A slot
+    /// of a type this pass does not read alone, a signature read before
+    /// the `requires`, and what the `requires` says of a type are for the
+    /// typing pass (`values/requirements/forwarded.rs`).
+    fn misforwarded(&self, read: &Typed, expected: &Type) -> Option<Type> {
+        let ConstantValue::Parameter { at, .. } = &read.value else {
+            return None;
+        };
+        let generic = self.generics.iter().find(|generic| generic.at == *at)?;
+        let stated = generic.stated_types.as_deref().unwrap_or_default();
+        let own: Vec<Location> = self.generics.iter().map(|generic| generic.at).collect();
+        unforwarded(read.ty(), stated, expected, &own).cloned()
     }
 
     /// The default of every generic parameter of `declaration` of

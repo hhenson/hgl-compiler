@@ -11,7 +11,7 @@
 //!
 //! | Lookup | What it answers |
 //! | --- | --- |
-//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::untraced`], whether a trace of it is not written yet; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
+//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
 //! | a type's trace cell | [`Family::cell`], one cell of a trace written out (TST-5) |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
 //! | an expression | [`Family::expression`], an expression of a hook, a source's body, a test or value code |
@@ -100,16 +100,6 @@ pub(super) trait Family: Sync {
         None
     }
 
-    /// True where `ty` is the family's and a trace of it (TST-5), an
-    /// eval's recording of it or one written out, is a form the family
-    /// does not write yet: a trace is of `ty`'s C++ type, and its cell's
-    /// delta that type's library delta (`hglrt::delta_t`), which may not
-    /// be the form's. The dispatch point reports one
-    /// ([`Emitter::trace_payload_type`]).
-    fn untraced(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> bool {
-        false
-    }
-
     /// The body of the `eval` of a node whose result is of `ty`, given
     /// `selected`, each of its handlers as `hgl_lower` reads its header
     /// with where it is written, and `handlers`, the C++ of them in
@@ -195,7 +185,8 @@ impl Emitter<'_> {
         if self.refuses_native(ty, at) {
             return None;
         }
-        let found = self.temporal_schema_of(ty);
+        // TYPE-14: a `?` that says an input may be left out is no part of it.
+        let found = self.temporal_schema_of(ty.omission_removed());
         if found.is_none() {
             self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
         }
@@ -217,7 +208,7 @@ impl Emitter<'_> {
     pub(super) fn temporal_read(&mut self, ty: &Type, view: &str, at: Location) -> String {
         match FAMILIES
             .iter()
-            .find_map(|family| family.read(self, ty, view))
+            .find_map(|family| family.read(self, ty.omission_removed(), view))
         {
             Some(read) => read,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty])),
@@ -256,7 +247,7 @@ impl Emitter<'_> {
     ) -> String {
         match FAMILIES
             .iter()
-            .find_map(|family| family.delta(self, ty, view, checked))
+            .find_map(|family| family.delta(self, ty.omission_removed(), view, checked))
         {
             Some(delta) => delta,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_DELTA, &[&ty])),
@@ -326,27 +317,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// The C++ type a trace of `ty` holds (TST-5), as [`Self::payload_type`]
-    /// gives it; one no family traces ([`Family::untraced`]) is reported
-    /// at `at`.
-    pub(super) fn trace_payload_type(&mut self, ty: &Type, at: Location) -> Option<String> {
-        if !self.traced(ty, at) {
-            return None;
-        }
-        self.payload_type(ty, at)
-    }
-
-    /// True where a trace of `ty` (TST-5), core's `record` of it among
-    /// them (CEVAL-4, CRUN-8), is written; one no family traces
-    /// ([`Family::untraced`]) is reported at `at`.
-    pub(super) fn traced(&mut self, ty: &Type, at: Location) -> bool {
-        if FAMILIES.iter().any(|family| family.untraced(self, ty)) {
-            self.refuse(at, reasons::with(&reasons::TRACE_CELL, &[&ty]));
-            return false;
-        }
-        true
-    }
-
     /// The body of the `eval` of a node whose result is of `ty`, given
     /// the C++ of its handlers ([`Family::evaluation`]): the handlers as
     /// they are where no family holds what the evaluation publishes.
@@ -382,6 +352,9 @@ impl Emitter<'_> {
                 value.at,
                 reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
             );
+        }
+        if super::losses::refuses_lost_field(self, ty, value) {
+            return "0".to_string();
         }
         match FAMILIES
             .iter()

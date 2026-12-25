@@ -19,10 +19,11 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
+use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
-use super::slots::{Slot, Takes};
+use super::requirement_solver::Asking;
+use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{same_type, substitute_within};
@@ -174,6 +175,9 @@ impl<'a> Typer<'a> {
         }
         let requirements = if type_packs.is_empty() {
             self.answers(module, declaration, &generics)
+        } else if tested && self.results.diagnostics.len() == reported {
+            // GEN-10, GEN-16: beside a type pack, once its types are settled.
+            self.scalar_answers((module, declaration), &generics, &type_packs)
         } else {
             Vec::new()
         };
@@ -229,7 +233,7 @@ impl<'a> Typer<'a> {
                 return read;
             }
             self.results.drop_diagnostics(reported);
-            if !self.states_callback(node, operator, template)
+            if !self.states_callback(node, name, operator, (template, inputs))
                 && !self.listed_types_select(node, name, operator, (template, inputs))
             {
                 self.results.drop_diagnostics(reported);
@@ -244,20 +248,41 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-16: whether the body's `requires` states the call that a
-    /// function of the type `template` makes of `operator`.
+    /// function of the type `template` makes of `operator`. One that names
+    /// an option states it too, and is warned of where nothing else in the
+    /// `requires` makes the use known (GEN-16i, condition 2).
     fn states_callback(
         &mut self,
         node: &SourceUse,
+        name: &TokenSite,
         operator: OperatorRef,
-        template: &FunctionType,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> bool {
         let operands = template
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
             .collect();
+        // GEN-7b, condition 5: whatever options the requirement names.
+        let types: Vec<&Type> = template
+            .ordinary_parameters()
+            .map(|input| input.ty())
+            .collect();
+        if template.value {
+            let at = Location::new(self.env.file, name.span);
+            let (states, incomplete) =
+                self.states_function((operator, at), &types, template.result.as_ref());
+            if let Some(incomplete) = incomplete
+                && !self.listed_types_select(node, name, operator, (template, inputs))
+            {
+                self.warn_incomplete(at, operator, &incomplete);
+            }
+            if states {
+                return true;
+            }
+        }
         template.value
             && self.callable(
-                operator,
+                (operator, &Asking::default()),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
@@ -586,7 +611,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|parameter| parameter.pack == Some(Pack::Named))
         {
-            let options = super::operators::options_of(public, &candidates);
+            let options = super::call_terms::options_of(public, &candidates);
             for argument in &given {
                 if let Key::Name(unknown) = &argument.key
                     && argument.key.public_parameter(public).is_none()
@@ -700,12 +725,18 @@ impl<'a> Typer<'a> {
                 .map(|argument| known(argument).then(|| argument.clone()))
                 .collect()
         });
+        // FN-17c, condition 2: a result nothing has resolved, and that
+        // admits none, asks for none of a candidate.
+        let place = inputs.requested_result(node, request, result_shapes);
+        let open_result = open_result(template, place);
+        let place = place.filter(|_| !open_result);
         let wanted = Wanted {
             said: said_public.as_deref(),
-            place: inputs.requested_result(node, request, result_shapes),
+            place,
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
+                open_result,
                 values: &requested_values,
                 reflected: reflected.then_some(inputs.excluded),
                 result_shapes,
@@ -780,8 +811,11 @@ impl<'a> Typer<'a> {
             .parameters
             .iter()
             .filter(|input| !input.configuration);
+        // FN-17c, condition 2: a result that admits none takes a function
+        // that gives none.
         if !takes_input_count(template, ordinary.count())
             || public.result.is_some() != template.result.is_some()
+                && !(public.result.is_none() && template.result_admits_none)
         {
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
@@ -886,17 +920,15 @@ impl<'a> Typer<'a> {
         (template, given): (&FunctionType, Option<&[Given]>),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
-        infer_reference_template(signature, template, &mut found);
-        for given in given.unwrap_or_default() {
-            if let Some(index) = callback_parameter(signature, &given.key) {
-                infer(
-                    &signature.parameters[index].ty,
-                    given.inference_type(),
-                    &signature.generics,
-                    &mut found,
-                );
-            }
-        }
+        // GEN-3, GEN-10: a later input can settle a pack that an earlier
+        // tuple could not split, so the equations are read to a fixed
+        // point. A split nothing decides stays open.
+        let mut equations = reference_equations(signature, template);
+        equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
+            let index = callback_parameter(signature, &given.key)?;
+            Some((&signature.parameters[index].ty, given.inference_type()))
+        }));
+        infer_equations(&equations, &signature.generics, &mut found);
         // GEN-2 and GEN-8: a generic value parameter nothing says
         // anything of takes the default declared by the callback.
         let defaulted: Vec<_> = found
@@ -1111,6 +1143,8 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: template.value,
+                omits_null: !template.value && marks_omission(input.ty()),
+                any_size: takes_any_size(input.ty()),
             })
             .collect();
         let arguments = self.bind(name, list, &slots, Takes::Parameters);
@@ -1273,11 +1307,15 @@ impl<'a> Typer<'a> {
                 } else {
                     &parameter.name
                 };
+                // TYPE-10, GEN-2b: the function type decides each input's
+                // type before the call's arguments are read.
+                let ty = project(&parameter.ty);
                 Slot {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     name,
-                    ty: project(&parameter.ty),
+                    any_size: takes_any_size(&ty),
+                    ty,
                     required: parameter.var
                         || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_)),
                     pack: parameter.pack,
@@ -1285,6 +1323,7 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
+                    omits_null: null_is_omission(parameter),
                 }
             })
             .collect();
@@ -1313,8 +1352,10 @@ impl<'a> Typer<'a> {
                             .unwrap_or(*position);
                         pack.types.get(index)
                     });
+                    let ty = packed.unwrap_or(&slot.ty);
                     Slot {
-                        ty: packed.cloned().unwrap_or_else(|| slot.ty.clone()),
+                        any_size: takes_any_size(ty),
+                        ty: ty.clone(),
                         ..*slot
                     }
                 });
@@ -1405,48 +1446,74 @@ struct ReferenceArguments {
     defaulted: Vec<usize>,
 }
 
-/// Learn the bindings that precede dependent argument evidence (GEN-2, FN-17).
-fn infer_reference_template(
-    signature: &Signature,
-    template: &FunctionType,
-    found: &mut [Option<Argument>],
-) {
-    if let (Some(pattern), Some(actual)) = (&signature.result, &template.result) {
-        infer(pattern, actual, &signature.generics, found);
-    }
+/// FN-17c, condition 2: whether `place`, what is asked of the function's
+/// result, is a type parameter nothing has resolved and that admits none.
+fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
+    template.result_admits_none && matches!(place, Some(Type::Unknown))
+}
+
+/// Each written type of `signature` beside the type the receiving template
+/// gives it: its result, then its inputs in declared order (GEN-2, FN-17).
+fn reference_equations<'t>(
+    signature: &'t Signature,
+    template: &'t FunctionType,
+) -> Vec<(&'t Type, &'t Type)> {
     let ordinary = signature
         .parameters
         .iter()
-        .filter(|input| !input.configuration);
-    for (pattern, actual) in ordinary.zip(template.ordinary_parameters()) {
-        infer(&pattern.ty, actual.ty(), &signature.generics, found);
+        .filter(|input| !input.configuration)
+        .map(|input| &input.ty);
+    signature
+        .result
+        .iter()
+        .zip(&template.result)
+        .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
+        .collect()
+}
+
+/// Learn from every equation in order, then again from those that still
+/// name an unknown until none adds a binding (GEN-2, GEN-3).
+fn infer_equations(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    for (pattern, actual) in equations {
+        infer(pattern, actual, generics, found);
     }
+    settle_tuple_inputs(equations, generics, found);
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.
-struct ReferenceShape {
+struct ReferenceShape<'t> {
+    equations: Vec<(&'t Type, &'t Type)>,
     found: Vec<Option<Argument>>,
     unresolved: Vec<Location>,
 }
 
-impl ReferenceShape {
-    fn new(signature: &Signature, template: &FunctionType) -> Self {
+impl<'t> ReferenceShape<'t> {
+    fn new(signature: &'t Signature, template: &'t FunctionType) -> Self {
         Self::with_bindings(signature, template, vec![None; signature.generics.len()])
     }
 
     fn with_bindings(
-        signature: &Signature,
-        template: &FunctionType,
+        signature: &'t Signature,
+        template: &'t FunctionType,
         mut found: Vec<Option<Argument>>,
     ) -> Self {
-        infer_reference_template(signature, template, &mut found);
+        let equations = reference_equations(signature, template);
+        infer_equations(&equations, &signature.generics, &mut found);
         let unresolved = signature
             .generics
             .iter()
             .zip(&found)
             .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
             .collect();
-        Self { found, unresolved }
+        Self {
+            equations,
+            found,
+            unresolved,
+        }
     }
 
     /// Trial substitution preserves whatever is already known. A tuple
@@ -1458,12 +1525,18 @@ impl ReferenceShape {
         signature: &Signature,
         mut arguments: impl Iterator<Item = (&'i Type, &'i Type)> + Clone,
         result_shapes: impl Iterator<Item = &'r Type>,
-    ) -> bool {
+    ) -> bool
+    where
+        't: 'i,
+    {
         let mut result_shapes = result_shapes.peekable();
         let mut found = self.found.clone();
-        for (input, actual) in arguments.clone() {
-            infer(input, actual, &signature.generics, &mut found);
-        }
+        // GEN-3: an argument can settle what the template left open.
+        let equations: Vec<_> = arguments
+            .clone()
+            .chain(self.equations.iter().copied())
+            .collect();
+        infer_equations(&equations, &signature.generics, &mut found);
         let packs = tuple_pack_bindings(
             &signature.generics,
             &mut found,
@@ -1495,11 +1568,15 @@ impl ReferenceShape {
 /// What the complete reading must fit after its arguments are reflected.
 #[derive(Clone, Copy)]
 enum ReflectedTarget<'a, 's> {
-    Declared(Option<&'s ReferenceShape>),
+    Declared(Option<&'s ReferenceShape<'s>>),
     Operator {
         operator: OperatorRef,
         candidates: &'s [Candidate<'a>],
-        written: Option<(&'s TokenSite, &'s ReferenceBindings<'a>, &'s ReferenceShape)>,
+        written: Option<(
+            &'s TokenSite,
+            &'s ReferenceBindings<'a>,
+            &'s ReferenceShape<'s>,
+        )>,
     },
 }
 
@@ -1728,12 +1805,15 @@ fn reflected_arguments<'a>(
                     });
                 return typer.take_back(mark, false) && possible;
             }
+            let place = inputs.requested_result(node, template, &shapes);
+            let open_result = open_result(template, place);
             let wanted = Wanted {
                 said: None,
-                place: inputs.requested_result(node, template, &shapes),
+                place: place.filter(|_| !open_result),
                 among: None,
                 explicit_result: false,
                 callback: Some(CallbackRequest {
+                    open_result,
                     values: &[],
                     reflected: Some(inputs.excluded),
                     result_shapes: &shapes,

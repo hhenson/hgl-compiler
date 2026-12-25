@@ -9,11 +9,15 @@ use crate::hir::{ExprKind, ValueCategory};
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, StructType, Type,
 };
+use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use super::fit::{nullable, window_value};
+use super::fit::{nullable, whole, window_value};
+use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
+use crate::signals::is_signal;
+use crate::type_facts::mentions_any;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -36,16 +40,139 @@ pub(super) fn held_type(program: &Program, ty: &Type) -> Type {
 /// The type a place of type `ty` holds an ordinary value to: `ty` with
 /// each `atomic<V>` inside it its V, as [`held_type`] has it (TYPE-9). A
 /// window stays one, as it takes an arrival and not the list it holds
-/// (TIME-7, TYPE-11).
+/// (TIME-7, TYPE-11). Borrowed where that is `ty` itself, as it is for a
+/// `delta<atomic<V>>`.
 pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Type> {
     if ty.any_part(&|part| matches!(part, Type::Atomic(_)), &|_| false) {
         let places = Reading {
             program,
             windows: false,
         };
-        Cow::Owned(places.value(ty))
-    } else {
-        Cow::Borrowed(ty)
+        let place = places.value(ty);
+        if place != *ty {
+            return Cow::Owned(place);
+        }
+    }
+    Cow::Borrowed(ty)
+}
+
+/// GEN-1a, TYPE-12: true where `ty` has an `atomic` in an ordinary position
+/// of its own: at any depth, but inside a `delta`, which asks what TYPE-16
+/// asks. A struct's argument stands where its fields have the parameter.
+///
+/// An `atomic<U>` that may yet be a U, as `atomic<U?>` is for an `i64`
+/// (TYPE-9), is not told while U is not known.
+pub(super) fn atomic_in_ordinary(program: &Program, ty: &Type) -> bool {
+    outside_a_delta(
+        program,
+        ty,
+        &|part| matches!(part, Type::Atomic(payload) if stays_atomic(payload)),
+        &|asked| has_outside_a_delta(program, asked),
+    )
+}
+
+/// True where a part of `ty` that `test` finds stands outside every
+/// `delta`. A struct's argument stands where the struct's fields have the
+/// parameter it is given for: `has` says whether one has it outside a
+/// `delta`.
+fn outside_a_delta(
+    program: &Program,
+    ty: &Type,
+    test: &dyn Fn(&Type) -> bool,
+    has: &dyn Fn((Id, usize)) -> bool,
+) -> bool {
+    let found = |part: &Type| {
+        if test(part) {
+            return true;
+        }
+        let (Some((id, read)), Type::Named { arguments, .. }) = (declared(program, part), part)
+        else {
+            return false;
+        };
+        arguments.iter().enumerate().any(|(index, argument)| {
+            matches!(argument, Argument::Type(given)
+                if outside_a_delta(program, given, test, has))
+                && parameter_of(&read.generics, arguments.len(), index)
+                    .is_none_or(|parameter| has((id, parameter)))
+        })
+    };
+    ty.any_part_within(&found, &|_| false, &|part| {
+        !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
+    })
+}
+
+/// True where `atomic<payload>` is an `atomic` whatever the generic
+/// parameters in it stand for ([`Type::atomic`]).
+fn stays_atomic(payload: &Type) -> bool {
+    match payload {
+        Type::Nullable(inner) => stays_atomic(inner),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. }
+        | Type::Named { .. } => true,
+        Type::Delta(of) => !mentions_any(of) && whole(of),
+        _ => false,
+    }
+}
+
+/// The first struct inside `ty` with a window in a field, at any depth but
+/// inside the argument of a `delta`. TYPE-12: a struct is an ordinary value
+/// type by its fields, "those it has from its parents and those of the
+/// structs its fields name included".
+///
+/// `ty` is taken as the value held first, so a window given as a struct's
+/// argument is its list: `Box<rolling_window<i64, 2>>` is a
+/// `Box<list<i64>>`, and is one.
+pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+    let held = held_type(program, ty);
+    // The test of a type's parts takes a shared closure, which adds to the
+    // list through this cell.
+    let structs = RefCell::new(Vec::new());
+    let window_in = |ty: &Type| {
+        ty.any_part_within(
+            &|part| {
+                if matches!(
+                    part,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) && !structs.borrow().contains(part)
+                {
+                    structs.borrow_mut().push(part.clone());
+                }
+                matches!(part, Type::RollingWindow { .. })
+            },
+            &|_| false,
+            // A struct's arguments are looked at where its fields have them.
+            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
+        )
+    };
+    window_in(&held);
+    // A struct may hold itself (TYPE-6), so each is looked at once. One that
+    // grows through its own arguments stops at the bounds of an instance's
+    // key (GEN-13).
+    let mut next = 0;
+    loop {
+        let structure = structs.borrow().get(next).cloned()?;
+        next += 1;
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &structure
+        else {
+            continue;
+        };
+        if bounded_instance_key((*module, *declaration), arguments, &[], &[]).is_none() {
+            continue;
+        }
+        let fields = program.field_types(&structure).unwrap_or_default();
+        if fields.iter().any(&window_in) {
+            return Some(structure);
+        }
     }
 }
 
@@ -151,6 +278,14 @@ fn parameter_of(generics: &[GenericParameter], count: usize, index: usize) -> Op
     })
 }
 
+/// Whether a part of a type names the generic parameter declared at `at`.
+fn names_at(at: Location) -> impl Fn(&Type) -> bool {
+    move |part| match part {
+        Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => *named == at,
+        _ => false,
+    }
+}
+
 /// True where a field of a struct has the struct's parameter inside a
 /// `delta`: its own, or that of a generic struct the field is given the
 /// parameter for. `asked` names the struct and the parameter's position.
@@ -169,18 +304,8 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
         let Some(read) = structure(program, id) else {
             continue;
         };
-        let at = read.generics[parameter].at;
-        let names = |ty: &Type| {
-            ty.any_part(
-                &|part| match part {
-                    Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => {
-                        *named == at
-                    }
-                    _ => false,
-                },
-                &|_| false,
-            )
-        };
+        let named = names_at(read.generics[parameter].at);
+        let names = |ty: &Type| ty.any_part(&named, &|_| false);
         let inside = |part: &Type| {
             if let Type::Delta(of) = part {
                 return names(of);
@@ -210,6 +335,57 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
     }
 }
 
+/// True where a field of a struct has the struct's parameter outside every
+/// `delta`, as [`in_a_delta`] says where one has it inside. A field
+/// `Box<delta<T>>` has it only inside, and so has a `Box<Only<T>>` where
+/// `Only` has its own only inside.
+///
+/// A struct may hold itself (TYPE-6), so the parameters that stand outside
+/// are gathered until a pass over those met adds none.
+fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
+    // The test of a type's parts takes a shared closure, which adds to the
+    // list through this cell.
+    let met = RefCell::new(vec![asked]);
+    let mut outside: Vec<(Id, usize)> = Vec::new();
+    loop {
+        let before = (met.borrow().len(), outside.len());
+        let mut next = 0;
+        loop {
+            // The list is let go of here, as the fields looked at add to it.
+            let Some((id, parameter)) = met.borrow().get(next).copied() else {
+                break;
+            };
+            next += 1;
+            if outside.contains(&(id, parameter)) {
+                continue;
+            }
+            let Some(read) = structure(program, id) else {
+                continue;
+            };
+            let named = names_at(read.generics[parameter].at);
+            let has = |inner: (Id, usize)| {
+                if !met.borrow().contains(&inner) {
+                    met.borrow_mut().push(inner);
+                }
+                outside.contains(&inner)
+            };
+            if read
+                .members
+                .iter()
+                .any(|member| outside_a_delta(program, &member.ty, &named, &has))
+            {
+                outside.push((id, parameter));
+            }
+        }
+        if outside.contains(&asked) {
+            return true;
+        }
+        if before == (met.borrow().len(), outside.len()) {
+            return false;
+        }
+    }
+}
+
 /// True when `ty` is a trace or holds one at any depth: the
 /// `list<trace of i64>` of `[seen]`.
 pub(super) fn holds_trace(ty: &Type) -> bool {
@@ -221,9 +397,8 @@ pub(super) fn holds_trace(ty: &Type) -> bool {
 /// for each publication, in time order."
 ///
 /// A value that is a trace becomes that list. A trace's cell is the
-/// `delta<T>` of what it is of (TST-5), a tuple's named by its T
-/// (`Type::trace_cell`), whose delta is formed here. Any other value, one
-/// that holds a trace among them, is as it was.
+/// `delta<T>` of what it is of (TST-5). Any other value, one that holds a
+/// trace among them, is as it was.
 pub(super) fn publications(value: hir::Expr) -> hir::Expr {
     let Type::Trace { cell, .. } = &value.ty else {
         return value;
@@ -231,7 +406,7 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
     let ty = Type::List {
         element: Box::new(Type::Tuple(vec![
             Type::Scalar(Scalar::Datetime),
-            Type::cell_delta(cell),
+            (**cell).clone(),
         ])),
         size: None,
     };
@@ -257,6 +432,21 @@ pub(super) fn trace_input_type(ty: Type) -> Type {
         cell: Box::new(cell),
         style: None,
     }
+}
+
+/// TST-5: true for the trace of a parameter that is a `signal`, or that a
+/// generic argument makes one (GEN-2). It has "no value (TYPE-12) and no
+/// delta (TYPE-16) for a cell to be", so it takes "a trace of ticks".
+pub(super) fn takes_ticks(trace: &Type) -> bool {
+    matches!(trace, Type::Trace { cell, .. } if signal_cell(cell))
+}
+
+/// True for the cell of such a trace.
+pub(super) fn signal_cell(cell: &Type) -> bool {
+    is_signal(match cell {
+        Type::Delta(of) => of,
+        other => other,
+    })
 }
 
 /// FN-8 and TST-5: a captured trace supplies a type for the pack element,

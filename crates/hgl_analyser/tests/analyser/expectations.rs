@@ -948,7 +948,7 @@ fn a_line_is_judged_in_its_instance_by_the_checks() {
         )),
     )]);
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:13:26 operator/operator.no_candidate OPS-2",
             "m.hgl:15:12 operator/operator.no_candidate OPS-2",
@@ -1150,7 +1150,7 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
         )),
     )]);
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:20:12 operator/operator.no_candidate OPS-2",
             "m.hgl:21:12 operator/operator.no_candidate OPS-2",
@@ -1204,7 +1204,7 @@ fn a_shared_relay_tells_each_outside_call() {
             "}\n",
         ),
     )]);
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         depth: 512,
@@ -1365,7 +1365,9 @@ fn an_instance_places_its_lines_with_its_pack_entries() {
 fn analyse_clean(text: &str) -> (hgl_analyser::Program, hgl_diagnostics::Diagnostics) {
     let mut files = vec![common::clean_file("m.hgl", text).expect("the file parses cleanly")];
     for (name, core) in hgl_analyser::CORE_FILES {
-        files.push(common::clean_file(name, core).expect("core parses cleanly"));
+        let mut file = common::clean_file(name, core).expect("core parses cleanly");
+        file.compiler_supplied = true;
+        files.push(file);
     }
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let program = hgl_analyser::analyse(&files, &mut diagnostics);

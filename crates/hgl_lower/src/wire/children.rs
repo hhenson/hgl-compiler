@@ -203,7 +203,12 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
     }
     match &value.kind {
         ExprKind::Field { base, member } => Some((base, *member)),
-        ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
+        // TYPE-9: an atomic tuple's position is read of its whole value, as a
+        // field of an atomic struct is.
+        ExprKind::Index { base, index }
+            if matches!(&base.ty, Type::Tuple(_))
+                || matches!(&base.ty, Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
+        {
             let ExprKind::Literal(Value::Int(position)) = index.kind else {
                 return None;
             };
@@ -304,6 +309,13 @@ impl Builder<'_, '_> {
                     Some(Follow::Offset(index.ty.clone()))
                 }
                 Type::List { .. } => None,
+                // TYPE-9, EXPR-7: an element of the list an atomic holds,
+                // at an index the graph is built with.
+                Type::Atomic(payload)
+                    if matches!(**payload, Type::List { .. }) && !index.is_connection() =>
+                {
+                    None
+                }
                 _ => return None,
             };
             let of = self.port(base);

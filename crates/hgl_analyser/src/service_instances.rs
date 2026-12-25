@@ -7,6 +7,8 @@
 //!                                    channel it serves
 //! interface + its generic arguments --[adaptor_arguments]--> the
 //!                                    adaptor's own
+//! two sets of generic arguments   --[arguments_may_be_one]--> whether
+//!                                    they may be one instance
 //! ```
 //!
 //! Admission, which `hgl_lower` does for each run, asks both: the first of
@@ -22,7 +24,7 @@ use crate::instance_set::bounded_instance_key;
 use crate::program::{DeclarationKind, InterfaceKind, Program};
 use crate::services::{kind_of, lone_parameter, sent, signature_of};
 use crate::types::{Argument, Type};
-use crate::values::{ServedArguments, applied_bind, interface_signature};
+use crate::values::{ServedArguments, applied_bind, interface_signature, types_may_meet};
 
 /// An interface with its generic arguments, as an adaptor serves it.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +79,35 @@ pub fn adaptor_channel(
 }
 
 impl Program {
+    /// True where two sets of generic arguments of one interface that are
+    /// not written alike may still be one (SVC-3b item 2): a constant whose
+    /// value the compiler does not work out (UNIT-13), `N` of `const N: i64 =
+    /// two(true)`, may be the `2` beside it, or another such constant.
+    pub fn arguments_may_be_one(
+        &self,
+        (left, left_packs): (&[Argument], &[TypePackArgument]),
+        (right, right_packs): (&[Argument], &[TypePackArgument]),
+    ) -> bool {
+        let meet =
+            |left: &Type, right: &Type| types_may_meet(left, right, &|at| self.is_type_pack(at));
+        let one = |(left, right): (&Argument, &Argument)| match (left, right) {
+            (Argument::Type(left), Argument::Type(right)) => meet(left, right),
+            (Argument::Constant(left), Argument::Constant(right)) => {
+                left.value.same(&right.value) != Some(false)
+            }
+            (Argument::NoResult, Argument::NoResult) => true,
+            _ => false,
+        };
+        let packs = |(left, right): (&TypePackArgument, &TypePackArgument)| {
+            left.types.len() == right.types.len()
+                && left.types.iter().zip(&right.types).all(|(l, r)| meet(l, r))
+        };
+        left.len() == right.len()
+            && left.iter().zip(right).all(one)
+            && left_packs.len() == right_packs.len()
+            && left_packs.iter().zip(right_packs).all(packs)
+    }
+
     /// Each interface `adaptor` serves, in the order its `serves` names
     /// them, where `generics` are the adaptor's own generic arguments.
     pub fn served_instances(

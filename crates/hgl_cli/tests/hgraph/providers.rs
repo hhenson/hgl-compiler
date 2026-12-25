@@ -565,7 +565,7 @@ fn a_header_that_is_not_the_declarations_stops_the_build() {
     write(&root, header, "#pragma once\n");
     refused(&["was not written by hgl prepare", repair]);
     write(&root, header, &right.replace("format 1:", "format 99:"));
-    refused(&["has format 99, and this hgl writes format 3"]);
+    refused(&["has format 99, and this hgl writes format 4"]);
 
     // The declaration changes, and the committed header does not.
     write(&root, header, &right);
@@ -855,10 +855,11 @@ fn a_build_that_no_longer_holds_is_not_reused() {
     passes();
 }
 
-/// NATIVE-7, #2544: a link above the providers leads the scan into a build
-/// directory in the project. What the build writes there is no input: the
-/// first build succeeds, the next reuses it, and a header of the project's
-/// that the link reaches is still one.
+/// NATIVE-7, #2544, #2800: a link above the providers leads the scan into a
+/// build directory in the project. What the build writes there is no input:
+/// the first build succeeds, the next reuses it, and a header of the
+/// project's that the link reaches — including one placed under `obj/` — is
+/// still one.
 #[cfg(unix)]
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -868,11 +869,22 @@ fn a_build_directory_a_link_reaches_is_no_input() {
     }
     let root = twice_project("providers/outputs");
     write(&root, "value.hpp", "#define PICKED 2\n");
-    let picked = twice(TWICE_BODY).replace("2 *", "PICKED *");
+    write(&root, "build/obj/value.hpp", "#define OFFSET 0\n");
+    write(
+        &root,
+        "build/obj/modules/mod-options.i",
+        "#define SCALE 1\n",
+    );
+    let picked = twice(TWICE_BODY).replace("2 *", "((PICKED + OFFSET) * SCALE) *");
     write(
         &root,
         "native/hgraph/demo/twice.cpp",
-        &format!("#include \"../up/value.hpp\"\n{picked}"),
+        &format!(
+            "#include \"../up/value.hpp\"\n\
+             #include \"../up/build/obj/value.hpp\"\n\
+             #include \"../up/build/obj/modules/mod-options.i\"\n\
+             {picked}"
+        ),
     );
     std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
     let build = |reused: bool| {
@@ -885,6 +897,16 @@ fn a_build_directory_a_link_reaches_is_no_input() {
     build(false);
     build(true);
     write(&root, "value.hpp", "#define PICKED (1 + 1)\n");
+    build(false);
+    build(true);
+    write(&root, "build/obj/value.hpp", "#define OFFSET (1 - 1)\n");
+    build(false);
+    build(true);
+    write(
+        &root,
+        "build/obj/modules/mod-options.i",
+        "#define SCALE (2 - 1)\n",
+    );
     build(false);
     build(true);
 }

@@ -4,15 +4,18 @@ mod common;
 
 mod atomic_field_constructors;
 mod atomic_parents;
+mod bytes_members;
 mod comparison_struct_literals;
 mod constant_identity;
 mod constant_parts;
 mod constant_values;
 mod constants;
 mod empty_tuples;
+mod is_tests;
 mod left_out_offsets;
 mod lifted_ties;
 mod nullable_comparisons;
+mod operator_symbols;
 mod reference_results;
 mod references;
 mod reread_budget;

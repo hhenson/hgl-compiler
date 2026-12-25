@@ -26,7 +26,7 @@ use crate::hir::{
     self, Callee, Expr, Hook, LabelValue, Local, LocalId, PackKey, Stmt, ValueCategory,
 };
 use crate::program::{PatternKey, PendingPattern};
-use crate::types::{Argument, FunctionType, Signature, Type};
+use crate::types::{Argument, ConstantValue, FunctionType, Signature, Type};
 
 // ---- How a value is used ----
 
@@ -137,6 +137,63 @@ pub(super) enum Step {
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
+}
+
+/// One step of a child's path as it is written, before the shape it is
+/// read from is known (GEN-7).
+#[derive(Debug, Clone)]
+pub(super) enum WrittenStep {
+    /// A member, by the name written.
+    Member(String),
+    /// A member whose name each instance gives (GEN-8c).
+    InstanceMember(ConstantValue),
+    /// A constant index or key. It can name a generic value parameter.
+    Constant(ConstantValue),
+    /// An index known only when the program runs (TIME-1).
+    Runtime,
+}
+
+// A constant has no `==` of its own: two are one where they are known to be.
+impl PartialEq for WrittenStep {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Member(left), Self::Member(right)) => left == right,
+            (Self::Constant(left), Self::Constant(right))
+            | (Self::InstanceMember(left), Self::InstanceMember(right)) => {
+                left.same(right) == Some(true)
+            }
+            (Self::Runtime, Self::Runtime) => true,
+            _ => false,
+        }
+    }
+}
+
+impl WrittenStep {
+    /// False where a child read by this step is another than the one a
+    /// guard names by `guard`, whatever the shape turns out to be. A
+    /// constant that names a generic value parameter can still be the same.
+    fn may_be(&self, guard: &Self) -> bool {
+        match (self, guard) {
+            (Self::Member(read), Self::Member(guard)) => read == guard,
+            (Self::Constant(read), Self::Constant(guard)) => read.equals(guard) != Some(false),
+            // GEN-8c: the instance says which member it is.
+            (Self::InstanceMember(_), Self::Member(_) | Self::InstanceMember(_))
+            | (Self::Member(_), Self::InstanceMember(_)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
+/// read of the one at `read`, both written from one entry: the read begins
+/// with that path. A child known only when the program runs is checked then.
+pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
+    read.contains(&WrittenStep::Runtime)
+        || read.len() >= guard.len()
+            && read
+                .iter()
+                .zip(guard)
+                .all(|(read, guard)| read.may_be(guard))
 }
 
 /// The input and path captured by an inferred `let` (ERR-14). A path

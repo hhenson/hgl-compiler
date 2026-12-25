@@ -1,0 +1,70 @@
+module sheet.nodes part capabilities
+
+# What a node may inject, beside `out`. A second file of `sheet.nodes`.
+
+fn polled(price: i64) -> str {
+    inject scheduler
+    when scheduled() { return "woken" }
+    when modified(price) {
+        if price > 0 {
+            schedule(scheduler, 2us, tag: "poll")
+        } else {
+            un_schedule(scheduler, tag: "poll")
+        }
+        return "asked"
+    }
+}
+fn cleared(price: i64) -> bool {
+    inject scheduler
+    when scheduled() { return true }
+    when modified(price) {
+        schedule(scheduler, 1us)
+        if price < 0 { reset(scheduler) }
+    }
+}
+fn beaten(const every: duration) -> bool {
+    inject alarm
+    start { schedule(alarm, every) }
+    when scheduled() { return true }
+}
+
+test wakes_asked_for {
+    assert eval polled(price: [1]) == ["asked", _, "woken"]
+    assert eval polled(price: [1, 0]) == ["asked", "asked"]
+    assert eval cleared(price: [1, _, -1]) == [_, true]
+    assert eval beaten(every: 2us) == [_, _, true]
+}
+
+fn stamped(price: i64) -> datetime {
+    inject clock
+    when { return clock.evaluation_time }
+}
+fn lagging(price: i64) -> bool {
+    inject clock
+    when { return clock.now >= clock.evaluation_time && clock.cycle_time >= 0s }
+}
+fn logged(price: i64) -> i64 {
+    inject logger
+    when {
+        log_info(logger, format("price {}", price))
+        log_message(logger, .warning, "seen")
+        return price
+    }
+}
+fn counted(price: i64) -> i64 {
+    inject global_state
+    start {
+        if !has(global_state, "count") { put(global_state, "count", 0) }
+    }
+    when {
+        put(global_state, "count", get<i64>(global_state, "count") + 1)
+        return get<i64>(global_state, "count")
+    }
+}
+
+test capabilities {
+    assert eval stamped(price: [1, 2]) == [earliest_start, earliest_start + smallest_step]
+    assert eval lagging(price: [1]) == [true]
+    assert eval logged(price: [1]) == [1]
+    assert eval counted(price: [5, _, 5]) == [1, _, 2]
+}

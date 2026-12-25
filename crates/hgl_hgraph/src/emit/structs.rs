@@ -36,15 +36,16 @@
 //! forms, `TSS` and `TSD`, and the struct's nominal bundle holds them as
 //! hgraph's Set and Map of a key and of an entry's value (TYPE-9).
 //!
-//! Not this family's, and reported: an abstract struct, a struct with no field,
-//! a struct with an unsupported generic value argument kind (such as `str`,
+//! A struct with no field and `tuple<>` are bundles with no child: valid once
+//! their one value is published, which ticks once (TIME-7, TIME-9).
+//!
+//! Not this family's, and reported: a plain (non-atomic) abstract struct, a
+//! struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
-//! position, a struct's tuple field with no position (#1173), a tuple as a
-//! list's or a window's element in a struct's bundle, a struct or a
-//! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's, a window's, a set's, a dictionary's or another of this family's, a
-//! constant connection of a structural struct or of a tuple with an empty tuple
-//! endpoint (FN-3, #1173 for empty tuples), and a read of a part of `out`.
+//! position, a tuple as a list's or a window's element in a struct's bundle, a
+//! struct or a tuple with a part whose form is not a scalar's, an enum's, a
+//! nullable's, a list's, a window's, a set's, a dictionary's or another of
+//! this family's, and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
@@ -85,6 +86,53 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
         return None;
     };
     bundles(program, ty, 0, &mut Vec::new()).then_some((*module, *declaration))
+}
+
+/// True where `ty` is an abstract struct that hgraph can hold whole as an
+/// atomic value (`TS<S>`, TYPE-3, TYPE-9): its C++ class and `type_named`
+/// are written, with every generic argument supported.
+pub(super) fn abstract_atomic(program: &Program, ty: &Type) -> bool {
+    abstract_atomic_in(program, ty, 0, &mut Vec::new())
+}
+
+/// [`abstract_atomic`], sharing the recursion `depth` and `checked` set with
+/// [`bundle_field`] when an abstract struct appears as a field or generic
+/// argument of a bundled struct.
+fn abstract_atomic_in(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    if !inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+        return false;
+    }
+    if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+        && !bundle_generics(&read.generics)
+    {
+        return false;
+    }
+    arguments.iter().all(|argument| match argument {
+        Argument::Type(ty) => bundle_field(program, ty, depth + 1, checked).is_some(),
+        Argument::Constant(constant) => {
+            bundle_value_argument(&constant.value)
+                || matches!(
+                    constant.value,
+                    ConstantValue::Str(_) | ConstantValue::Duration(_)
+                )
+        }
+        Argument::NoResult => false,
+    })
 }
 
 /// True where a concrete generic value argument can be encoded in a C++
@@ -144,10 +192,9 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::Constant(constant) => bundle_value_argument(&constant.value),
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
-        !fields.is_empty()
-            && fields
-                .iter()
-                .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
+        fields
+            .iter()
+            .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
     });
     if supported {
         checked.push((ty.clone(), depth));
@@ -182,9 +229,20 @@ fn bundle_field(
         Type::Scalar(Scalar::Any | Scalar::Timezone | Scalar::ZonedTime) => None,
         Type::Scalar(_) => cpp_type(program, ty),
         Type::Named {
+            module,
+            declaration,
             kind: NamedKind::Struct,
             ..
         } => {
+            // TYPE-3, TYPE-9: an abstract struct field is held as hgraph's
+            // registered atomic scalar of its class, so `atomic<Box>` works
+            // while a plain `Box` still declines a plain abstract field in
+            // `Structs::schema`.
+            if inherited(program, *module, *declaration) {
+                return abstract_atomic_in(program, ty, depth + 1, checked)
+                    .then(|| cpp_type(program, ty))
+                    .flatten();
+            }
             if !bundles(program, ty, depth + 1, checked) {
                 return None;
             }
@@ -227,13 +285,11 @@ fn bundle_field(
         }
         // TYPE-9: a tuple field is held as the value of its temporal form,
         // hgraph's structural bundle of its positions (`hglrt::tuple_value`).
-        // Its form refuses an atomic position, and an empty tuple endpoint
-        // is #1173's.
+        // Its form refuses an atomic position.
         Type::Tuple(positions)
-            if !positions.is_empty()
-                && !positions
-                    .iter()
-                    .any(|position| matches!(position, Type::Atomic(_))) =>
+            if !positions
+                .iter()
+                .any(|position| matches!(position, Type::Atomic(_))) =>
         {
             let parts = positions
                 .iter()
@@ -483,18 +539,6 @@ fn held_in_tuple(program: &Program, field: &Type) -> bool {
     }
 }
 
-/// Whether a tuple constant would need to publish an empty tuple endpoint
-/// (#1173). Tuples and lists expose their members as child endpoints (TYPE-9).
-fn has_empty_tuple_endpoint(ty: &Type) -> bool {
-    match ty {
-        Type::Tuple(positions) => {
-            positions.is_empty() || positions.iter().any(has_empty_tuple_endpoint)
-        }
-        Type::List { element, .. } => has_empty_tuple_endpoint(element),
-        _ => false,
-    }
-}
-
 /// The C++ type of a temporal form of this family, and which it is.
 enum Form {
     /// A struct, `NativeTSB<S>` or `NominalTSB<S, ...>`.
@@ -519,7 +563,9 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
         // `UnNamedTSB` of no fields.
         Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
-            bundled(program, payload)?;
+            if bundled(program, payload).is_none() && !abstract_atomic(program, payload) {
+                return None;
+            }
             Some(Form::Atomic(emitter.named_type(payload)?))
         }
         _ => None,
@@ -568,9 +614,10 @@ impl Family for Structs {
                     } else {
                         written
                     };
-                    let parts = parts.join(", ");
+                    // A struct with no field has no part to separate.
+                    let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
                     Some(format!(
-                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>, {parts}>, {parts}>"
+                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>{parts}>{parts}>"
                     ))
                 } else if !native {
                     Some(format!(
@@ -610,9 +657,17 @@ impl Family for Structs {
     // endpoint (TYPE-9).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         let (written, schema) = match ty {
-            Type::Tuple(_) if !has_empty_tuple_endpoint(ty) => {
+            Type::Tuple(_) => {
                 let schema = self.schema(emitter, ty)?;
                 (emitter.named_type(ty)?, schema)
+            }
+            // A struct publishes each field through that field's form, one
+            // left null among them (TYPE-5).
+            Type::Named { .. } => {
+                let Form::Struct(written) = form(emitter, ty)? else {
+                    return None;
+                };
+                (written, self.schema(emitter, ty)?)
             }
             Type::Atomic(_) => {
                 let Form::Atomic(written) = form(emitter, ty)? else {
@@ -702,21 +757,31 @@ impl Family for Structs {
     ) -> Option<String> {
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
-        let written = match form(emitter, ty)? {
-            Form::Struct(written) | Form::Tuple(written) => written,
+        let written = match form(emitter, ty) {
+            Some(Form::Struct(written) | Form::Tuple(written)) => written,
             // An atomic struct's cell is the whole struct, its delta.
-            Form::Atomic(written) => {
+            Some(Form::Atomic(written)) => {
                 let made = emitter.expression(scope, value);
                 return Some(format!(
                     "{testing}::Cell<::{}::atomic_trace<{written}>>{{{made}}}",
                     runtime::NAMESPACE
                 ));
             }
+            // TYPE-3, TST-5: a trace literal compared with `eval` of an
+            // `atomic<Shape>` has payload type `Shape`; its cells carry whole
+            // values in `Whole<Shape>`.
+            None if abstract_atomic(emitter.program, ty) => emitter.named_type(ty)?,
+            None => return None,
         };
         // TST-5, TYPE-11: a tuple's cell has the trace's delta
         // (`trace_types`), a window's position its arrival.
         let types = emitter.held_and_delta(ty, written.clone(), value.at)?;
         let made = emitter.expression(scope, value);
+        // TYPE-16: the delta of `tuple<>` is `tuple<>`: a cell of it is one
+        // value, whole and delta alike.
+        if matches!(ty, Type::Tuple(positions) if positions.is_empty()) {
+            return Some(made);
+        }
         if !publication.is_delta() {
             Some(format!(
                 "{testing}::Cell<{types}>{{{testing}::Whole<{written}>{{{made}}}}}"
@@ -875,7 +940,10 @@ impl Family for Structs {
         }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
-        let written = emitter.admitted(&view, &written);
+        let written = match super::endpoints::constant_path(place) {
+            Some(path) => emitter.admitted_part(&view, &path, &written),
+            None => emitter.admitted(&view, &written),
+        };
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true
@@ -890,7 +958,7 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.clone()),
+        Role::Input => Some(locals[local].ty.omission_removed().clone()),
         Role::Out => emitter
             .temporal
             .as_ref()
@@ -973,7 +1041,7 @@ fn parent_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
 /// The type whose form the child `value` has: `atomic<S>` where it is
 /// declared so, one endpoint of the whole struct though it reads as an S
 /// and takes one (TYPE-9, TIME-7), and any other's as it is read.
-fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
+pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
     match declared_child(emitter, scope, value) {
         Some(declared @ Type::Atomic(_)) => declared,
         _ => value.ty.clone(),
@@ -1017,9 +1085,17 @@ impl Emitter<'_> {
         at: Location,
         save_parent: bool,
     ) -> Option<String> {
+        let ns = runtime::NAMESPACE;
+        // TYPE-9: an atomic tuple is one endpoint of the whole tuple.
+        if self.held_tuple(parent) {
+            let port = printer.projection_parent(self, scope, of);
+            let schema = self.temporal_schema(ty, at)?;
+            return Some(format!(
+                "::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})"
+            ));
+        }
         let form = form(self, parent)?;
         let port = printer.projection_parent(self, scope, of);
-        let ns = runtime::NAMESPACE;
         Some(match form {
             Form::Atomic(_) => {
                 let schema = self.temporal_schema(ty, at)?;
@@ -1050,13 +1126,12 @@ impl Emitter<'_> {
     /// beside its definition (`composites`), where hgraph holds it as a
     /// nominal bundle: `hgraph::native_bundle` of it, its nominal schema
     /// (its module's path and its name) with each field's type, and its
-    /// members; and `hglrt::type_named` of it and of its delta, by which
-    /// the library names it, a list of it among them (values.h).
+    /// members. Nothing where a field has no form in a bundle; its name
+    /// ([`Self::type_named_traits`]) does not wait for one.
     pub(super) fn bundle_traits(
         &self,
         index: usize,
         qualified: &str,
-        delta: &str,
         specialized: &str,
         parameters: &[String],
         queries: &[ConstantValue],
@@ -1066,10 +1141,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index)
-            || read.members.is_empty()
-            || !bundle_generics(&read.generics)
-        {
+        if !bundle_generics(&read.generics) {
             return String::new();
         }
         let generic = !parameters.is_empty();
@@ -1101,7 +1173,7 @@ impl Emitter<'_> {
                 return String::new();
             };
             fields.push(format!(
-                "::hgraph::Field<{}, {field}>",
+                ", ::hgraph::Field<{}, {field}>",
                 names::string(&member.name)
             ));
         }
@@ -1143,31 +1215,25 @@ impl Emitter<'_> {
             (names::string(name), arguments)
         };
         let schema = format!(
-            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>, {}>",
+            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>{}>",
             names::string(namespace),
-            fields.join(", ")
+            fields.concat()
         );
-        let mut text = format!(
+        format!(
             "// TYPE-9: `{name}` as hgraph's nominal bundle, its fields as `fields` names them.\n\
              {specialized}struct hgraph::native_bundle<{qualified}>\n{{\n\
              {INDENT}using schema = {schema};\n\
              {INDENT}static constexpr auto members = ::{ns}::fields<{qualified}>::members;\n}};\n"
-        );
-        text.push_str(&self.type_named_traits(
-            index,
-            qualified,
-            Some(delta),
-            specialized,
-            parameters,
-        ));
-        text
+        )
     }
 
     /// `hglrt::type_named` of the struct `index`, and of its delta where
     /// `delta` names it (values.h): its name, its fields' names and
     /// whether it is a delta, by which the library writes a value of it
-    /// (`text_of`). A struct that holds itself (TYPE-6) has no delta, so
-    /// no delta entry.
+    /// (`text_of`) and names a type that holds it: `atomic<list<S>>` is
+    /// registered with hgraph by that name (TYPE-9), whether or not `S` has
+    /// a bundle of its own ([`Self::bundle_traits`]). A struct that holds
+    /// itself (TYPE-6) has no delta, so no delta entry.
     pub(super) fn type_named_traits(
         &self,
         index: usize,
@@ -1181,12 +1247,6 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index)
-            || read.members.is_empty()
-            || !bundle_generics(&read.generics)
-        {
-            return String::new();
-        }
         let declaration = &declared.declarations[index];
         let hgl_name =
             declared.qualified_declaration_name(&declaration.name, declaration.test_owner);
@@ -1210,7 +1270,11 @@ impl Emitter<'_> {
                     GenericKind::Plain | GenericKind::Type => {
                         format!("::{ns}::type_arg<{param_name}>")
                     }
-                    GenericKind::Pack { .. } => unreachable!(),
+                    // GEN-10: `Ts_...`, each of the pack's types in turn.
+                    GenericKind::Pack { .. } => {
+                        let pack = param_name.trim_end_matches("...");
+                        format!("::{ns}::type_arg<{pack}>...")
+                    }
                 })
                 .collect()
         } else {

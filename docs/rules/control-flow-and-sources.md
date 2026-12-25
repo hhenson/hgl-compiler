@@ -135,7 +135,7 @@ hgraph: done
 analyser: done
 
 - In a value function, a path that has returned takes no part in what is assigned or in the type of an `if`
-- In a graph a `return` with a value in a branch selected at runtime needs the continuation to return (CTRL-14)
+- In a graph a `return` in a branch, with a value or with none, needs the continuation to return where a result is declared (CTRL-14)
 - In a hook, a return leaves the continuation and its assignment checks to the
   paths that reach it. C++ continuation limits are tracked under CTRL-13 and CTRL-14.
 - A speculative reading restores its return and assignment flow through `Mark`;
@@ -190,7 +190,7 @@ hgraph: partial
 analyser: partial
 
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
-- A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and an enum's coverage by such labels stands for a `default`
+- A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
@@ -265,6 +265,7 @@ hgraph: partial
 parser: done
 
 - The first `{` outside parentheses, brackets and configuration opens the body of an `if`, `for`, `switch`, `when` or `while`
+- Where the line goes on after that block, the statement read and the rest of the line are `Error` nodes: the syntax error is the line's one report (ERR-9)
 
 ## CTRL-10
 
@@ -285,8 +286,13 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
-- Left: An early return inside a consumed conditional used as a call argument is
-  reported (#985).
+- A block or an `if` read as a value whose arm returns (CTRL-5) is written as
+  statements before the statement that reads it (#1585).
+- Left: one that returns is reported in the condition of a `while`, in an operand
+  that runs only sometimes (EXPR-6), after an operand that acts, reads an
+  endpoint or may fail (EXPR-2), and where it assigns a variable that an operand
+  before it reads. A call, a constructed struct, a set and a dictionary count as
+  ones that may fail.
 
 ## CTRL-11
 
@@ -312,6 +318,9 @@ analyser: partial
 - In the generic body, a condition on the field names selects its branch
   in each instance (CTRL-16), and `getattr_(other, name)` reads the same
   field of another value (GEN-19).
+- In a hook a one-name loop over a struct input or a child of one reads none
+  of its payload, so it needs no guard. Each field the body reads needs its
+  own, and a two-name loop needs `all_valid` of what it runs over (TIME-1).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
@@ -320,6 +329,8 @@ hgraph: partial
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
 - An ordinary struct iterable is held once. Each field pass has its own
   bindings and reads from that held value.
+- A one-name loop in a hook holds the endpoint of a child, and holds
+  nothing of an input.
 
 ## CTRL-13
 
@@ -363,18 +374,19 @@ hgraph: partial
 
 analyser: done
 
-- A `var` of a graph keeps the category of its first value, and one that holds an ordinary value is not assigned in a branch selected at runtime (`binding.category`); a `return` with a value in such a branch needs every path to return (`return.missing`)
+- A `var` of a graph keeps the category of its first value, and one that holds an ordinary value is not assigned in a branch selected at runtime (`binding.category`); a graph with a result returns on every path (`return.missing`), and a `return` with no value is such a path, on which the result is never valid
 - The same holds in the cases of a `switch` selected at runtime
 - After specialization, the analyser checks the assignment against the first value's category and against any enclosing branch now selected at runtime (GEN-7, `graph_instances_recheck_assignments`).
 - An instance applies the same temporal-branch restrictions to assignments through a call's `var` parameter (FN-15).
-- A valued return from a branch that becomes temporal in an instance requires a complete continuation (FN-7). A final switch whose cases all return can complete it when its enum coverage becomes known, including at the end of an arm of a final two-branch conditional (CTRL-6).
+- A final switch whose cases all return can complete a graph's return when its enum or `bool` coverage becomes known in an instance, including at the end of an arm of a final two-branch conditional (FN-7, CTRL-6).
 
 lowering: partial
 
 - Rebinds a whole connection in wiring-time branches. A temporal branch selects each
   assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
-  selector and a bare return in a graph with a result reject in the analyser.
+  selector reject in the analyser. In a graph with a result a bare return gives a
+  silent connection.
   In an outputless graph a bare return ends its temporal branch; the
   continuation of each other branch owns its writes, ordinary `var` copies
   included, and the selection gives nothing (#1656, CTRL-5).
@@ -397,7 +409,7 @@ analyser: partial
 - Selection also settles each `for` binding's type and category from the sequence before the instance checks its uses (CTRL-12, FN-3, GEN-7).
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
 - A sequence that settles to such a connection only in an instance is reported there (GEN-7).
-- CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range with constant bounds (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
+- CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
 - Left: struct and atomic struct iteration (#373). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
 
 lowering: partial
@@ -423,6 +435,7 @@ analyser: partial
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
+- The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
@@ -431,6 +444,15 @@ analyser: partial
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
   passes reads both fields only in the pass where they match (GEN-7).
+- An `if` in any body on a constant condition that holds a test of a type,
+  `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
+  selects (#2779). Where the condition names a generic parameter each
+  instance selects, and what the branch does is judged there alone: its
+  calls, the `requires` of the structs its types apply, and their sizes. A
+  condition that is no constant, `T is Shape && flag`, checks both.
+- Left: a test of a type is a `bool` in a body, and no constant where a
+  constant is asked for: a list's size, or the condition of a computed pack
+  (#2779).
 - Left: A module constant computed by a call can remain unresolved in a generic
   value argument within a computed spread or in a pack-key condition (#240). Ordinary
   graph ranges can unroll a bound supplied by such a constant.
@@ -442,6 +464,7 @@ hgraph: partial
 - C++ emits the entries supplied by the selected branches of a computed pack.
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
 - C++ emits selected constant branches of each pass over an ordinary struct.
+- C++ emits the branch that a test of a type selects in a value function, a node or a graph (#2779).
 
 ## CTRL-17
 

@@ -12,6 +12,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::Result;
+use crate::core_target::CoreTarget;
 
 /// One suite root of the pinned core, run alone (TST-14).
 struct Suite {
@@ -74,10 +75,6 @@ static CASE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?m)^(passed|FAILED|not run) +(rejection|executable) +([^\n]+)(?:\n    ([^\n]+))?$",
     )
     .expect("case row regex")
-});
-static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^.+\.hgl:\d+:\d+: the hgraph target does not write (.+) yet$")
-        .expect("target gap regex")
 });
 static REJECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+?):\d+ (?:\S+ )+(\S+)$").expect("rejection identity regex"));
@@ -198,14 +195,11 @@ fn is_realtime(suite: &Suite, directory: &Path, case: &Case<'_>) -> bool {
     REALTIME.iter().any(|prefix| name.starts_with(prefix))
 }
 
-fn gap(detail: &str) -> Option<&str> {
-    Some(UNSUPPORTED.captures(detail)?.get(1)?.as_str())
-}
-
 /// Require the same cases in discovery and execution. A listed rejection
 /// must fail by missing its expected diagnostic, and a listed difference by
 /// its trace, never for another reason.
 fn verify(
+    target: CoreTarget,
     suite: &Suite,
     directory: &Path,
     discovered: &Run,
@@ -288,8 +282,8 @@ fn verify(
         }
         if status == "not run" {
             if kind != "executable"
-                || gap(detail).is_none()
-                || expected.get(name).copied() != gap(detail)
+                || target.gap(detail).is_none()
+                || expected.get(name).copied() != target.gap(detail)
             {
                 problems.push(format!(
                     "unexpected reason or case not run: {name}: {detail}"
@@ -350,12 +344,12 @@ fn verify(
     Ok(problems)
 }
 
-fn gaps_of(result: &Run) -> Result<Gaps<'_>> {
+fn gaps_of(target: CoreTarget, result: &Run) -> Result<Gaps<'_>> {
     Ok(case_rows(&result.stdout)?
         .into_iter()
         .filter_map(|case| {
             (case.kind == "executable" && case.status == "not run")
-                .then(|| Some((case.name, gap(case.detail)?)))
+                .then(|| Some((case.name, target.gap(case.detail)?)))
                 .flatten()
         })
         .collect())
@@ -403,13 +397,26 @@ fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The arguments of one run of a suite root. No `--integration`: the
-/// real-time tier runs only when asked for, never in the normal check.
-fn suite_args(core: &Path, suite: &Suite, execute: bool) -> Vec<OsString> {
-    let root = suite_directory(core, suite);
-    let mut args = vec!["test".into(), root.into_os_string()];
-    if execute {
-        args.extend(["--target".into(), "hgraph".into()]);
+/// The arguments of the run that lists the cases of a suite root. No
+/// `--integration`: the real-time tier runs only when asked for, never in the
+/// normal check.
+fn discovery_args(core: &Path, suite: &Suite) -> Vec<OsString> {
+    vec!["test".into(), suite_directory(core, suite).into_os_string()]
+}
+
+/// The arguments of the run of the same cases on `target`, which writes its
+/// record to a file of the suite's own in `records` where that is given.
+fn execution_args(
+    core: &Path,
+    suite: &Suite,
+    target: CoreTarget,
+    records: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args = discovery_args(core, suite);
+    args.extend(["--target".into(), target.word().into()]);
+    if let Some(records) = records {
+        let file = records.join(format!("{}.txt", suite.module));
+        args.extend(["--record".into(), file.into_os_string()]);
     }
     args
 }
@@ -456,9 +463,15 @@ fn split_jobs(suite: &Suite, budget: Option<&str>) -> Option<usize> {
 
 /// Keep both inventories for the TST-14 comparison, in the same order
 /// regardless of which process finishes first.
-fn run_suite(hgl: &Path, core: &Path, suite: &Suite) -> io::Result<(Run, Run)> {
-    let discovery = suite_args(core, suite, false);
-    let execution = suite_args(core, suite, true);
+fn run_suite(
+    hgl: &Path,
+    core: &Path,
+    suite: &Suite,
+    target: CoreTarget,
+    records: Option<&Path>,
+) -> io::Result<(Run, Run)> {
+    let discovery = discovery_args(core, suite);
+    let execution = execution_args(core, suite, target, records);
     let budget = std::env::var("CMAKE_BUILD_PARALLEL_LEVEL").ok();
     let Some(jobs) = split_jobs(suite, budget.as_deref()) else {
         return Ok((run(hgl, &discovery, None)?, run(hgl, &execution, None)?));
@@ -471,23 +484,38 @@ fn run_suite(hgl: &Path, core: &Path, suite: &Suite) -> io::Result<(Run, Run)> {
     })
 }
 
-/// Run and check the pinned core suites without making core a source root.
-pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bool> {
+/// The executable cases that `target` is not to run yet, by its list.
+pub(crate) fn pending_cases(target: CoreTarget) -> Result<BTreeSet<String>> {
+    let list: KnownGaps = toml::from_str(&fs::read_to_string(target.unsupported_cases())?)?;
+    Ok(list.executable.into_values().flatten().collect())
+}
+
+/// Run and check the pinned core suites on `target` without making core a
+/// source root. Each suite's record is kept in `records` where that is given.
+pub(crate) fn check(
+    hgl: &Path,
+    core: &Path,
+    target: CoreTarget,
+    regenerate_list: bool,
+    records: Option<&Path>,
+) -> Result<bool> {
     let hgl = hgl.canonicalize().or_else(|_| std::path::absolute(hgl))?;
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_hgraph/ci/unsupported_cases.toml");
+    let path = target.unsupported_cases();
     let list_text = fs::read_to_string(&path)?;
     let list: KnownGaps = toml::from_str(&list_text)?;
     let (gaps, failing) = listed_cases(&list)?;
+    if let Some(records) = records {
+        fs::create_dir_all(records)?;
+    }
     let mut problems = Vec::new();
     let mut found = BTreeMap::new();
     for suite in &SUITES {
         println!("Running the {} pack: {}", suite.pack, suite.root);
         io::stdout().flush()?;
-        let (discovery, result) = run_suite(&hgl, core, suite)?;
+        let (discovery, result) = run_suite(&hgl, core, suite, target, records)?;
         print!("{}", result.stdout);
         found.extend(
-            gaps_of(&result)?
+            gaps_of(target, &result)?
                 .into_iter()
                 .map(|(name, reason)| (name.to_string(), reason.to_string())),
         );
@@ -498,7 +526,7 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
             .collect();
         let directory = suite_directory(core, suite);
         problems.extend(verify(
-            suite, &directory, &discovery, &result, &expected, &failing,
+            target, suite, &directory, &discovery, &result, &expected, &failing,
         )?);
     }
     if regenerate_list {

@@ -484,7 +484,7 @@ pub(super) fn tuple_pack_cardinality(
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
                         GenericKind::Pack { minimum, maximum } => {
-                            crate::pack_types::type_pack_bounds(program, generic.at)
+                            super::pack_lengths::pack_lengths(program, generic.at)
                                 .or(Some((minimum, maximum)))
                         }
                         _ => None,

@@ -1,7 +1,7 @@
 //! TIME-3, FN-20, CTRL-2, TIME-10: a node runs no check and no handler where
 //! hgraph evaluates it and no input it subscribes to ticked, was sampled or
 //! lost its value, on the native hgraph target (hgl-compiler#2053,
-//! hgl-compiler#2089).
+//! hgl-compiler#2089, hgl-compiler#2899).
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
@@ -21,7 +21,7 @@ fn a_node_runs_only_for_a_wake_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("executable cases: 84 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 119 passed, 0 failed, 0 not run\n"),
         "{stdout}{}",
         text(&output.stderr)
     );

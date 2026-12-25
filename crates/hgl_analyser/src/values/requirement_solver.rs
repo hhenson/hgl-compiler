@@ -16,13 +16,16 @@ pub(super) type ReplayVerdict = (Vec<Tested>, Option<bool>);
 /// What answers a requirement: by candidate admission.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Answered {
-    /// Nothing: no one value candidate takes the types supplied, or
+    /// Nothing: no one candidate takes the types supplied, or
     /// gives what the arrow states.
     Unmet,
     /// A requirement the enclosing declaration states (GEN-7): its
     /// position among that declaration's requirements.
     Stated(usize),
-    /// The one most-specific value candidate that takes the types
+    /// One that it states of every member of a type pack (GEN-10), of which
+    /// the types supplied name one. Each instance gives the answer (GEN-7e).
+    StatedOfMember,
+    /// The one most-specific candidate that takes the types
     /// supplied (GEN-5).
     Selected {
         /// The position of its module in `Program::modules`.
@@ -42,9 +45,41 @@ pub(super) enum Answered {
     },
 }
 
+/// One option a requirement names, `invalid: .identity` or `abs: f64`.
+#[derive(Debug, Clone)]
+pub(super) struct RequiredOption {
+    /// The option's name.
+    pub(super) name: String,
+    /// What it is given, where it is written.
+    pub(super) node: SourceUse,
+    /// The type, or the constant with the declaration's generic arguments
+    /// in place.
+    pub(super) given: Argument,
+    /// The constant's type, as a candidate declares it, or the type itself.
+    pub(super) ty: Type,
+}
+
+/// GEN-16h: two options are one where their names are, and what they are
+/// given is. Where each is written does not matter.
+impl PartialEq for RequiredOption {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.given == other.given
+    }
+}
+
+/// What a requirement asks for beside its types and its result. It is part
+/// of what makes two requirements the same one (GEN-16d).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Asking {
+    /// The options named, in the order of their names.
+    pub(super) options: Vec<RequiredOption>,
+    /// GEN-16b: whether a temporal candidate answers it too.
+    pub(super) temporal: bool,
+}
+
 /// A requirement under test: its operator, the types it is supplied
 /// with, and the output asked of it.
-pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>);
+pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 
 /// How many times one operator's requirement may be under test at once.
 /// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
@@ -684,6 +719,9 @@ pub(super) struct Testing {
     pub(super) operands: Vec<Type>,
     /// The type its arrow states.
     pub(super) result: Option<Type>,
+    /// The options it names, and the candidates that answer it (GEN-16b,
+    /// GEN-16h).
+    pub(super) asking: Asking,
     /// Where the requirement is written (GEN-16): a cycle reports at
     /// the requirement that began the whole test, not at one tested on
     /// the way.
@@ -706,12 +744,18 @@ impl Testing {
         self.operator == other.operator
             && self.operands == other.operands
             && self.result == other.result
+            && self.asking == other.asking
     }
 
     /// The requirement this step stands for, keyed as
     /// `answered` keys a requirement by (GEN-16).
     pub(super) fn key(&self) -> Tested {
-        (self.operator, self.operands.clone(), self.result.clone())
+        (
+            self.operator,
+            self.operands.clone(),
+            self.result.clone(),
+            self.asking.clone(),
+        )
     }
 }
 
@@ -745,6 +789,8 @@ pub(super) struct SpecRoot {
     pub(super) operands: Vec<(SourceUse, Type)>,
     /// The type its arrow states.
     pub(super) result: Option<Type>,
+    /// The options it names, and the candidates that answer it.
+    pub(super) asking: Asking,
     /// Where the call or the requirement is written.
     pub(super) site: Location,
 }
@@ -1210,6 +1256,7 @@ mod tests {
             },
             Vec::new(),
             None,
+            Asking::default(),
         )
     }
 
@@ -1218,6 +1265,7 @@ mod tests {
             operator: key(declaration).0,
             operands: Vec::new(),
             result: None,
+            asking: Asking::default(),
             site: site(),
             through_fields: false,
             negated: false,
@@ -1332,12 +1380,13 @@ mod tests {
     #[test]
     fn rollback_restores_shared_replay_observations() {
         let site = site();
-        let (operator, _, _) = key(0);
+        let (operator, ..) = key(0);
         let root = Rc::new(SpecRoot {
             operator,
             file: site.file,
             operands: Vec::new(),
             result: None,
+            asking: Asking::default(),
             site,
         });
         let flip = Rc::new(FlipRecord {

@@ -16,6 +16,7 @@ use hgl_source::FileId;
 
 use super::env::Env;
 use super::fit::{open, whole};
+use super::held::signal_cell;
 use super::operands::written_null;
 use super::{BOOL, Typer};
 use crate::RUN_CONFIG;
@@ -899,6 +900,8 @@ impl<'a> Typer<'a> {
                     );
                 }
                 None
+            } else if signal_cell(cell) {
+                Some((self.tick(&value), Publication::Whole))
             } else {
                 // TST-5: "For a nullable scalar it is the optional that
                 // holds what was published: a cell written as a value

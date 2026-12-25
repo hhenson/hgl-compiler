@@ -340,6 +340,7 @@ impl<'a> Typer<'a> {
             match expected {
                 Type::Scalar(Scalar::Any) => Some(Any),
                 Type::Nullable(_) => Some(Nullable),
+                Type::Delta(of) if matches!(**of, Type::Tuple(_)) => Some(TupleDelta),
                 Type::Delta(_) => Some(DeltaNullable),
                 _ => Some(Parent),
             }

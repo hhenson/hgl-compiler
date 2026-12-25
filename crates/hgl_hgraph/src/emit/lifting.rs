@@ -5,7 +5,8 @@
 //! capture's `.error` and a call that returns its failure as data
 //! publish. A contextual read in a `when` fails the node with the error it
 //! keeps (ERR-5). Part of the transpiler, the last stage; a family of the
-//! dispatch point (`forms`).
+//! dispatch point (`forms`). What core observes of a lifted call (LIFT-1 to
+//! LIFT-22) follows from the node written here, and is noted beside it.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -36,7 +37,7 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
-use hgl_analyser::{DeclarationKind, Type};
+use hgl_analyser::{DeclarationKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
@@ -261,6 +262,9 @@ impl Emitter<'_> {
                     format!("({value}).{member}")
                 }
                 // NATIVE-6: the module's function of the property.
+                ReadKind::Property(_) if read.input == Type::Scalar(Scalar::Bytes) => {
+                    super::composites::contiguous(&value)
+                }
                 ReadKind::Property(member) => {
                     self.native_property_read(&read.input, member, &value, read.at)
                 }
@@ -326,7 +330,9 @@ impl Emitter<'_> {
                     match &admit.fallback {
                         // FN-11: "Every other input must satisfy ordinary
                         // `valid(input)`": hgraph evaluates the node only
-                        // once it is.
+                        // once it is (LIFT-4). An unsized list is asked no
+                        // more, of its length or its elements (LIFT-1,
+                        // LIFT-9, LIFT-10, LIFT-20, LIFT-21).
                         None => {
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
@@ -358,9 +364,10 @@ impl Emitter<'_> {
                         // whose value contract admits null does not require
                         // a valid input: bind null when it is invalid ... A
                         // valid value, including a valid null, is supplied
-                        // as published." Its input is not required valid,
+                        // as published." (LIFT-2, LIFT-5 to LIFT-7, LIFT-16
+                        // to LIFT-19). Its input is not required valid,
                         // and is as active as any other: "Fallback changes
-                        // admission/binding, not activation".
+                        // admission/binding, not activation" (LIFT-8).
                         Some(fallback) => {
                             let view = names::temporary("input", self.temporary());
                             parameters.push(format!(
@@ -391,7 +398,7 @@ impl Emitter<'_> {
                             let fallback = printer.operand(self, scope, fallback)?;
                             // "one that is valid and not all valid binds no
                             // fallback, its default included, and the
-                            // helper is not invoked".
+                            // helper is not invoked" (LIFT-11, LIFT-12).
                             if whole {
                                 admission.push_str(&format!(
                                     "{indent}if ({valid}({view}) && !{admitted}({view}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
@@ -443,9 +450,11 @@ impl Emitter<'_> {
         let mut statements = checks;
         statements.push_str(&admission);
         statements.push_str(&bindings);
+        self.selected = lifted.call.instance;
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut lifted_scope, &body.statements, 2, &mut statements);
         });
+        self.selected = None;
         // A node of a graph is a struct in the graph's own, named as the
         // piece's temporaries are. One of an eval is written at the scope
         // of the test's namespace, ahead of the test, where every test of
@@ -492,7 +501,9 @@ impl Emitter<'_> {
     /// `try_except_` evaluates as a child graph with canonical errors
     /// (`::hglrt::capture`). Each argument that is a connection is a port
     /// of the child graph, and each other an `hgraph::Scalar` of it, in
-    /// the order written; the child calls the callable with them.
+    /// the order written; the child calls the callable with them. What an
+    /// anonymous function captures follows them, crossing the same way
+    /// (FN-14, FN-17).
     ///
     /// ERR-7: "Capturing a node covers its evaluation; capturing a graph
     /// covers failures that leave that subgraph. Each evaluation failure
@@ -510,14 +521,18 @@ impl Emitter<'_> {
         sequenced: bool,
     ) -> Option<String> {
         let program = self.program;
-        let (module, declaration) = capture.origin;
-        let declared = &program.modules[module].declarations[declaration];
-        if matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
-        ) && self.native_wiring_name(module, declaration).is_none()
-        {
-            return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+        // FN-17: an anonymous function has no declaration, and no name.
+        let mut callee_name = "fn";
+        if let Some((module, declaration)) = capture.origin {
+            let declared = &program.modules[module].declarations[declaration];
+            if matches!(
+                declared.kind,
+                DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && self.native_wiring_name(module, declaration).is_none()
+            {
+                return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+            }
+            callee_name = &declared.name;
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
@@ -606,7 +621,6 @@ impl Emitter<'_> {
             format!("{inner};")
         };
         let name = names::temporary("captured", self.temporary());
-        let callee_name = &program.modules[module].declarations[declaration].name;
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
         let text = format!(

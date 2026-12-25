@@ -247,7 +247,7 @@ fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
 }
 
 /// The codes a call reports, read at once and in a graph instance.
-fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
+pub(super) fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
     [early_pack_call, late_pack_call].map(|check| {
         let checked = check(declaration, chosen, call);
         let codes = checked.findings.iter().map(|finding| finding.code.clone());
