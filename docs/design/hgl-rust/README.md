@@ -34,6 +34,14 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
     the implementation's and is not promised; a runner may evaluate them in parallel.
 18. The aim of the design is a plan that can be carried out without further decisions from the owner.
 
+## The design
+
+- [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
+- [PLAN.md](PLAN.md): the slices in order, each with its tests and budgets
+- [OPEN.md](OPEN.md): what is open: seven points for the owner, eighteen for the architect, and what is taken as recommended
+
+Where a study and DESIGN.md differ, DESIGN.md holds. No code before compiler release 2026.12.14 is out.
+
 ## Studies
 
 - [node-ir.md](node-ir.md): the node IR both targets are generated from
@@ -41,6 +49,9 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
 - [memory-types.md](memory-types.md): memory layout, and what one new type costs
 - [references.md](references.md): references, and why each has one resolver
 - [scale.md](scale.md): construction, start and stop of children, memory and scheduling at millions of nodes
+- [dynamic-children.md](dynamic-children.md): branches, members of a `map`, steps of `reduce`
+- [services.md](services.md): services in one process and between processes
+- [shared-memory.md](shared-memory.md): the queue between processes on one machine
 - [hgraph-patterns.md](hgraph-patterns.md): what hgraph's core patterns teach, with the places in its source
 - [native-port.md](native-port.md): what native code there is to port
 - [operations.md](operations.md): building, running and watching such a program
