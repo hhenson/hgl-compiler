@@ -63,7 +63,7 @@ use std::rc::Rc;
 use type_pass::type_pass;
 
 use super::SourceUse;
-use super::requirement_solver::{Asking, Tested};
+use super::requirement_solver::{Asking, RequiredOption, Tested};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -2644,6 +2644,13 @@ impl<'a> Typer<'a> {
             return None;
         }
         let options = self.call_asking((operator, public), given).options;
+        let named = |option: &&RequiredOption| {
+            stating
+                .iter()
+                .any(|said| said.asking.options.contains(option))
+        };
+        let named = options.iter().filter(named);
+        let named = named.map(|option| option.name.clone()).collect();
         let mut incomplete = None;
         if stating.iter().any(|said| said.asking.options == options) {
             stating.retain(|said| said.asking.options == options);
@@ -2658,6 +2665,7 @@ impl<'a> Typer<'a> {
         Some(StatedUse {
             gives,
             operands: first.required.operands,
+            named,
             incomplete,
         })
     }
@@ -2915,6 +2923,9 @@ pub(super) struct StatedUse {
     pub(super) gives: Type,
     /// The types the first of them is supplied with.
     pub(super) operands: Vec<Type>,
+    /// The options of the use that one of them names with the same type or
+    /// constant.
+    pub(super) named: HashSet<String>,
     /// GEN-16i, condition 2: what `requires.incomplete` says of the use,
     /// where none names its options.
     pub(super) incomplete: Option<Incomplete>,

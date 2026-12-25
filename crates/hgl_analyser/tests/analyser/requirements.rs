@@ -2386,6 +2386,55 @@ fn a_required_operator_accepts_well_typed_configuration() {
     );
 }
 
+/// GEN-16h: a requirement that names a configuration option says that the
+/// operator takes it so, whatever type the operator's own parameter has for
+/// every `T`. A membership of the parameter says it too (GEN-7b).
+#[test]
+fn a_named_configuration_option_is_held_to_its_requirement() {
+    let checked = module(concat!(
+        "operator pick<T>{fallback: T? = null, exact: bool = false}(value: T) -> i64\n",
+        "impl const fn pick{fallback: i64?, exact: bool}(value: i64) -> i64 => value\n",
+        "const fn named<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
+        "    pick{fallback: 1}(value)\n",
+        "const fn listed<T>(value: T) -> i64 requires pick(T) -> i64 && T in {i64} =>\n",
+        "    pick{fallback: 1}(value)\n",
+        // One option is named, and the other is not and does not fit.
+        "const fn partly<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
+        "    pick{fallback: 1, exact: 2}(value)\n",
+        "const fn unnamed<T>(value: T) -> i64 requires pick{exact: bool}(T) -> i64 =>\n",
+        "    pick{fallback: 1}(value)\n",
+        "const fn uses() -> i64 => named(1) + listed(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:30 type/type.mismatch EXPR-5",
+            "m.hgl:11:20 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+    for function in ["named", "listed"] {
+        assert_eq!(
+            selected_in_instances(&checked, function),
+            ["value pick<>(i64?, bool, i64)"]
+        );
+    }
+    // A candidate's own configuration type, where the operator has another.
+    let checked = module(concat!(
+        "operator pick<T>{fallback: bool = false}(value: T) -> i64\n",
+        "impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback\n",
+        "const fn forward<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
+        "    pick{fallback: 7}(value)\n",
+        "const fn uses() -> i64 => forward(true)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected_in_instances(&checked, "forward"),
+        ["value pick<>(i64, bool)"]
+    );
+}
+
 /// GEN-7, FN-3: "Any body calls an operator; in a runtime body or a
 /// value function the call selects a value candidate." A node's hook
 /// and a graph's body are checked under their declaration's

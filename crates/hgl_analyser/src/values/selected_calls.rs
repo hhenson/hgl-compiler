@@ -23,7 +23,9 @@ use crate::hir::{Callee, Expr, ExprKind, Form};
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
+};
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
@@ -932,17 +934,18 @@ impl<'a> Typer<'a> {
         if let Some(StatedUse {
             gives,
             operands,
+            named,
             incomplete,
         }) = stated
         {
-            let sides = (&operands[..], Some(&gives).filter(|gives| whole(gives)));
-            if !self.public_configuration_fits(operator, given, sides, operator_generics) {
-                return Settled::Deferred(gives);
-            }
+            // GEN-16h, condition 5: a requirement that names an option says
+            // that the operator takes it.
+            let configured = self.unnamed_configuration(operator, given, &named);
             // GEN-16i, condition 2: no warning where something else in the
             // `requires`, as a membership may, makes the use known with its
-            // options.
-            if let Some(incomplete) = incomplete {
+            // options. The operator's own parameter types say nothing of
+            // it there either.
+            if incomplete.is_some() || !configured.is_empty() {
                 let mark = self.mark();
                 let known = self.select_as_listed(
                     operator,
@@ -953,7 +956,13 @@ impl<'a> Typer<'a> {
                 );
                 self.take_back(mark, false);
                 if !matches!(known, Settled::Deferred(_)) {
-                    self.warn_incomplete(name, operator, &incomplete);
+                    let sides = (&operands[..], Some(&gives).filter(|gives| whole(gives)));
+                    if !self.configuration_fits(operator, configured, sides, operator_generics) {
+                        return Settled::Deferred(gives);
+                    }
+                    if let Some(incomplete) = incomplete {
+                        self.warn_incomplete(name, operator, &incomplete);
+                    }
                 }
             }
             self.results.record_selection(Selecting {
@@ -1408,28 +1417,42 @@ impl<'a> Typer<'a> {
         Ok(written)
     }
 
-    /// FN-18: whether each configuration argument among `given` fits the
-    /// parameter that the operator itself declares, where a requirement of
-    /// `operands` that gives `result` states the use. Each instance selects
-    /// by the candidates' own parameters, and does not ask this. One that
-    /// does not fit is reported.
-    fn public_configuration_fits(
+    /// The configuration arguments among `given` that are not `named`, each
+    /// with the parameter that the operator itself declares (FN-18).
+    fn unnamed_configuration<'g>(
+        &self,
+        operator: OperatorRef,
+        given: &'g [Given],
+        named: &HashSet<String>,
+    ) -> Vec<(&'g Given, &'a Parameter)> {
+        let Some(public) = program_callable(self.env.program, operator) else {
+            return Vec::new();
+        };
+        given
+            .iter()
+            .filter_map(|given| {
+                let parameter = &public.parameters[given.key.public_parameter(public)?];
+                (parameter.configuration && !named.contains(&parameter.name))
+                    .then_some((given, parameter))
+            })
+            .collect()
+    }
+
+    /// FN-18: whether each of `configured` fits the parameter that the
+    /// operator itself declares, where a requirement of `operands` that
+    /// gives `result` states the use. Each instance selects by the
+    /// candidates' own parameters, and does not ask this. One that does not
+    /// fit is reported.
+    fn configuration_fits(
         &mut self,
         operator: OperatorRef,
-        given: &[Given],
+        configured: Vec<(&Given, &Parameter)>,
         (operands, result): (&[Type], Option<&Type>),
         written: &[Argument],
     ) -> bool {
         let Some(public) = program_callable(self.env.program, operator) else {
             return true;
         };
-        let configured: Vec<_> = given
-            .iter()
-            .filter_map(|given| {
-                let parameter = &public.parameters[given.key.public_parameter(public)?];
-                parameter.configuration.then_some((given, parameter))
-            })
-            .collect();
         if configured.is_empty() {
             return true;
         }
