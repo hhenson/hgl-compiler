@@ -78,7 +78,7 @@ included; a change of C++ text is a pull request of its own. Test: C++ goldens, 
 pub type Time = i64;                                     // microseconds; 0 is core's `never`
 pub unsafe trait Stored: 'static + Send + Sync {}        // no reference, no inline cell; by the engine, or by its macro_rules! that checks each field
 pub struct Off<T> { layout: LayoutId, at: u32 }          // private; only Layout::place::<T>(): aligned, checked sums; makes and owns the value
-pub struct Link<T> { layout: LayoutId, at: u32, levels: u8, split: u8 }  // private; the `out` in a placed Node; only reads: no start and no split
+pub struct Link<T> { layout: Option<LayoutId>, at: u32, levels: u8, split: Option<u8> }  // private; the `out` in a placed Node, None for an entry; only reads: no start and no split
                                                          // takes one. `levels` hosts up, and there an output, or by `split` the entry of the member's key
 #[repr(C)] pub struct Node<T, S> { out: Stamped<T>, own: S }  // what a node has in the frame; generated code writes only S, its `state`
 #[repr(C)] pub struct Stamped<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then; 0 never

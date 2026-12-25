@@ -18,7 +18,7 @@
 //!
 //! 1. An `Off<T>` comes from `Layout::place` alone. It is aligned for `T`, no
 //!    two values of a layout overlap, and later ones lie higher. A `Link<T>`
-//!    comes from an `Off` alone, and names a part of its value.
+//!    comes from an `Off` alone, and names a part of its value, or no place.
 //! 2. An offset carries the number of its layout, and each use compares it with
 //!    the frame's, in every build.
 //! 3. A frame exists only once every value of its layout is made. The layout is
@@ -45,7 +45,7 @@ mod slab;
 mod tests;
 
 pub use crate::views::{In, NEVER, Out, Stamped, Time};
-pub(crate) use link::{Link, Node, WHOLE};
+pub(crate) use link::{Link, Node};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
@@ -534,18 +534,17 @@ impl<'c> Lower<'c> {
     }
 
     /// The output that `link` names in this frame, whatever its level. Panics if
-    /// `link` is of another layout, not below the split, or of a split's entry.
+    /// `link` is of another layout or of none, or not below the split.
     pub(crate) fn output<T: Stored>(&self, link: Link<T>) -> &'c Stamped<T> {
-        assert!(link.layout == self.layout, "{OTHER_LAYOUT}");
-        assert!(link.split == WHOLE, "an entry lies in no frame of its own");
+        assert!(link.layout == Some(self.layout), "{OTHER_LAYOUT}");
         assert!(
             u64::from(link.at) < self.end,
             "a read at or above the split"
         );
-        // SAFETY: the link is of the frame's layout and whole, so the made `T` of a
-        // node lies there. The node begins there or lower, so below the split,
-        // where another value begins: the output ends below it too. What is
-        // written during `'c` is at the split.
+        // SAFETY: the link has the frame's layout, which that of an entry has not,
+        // so the made output of a node lies there. The node begins there or lower,
+        // so below the split, where another value begins: the output ends below it
+        // too. What is written during `'c` is at the split.
         unsafe { &*self.bytes.at(link.at).cast::<Stamped<T>>() }
     }
 }

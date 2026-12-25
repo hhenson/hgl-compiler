@@ -772,8 +772,9 @@ fn a_link_at_the_wrong_level_panics() {
     assert_eq!(at(of_root.inner().inner()), no_host);
 }
 
-/// The link of an entry has the place of the whole dictionary. To read that as
-/// an entry would take one type for another, so only the host's split leads there.
+/// The link of an entry names no place of the frame that the dictionary lies in,
+/// also for a reader further in. That place is of another type, so only the
+/// host's split leads to the entry.
 #[test]
 fn the_link_of_an_entry_names_no_output() {
     let mut layout = Layout::new();
@@ -784,8 +785,11 @@ fn the_link_of_an_entry_names_no_output() {
     });
     let lower = root.read();
     assert_eq!(lower.output(dict.link()).stamp(), 0);
-    let message = panic_of(|| lower.output(dict.link().entry(0)).stamp());
-    assert_eq!(message, "an entry lies in no frame of its own");
+    let entry = dict.link().entry(0);
+    for link in [entry, entry.inner()] {
+        assert!(link.layout.is_none());
+        assert_eq!(panic_of(|| lower.output(link).stamp()), OTHER_LAYOUT);
+    }
 }
 
 /// A member reads the entry of its key in a dictionary that its host splits.

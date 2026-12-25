@@ -25,19 +25,25 @@ unsafe impl<T: Stored, S: Stored> Stored for Node<T, S> {}
 ///
 /// It is `pub` in a private module, as the sealed trait `Inputs` names it.
 pub struct Link<T> {
-    pub(super) layout: LayoutId,
+    /// `None` for an entry, which lies at no place of a frame.
+    pub(super) layout: Option<LayoutId>,
     pub(super) at: u32,
-    /// How many hosts up it leads, 0 for an output of the reader's own graph.
-    pub(crate) levels: u8,
-    /// Which split of that host it goes through, or [`WHOLE`].
-    pub(crate) split: u8,
+    levels: u8,
+    split: Option<u8>,
     of: PhantomData<fn(T) -> T>,
 }
 
-/// The split of a [`Link`] that names an output and no entry.
-pub(crate) const WHOLE: u8 = u8::MAX;
-
 impl<T: Stored> Link<T> {
+    /// How many hosts up it leads, 0 for an output of the reader's own graph.
+    pub(crate) fn levels(self) -> u8 {
+        self.levels
+    }
+
+    /// Which split of that host it goes through, if it is that of an entry.
+    pub(crate) fn split(self) -> Option<u8> {
+        self.split
+    }
+
     /// The same place, for a reader in a graph inside this one.
     pub(crate) fn inner(self) -> Self {
         let levels = self.levels.checked_add(1);
@@ -50,12 +56,11 @@ impl<V: Stored> Link<Dict<V>> {
     /// The entry of a member's key, for a reader in the member. The host finds
     /// the dictionary itself, so the link does not say where it lies.
     pub(crate) fn entry(self, split: u8) -> Link<V> {
-        assert!(split != WHOLE, "a host has fewer than 255 splits");
         Link {
-            layout: self.layout,
-            at: self.at,
+            layout: None,
+            at: 0,
             levels: 1,
-            split,
+            split: Some(split),
             of: PhantomData,
         }
     }
@@ -65,11 +70,11 @@ impl<T: Stored, S: Stored> Off<Node<T, S>> {
     /// Where the node's output lies, for its readers.
     pub(crate) fn link(self) -> Link<T> {
         Link {
-            layout: self.layout,
+            layout: Some(self.layout),
             // Inside the node, whose end was checked to be within 4 GiB.
             at: self.at + offset_of!(Node<T, S>, out) as u32,
             levels: 0,
-            split: WHOLE,
+            split: None,
             of: PhantomData,
         }
     }

@@ -8,7 +8,7 @@
 use std::any::Any;
 
 use crate::dict::{Dict, Keys};
-use crate::memory::{Link, Lower, Others, Stamped, Stored, WHOLE};
+use crate::memory::{Link, Lower, Others, Stamped, Stored};
 use crate::views::{In, NEVER, News, Time};
 
 /// In a host's list of slots: the dictionary has not the key.
@@ -85,7 +85,7 @@ impl<'c> Lower<'c> {
     /// The view of the input that `link` names, here or further up. Panics if
     /// there is no such output, or not below the split of its frame.
     pub(crate) fn input<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
-        if link.levels == 0 {
+        if link.levels() == 0 {
             return In::new(self.output(link), now);
         }
         self.outer(link, now)
@@ -99,13 +99,11 @@ impl<'c> Lower<'c> {
         let mut up = self.up.expect(NO_HOST);
         // It is the reader's own graph that counts, however far out this leads.
         let started = up.started;
-        for _ in 1..link.levels {
+        for _ in 1..link.levels() {
             up = up.host.up.expect(NO_HOST);
         }
-        let place = if link.split == WHOLE {
-            up.host.output(link)
-        } else {
-            let split = usize::from(link.split);
+        let place = if let Some(split) = link.split() {
+            let split = usize::from(split);
             // A graph that started now held nothing that it could lose.
             let first = started == now;
             let left = if first { In::absent() } else { In::gone(now) };
@@ -126,6 +124,8 @@ impl<'c> Lower<'c> {
             let place: &'c Stamped<Dict<T>> =
                 place.downcast_ref().expect("the split is of this type");
             place.inside().entry(slot)
+        } else {
+            up.host.output(link)
         };
         In::outside(place, now, started)
     }
