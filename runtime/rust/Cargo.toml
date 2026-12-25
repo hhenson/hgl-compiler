@@ -1,0 +1,21 @@
+[package]
+name = "hgl_engine"
+description = "The engine of the hgl-rust runtime: what a generated Rust program runs on."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# The workspace's lints, written out: it forbids `unsafe`, and a crate cannot
+# loosen a `forbid` that it inherits. Here it is denied, and the one module
+# `memory` allows it. A lint added to the workspace is added here too.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+too_many_lines = "warn"
+# Each `unsafe` says why it is sound, in a `// SAFETY:` line.
+undocumented_unsafe_blocks = "deny"
