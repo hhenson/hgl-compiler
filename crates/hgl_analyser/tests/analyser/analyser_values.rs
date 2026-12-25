@@ -4,6 +4,7 @@ mod common;
 
 mod atomic_field_constructors;
 mod atomic_parents;
+mod bytes_members;
 mod comparison_struct_literals;
 mod constant_identity;
 mod constant_parts;

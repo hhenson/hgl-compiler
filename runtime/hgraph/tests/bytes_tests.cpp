@@ -393,6 +393,26 @@ TEST_CASE("a short value takes no whole block of memory (hgl-compiler#2824)") {
     }
 }
 
+TEST_CASE("a nullable that holds bytes is written to where it is, once the value is there (EXPR-18, ERR-12)") {
+    std::optional<bytes> data = bytes{"a"};
+    hglrt::non_null_place(data) += bytes{"b"};
+    CHECK(data == bytes{"ab"});
+    hglrt::non_null_place(data) += [&] {
+        data = bytes{"c"};
+        return bytes{"d"};
+    }();
+    CHECK(data == bytes{"cd"});
+    try {
+        hglrt::non_null_place(data) += [&] {
+            data = std::nullopt;
+            return bytes{"d"};
+        }();
+        FAIL("expected value.null");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::null_read);
+    }
+}
+
 TEST_CASE("a bytes that a constant is or holds is in one block (TYPE-24, conditions 3 and 5)") {
     const std::string text = octets(12'000);
     const bytes half{std::string_view{text}.substr(0, 6'000)};

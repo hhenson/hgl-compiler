@@ -12,6 +12,13 @@ test a_struct {
     assert order.lots == 3
 }
 
+const GREETING: bytes = convert<bytes>("hello")
+
+test a_bytes_in_one_block {
+    let data = GREETING
+    assert data.is_contiguous
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }

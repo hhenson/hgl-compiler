@@ -8,11 +8,13 @@ analyser: partial
 
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
 optimiser: done
 
 - Splits a string append's `+` chain into ordered pieces where their reads are independent of the destination and evaluation order is preserved (EXPR-3).
+- Plans `+=` of a `bytes` in place, in a `var`, a `state`, a `cache`, a `var` parameter or a part of one, and says which constant expressions may make a `bytes` (TYPE-24, #2824).
 
 hgraph: partial
 
@@ -20,6 +22,9 @@ hgraph: partial
   sequences and the admitted ordinary collection types.
 - `bytes` is the runtime library's own type, in one block or several that its copies share: equal, ordered and hashed by its octets, however they are cut (#2823).
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
+- `data += piece` of a `bytes` writes to the place where it is. A short piece is copied into its last block, which starts small and grows; a long one shares its blocks; a value taken before is unchanged (EXPR-3, #2824).
+- The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). So it is of a constant expression that value code or a hook gives to a `const` parameter (FN-1). Tests: `bytes_in_blocks`, `demo.octets`.
+- Pending the pins: TYPE-24 itself, core's `+` of two `bytes` (OPS-1) and `contiguous` (OPS-16). The runtime library has `add__bytes_bytes` and `fn_contiguous`; until core declares them a program has no `+` or `+=` of `bytes` (#2824).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.

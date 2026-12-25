@@ -1,5 +1,5 @@
 # `bytes` in several blocks, which only C++ makes yet, in each place a program has for a value (TYPE-1).
-# eval-run: compiler, 13 tests: values in several blocks, which a C++ provider makes for them
+# eval-run: compiler, 16 tests: values in several blocks, which a C++ provider makes for them
 module demo.octets
 
 /** Each character of `text` 600 times, in a block of its own. */
@@ -115,6 +115,21 @@ fn stored(x: bytes) -> bytes {
     return from_store(x)
 }
 
+const CUT: bytes = cut("abc")
+const PARTS: list<bytes> = cuts(["ab", "cd"])
+const HELD: Part = Part(name: "n", data: cut("ab"))
+const fn asks(text: str) -> bool => cut(text).is_contiguous
+const ASKED: bool = asks("abc")
+const COUNTED: i64 = blocks(cut("abc"))
+
+fn in_one(x: bytes) -> bool => x.is_contiguous
+fn part_in_one(x: Part) -> bool => x.data.is_contiguous
+fn hook_in_one(x: bytes) -> bool {
+    when modified(x) {
+        return x.is_contiguous
+    }
+}
+
 test is_cut {
     assert blocks(cut("abc")) == 3
     assert blocks(whole("abc")) == 1
@@ -176,4 +191,24 @@ test is_a_configuration {
 
 test in_the_store {
     assert eval stored([cut("ab")]) == [whole("store")]
+}
+
+test tells_whether_it_is_in_one_block {
+    assert !cut("abc").is_contiguous && !asks("abc")
+    assert whole("abc").is_contiguous
+    assert convert<bytes>("").is_contiguous
+}
+
+test tells_of_a_connection {
+    assert eval in_one([cut("ab"), whole("ab")]) == [false, true]
+    assert eval hook_in_one([cut("ab"), whole("ab")]) == [false, true]
+    assert eval part_in_one([Part(name: "n", data: cut("ab"))]) == [false]
+}
+
+test is_in_one_block_in_a_constant {
+    assert blocks(CUT) == 1 && CUT == cut("abc")
+    assert blocks(PARTS[0]) == 1 && blocks(PARTS[1]) == 1
+    assert blocks(HELD.data) == 1
+    # Native code sees the blocks there are while the expression is evaluated (condition 6).
+    assert ASKED && COUNTED == 3
 }

@@ -6,9 +6,11 @@
 use std::collections::BTreeSet;
 
 use hgl_analyser::hir::{
-    BinaryOperator, Body, Expr, ExprKind, Form, LocalId, Node, Stmt, Value, walk_statement_nodes,
+    BinaryOperator, Body, Expr, ExprKind, Form, LocalId, Node, Raise, Stmt, Value,
+    walk_statement_nodes,
 };
 use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Program, Role, Scalar, Type};
+use hgl_diagnostics::Location;
 
 /// The optimisation passes available when a checked body is written.
 pub struct Optimisations {
@@ -77,11 +79,21 @@ impl Optimisations {
     }
 }
 
-/// What a compound `+=` puts after a place that holds a `bytes` (TYPE-1,
-/// EXPR-3), where `statement` is one: a `var`, a `state`, a `cache`, a
-/// `var` parameter, or a part of one. The target can then write to the
-/// place where it is, which it looks up after the value (EXPR-18).
-pub fn bytes_append<'s>(program: &Program, statement: &'s Stmt) -> Option<&'s Expr> {
+/// A compound `+=` of a place that holds a `bytes`, which writes to the
+/// place where it is.
+pub struct BytesAppend<'s> {
+    /// What is put after the place's octets. It is evaluated first, and the
+    /// place is looked up then (EXPR-18).
+    pub more: &'s Expr,
+    /// Where the place holds a `bytes?`, the read of it, which fails for a
+    /// null (ERR-12).
+    pub nullable: Option<Location>,
+}
+
+/// `statement` as a [`BytesAppend`] (TYPE-1, EXPR-3), where it is one: its
+/// place is a `var`, a `state`, a `cache`, a `var` parameter, or a part of
+/// one. `None` where a null of the place returns a failure (ERR-5).
+pub fn bytes_append<'s>(program: &Program, statement: &'s Stmt) -> Option<BytesAppend<'s>> {
     let (place, value) = match statement {
         Stmt::Assign {
             local,
@@ -97,20 +109,23 @@ pub fn bytes_append<'s>(program: &Program, statement: &'s Stmt) -> Option<&'s Ex
         } => (Ok(place), value),
         _ => return None,
     };
-    // ERR-12: the sum is held as a `bytes?` where the place is one that a
-    // test has proved is not null.
+    // ERR-12: the sum is held as a `bytes?` where the place is one.
     let sum = match &value.kind {
         ExprKind::Widen(sum) => sum,
         _ => value,
     };
     let (left, more) = core_add(program, program.core()?, sum, Scalar::Bytes)?;
-    let same = match place {
-        Ok(place) => place == left,
-        Err(local) => {
-            matches!(left.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read == local)
-        }
+    let (read, nullable) = match &left.kind {
+        ExprKind::NullRead { raise, .. } if *raise == Raise::Return => return None,
+        ExprKind::NullRead { value, .. } => (&**value, Some(left.at)),
+        ExprKind::Narrowed(_) => (left, Some(left.at)),
+        _ => (left, None),
     };
-    same.then_some(more)
+    let same = match place {
+        Ok(place) => place == read,
+        Err(local) => read.local_read() == Some(local),
+    };
+    same.then_some(BytesAppend { more, nullable })
 }
 
 /// Whether the expression of a constant (UNIT-13) may make or read a
