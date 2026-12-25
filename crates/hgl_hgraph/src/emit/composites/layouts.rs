@@ -14,7 +14,7 @@ use crate::emit::composites::changes_whole;
 use crate::emit::expressions::integer_literal;
 use crate::emit::names::{self, identifier, module_namespace};
 use crate::emit::reasons;
-use crate::emit::types::{Declaring, cpp_type, cpp_type_in, enum_member};
+use crate::emit::types::{Declaring, cpp_type, cpp_type_in, cpp_type_in_with, enum_member};
 use crate::emit::values::INDENT;
 use crate::runtime;
 
@@ -47,6 +47,46 @@ pub(crate) struct Layout {
     pub(crate) holds: BTreeSet<usize>,
 }
 
+type Decl = (usize, usize);
+type KeepsEntry<T> = (Vec<GenericArgument>, T);
+
+/// Shared memo and cycle-tracking state for [`template_keeps`] across
+/// recursive type checks and delta probes (#2800).
+pub(in crate::emit) struct Keeps {
+    /// Final `template_keeps` answers that did not depend on an active
+    /// ancestor, grouped by struct declaration `(module, declaration)`.
+    results: HashMap<Decl, Vec<KeepsEntry<bool>>>,
+    /// Applications currently on the recursion stack, mapped to their stack
+    /// depth, grouped by struct declaration.
+    active: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    /// Tentative `true` results that assumed an active ancestor at the stored
+    /// depth (`dep < depth_when_checked`), reused within the cycle and either
+    /// promoted to `results` if the ancestor closes cleanly or discarded if it
+    /// fails.
+    tentative: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    /// Insertion order of `tentative` entries by declaration, so a frame can
+    /// promote or discard the suffix created inside its subtree in O(1) each.
+    tentative_stack: Vec<Decl>,
+    /// Current recursion depth in `active`.
+    depth: usize,
+    /// Shallowest active depth depended on by the current frame (including
+    /// through nested `cpp_type_in_with` calls), or `usize::MAX` if none.
+    dep_depth: usize,
+}
+
+impl Default for Keeps {
+    fn default() -> Self {
+        Self {
+            results: HashMap::new(),
+            active: HashMap::new(),
+            tentative: HashMap::new(),
+            tentative_stack: Vec::new(),
+            depth: 0,
+            dep_depth: usize::MAX,
+        }
+    }
+}
+
 /// The C++ type of the application of the struct `(module, declaration)`
 /// to `arguments` (TYPE-3): its name, and the arguments of its template.
 /// `within` is as `types::cpp_type_in` has it. `None` where an argument
@@ -56,6 +96,7 @@ pub(in crate::emit) fn struct_type(
     (module, declaration): (usize, usize),
     arguments: &[GenericArgument],
     within: Option<Declaring>,
+    keeps: &mut Keeps,
 ) -> Option<String> {
     let name = names::declared_type(
         &program.modules[module].declarations[declaration],
@@ -64,7 +105,14 @@ pub(in crate::emit) fn struct_type(
     let namespace = module_namespace(&program.modules[module].path);
     Some(format!(
         "{namespace}::{name}{}",
-        template_arguments(program, (module, declaration), arguments, within, false)?
+        template_arguments(
+            program,
+            (module, declaration),
+            arguments,
+            within,
+            false,
+            keeps
+        )?
     ))
 }
 
@@ -76,6 +124,7 @@ pub(super) fn struct_delta_type(
     (module, declaration): (usize, usize),
     arguments: &[GenericArgument],
     within: Option<Declaring>,
+    keeps: &mut Keeps,
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
     // TYPE-6: a struct that holds itself has no delta of its own
@@ -102,7 +151,14 @@ pub(super) fn struct_delta_type(
     let namespace = module_namespace(&program.modules[module].path);
     Some(format!(
         "{namespace}::d_::{name}{}",
-        template_arguments(program, (module, declaration), arguments, within, true)?
+        template_arguments(
+            program,
+            (module, declaration),
+            arguments,
+            within,
+            true,
+            keeps
+        )?
     ))
 }
 
@@ -118,6 +174,7 @@ fn template_arguments(
     arguments: &[GenericArgument],
     within: Option<Declaring>,
     delta: bool,
+    keeps: &mut Keeps,
 ) -> Option<String> {
     let queries = within.map(|declaring| declaring.queries);
     let Some(Detail::Struct(read)) = program.modules[struct_of.0].details.get(struct_of.1) else {
@@ -135,7 +192,7 @@ fn template_arguments(
     {
         return None;
     }
-    if !template_keeps(program, struct_of, arguments, &mut Vec::new()) {
+    if !template_keeps(program, struct_of, arguments, keeps) {
         return None;
     }
     // A pack's arguments each follow the others as a C++ template
@@ -146,8 +203,8 @@ fn template_arguments(
             (generic, &arguments[position])
         })
         .map(|(generic, argument)| match argument {
-            GenericArgument::Type(ty) if delta => delta_argument(program, ty, within),
-            GenericArgument::Type(ty) => cpp_type_in(program, ty, within),
+            GenericArgument::Type(ty) if delta => delta_argument(program, ty, within, keeps),
+            GenericArgument::Type(ty) => cpp_type_in_with(program, ty, within, keeps),
             GenericArgument::NoResult => None,
             GenericArgument::Constant(constant) => constant_argument(
                 program,
@@ -174,20 +231,25 @@ fn template_arguments(
 /// whole value. An argument that holds an atomic is so given with its own
 /// delta, `hglrt::applied_t<V, D>`, which is V where D is V's own: a
 /// parameter of the struct being declared may be given either.
-fn delta_argument(program: &Program, ty: &Type, within: Option<Declaring>) -> Option<String> {
+fn delta_argument(
+    program: &Program,
+    ty: &Type,
+    within: Option<Declaring>,
+    keeps: &mut Keeps,
+) -> Option<String> {
     if let Type::Parameter { name, .. } = ty
         && within.is_some()
     {
         return Some(names::template_parameter(name));
     }
-    let value = cpp_type_in(program, ty, within)?;
+    let value = cpp_type_in_with(program, ty, within, keeps)?;
     if !changes_whole(ty) {
         return Some(value);
     }
     Some(format!(
         "::{}::applied_t<{value}, {}>",
         runtime::NAMESPACE,
-        cpp_type_in(program, &Type::delta(ty.clone()), within)?
+        cpp_type_in_with(program, &Type::delta(ty.clone()), within, keeps)?
     ))
 }
 
@@ -219,25 +281,124 @@ fn delta_argument(program: &Program, ty: &Type, within: Option<Declaring>) -> Op
 ///   the template's is an optional of it.
 ///
 /// A field that names another generic struct is checked as that struct's
-/// application, its arguments given ours: `seen` holds the applications
-/// on the way, which are not checked again.
+/// application, its arguments given ours: `keeps` shares completed answers
+/// and active applications across delta probes and nested walks (#2800).
 fn template_keeps(
     program: &Program,
     struct_of: (usize, usize),
     arguments: &[GenericArgument],
-    seen: &mut Vec<((usize, usize), Vec<GenericArgument>)>,
+    keeps: &mut Keeps,
+) -> bool {
+    if let Some(cached) = keeps
+        .results
+        .get(&struct_of)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(given, _)| given.as_slice() == arguments)
+        })
+        .map(|(_, kept)| *kept)
+    {
+        return cached;
+    }
+    if let Some(depth) = keeps
+        .active
+        .get(&struct_of)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(given, _)| given.as_slice() == arguments)
+        })
+        .map(|(_, depth)| *depth)
+    {
+        keeps.dep_depth = keeps.dep_depth.min(depth);
+        return true;
+    }
+    if let Some(dep) = keeps
+        .tentative
+        .get(&struct_of)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(given, _)| given.as_slice() == arguments)
+        })
+        .map(|(_, dep)| *dep)
+    {
+        keeps.dep_depth = keeps.dep_depth.min(dep);
+        return true;
+    }
+    let my_depth = keeps.depth;
+    let outer_dep = keeps.dep_depth;
+    let tentative_start = keeps.tentative_stack.len();
+    keeps.depth += 1;
+    keeps.dep_depth = usize::MAX;
+    keeps
+        .active
+        .entry(struct_of)
+        .or_default()
+        .push((arguments.to_vec(), my_depth));
+
+    let kept = template_keeps_body(program, struct_of, arguments, keeps);
+
+    if let Some(entries) = keeps.active.get_mut(&struct_of) {
+        entries.pop();
+    }
+    keeps.depth -= 1;
+    let my_dep = keeps.dep_depth;
+    if !kept {
+        // Discard tentative `true` entries created inside this failing frame:
+        // they may have assumed this frame succeeded.
+        for decl in keeps.tentative_stack.drain(tentative_start..).rev() {
+            if let Some(entries) = keeps.tentative.get_mut(&decl) {
+                entries.pop();
+            }
+        }
+        keeps
+            .results
+            .entry(struct_of)
+            .or_default()
+            .push((arguments.to_vec(), false));
+        keeps.dep_depth = outer_dep;
+    } else if my_dep >= my_depth {
+        // No strict ancestor was assumed: this frame and every tentative entry
+        // created inside its closed subgraph are finally `true`.
+        for decl in keeps.tentative_stack.drain(tentative_start..).rev() {
+            if let Some(entries) = keeps.tentative.get_mut(&decl)
+                && let Some((args, _)) = entries.pop()
+            {
+                keeps.results.entry(decl).or_default().push((args, true));
+            }
+        }
+        keeps
+            .results
+            .entry(struct_of)
+            .or_default()
+            .push((arguments.to_vec(), true));
+        keeps.dep_depth = outer_dep;
+    } else {
+        // Retain this tentative `true` while the ancestor at `my_dep` remains
+        // active so siblings in the same cycle reuse it in O(1).
+        keeps
+            .tentative
+            .entry(struct_of)
+            .or_default()
+            .push((arguments.to_vec(), my_dep));
+        keeps.tentative_stack.push(struct_of);
+        keeps.dep_depth = outer_dep.min(my_dep);
+    }
+    kept
+}
+
+fn template_keeps_body(
+    program: &Program,
+    struct_of: (usize, usize),
+    arguments: &[GenericArgument],
+    keeps: &mut Keeps,
 ) -> bool {
     let Some(Detail::Struct(read)) = program.modules[struct_of.0].details.get(struct_of.1) else {
         return true;
     };
     let (generics, members) = (&read.generics, &read.members);
-    if seen
-        .iter()
-        .any(|(at, given)| *at == struct_of && given.as_slice() == arguments)
-    {
-        return true;
-    }
-    seen.push((struct_of, arguments.to_vec()));
     fn holds_window(ty: &Type) -> bool {
         match ty {
             Type::RollingWindow { .. } => true,
@@ -351,16 +512,19 @@ fn template_keeps(
         let mut written = true;
         for member in members {
             walk_types(&member.ty, &mut |part| {
+                if !written {
+                    return;
+                }
                 if let Type::List { element: of, .. } | Type::Dict { value: of, .. } = part
                     && changes_whole(of)
                 {
                     let delta = Type::delta((**of).clone());
-                    written &= cpp_type_in(program, &delta, Some(within)).is_some();
+                    written &= cpp_type_in_with(program, &delta, Some(within), keeps).is_some();
                 }
             });
-        }
-        if !written {
-            return false;
+            if !written {
+                return false;
+            }
         }
     }
     // A struct's parents are written in its template too: `Mid<T> :
@@ -443,7 +607,7 @@ fn template_keeps(
                 GenericArgument::Constant(_) | GenericArgument::NoResult => argument.clone(),
             })
             .collect();
-        template_keeps(program, of, &given, seen)
+        template_keeps(program, of, &given, keeps)
     })
 }
 
@@ -1383,4 +1547,151 @@ fn abstract_class(
          {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_->equal_(*rhs_.held_); }}\n\n\
          {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_analyser::{Argument, CORE_FILES, ParsedFile, Scalar, Type, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use super::{Keeps, template_keeps};
+
+    /// #2800: a mutual cycle member whose tentative `true` assumed an active
+    /// ancestor is not cached when that ancestor later fails on another field.
+    #[test]
+    fn a_mutual_cycle_member_is_not_cached_before_its_ancestor_finishes() {
+        let source = concat!(
+            "module m\n",
+            "struct A<T> {\n",
+            "    b: B<T>?\n",
+            "    c: C<T>?\n",
+            "}\n",
+            "struct B<T> {\n",
+            "    a: A<T>?\n",
+            "}\n",
+            "struct C<T> {\n",
+            "    bad: T?\n",
+            "}\n",
+        );
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
+            let file = sources.add(name, text).expect("add a file");
+            let tokens = lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+        }
+        let parsed: Vec<ParsedFile> = trees
+            .iter()
+            .map(|(file, tree)| {
+                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("module m");
+        let decl = |name: &str| {
+            program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == name)
+                .expect(name)
+        };
+        let (a, b) = ((module, decl("A")), (module, decl("B")));
+        let args = [Argument::Type(Type::Nullable(Box::new(Type::Scalar(
+            Scalar::I64,
+        ))))];
+        let mut keeps = Keeps::default();
+        assert!(!template_keeps(&program, a, &args, &mut keeps));
+        assert!(!template_keeps(&program, b, &args, &mut keeps));
+    }
+
+    /// #2800: a valid TYPE-6 cycle with a 2-way diamond reuses tentative
+    /// successes while the cycle root is active and promotes them once the
+    /// root closes, instead of repeating the walk exponentially.
+    #[test]
+    fn a_valid_type_6_cycle_reuses_tentative_results() {
+        let depth = 36;
+        let mut source = format!(
+            "module m\n\
+             struct S0<T> {{\n\
+             \x20   value: T\n\
+             \x20   back: S{depth}<T>?\n\
+             }}\n"
+        );
+        for level in 1..=depth {
+            let prev = level - 1;
+            source.push_str(&format!(
+                "struct S{level}<T> {{\n\
+                 \x20   a: S{prev}<T>?\n\
+                 \x20   b: S{prev}<T>?\n\
+                 }}\n"
+            ));
+        }
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
+            let file = sources.add(name, text).expect("add a file");
+            let tokens = lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+        }
+        let parsed: Vec<ParsedFile> = trees
+            .iter()
+            .map(|(file, tree)| {
+                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("module m");
+        let top = (
+            module,
+            program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == format!("S{depth}"))
+                .expect("top struct"),
+        );
+        let args = [Argument::Type(Type::Scalar(Scalar::I64))];
+        let mut keeps = Keeps::default();
+        assert!(template_keeps(&program, top, &args, &mut keeps));
+        assert!(keeps.tentative_stack.is_empty());
+        assert_eq!(keeps.results.len(), depth + 1);
+    }
 }
