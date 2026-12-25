@@ -343,9 +343,10 @@ analyser: partial
   `map` result. A `list<T>?` parameter takes it too, and so does either as
   a parameter's default (GEN-5d, #2376).
 - A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
-  a node, a graph or a lifted value function, and at one the call writes as
-  such a list. An input an earlier argument decided takes no other size
-  (GEN-2b), and a result and a typed `let` are held to their own type.
+  a node, a graph or a lifted value function, and at a `T` or `T?` that the
+  call writes, its place expects, or a function type gives as such a list. An
+  input an earlier argument decided takes no other size (GEN-2b), and a result
+  and a typed `let` are held to their own type.
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an

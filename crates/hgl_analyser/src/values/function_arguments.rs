@@ -1618,11 +1618,15 @@ impl<'a> Typer<'a> {
                 } else {
                     &parameter.name
                 };
+                // TYPE-10, GEN-2b: the function type decides each input's
+                // type before the call's arguments are read.
+                let ty = project(&parameter.ty);
                 Slot {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     name,
-                    ty: project(&parameter.ty),
+                    any_size: takes_any_size(&ty),
+                    ty,
                     required: parameter.var
                         || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_)),
                     pack: parameter.pack,
@@ -1630,7 +1634,6 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
-                    any_size: takes_any_size(&parameter.ty),
                 }
             })
             .collect();
@@ -1659,8 +1662,10 @@ impl<'a> Typer<'a> {
                             .unwrap_or(*position);
                         pack.types.get(index)
                     });
+                    let ty = packed.unwrap_or(&slot.ty);
                     Slot {
-                        ty: packed.cloned().unwrap_or_else(|| slot.ty.clone()),
+                        any_size: takes_any_size(ty),
+                        ty: ty.clone(),
                         ..*slot
                     }
                 });

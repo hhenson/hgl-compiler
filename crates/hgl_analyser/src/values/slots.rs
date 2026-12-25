@@ -92,11 +92,15 @@ pub(super) struct Slot<'a> {
 
 /// True for an unsized `list<V>` or a `list<V>?` of one (TYPE-10).
 pub(super) fn takes_any_size(ty: &Type) -> bool {
-    let list = match ty.omission_removed() {
-        Type::Nullable(payload) => payload.as_ref(),
+    matches!(present(ty), Type::List { size: None, .. })
+}
+
+/// The type of a value that is there: the `T` of a `T?`, or `ty` itself.
+pub(super) fn present(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Nullable(payload) => payload,
         _ => ty,
-    };
-    matches!(list, Type::List { size: None, .. })
+    }
 }
 
 impl Slot<'_> {

@@ -60,6 +60,10 @@ fn a_fixed_list_connection_at_a_temporal_input_is_reported() {
         "module m
 const fn value(xs: list<f64>) -> f64 => xs[0]
 fn to_value(p: list<f64, 2>) -> f64 => value(p)
+const fn count<T>(x: T) -> i64 => 1
+const fn count_all<...Ts>(xs: ...Ts) -> i64 => 1
+fn to_written(p: list<f64, 2>) -> i64 => count<list<f64>>(p)
+fn to_pack(p: list<f64, 2>) -> i64 => count_all<list<f64>>(p)
 ",
     )]);
     assert!(lifted.reported.is_empty(), "{:?}", lifted.reported);
@@ -70,6 +74,10 @@ fn first(xs: list<f64>) -> f64 => xs[0]
 fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
 fn to_graph(p: list<f64, 2>) -> f64 => first(p)
 fn to_node(p: list<f64, 2>) -> f64 => node(p)
+fn same<T>(x: T) -> i64 => 1
+fn all<...Ts>(xs: ...Ts) -> i64 => 1
+fn to_written(p: list<f64, 2>) -> i64 => same<list<f64>>(p)
+fn to_pack(p: list<f64, 2>) -> i64 => all<list<f64>>(p)
 ",
     )]);
     let refused = "the hgraph target does not write a connection of a fixed-size list given to \
@@ -79,6 +87,8 @@ fn to_node(p: list<f64, 2>) -> f64 => node(p)
         [
             format!("m.hgl:4:46 {refused}"),
             format!("m.hgl:5:44 {refused}"),
+            format!("m.hgl:8:58 {refused}"),
+            format!("m.hgl:9:54 {refused}"),
         ]
     );
 }

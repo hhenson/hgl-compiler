@@ -37,7 +37,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes, takes_any_size};
+use super::slots::{Slot, Takes, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -1751,7 +1751,7 @@ impl<'a> Typer<'a> {
                 // GEN-2b: what the call writes and what its place expects
                 // are found already, and no argument is read yet.
                 any_size: takes_any_size(&parameter.ty)
-                    || bare_parameter(&parameter.ty, generics)
+                    || bare_parameter(present(&parameter.ty), generics)
                         .is_some_and(|index| found[index].is_some()),
             })
             .collect();

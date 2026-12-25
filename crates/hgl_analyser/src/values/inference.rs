@@ -23,7 +23,7 @@ use super::shared_packs::{
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
     without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
@@ -2672,8 +2672,16 @@ impl<'a> Typer<'a> {
             (written_type.as_ref(), places.slots[index].type_pack),
             reflected_trace,
         );
+        // GEN-2b: a pack the call writes decides its inputs before any
+        // argument is read, as a type it writes does.
+        let written_here = places
+            .written_pack
+            .is_some_and(|(written, _)| places.slots[index].type_pack == Some(written));
+        let any_size = places.slots[index].any_size
+            || written_here && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
+            any_size,
             ..places.slots[index]
         };
         let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);

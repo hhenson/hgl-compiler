@@ -979,21 +979,23 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        Self::from_callee(program, callee, Some(arguments), false)
+        Self::from_callee(program, callee, Some(arguments))
     }
 
     /// A static reference can reach a forwarding body even without its own
     /// pack arguments, through the ordinary calls the referenced body makes.
-    /// A call gives the instance its const inputs too (FN-1, GEN-7).
+    /// Each gives the instance its const inputs too (FN-1, GEN-7): a call its
+    /// arguments, and a reference its configuration's defaults (FN-18).
     fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
         let (module, declaration) = called_or_referenced(expression)?.declaration()?;
-        let instance = match &expression.kind {
-            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None, false),
+        let mut instance = match &expression.kind {
+            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None),
             ExprKind::Call {
                 callee, arguments, ..
-            } => Self::from_callee(program, callee, Some(arguments), true),
+            } => Self::from_callee(program, callee, Some(arguments)),
             _ => None,
         }?;
+        (_, instance.constants) = program.made_const_inputs(expression)?;
         if let crate::Detail::Callable(signature) = &program.modules[module].details[declaration]
             && signature.generics.is_empty()
             && signature
@@ -1016,7 +1018,6 @@ impl ForwardingInstance {
         program: &crate::Program,
         callee: &Callee,
         arguments: Option<&[crate::hir::Argument]>,
-        with_constants: bool,
     ) -> Option<Self> {
         use crate::types::Argument;
         let declaration = callee.declaration()?;
@@ -1084,11 +1085,7 @@ impl ForwardingInstance {
             functions,
             type_packs: type_packs.to_vec(),
             pack_inputs,
-            constants: if with_constants {
-                program.known_const_inputs(callee, arguments)
-            } else {
-                crate::program_tables::ReadInputs::default()
-            },
+            constants: crate::program_tables::ReadInputs::default(),
             test_candidates: callee.test_candidates(),
         })
     }

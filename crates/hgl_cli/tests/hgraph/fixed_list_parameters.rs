@@ -64,6 +64,9 @@ const fn count(xs: list<f64>) -> i64 {
 const fn count_maybe(xs: list<f64>?) -> i64 => if xs == null { 0 } else { count(xs) }
 fn used(pair: list<f64, 2>) -> i64 => count(pair)
 fn used_maybe(pair: list<f64, 2>) -> i64 => count_maybe(pair)
+const fn one<T>(xs: T) -> i64 => 1
+const fn all<...Ts>(xs: ...Ts) -> i64 => 2
+fn used_written(pair: list<f64, 2>) -> i64 => one<list<f64>>(pair) + all<list<f64>>(pair)
 
 const fn priced{const pattern: str = "{:.2f}"}(v: f64) -> str => format(pattern, v)
 const fn apply(f: const fn(f64) -> str, v: f64) -> str => f(v)
@@ -73,6 +76,8 @@ test a_lifted_function_waits_for_the_whole_list {
                               delta<list<f64, 2>>(updated: {1: 2.0})]) == [_, 2]
     assert eval used_maybe(pair: [delta<list<f64, 2>>(updated: {0: 1.0}),
                               delta<list<f64, 2>>(updated: {1: 2.0})]) == [_, 2]
+    assert eval used_written(pair: [delta<list<f64, 2>>(updated: {0: 1.0}),
+                              delta<list<f64, 2>>(updated: {1: 2.0})]) == [_, 3]
 }
 
 test a_given_function_takes_its_default_option {

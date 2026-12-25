@@ -201,3 +201,34 @@ fn lifted(x: f64) -> str => apply(show, x)",
         checked.report,
     );
 }
+
+/// FN-17, FN-18, FMT-4: the default option of a function given as an argument
+/// is checked in a pack-taking function it forwards the option to, though
+/// nothing calls the function given. A good default is not reported, and one
+/// that is called too is reported once.
+#[test]
+fn a_given_functions_default_option_reaches_a_pack_it_forwards_to() {
+    let checked = module(
+        "const fn fmt_pack<...As>(const p: str, xs: ...As) -> str => format(p, ...xs)
+const fn show{const p: str = \"{:x}\"}(v: f64) -> str => fmt_pack(p, v)
+const fn each<T>{const p: str = \"{:x}\"}(v: T) -> str => fmt_pack(p, v)
+const fn good{const p: str = \"{:.1f}\"}(v: f64) -> str => fmt_pack(p, v)
+const fn hold(f: const fn(f64) -> str) -> i64 => 1
+const fn apply(f: const fn(f64) -> str, v: f64) -> str => f(v)
+const fn held() -> i64 => hold(show)
+const fn held_each() -> i64 => hold(each)
+const fn applied() -> str => apply(show, 1.5)
+const fn fits() -> i64 => hold(good)
+const fn fits_applied() -> str => apply(good, 1.5)",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:32 type/format.specifier FMT-4",
+            "m.hgl:9:37 type/format.specifier FMT-4",
+            "m.hgl:10:36 type/format.specifier FMT-4",
+        ],
+        "{}",
+        checked.report,
+    );
+}
