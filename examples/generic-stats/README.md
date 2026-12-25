@@ -527,10 +527,11 @@ test tagged_values_keep_their_exact_type_and_absence {
 ```
 
 `Trade` is an abstract struct that each kind of trade inherits from
-([TYPE-3][types]). `larger_trade` takes any type that is a `Trade`,
-`requires T is Trade` ([GEN-3][generics]). Its body gives a `T` to
-`size_of`, which takes a `Trade` ([GEN-7][generics]). Its result is still
-a `T`, so the larger spot trade has its `price`:
+([TYPE-3][types]). `size_of` and `larger_trade` take any type that is a
+`Trade`, `requires T is Trade` ([GEN-3][generics]). `size_of` reads
+`trade.quantity` directly through the type parameter `T`
+([GEN-7][generics]), and `larger_trade`'s result is still a `T`, so the
+larger spot trade has its `price`:
 
 ```hgl
 /** What every trade has, whatever was traded. */
@@ -550,7 +551,8 @@ export struct ForwardTrade : Trade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
 export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
