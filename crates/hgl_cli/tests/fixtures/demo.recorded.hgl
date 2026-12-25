@@ -1,0 +1,65 @@
+module demo.recorded
+# eval-run: compiler, 6 tests: the record that `hgl test --record` writes of what each run published (#3001)
+
+errors { "units.none" }
+
+# A chain with a cycle in which nothing is published: an even total is kept
+# back.
+fn total(value: i64) -> i64 {
+    state sum: i64 = 0
+    when {
+        sum += value
+        return sum
+    }
+}
+
+fn odd(value: i64) -> i64 {
+    when { if value % 2 == 1 { return value } }
+}
+
+fn odd_total(value: i64) -> i64 => odd(total(value))
+
+fn same(book: dict<str, i64>) -> dict<str, i64> {
+    when { return delta_value(book) }
+}
+
+const fn share(units: i64) -> result<f64, error> {
+    if units == 0 { return err(error(message: "no units", code: "units.none")) }
+    return ok(1.0 / convert<f64>(units))
+}
+
+fn per_unit(units: i64) -> f64 => share(units)
+
+fn dropped(value: i64) {
+    when { write("") }
+}
+
+test a_silent_cycle {
+    assert eval odd_total(value: [1, 1, 1]) == [1, _, 3]
+}
+
+test a_lost_key {
+    let change = delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
+    assert eval same(book: [["b": 1, "a": 2], change]) == [["a": 2, "b": 1], change]
+}
+
+test a_broken_run {
+    assert raises("units.none") {
+        eval per_unit(units: [3, -4, 0, 5])
+    }
+}
+
+test no_result {
+    eval dropped(value: [1, 2])
+}
+
+test two_evals {
+    let first = eval odd(value: [1])
+    let second = eval odd(value: [_, 3, 4])
+    assert first == [1]
+    assert second == [_, 3]
+}
+
+test no_run {
+    assert 1 + 1 == 2
+}

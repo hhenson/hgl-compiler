@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <exception>
@@ -33,6 +34,14 @@ void stop_runs() noexcept;
 
 /// Withdraws `stop_runs`, once the test whose runs it stopped has ended.
 void stops_withdrawn() noexcept;
+
+/// Has each run made from here on write what it published to `results`
+/// (record.h), as the runs of the test `number`.
+void record_runs(std::FILE* results, std::size_t number);
+
+/// Withdraws `record_runs`: a run still under way writes no more. Gives
+/// whether every line was written.
+bool runs_recorded();
 
 /// What became of a test that raised `failure`, as a person reads it
 /// (TST-14): an assertion's failure as it says, and any other failure as

@@ -108,6 +108,8 @@ pub struct TestArgs {
     pub debug_build: Option<PathBuf>,
     /// Persistent workspace to use in place of the default cache location.
     pub keep: Option<PathBuf>,
+    /// The file to write what each run of a test published to.
+    pub record: Option<PathBuf>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
     /// The most jobs the native build runs at once, where the command gives it.

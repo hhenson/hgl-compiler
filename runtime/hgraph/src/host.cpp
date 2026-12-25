@@ -237,12 +237,15 @@ int main(int argc, char** argv) {
 }
 
 int detail::main_with_grace(int argc, char** argv, long grace_milliseconds) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: %s RESULTS TEST...\n", argc > 0 ? argv[0] : "tests");
+    // The driver gives the results file by its whole path, which is no option.
+    const bool recording = argc > 1 && std::string_view{argv[1]} == "--record";
+    const int file = recording ? 2 : 1;
+    if (argc <= file) {
+        std::fprintf(stderr, "usage: %s [--record] RESULTS TEST...\n", argc > 0 ? argv[0] : "tests");
         return 2;
     }
     std::vector<Named> tests;
-    for (int position = 2; position < argc; ++position) {
+    for (int position = file + 1; position < argc; ++position) {
         const std::optional<Named> test = named(argv[position]);
         if (!test.has_value()) {
             std::fprintf(stderr, "%s: the time limit of %s is no count of microseconds\n", argv[0],
@@ -251,9 +254,9 @@ int detail::main_with_grace(int argc, char** argv, long grace_milliseconds) {
         }
         tests.push_back(*test);
     }
-    std::FILE* results = std::fopen(argv[1], "w");
+    std::FILE* results = std::fopen(argv[file], "w");
     if (results == nullptr) {
-        std::fprintf(stderr, "%s: the results file %s cannot be written\n", argv[0], argv[1]);
+        std::fprintf(stderr, "%s: the results file %s cannot be written\n", argv[0], argv[file]);
         return 2;
     }
     bool written = true;
@@ -272,10 +275,15 @@ int detail::main_with_grace(int argc, char** argv, long grace_milliseconds) {
                             detail::escaped(std::format("the program has no test `{}`", test.name))));
             continue;
         }
+        if (recording) {
+            detail::record_runs(results, number);
+        }
         const Outcome outcome =
             test.limit.has_value()
                 ? bounded(found->second, *test.limit, std::chrono::milliseconds{grace_milliseconds})
                 : unbounded(found->second);
+        // Before the outcome: a test that could not be stopped may still run.
+        written = detail::runs_recorded() && written;
         if (!outcome.failed.has_value()) {
             say(std::format("passed {}", number));
             continue;
