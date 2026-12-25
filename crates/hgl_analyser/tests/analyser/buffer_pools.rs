@@ -260,3 +260,24 @@ test a_bind {
 "#,
     )]);
 }
+
+/// A core of before the pool: a capability that has no type would be of
+/// any, so `inject` does not name it there.
+#[test]
+fn a_core_with_no_pool_has_no_such_capability() {
+    let core = hgl_analyser::CORE_FILES
+        .map(|(name, text)| (name, text.replace("BufferPool", "PoolOfBuffers")));
+    let core = core.iter().map(|(name, text)| (*name, text.as_str()));
+    let source = r#"module m
+fn held(beat: i64) -> str {
+    inject buffer_pool #! injectable/inject.unknown_capability TIME-8
+    when { return buffer_pool.used_bytes }
+}
+"#;
+    common::marked(
+        &[("m.hgl", source)]
+            .into_iter()
+            .chain(core)
+            .collect::<Vec<_>>(),
+    );
+}

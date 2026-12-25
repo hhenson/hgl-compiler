@@ -19,8 +19,10 @@ const fn total(sizes: list<i64>) -> i64 => reduce(add_, sizes, 0)
 
 # The type and the function are to come with core.
 # expect-error(name, "name.unknown")
+# expect-error(name, "name.unknown")
 const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()
 fn held(beat: i64) -> i64 {
+    # expect-error(injectable, "inject.unknown_capability")
     inject buffer_pool
     when { return buffer_pool.used_bytes }
 }
