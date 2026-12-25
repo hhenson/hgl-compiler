@@ -30,6 +30,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
+use crate::program_tables::Entry;
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -648,25 +649,23 @@ impl<'a> Typer<'a> {
             });
         self.flow.join((&then.assigned, then.returned), otherwise);
 
-        // CTRL-14: a final conditional can supply a continuation only
-        // through both arms. Reuse each arm's ordinary flow result;
+        // CTRL-14, FN-7: a final conditional can supply a continuation
+        // only through both arms. Reuse each arm's ordinary flow result;
         // any arm still waiting for a switch must prove its coverage.
-        if self.modes.graph() {
-            self.flow.record_returning_tail(at, None);
-            if !self.flow.returned()
-                && let Some(other) = &other
-            {
-                let covered = |branch: &Branch| {
-                    if branch.returned {
-                        Some(&[][..])
-                    } else {
-                        self.returning_expression(&branch.value)
-                    }
-                };
-                if let (Some(then), Some(other)) = (covered(&then), covered(other)) {
-                    let switches = then.iter().chain(other).copied().collect();
-                    self.flow.record_returning_tail(at, Some(switches));
+        self.flow.record_returning_tail(at, None);
+        if !self.flow.returned()
+            && let Some(other) = &other
+        {
+            let covered = |branch: &Branch| {
+                if branch.returned {
+                    Some(&[][..])
+                } else {
+                    self.returning_expression(&branch.value)
                 }
+            };
+            if let (Some(then), Some(other)) = (covered(&then), covered(other)) {
+                let switches = then.iter().chain(other).copied().collect();
+                self.flow.record_returning_tail(at, Some(switches));
             }
         }
 
@@ -1820,9 +1819,14 @@ impl<'a> Typer<'a> {
         // What is assigned at the end of each case, whether it has
         // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
+        // The switches each case's return waits for, `None` where one does
+        // not return whatever they cover (CTRL-14).
+        let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
         // The case's body adds what it proves of values (EXPR-34, ERR-12).
         let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
+        // The labels that reject for repeating one of `seen`.
+        let mut repeats = 0;
         let mut cases = Vec::new();
         let mut default = None;
         for arm in arms {
@@ -1925,10 +1929,12 @@ impl<'a> Typer<'a> {
                             // program runs (`ConstantValue::equals`).
                             .find(|(other, _)| other.equals(&constant) == Some(true))
                         {
-                            Some((_, first)) => self
-                                .results
-                                .diagnostics
-                                .emit(duplicate_switch_label(label.at, *first)),
+                            Some((_, first)) => {
+                                repeats += 1;
+                                self.results
+                                    .diagnostics
+                                    .emit(duplicate_switch_label(label.at, *first));
+                            }
                             None => seen.push((constant, label.at)),
                         }
                     }
@@ -1948,6 +1954,7 @@ impl<'a> Typer<'a> {
                     let proved = [case_facts, &self.flow.proved_since(frame)].concat();
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
+                    tails.push(self.case_tail(&body));
                     end_facts.push((proved, false));
                     cases.push(hir::Case { label, value, body });
                 }
@@ -1971,6 +1978,7 @@ impl<'a> Typer<'a> {
                     let proved = [default_facts, &self.flow.proved_since(frame)].concat();
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
+                    tails.push(self.case_tail(&body));
                     end_facts.push((proved, true_taken && false_taken));
                     default = Some(body);
                 }
@@ -1982,25 +1990,62 @@ impl<'a> Typer<'a> {
             .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
             .count();
         // Both labels of a `bool` leave no value out (CTRL-6, CTRL-11).
-        let exhaustive = default.is_some()
+        let covers = default.is_some()
             || members.is_some_and(|count| covered == count)
             || (of == Type::Scalar(Scalar::Bool) && bool_sides(&seen) == (true, true));
-        let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
-        if self.modes.graph() {
-            let waits = self.switch_waits_for_instance(
-                &selector.ty,
-                &of,
-                members,
-                &cases,
-                default.is_none() && !exhaustive && cases_return,
-            );
-            self.flow.record_returning_tail(at, waits.then(|| vec![at]));
+        // GEN-7: or they do in each instance that keeps its labels
+        // distinct, which every instance judges for itself (I8).
+        let declared = self.env.instance().is_empty();
+        let distinct = !covers && {
+            let left_out = match (&of, members) {
+                (Type::Scalar(Scalar::Bool), _) => {
+                    let (taken_true, taken_false) = bool_sides(&seen);
+                    usize::from(!taken_true) + usize::from(!taken_false)
+                }
+                (_, Some(count)) => count.saturating_sub(covered),
+                _ => usize::MAX,
+            };
+            // An instance that repeats a label has rejected for it: the
+            // value that label leaves out is no second error (ERR-9).
+            let settled = if declared {
+                cases
+                    .iter()
+                    .filter(|case| settled_by_instance(case))
+                    .count()
+            } else {
+                repeats
+            };
+            settled > 0 && settled >= left_out
+        };
+        if distinct && declared {
+            self.defer_use(node, Entry::ValueCheck, at);
         }
-        if exhaustive && !ends.is_empty() {
+        let exhaustive = covers || distinct;
+        let waits = !exhaustive && self.switch_waits_for_instance(&selector.ty, &cases);
+        if ends.is_empty() || !(exhaustive || waits) {
+            self.flow.resume(&before, before_returned, false);
+        } else if exhaustive {
             self.flow.join_cases(&ends);
         } else {
+            // CTRL-11: assigned if the instance's selector leaves no value
+            // out, which each instance judges where that says more (I3).
+            // The return stays pending: `returning_tails` carries it.
             self.flow.resume(&before, before_returned, false);
+            let left_out = self.flow.assigned().to_vec();
+            self.flow.join_cases(&ends);
+            let assigned = self.flow.assigned().to_vec();
+            if assigned != left_out {
+                self.defer_use(node, Entry::ResultUse, at);
+            }
+            self.flow.resume(&assigned, before_returned, false);
         }
+        // CTRL-6, CTRL-14: it returns once its own coverage, and that of
+        // the switches its cases end in, is proved.
+        let pending = ((exhaustive || waits) && !tails.is_empty() && !self.flow.returned())
+            .then(|| tails.into_iter().collect::<Option<Vec<_>>>())
+            .flatten()
+            .map(|inner| (inner.into_iter().flatten().chain(waits.then_some(at))).collect());
+        self.flow.record_returning_tail(at, pending);
         // ERR-3: "Track ... terminating branches, and merges": what the
         // selector proves holds after the `switch` where every path
         // that survives it has the fact: through a case or a `default`
@@ -2038,43 +2083,33 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// CTRL-6, GEN-7: whether a non-exhaustive returning `switch` in a
-    /// graph can still be proved complete when an instance settles it.
-    /// Only a generic declaration body can be specialized; `any` never
-    /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
-    fn switch_waits_for_instance(
-        &self,
-        selector: &Type,
-        of: &Type,
-        members: Option<usize>,
-        cases: &[hir::Case],
-        returning_without_default: bool,
-    ) -> bool {
-        if !returning_without_default
-            || self.env.signature.generics.is_empty()
-            || !self.env.instance().is_empty()
-        {
-            return false;
+    /// The switches the return at the end of a case's `body` waits for:
+    /// none where it has returned, and `None` where it does not return.
+    fn case_tail(&self, body: &[Stmt]) -> Option<Vec<Location>> {
+        if self.flow.returned() {
+            return Some(Vec::new());
         }
-        let coverable_labels = cases.iter().all(|case| {
-            !matches!(
-                case.value,
-                Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
-            ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
-        });
-        if !coverable_labels {
-            return false;
-        }
-        let has_unresolved_label = cases.iter().any(|case| case.value.is_none());
-        let deferred_selector = matches!(selector, Type::Unknown | Type::Parameter { .. });
-        let deferred_bool =
-            *of == Type::Scalar(Scalar::Bool) && has_unresolved_label && cases.len() >= 2;
-        let deferred_enum =
-            members.is_some_and(|count| has_unresolved_label && cases.len() >= count);
-        deferred_selector || deferred_bool || deferred_enum
+        self.returning_statement(body.last()).map(<[_]>::to_vec)
     }
 
-    /// The proof of a graph's continuation goes through its tail only.
+    /// CTRL-6, GEN-7: whether an instance that settles the type of the
+    /// `selector` can still prove that the cases leave no value out.
+    /// Only a generic declaration body can be specialized; `any` never
+    /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
+    fn switch_waits_for_instance(&self, selector: &Type, cases: &[hir::Case]) -> bool {
+        matches!(selector, Type::Unknown | Type::Parameter { .. })
+            && !self.env.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && cases.iter().all(|case| {
+                !matches!(
+                    case.value,
+                    Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
+                ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
+            })
+    }
+
+    /// The switches the return of a body that ends in `tail` waits for:
+    /// the proof goes through its tail only (CTRL-14, FN-7).
     pub(super) fn returning_statement(&self, tail: Option<&Stmt>) -> Option<&[Location]> {
         match tail? {
             Stmt::Expr(value) => self.returning_expression(value),
@@ -2356,6 +2391,16 @@ fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
             )
         },
     )
+}
+
+/// CTRL-12, GEN-8: whether an instance gives the label of `case` its value:
+/// it names a generic value parameter, itself or in a constant expression.
+/// A constant whose value is not worked out names none (UNIT-13), and is
+/// no better known in an instance (GEN-7a).
+fn settled_by_instance(case: &hir::Case) -> bool {
+    let mut names = false;
+    (case.label).walk(&mut |part| names |= matches!(part.kind, ExprKind::GenericValue { .. }));
+    names && case.value.is_none()
 }
 
 /// True where `node` holds a `type(...)` query (TYPE-18).

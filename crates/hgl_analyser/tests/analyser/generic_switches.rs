@@ -191,7 +191,16 @@ fn a_deferred_selector_with_an_arm_missing_rejects_in_the_instance() {
             "fn b(x: i64) -> i64 => nested(1, 0, x)\n",
         )
     ));
-    assert_eq!(checked.summary(), ["?"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:25:12 name/binding.unassigned EXPR-3",
+            "m.hgl:27:24 name/binding.unassigned EXPR-3",
+            "m.hgl:28:24 type/return.missing FN-7"
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-7a, D1: what no instance can complete rejects where it is declared,
@@ -229,7 +238,19 @@ fn what_no_instance_completes_rejects_at_its_declaration() {
         "    }\n",
         "}\n",
     ));
-    assert_eq!(checked.summary(), ["?"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:4 type/return.missing FN-7",
+            "m.hgl:11:4 type/return.missing FN-7",
+            "m.hgl:17:10 type/return.missing FN-7",
+            "m.hgl:26:12 name/binding.unassigned EXPR-3",
+            "m.hgl:34:12 name/binding.unassigned EXPR-3",
+            "m.hgl:36:4 type/return.missing FN-7"
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// CTRL-6, GEN-7l: two labels of one value leave the other out: the instance
@@ -250,7 +271,15 @@ fn an_instance_whose_labels_repeat_rejects() {
         "fn wired(x: i64) -> i64 => assigned<false, true>(true, x)\n",
         "fn wired_twice(x: i64) -> i64 => assigned<false, false>(true, x)\n",
     ));
-    assert_eq!(checked.summary(), ["?"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:17:30 type/switch.duplicate_label CTRL-6",
+            "m.hgl:19:34 type/switch.duplicate_label CTRL-6"
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// CTRL-6, GEN-7: a label that joins a generic value parameter to a constant
@@ -263,7 +292,12 @@ fn an_instance_that_leaves_a_label_unworked_rejects() {
         "const fn joined<const Key: bool>(b: bool) -> i64 {\n",
         "    switch b {\n        case Key: return 1\n        case Key && C: return 2\n    }\n",
         "}\n",
-        "const fn called() -> i64 => joined<false>(true)\n",
+        "const fn called() -> i64 => joined<true>(true)\n",
     ));
-    assert_eq!(checked.summary(), ["?"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:29 type/return.missing FN-7"],
+        "{}",
+        checked.report
+    );
 }
