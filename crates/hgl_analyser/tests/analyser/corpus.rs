@@ -104,6 +104,32 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    // GEN-16i: warnings, which the text says beside each.
+    (
+        "examples.generic_operator_option",
+        &[(6, "warning/requires.incomplete")],
+    ),
+    (
+        "examples.requirement_callable",
+        &[(29, "warning/requires.unused")],
+    ),
+    ("examples.field_types", &[(29, "warning/requires.unused")]),
+    (
+        "examples.field_types_view",
+        &[(22, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_repeat",
+        &[(19, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_matches_body",
+        &[
+            (8, "warning/requires.unused"),
+            (11, "warning/requires.incomplete"),
+            (16, "warning/requires.excluded"),
+        ],
+    ),
 ];
 
 /// Examples that import another example of their own document: the
@@ -269,28 +295,53 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.delta_struct_removed",
-        "TYPE-16i, END-11: check removed fields in struct deltas and accept invalidate(out.b) (#2024)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.delta_tuple_removed",
-        "TYPE-16i, END-11: check updated and removed tuple positions and accept invalidate(out[1]) (#2024)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.date_parts",
         "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.given_list_sizes",
-        "TYPE-10: a fixed-size list connection given to a `list<T>` parameter of a value function (#1047) or a node (#1045)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.field_loops",
+        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.held_endpoints",
+        "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.proof_paths",
+        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_requires_in_pass",
+        "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_fits",
+        "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_output",
+        "GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.nullable_rows",
+        "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.shape_held",
+        "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
     ),
 ];
 
@@ -653,22 +704,16 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 );
             }
         }
-        // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
-        if module == "examples.selectors" {
-            let later = declaration_lines(first_text, "later");
-            let warning_line = checked
-                .findings
+        // UNIT-12: this example's local `keys` hides the prelude's, and the
+        // specification has no annotation for a warning (hgl_spec#369).
+        if module == "examples.type_text" {
+            let hiding = split_lines(first_text)
                 .iter()
-                .find_map(|finding| {
-                    if finding.code != "warning/node.no_activation" {
-                        return None;
-                    }
-                    let line_num: usize = finding.at.rsplit(':').nth(1)?.parse().ok()?;
-                    later.contains(&line_num).then_some(line_num)
-                })
-                .expect("examples.selectors later should warn node.no_activation (#1583)");
+                .position(|line| line.contains("let keys: set<Type>"))
+                .expect("`examples.type_text` still has the local `keys`");
             expected.push(format!(
-                "{first_file}:{warning_line} warning/node.no_activation"
+                "{first_file}:{} warning/name.hides_declaration",
+                hiding + 1
             ));
         }
         expected.sort();

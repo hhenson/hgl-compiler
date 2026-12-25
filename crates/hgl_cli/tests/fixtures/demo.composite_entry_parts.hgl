@@ -81,7 +81,7 @@ fn paired(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> {
     when { return delta<dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>>(updated: ["a": (step, step * 10)]) }
 }
 fn paired_on(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>> { when { return delta_value(book) } }
-fn paired_arrived(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { return moved[1] != null } } }
+fn paired_arrived(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { for key, moved in delta_value(book).updated { return moved.updated[1] != null } } }
 fn paired_whole(book: dict<str, tuple<i64, rolling_window<i64, 5us, 1us>>>) -> bool { when { return all_valid(book["a"][1]) } }
 fn a_tuple_on(step: i64) -> str {
     let book = paired_on(paired(step))

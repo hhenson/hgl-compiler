@@ -686,7 +686,7 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 
 /// True for a type that says nothing of what a constant of it is: one
 /// not known, `any`, or a generic parameter's not yet given.
-fn unknown(ty: &Type) -> bool {
+pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Unknown

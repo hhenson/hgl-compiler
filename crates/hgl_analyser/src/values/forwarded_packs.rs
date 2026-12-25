@@ -11,7 +11,10 @@ pub(crate) use crate::instance_set::has_forwarded_calls;
 pub(super) use crate::instance_set::{
     statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
 };
-use crate::values::{SourceUse, operands::ungrouped};
+use crate::values::{
+    SourceUse,
+    operands::{arguments_of, ungrouped},
+};
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -50,7 +53,7 @@ pub(crate) fn defer_pack_branch_reports(
         let found: Vec<_> = file
             .items
             .iter()
-            .flat_map(|&owner| super::pack_key_branches(store, owner))
+            .flat_map(|&owner| super::selected_branches(program, owner))
             .map(|branch| (store.origin(branch).span, branch))
             .collect();
         if !found.is_empty() {
@@ -166,6 +169,10 @@ impl<'a> Typer<'a> {
             }
             return Some((kind, ty));
         }
+        let written = arguments_of(list).into_iter().map(|(_, value)| value);
+        self.name_tests(written, |typer, value| {
+            typer.read_source(value, None);
+        });
         Some((
             ExprKind::Call {
                 callee: Callee::DeferredPackCall,
@@ -188,6 +195,11 @@ impl<'a> Typer<'a> {
         };
         self.check_pack_conditions(entry.ungrouped());
         self.check_pack_entry(&entry, &mut HashSet::new());
+        if let Some(key) = node.name() {
+            self.name_pass_tests(&key, Some(entry), |typer, entry| {
+                typer.read_source(entry, None);
+            });
+        }
     }
 
     /// FN-19: a `let` names an existing pack or holds each selected
@@ -854,14 +866,8 @@ type CheckedCall = (Location, CallableSource, crate::program_tables::ReadInputs)
 fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<CheckedCall> {
     let mut calls = Vec::new();
     crate::hir::walk_statements(&body.statements, &mut |value| {
-        let (callee, constants) = match &value.kind {
-            ExprKind::Call {
-                callee, arguments, ..
-            } => (callee, program.known_const_inputs(callee, arguments)),
-            ExprKind::StaticCallable(callee) => {
-                (&**callee, crate::program_tables::ReadInputs::default())
-            }
-            _ => return,
+        let Some((callee, constants)) = program.made_const_inputs(value) else {
+            return;
         };
         calls.push((value.at, CallableSource::of(callee), constants));
     });
@@ -883,14 +889,8 @@ impl CallableCheck {
                 let crate::hir::Node::Expression(value) = node else {
                     return;
                 };
-                let (target, constants) = match &value.kind {
-                    ExprKind::Call {
-                        callee, arguments, ..
-                    } => (callee, program.known_const_inputs(callee, arguments)),
-                    ExprKind::StaticCallable(callee) => {
-                        (&**callee, crate::program_tables::ReadInputs::default())
-                    }
-                    _ => return,
+                let Some((target, constants)) = program.made_const_inputs(value) else {
+                    return;
                 };
                 calls.push((value.at, CallableSource::of(target), constants));
                 waiting.push(target);
@@ -991,21 +991,23 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        Self::from_callee(program, callee, Some(arguments), false)
+        Self::from_callee(program, callee, Some(arguments))
     }
 
     /// A static reference can reach a forwarding body even without its own
     /// pack arguments, through the ordinary calls the referenced body makes.
-    /// A call gives the instance its const inputs too (FN-1, GEN-7).
+    /// Each gives the instance its const inputs too (FN-1, GEN-7): a call its
+    /// arguments, and a reference its configuration's defaults (FN-18).
     fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
         let (module, declaration) = called_or_referenced(expression)?.declaration()?;
-        let instance = match &expression.kind {
-            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None, false),
+        let mut instance = match &expression.kind {
+            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None),
             ExprKind::Call {
                 callee, arguments, ..
-            } => Self::from_callee(program, callee, Some(arguments), true),
+            } => Self::from_callee(program, callee, Some(arguments)),
             _ => None,
         }?;
+        (_, instance.constants) = program.made_const_inputs(expression)?;
         if let crate::Detail::Callable(signature) = &program.modules[module].details[declaration]
             && signature.generics.is_empty()
             && signature
@@ -1028,7 +1030,6 @@ impl ForwardingInstance {
         program: &crate::Program,
         callee: &Callee,
         arguments: Option<&[crate::hir::Argument]>,
-        with_constants: bool,
     ) -> Option<Self> {
         use crate::types::Argument;
         let declaration = callee.declaration()?;
@@ -1096,11 +1097,7 @@ impl ForwardingInstance {
             functions,
             type_packs: type_packs.to_vec(),
             pack_inputs,
-            constants: if with_constants {
-                program.known_const_inputs(callee, arguments)
-            } else {
-                crate::program_tables::ReadInputs::default()
-            },
+            constants: crate::program_tables::ReadInputs::default(),
             test_candidates: callee.test_candidates(),
         })
     }

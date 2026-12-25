@@ -116,6 +116,9 @@ pub enum Entry {
     /// I8: a rule that rejects for the value of a constant, where a
     /// generic argument decides it (UNIT-13).
     ValueCheck,
+    /// I11, and I9 of a read: what the body does with a type parameter
+    /// bound to `signal` (TYPE-12, TYPE-16).
+    Signal,
 }
 
 impl Entry {
@@ -129,6 +132,7 @@ impl Entry {
             Entry::ConstantIndex => "I5",
             Entry::Pass => "I6",
             Entry::ValueCheck => "I8",
+            Entry::Signal => "I11",
         }
     }
 }
@@ -144,6 +148,9 @@ pub enum Need {
     Functions,
     /// An instance whose generic arguments bind a type parameter to none.
     NoResult,
+    /// An instance whose generic arguments bind a type parameter to
+    /// `signal` (TYPE-12).
+    Signal,
     /// An instance given the entries its forwarded packs hold (FN-19).
     PackEntries,
     /// An instance given the const inputs a check reads (FN-1).
@@ -173,6 +180,23 @@ pub struct Obligation {
     pub at: Location,
     /// Which instances must read it.
     pub need: Need,
+}
+
+/// GEN-16i: what the reading of a body where it is declared says of the
+/// named operator requirements its declaration states.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequirementUses {
+    /// The requirements that state a use, whatever options either names, by
+    /// their positions among those of the declaration.
+    pub(crate) stated: std::collections::HashSet<usize>,
+    /// The uses of an operator of which it is known which requirements state
+    /// them, or that none does: by the operator and where the first operand
+    /// is written, or the operator's name where it is given as a function.
+    pub(crate) judged: std::collections::HashSet<((usize, usize), Location)>,
+    /// The requirement that states the call of another operator, by the
+    /// position of the one that call's candidate asks for (GEN-7b,
+    /// condition 6). The first such call stands.
+    pub(crate) asked: std::collections::HashMap<usize, String>,
 }
 
 /// The uses each declaration's admission deferred to its instances, by
@@ -545,6 +569,9 @@ pub(crate) struct Given {
     pub(crate) key: Key,
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
+    /// GEN-16h: the constant a requirement gives this option, read already
+    /// where the requirement is written.
+    pub(crate) constant: Option<Box<crate::types::Constant>>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,
@@ -639,15 +666,10 @@ pub(crate) struct SourceUse {
     pub(crate) used: Use,
 }
 
-/// A graph that may need a continuation check after selection, from
-/// the declaration's FN-7 and CTRL-14 return flow.
+/// A graph whose tail returns if all these switches cover their enums
+/// or both values of a `bool`, which an instance settles (FN-7, CTRL-6).
 #[derive(Debug, Clone)]
-pub(crate) enum GraphReturnCheck {
-    /// A path reaches the end of the body.
-    Fallthrough,
-    /// The tail returns if all these switches cover their enums.
-    TailSwitches(Vec<Location>),
-}
+pub(crate) struct GraphReturnCheck(pub(crate) Vec<Location>);
 
 /// Why a call's compile-time inputs could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

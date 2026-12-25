@@ -898,6 +898,17 @@ fn generic_args(
     (keys, generics.len() == declared.len())
 }
 
+/// True where every generic argument that `callee` gives its declaration is
+/// known. False for one that is a constant the compiler does not work out
+/// (UNIT-13).
+pub(crate) fn whole_generics(program: &Program, callee: &Callee) -> bool {
+    callee.declaration().is_none_or(|declaration| {
+        let (generics, _) =
+            generic_args(program, declaration, callee.generics(), callee.type_packs());
+        generics.iter().all(GenericArg::is_whole)
+    })
+}
+
 /// What a request says each of an instance's parts is, before it is
 /// keyed.
 #[derive(Clone, Copy)]

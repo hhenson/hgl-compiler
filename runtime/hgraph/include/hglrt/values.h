@@ -1,7 +1,7 @@
 // HGL's values as the C++ the target writes, and as hgraph holds them.
 //
 // A scalar of HGL is hgraph's own type (TYPE-1, TYPE-2): the aliases below
-// name them as HGL does. A list is `hglrt::list<T>`, which is a
+// name them as HGL does. `bytes` is this library's own (bytes.h). A list is `hglrt::list<T>`, which is a
 // `std::vector<T>` that hgraph can hash, and a tuple is a `std::tuple`.
 // hgraph holds a list as one opaque value (an atomic): it stores, copies
 // and compares it and never looks inside. A list it holds as configuration,
@@ -17,11 +17,13 @@
 // atomic, through that alone.
 //
 // What a temporal value publishes in one cycle, its `delta<T>` (TYPE-16), is
-// an ordinary value too: `delta_t<T>`. It is T itself for a scalar, a
-// tuple of optionals for a tuple, `nullable_delta` for a nullable and
-// `list_delta` for a list. A set's, a dictionary's and a struct's are the collections' and the
+// an ordinary value too: `delta_t<T>`. It is T itself for a scalar,
+// `tuple_delta` for a tuple with positions, `nullable_delta` for a nullable
+// and `list_delta` for a list. A set's, a dictionary's and a struct's are the collections' and the
 // structs' work (docs/hgraph-target.md, "Not decided here").
 #pragma once
+
+#include <hglrt/bytes.h>
 
 #include <hgraph/types/metadata/type_registry.h>
 #include <hgraph/types/primitive_types.h>
@@ -55,8 +57,6 @@ using i64 = hgraph::Int;
 using f64 = hgraph::Float;
 /// `str` (TYPE-1): UTF-8 text.
 using str = hgraph::Str;
-/// `bytes` (TYPE-1): a sequence of octets.
-using bytes = hgraph::Bytes;
 /// `date` (TYPE-2): a Gregorian date of the years 1 to 9999.
 using date = hgraph::Date;
 /// `time` (TYPE-2): a time of day, in microseconds from midnight.
@@ -190,9 +190,9 @@ template <class T, class D>
 struct nullable_delta;
 
 /// `delta<T>` (TYPE-16): what a temporal value of T publishes in one cycle.
-/// "For most T it is another type the language has: `delta<f64>` is `f64`,
-/// and `delta<tuple<f64, i64>>` is `tuple<f64?, i64?>`"; a nullable's is a
-/// type of its own, `nullable_delta`, and a list's, `list_delta`.
+/// For a scalar it is another type the language has: `delta<f64>` is `f64`. A
+/// nullable's is a type of its own, `nullable_delta`, and so are a list's,
+/// `list_delta`, and that of a tuple with positions, `tuple_delta`.
 template <class T>
 struct delta_of {
     using type = T;
@@ -248,12 +248,20 @@ struct delta_of<std::optional<T>> {
     using type = nullable_delta<T, delta_t<T>>;
 };
 
-/// A tuple's delta: each position's delta, or null where the position does
-/// not change ("In a tuple's position or a struct's field, null leaves the
-/// position or the field as it was").
+/// `delta<tuple<A, B>>` of the tuple `T`, each `D` a position's delta (TYPE-16):
+/// defined below.
+template <class T, class... D>
+struct tuple_delta;
+
 template <class... T>
 struct delta_of<std::tuple<T...>> {
-    using type = std::tuple<std::optional<delta_t<T>>...>;
+    using type = tuple_delta<std::tuple<T...>, delta_t<T>...>;
+};
+
+/// `delta<tuple<>>` is `tuple<>`: no position can change (TYPE-16).
+template <>
+struct delta_of<std::tuple<>> {
+    using type = std::tuple<>;
 };
 
 template <class T>
@@ -294,6 +302,35 @@ struct list_delta {
 
     friend bool operator==(const list_delta&, const list_delta&) = default;
 };
+
+/// `delta<tuple<A, B>>` of a tuple `T` with positions (TYPE-16c): `updated`,
+/// each position's delta, null where it has no update, and `removed`, the
+/// positions that lost their value. It keeps its tuple's type whole, as
+/// `list_delta` keeps its list's, and each `D` is a position's delta: `delta_t`
+/// of the position but where it is an atomic, or holds one or a window. "A
+/// held tuple ... widens to the delta with that `updated` and nothing removed"
+/// (TYPE-16d): a tuple of the type of `updated` converts to one.
+template <class T, class... D>
+struct tuple_delta {
+    /// The tuple it is the delta of.
+    using tuple_type = T;
+    /// What `updated` holds.
+    using updated_type = std::tuple<std::optional<D>...>;
+
+    updated_type updated{};
+    std::set<i64> removed{};
+
+    tuple_delta() = default;
+    tuple_delta(updated_type changed, std::set<i64> gone = {})
+        : updated(std::move(changed)), removed(std::move(gone)) {}
+
+    friend bool operator==(const tuple_delta&, const tuple_delta&) = default;
+};
+
+/// `tuple_delta<T, D...>`, and `tuple<>` for the delta of `tuple<>`, which a
+/// tuple of a pack's types may be (GEN-10).
+template <class T, class... D>
+using tuple_delta_t = std::conditional_t<sizeof...(D) == 0, std::tuple<>, tuple_delta<T, D...>>;
 
 namespace detail {
 
@@ -526,6 +563,11 @@ template <class L, class D>
 struct is_list_delta<list_delta<L, D>> : std::true_type {};
 
 template <class T>
+struct is_tuple_delta : std::false_type {};
+template <class T, class... D>
+struct is_tuple_delta<tuple_delta<T, D...>> : std::true_type {};
+
+template <class T>
 struct is_nullable_delta : std::false_type {};
 template <class T, class D>
 struct is_nullable_delta<nullable_delta<T, D>> : std::true_type {};
@@ -587,6 +629,12 @@ std::size_t hash_of(const T& value) {
             seed = detail::combined(seed, ::hglrt::hash_of(position));
         }
         return detail::combined(seed, ::hglrt::hash_of(value.size_modified));
+    } else if constexpr (detail::is_tuple_delta<T>::value) {
+        std::size_t seed = ::hglrt::hash_of(value.updated);
+        for (const i64 position : value.removed) {
+            seed = detail::combined(seed, ::hglrt::hash_of(position));
+        }
+        return seed;
     } else if constexpr (requires { value_form<T>::hash(value); }) {
         return value_form<T>::hash(value);
     } else {
@@ -683,6 +731,13 @@ std::string type_name() {
         } else {
             return "delta<list<" + element + ">>";
         }
+    } else if constexpr (detail::is_tuple_delta<T>::value) {
+        // As a list's, each position named by its delta (TYPE-16).
+        return []<class... V, class... D>(std::type_identity<tuple_delta<std::tuple<V...>, D...>>) {
+            std::string parts;
+            ((parts += (parts.empty() ? "" : ", ") + detail::member_name<V, D>()), ...);
+            return "delta<tuple<" + parts + ">>";
+        }(std::type_identity<T>{});
     } else if constexpr (detail::is_optional<T>::value || detail::is_recursive<T>::value) {
         // TYPE-3, TYPE-6: a recursive nullable in a generic name is still T?.
         return type_name<typename T::value_type>() + "?";
@@ -735,7 +790,7 @@ struct is_nullable_window<list<recursive<W>>, nullable_delta<W, W>> : std::true_
 /// `V` itself, where that is not `V`'s own, names `atomic<V>`; and a delta
 /// that is a type of its own names the type it is the delta of, which an
 /// atomic it holds keeps in its name (`delta<atomic<list<i64>?>>` names
-/// `atomic<list<i64>?>`). A tuple's is named position by position. A rolling
+/// `atomic<list<i64>?>`). A rolling
 /// window holds `list<W>` while its delta is the arriving `W` (TYPE-11,
 /// TST-4), so `list<D>` names the held `list<D>` rather than slicing `D`; a
 /// nullable-element window, `list<W?>` with `nullable_delta<W, W>`, likewise.
@@ -746,16 +801,6 @@ std::string member_name() {
         return type_name<V>();
     } else if constexpr (std::is_same_v<D, V>) {
         return "atomic<" + type_name<V>() + ">";
-    } else if constexpr (is_tuple<V>::value) {
-        // A tuple's delta holds an optional of each position's.
-        return []<std::size_t... I>(std::index_sequence<I...>) {
-            std::string parts;
-            ((parts += (I == 0 ? "" : ", ") +
-                       member_name<std::tuple_element_t<I, V>,
-                                   typename std::tuple_element_t<I, D>::value_type>()),
-             ...);
-            return "tuple<" + parts + ">";
-        }(std::make_index_sequence<std::tuple_size_v<V>>{});
     } else if constexpr (std::is_same_v<V, list<D>>) {
         // A rolling window holds `list<W>` with arriving delta `W`, even when
         // `type_name<W>()` itself spells `delta<...>`.

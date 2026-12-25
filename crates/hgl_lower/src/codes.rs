@@ -42,8 +42,13 @@ pub mod local {
     /// `bind` or of a call the run reaches (SVC-3 item 2, UNIT-13).
     pub const PATH_UNREAD: &str = "admission.path_unread";
 
+    /// A graph or an adaptor that the compiler makes no instance of, and
+    /// that may call a service (SVC-11 item 7): what the run calls is not
+    /// known.
+    pub const GRAPH_UNMADE: &str = "admission.graph_unmade";
+
     /// Every local code of this stage.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
@@ -54,5 +59,6 @@ pub mod local {
         CHILD_CYCLE,
         WIRED_TIMING,
         PATH_UNREAD,
+        GRAPH_UNMADE,
     ];
 }

@@ -2253,6 +2253,63 @@ pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
     }
 }
 
+/// The type a generic value parameter may have that no value given to it
+/// lets stand at `expected`: EXPR-5 and GEN-13a hold a parameter passed
+/// on to the slot that receives it. `declared` is the type of its mark,
+/// `stated` those its declaration's `requires` lists for one with none
+/// (GEN-13b); each of these has to fit (GEN-7 D1). `own` are the generic
+/// parameters of that declaration.
+pub(crate) fn unforwarded<'a>(
+    declared: Option<&'a Type>,
+    stated: &'a [Type],
+    expected: &Type,
+    own: &[Location],
+) -> Option<&'a Type> {
+    match declared.filter(|ty| !crate::constant::unknown(ty)) {
+        Some(ty) => (!forwards(ty, expected, own)).then_some(ty),
+        None => stated.iter().find(|ty| !forwards(ty, expected, own)),
+    }
+}
+
+/// False where a value of type `ty` is known not to be one of `expected`
+/// for every value it may have. A list of an open size is no list of a
+/// fixed one (TYPE-10), be that a number or a parameter of `own`; a size
+/// the callee has still to infer is that of the list. Within a set, a
+/// dictionary, a result or a struct's arguments nothing widens.
+pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
+    match (ty, expected) {
+        _ if crate::constant::unknown(ty) || crate::constant::unknown(expected) => true,
+        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right, own),
+        (_, Type::Nullable(inner)) => forwards(ty, inner, own),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other,
+                size: other_size,
+            },
+        ) => {
+            let sizes = match (size, other_size) {
+                (_, None) => true,
+                (Some(size), Some(other)) => size.value.same(&other.value) != Some(false),
+                (None, Some(other)) => match &other.value {
+                    ConstantValue::Int(_) => false,
+                    ConstantValue::Parameter { at, .. } => !own.contains(at),
+                    _ => true,
+                },
+            };
+            sizes && forwards(element, other, own)
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| forwards(left, right, own))
+        }
+        _ => same_type(ty, expected) != Some(false),
+    }
+}
+
 /// GEN-6: a declared result contradicts its operator if a known part
 /// differs. An expected list extent that depends on an unresolved value
 /// leaves that extent open, even when the candidate writes no extent.

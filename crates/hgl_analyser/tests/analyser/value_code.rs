@@ -672,21 +672,20 @@ fn an_applications_statements_are_value_code() {
     );
 }
 
-/// TYPE-16: "A delta that is another type the language has, a scalar's,
-/// a tuple's, a window's, has no constructor: `delta<T>(...)` for such a
-/// T rejects (`delta.argument_name`), where it names a property and in
-/// the empty form alike, and the value is written as its type writes it,
-/// `3` or a tuple, and for a window of a nullable V as that nullable's
-/// delta is, `delta<f64?>(value: 3.0)`." Each property named is
-/// reported; the empty form at the constructor. A delta that is a type
-/// of its own is constructed as before.
+/// TYPE-16d: "A delta that is another type the language has (a scalar's
+/// ... a window's of a non-nullable V ...) has no constructor:
+/// `delta<T>(...)` for such a T rejects (`delta.argument_name`), where it
+/// names a property and in the empty form alike". A tuple's has one, which
+/// takes no position by a name. Each property named is reported; the empty
+/// form at the constructor. A delta that is a type of its own is constructed
+/// as before.
 #[test]
 fn a_delta_that_is_another_type_has_no_constructor() {
     let checked = module(concat!(
         "const fn a() -> i64 => delta<i64>(added: 3)\n",
         "const fn b() -> i64 => delta<rolling_window<i64, 2>>(gone: 3)\n",
         "const fn c() -> i64 => delta<rolling_window<i64, 2>>()\n",
-        "const fn d() -> tuple<i64?, i64?> => delta<tuple<i64, i64>>(first: 1, second: 2)\n",
+        "const fn d() -> delta<tuple<i64, i64>> => delta<tuple<i64, i64>>(first: 1, second: 2)\n",
         "const fn e() -> delta<set<i64>> => delta<set<i64>>(added: [1])\n",
         "const fn f() -> delta<f64?> => delta<rolling_window<f64?, 3>>(value: 3.0)\n",
         "const fn g() -> delta<f64?> => delta<f64?>(value: 3.0)\n",
@@ -697,8 +696,8 @@ fn a_delta_that_is_another_type_has_no_constructor() {
             "m.hgl:2:35 name/delta.argument_name TYPE-16",
             "m.hgl:3:54 name/delta.argument_name TYPE-16",
             "m.hgl:4:24 name/delta.argument_name TYPE-16",
-            "m.hgl:5:61 name/delta.argument_name TYPE-16",
-            "m.hgl:5:71 name/delta.argument_name TYPE-16",
+            "m.hgl:5:66 name/delta.argument_name TYPE-16",
+            "m.hgl:5:76 name/delta.argument_name TYPE-16",
         ]
     );
     // The constructor of one that is a type of its own is read.

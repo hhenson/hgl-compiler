@@ -1,0 +1,363 @@
+module demo.key_wakes
+# eval-run: compiler, 33 tests: the key set nodes of the runtime library, over dictionaries that change (#2060, #2507)
+
+# SET-1, TIME-7, TIME-10: `keys` of a dictionary given for another publishes
+# its change of membership, and is silent where it has none (hgl-compiler#2060).
+
+errors { "keys.closed" }
+
+fn pick(flag: bool, ref a: dict<i64, i64>, ref b: dict<i64, i64>) -> ref dict<i64, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn follow(x: set<i64>) -> bool {
+    when valid([]) { return valid(x) }
+}
+fn rebound(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> => keys(pick(flag, a, b))
+fn wake(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> bool => follow(keys(pick(flag, a, b)))
+
+test equal_keys_wake_no_reader {
+    assert eval wake(flag: [false, true, false], a: [{1: 10}], b: [{1: 90}]) == [true, _, _]
+    assert eval rebound(flag: [false, true, false], a: [{1: 10}], b: [{1: 90}]) == [{1,}, _, _]
+}
+test other_keys_are_a_change {
+    assert eval rebound(flag: [false, true, false], a: [{1: 10, 2: 10}], b: [{2: 90, 3: 90}])
+        == [{1, 2}, delta<set<i64>>(added: {3,}, removed: {1,}), delta<set<i64>>(added: {1,}, removed: {3,})]
+    assert eval rebound(flag: [false, true], a: [{1: 10}], b: [{2: 90}])
+        == [{1,}, delta<set<i64>>(added: {2,}, removed: {1,})]
+}
+test a_write_beside_the_switch_counts {
+    assert eval rebound(flag: [false, true, _], a: [{1: 10}, delta<dict<i64, i64>>(updated: {4: 1}), _],
+        b: [{1: 90}, delta<dict<i64, i64>>(updated: {5: 1}), delta<dict<i64, i64>>(removed: {1,})])
+        == [{1,}, delta<set<i64>>(added: {5,}), delta<set<i64>>(removed: {1,})]
+}
+test the_dictionary_left_behind_is_silent {
+    assert eval rebound(flag: [false, true, _, false], a: [{1: 10}, _, delta<dict<i64, i64>>(updated: {4: 1}), _], b: [{1: 90}])
+        == [{1,}, _, _, delta<set<i64>>(added: {4,})]
+}
+test a_value_alone_is_silent {
+    assert eval rebound(flag: [false, true, _], a: [{1: 10}], b: [{1: 90}, _, delta<dict<i64, i64>>(updated: {1: 7})])
+        == [{1,}, _, _]
+}
+test the_first_empty_set_is_published {
+    assert eval rebound(flag: [false, true], a: [{:}], b: [{:}]) == [{,}, _]
+    assert eval wake(flag: [false, true], a: [{:}], b: [{1: 1}]) == [true, true]
+}
+
+fn numbers(command: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if command == 0 { invalidate(out) } else { return {command: 1} }
+    }
+}
+fn withdrawn(flag: bool, command: i64, b: dict<i64, i64>) -> bool => follow(keys(pick(flag, numbers(command), b)))
+test a_withdrawal_and_a_recovery_are_kept {
+    assert eval withdrawn(flag: [false, _, _], command: [1, 0, 1], b: [{1: 90}]) == [true, false, true]
+    assert eval withdrawn(flag: [false, _, true], command: [1, 0, _], b: [{1: 90}]) == [true, false, true]
+    assert eval withdrawn(flag: [true, _, false], command: [1, 0, _], b: [{1: 90}]) == [true, _, false]
+}
+
+fn checked(members: set<i64>, permit: i64) -> i64
+    expect permit > 0 raises "keys.closed"
+{
+    when modified(members) { return permit }
+}
+fn guarded(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, permit: i64) -> i64 =>
+    checked(keys(pick(flag, a, b)), permit)
+test a_check_runs_for_other_keys_alone {
+    assert eval guarded(flag: [false, true], a: [{1: 10}], b: [{1: 90}], permit: [1, 0]) == [1, _]
+    assert raises("keys.closed") {
+        eval guarded(flag: [false, true], a: [{1: 10}], b: [{2: 90}], permit: [1, 0])
+    }
+}
+
+fn observed(members: set<i64>, pulse: i64) -> bool {
+    when modified(pulse) { return modified(members) }
+}
+fn seen(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> bool =>
+    observed(keys(pick(flag, a, b)), pulse)
+test modified_is_false_for_equal_keys {
+    assert eval seen(flag: [false, true], a: [{1: 10}], b: [{1: 90}], pulse: [1, 2]) == [true, false]
+    assert eval seen(flag: [false, true], a: [{1: 10}], b: [{2: 90}], pulse: [1, 2]) == [true, true]
+}
+
+# TIME-10: a reader given another valid set is sampled, with equal members too.
+fn pick_set(flag: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn wake_sets(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> bool =>
+    follow(pick_set(flag, keys(a), keys(b)))
+test another_set_is_a_sample {
+    assert eval wake_sets(flag: [false, true, false], a: [{1: 10}], b: [{1: 90}]) == [true, true, true]
+}
+
+fn pick_bool(flag: bool, ref a: dict<bool, i64>, ref b: dict<bool, i64>) -> ref dict<bool, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn bool_keys(flag: bool, a: dict<bool, i64>, b: dict<bool, i64>) -> set<bool> => keys(pick_bool(flag, a, b))
+test bool_keys_change_alone {
+    assert eval bool_keys(flag: [false, true, false], a: [{true: 1}], b: [{true: 2, false: 3}])
+        == [{true,}, delta<set<bool>>(added: {false,}), delta<set<bool>>(removed: {false,})]
+}
+
+fn branch(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> bool => follow(keys(if flag { b } else { a }))
+test a_selected_dictionary_is_the_same {
+    assert eval branch(flag: [false, true, false], a: [{1: 10}], b: [{1: 90}]) == [true, _, _]
+}
+
+# MAP-10, SET-1, TIME-7: a key without a value comes and goes with no tick, and
+# reaches every copy of the row that holds it in that cycle (hgl-compiler#2507).
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+fn inner(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+fn copy(row: dict<i64, i64>) -> dict<i64, i64> => row
+
+fn rows(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> {
+    let x = map(inner, a)
+    let y = map(inner, b)
+    return if first { x } else { y }
+}
+fn switched(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> =>
+    keys(map(copy, rows(first, a, b))["a"])
+
+test a_silent_key_reaches_a_split_of_a_switch {
+    assert eval switched(first: [true, _], a: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})], b: [{"a": {9: 0}}])
+        == [{1,}, {1, 3}]
+    assert eval switched(first: [true, _], a: [{"a": {1: 0, 4: 5}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0}, removed: {1,})})], b: [{"a": {9: 0}}])
+        == [{1, 4}, delta<set<i64>>(added: {3,}, removed: {1,})]
+}
+test a_silent_key_reaches_it_after_the_switch {
+    assert eval switched(first: [true, false, _], a: [{"a": {1: 0}}], b: [{"a": {9: 0}}, _,
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
+        == [{1,}, delta<set<i64>>(added: {9,}, removed: {1,}), delta<set<i64>>(added: {3,})]
+}
+test the_row_left_behind_is_silent {
+    assert eval switched(first: [true, false, _], a: [{"a": {1: 0}}, _,
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})], b: [{"a": {9: 0}}])
+        == [{1,}, delta<set<i64>>(added: {9,}, removed: {1,}), _]
+}
+
+fn pick_rows(flag: bool, ref a: dict<str, dict<i64, i64>>, ref b: dict<str, dict<i64, i64>>)
+    -> ref dict<str, dict<i64, i64>> {
+    when modified(flag) {
+        if flag { return a }
+        return b
+    }
+}
+fn designated(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> =>
+    keys(map(copy, pick_rows(first, map(inner, a), map(inner, b)))["a"])
+test a_silent_key_reaches_a_split_of_a_ref_result {
+    assert eval designated(first: [true, _, false], a: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}), _], b: [{"a": {9: 0}}])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(added: {9,}, removed: {1, 3})]
+}
+
+# END-5: a key without a value ticks no reader of the rows.
+fn wakes(book: dict<str, dict<i64, i64>>) -> i64 {
+    state n: i64 = 0
+    when valid([]) {
+        n += 1
+        return n
+    }
+}
+fn row_wakes(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> i64 =>
+    wakes(map(copy, rows(first, a, b)))
+test a_silent_key_wakes_no_reader_of_the_rows {
+    assert eval row_wakes(first: [true, _, _], a: [{"a": {4: 5}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 1})})], b: [{"a": {9: 0}}])
+        == [1, _, 2]
+}
+
+# The same three deep.
+fn copy_plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(copy, d)
+fn plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(inner, d)
+fn planes(first: bool, a: dict<bool, dict<str, dict<i64, i64>>>, b: dict<bool, dict<str, dict<i64, i64>>>)
+    -> dict<bool, dict<str, dict<i64, i64>>> {
+    let x = map(plane, a)
+    let y = map(plane, b)
+    return if first { x } else { y }
+}
+fn deep(first: bool, a: dict<bool, dict<str, dict<i64, i64>>>, b: dict<bool, dict<str, dict<i64, i64>>>) -> set<i64> =>
+    keys(map(copy_plane, planes(first, a, b))[true]["a"])
+test a_silent_key_three_deep {
+    assert eval deep(first: [true, _], a: [{true: {"a": {1: 0}, "b": {2: 7}}},
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})})],
+        b: [{true: {"a": {9: 0}}}]) == [{1,}, {1, 3}]
+}
+
+# A dictionary inside a list that a child gives.
+fn listed(row: dict<i64, i64>) -> list<dict<i64, i64>, 2> => [inner(row), inner(row)]
+fn listed_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(listed, d)["a"][0])
+test a_silent_key_in_a_list {
+    assert eval listed_keys(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+fn first_of(books: list<dict<i64, i64>, 2>) -> dict<i64, i64> => books[0]
+fn copied_lists(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> {
+    let x = map(listed, a)
+    let y = map(listed, b)
+    return keys(map(first_of, if first { x } else { y })["a"])
+}
+test a_silent_key_in_a_list_under_a_split {
+    assert eval copied_lists(first: [true, _, false], a: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}), _], b: [{"a": {9: 0}}])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(added: {9,}, removed: {1, 3})]
+}
+fn copy_list(books: list<dict<i64, i64>, 2>) -> list<dict<i64, i64>, 2> => books
+fn listed_twice(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(first_of, map(copy_list, map(listed, d)))["a"])
+test a_silent_key_in_a_list_mapped_twice {
+    assert eval listed_twice(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 6})})])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(removed: {1,}), _]
+}
+fn grown(rows: list<dict<i64, i64>>) -> list<dict<i64, i64>> => map(inner, rows)
+fn first_grown(rows: list<dict<i64, i64>>) -> dict<i64, i64> => rows[0]
+fn grown_keys(d: dict<str, list<dict<i64, i64>>>) -> set<i64> => keys(map(first_grown, map(grown, d))["a"])
+test a_silent_key_in_a_growing_list {
+    assert eval grown_keys(d: [{"a": [{1: 4}]},
+        delta<dict<str, list<dict<i64, i64>>>>(updated: {"a": delta<list<dict<i64, i64>>>(updated: [0: delta<dict<i64, i64>>(updated: {3: 0})])})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# A dictionary in a struct and in a tuple that a child gives (TYPE-9).
+struct Book {
+    rows: dict<i64, i64>
+    n: i64
+}
+fn booked(row: dict<i64, i64>) -> Book => Book(rows: inner(row), n: 1)
+fn rows_of(book: Book) -> dict<i64, i64> => book.rows
+fn copy_book(book: Book) -> Book => book
+fn booked_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(booked, d)["a"].rows)
+test a_silent_key_in_a_struct {
+    assert eval booked_keys(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+fn booked_twice(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(rows_of, map(copy_book, map(booked, d)))["a"])
+test a_silent_key_in_a_struct_mapped_twice {
+    assert eval booked_twice(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 6})})])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(removed: {1,}), _]
+}
+fn copied_books(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> {
+    let x = map(booked, a)
+    let y = map(booked, b)
+    return keys(map(rows_of, if first { x } else { y })["a"])
+}
+test a_silent_key_in_a_struct_under_a_split {
+    assert eval copied_books(first: [true, _, false], a: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}), _], b: [{"a": {9: 0}}])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(added: {9,}, removed: {1, 3})]
+}
+fn paired(row: dict<i64, i64>) -> tuple<dict<i64, i64>, i64> => (inner(row), 1)
+fn first_pair(pair: tuple<dict<i64, i64>, i64>) -> dict<i64, i64> => pair[0]
+fn paired_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(first_pair, map(paired, d))["a"])
+test a_silent_key_in_a_tuple {
+    assert eval paired_keys(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# CTRL-2, CTRL-3, FN-9: a branch composed as it is selected leaves no key in the
+# branch that takes its place, in a struct, a tuple or a list either.
+const fn checked_size(n: i64) -> result<i64, error> {
+    if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
+    return ok(n)
+}
+fn plain_book(x: i64) -> Book { when { return delta<Book>(n: x) } }
+fn plain_pair(x: i64) -> tuple<dict<i64, i64>, i64> {
+    inject out
+    when { out[1] = x }
+}
+fn plain_list(x: i64) -> list<dict<i64, i64>, 2> { when { return delta<list<dict<i64, i64>, 2>>(updated: [1: delta<dict<i64, i64>>(updated: {x: x})]) } }
+
+fn lone_book(first: bool, a: dict<i64, i64>, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    }
+    return keys(book.rows)
+}
+test no_branch_after_a_struct {
+    assert eval lone_book([true, false, true], [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})], 1)
+        == [{1, 2}, delta<set<i64>>(removed: {1, 2}), delta<set<i64>>(added: {2,})]
+}
+fn beside_book(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    } else { plain_book(x) }
+    return keys(book.rows)
+}
+test a_node_after_a_struct {
+    assert eval beside_book([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn beside_pair(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let pair = if first {
+        let size: i64 = checked_size(n)
+        paired(a)
+    } else { plain_pair(x) }
+    return keys(pair[0])
+}
+test a_node_after_a_tuple {
+    assert eval beside_pair([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn beside_list(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let both = if first {
+        let size: i64 = checked_size(n)
+        listed(a)
+    } else { plain_list(x) }
+    return keys(both[0])
+}
+test a_node_after_a_list {
+    assert eval beside_list([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn lone_list(first: bool, a: dict<i64, i64>, const n: i64) -> set<i64> {
+    let both = if first {
+        let size: i64 = checked_size(n)
+        listed(a)
+    }
+    return keys(both[0])
+}
+test no_branch_after_a_list {
+    assert eval lone_list([true, false], [{1: 0, 2: 0}], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+
+# The same where that branch gives a part of what a node writes.
+struct Shelf {
+    book: Book
+    n: i64
+}
+fn plain_shelf(x: i64) -> Shelf { when { return delta<Shelf>(n: x, book: delta<Book>(n: x)) } }
+fn part_rows(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>
+    keys(if first { inner(a) } else { plain_book(x).rows })
+test a_part_of_a_node_after_a_map {
+    assert eval part_rows([true, false], [{1: 0, 2: 0}], [7]) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}
+fn part_book(first: bool, a: dict<i64, i64>, x: i64, const n: i64) -> set<i64> {
+    let book = if first {
+        let size: i64 = checked_size(n)
+        booked(a)
+    } else { plain_shelf(x).book }
+    return keys(book.rows)
+}
+test a_part_of_a_node_after_a_struct {
+    assert eval part_book([true, false], [{1: 0, 2: 0}], [7], 1) == [{1, 2}, delta<set<i64>>(removed: {1, 2})]
+}

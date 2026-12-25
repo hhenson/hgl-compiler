@@ -1,0 +1,310 @@
+//! GEN-16i: the three warnings of a `requires` that does not match its
+//! body, and what each instance judges of a callee's own (GEN-7r).
+
+use crate::common::{Checked, check};
+
+/// The warnings and errors of `lines`, which follow `module m`.
+fn found(lines: &[&str]) -> Checked {
+    check(&[("m.hgl", &format!("module m\n{}\n", lines.join("\n")))])
+}
+
+/// Checks `lines` and compares every finding with `expected`.
+fn assert_found(lines: &[&str], expected: &[&str]) -> Checked {
+    let checked = found(lines);
+    assert_eq!(checked.summary(), expected, "{}", checked.report);
+    checked
+}
+
+const TOTAL: &str = "const fn total<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b";
+const TWICE: &str = "const fn twice<T>(a: T) -> T => total(a, a)";
+
+/// GEN-16i, condition 3: a requirement that states no use of the body's
+/// own. What a function called there uses is that function's to state.
+#[test]
+fn a_requirement_that_states_no_use_is_warned_of() {
+    let checked = assert_found(
+        &[
+            TOTAL,
+            "const fn repeated<T>(a: T) -> T requires add_(T, T) -> T => total(a, a)",
+            // Another use of the operator is not the one stated.
+            "const fn other<T>(a: T, n: i64) -> i64 requires add_(T, T) -> T => n + n",
+            // Used by a symbol, by name, compound, and as a function.
+            "const fn named<T>(a: T) -> T requires add_(T, T) -> T => add_(a, a)",
+            "const fn compound<T>(a: T) -> T requires add_(T, T) -> T {",
+            "    var sum = a",
+            "    sum += a",
+            "    return sum",
+            "}",
+            "const fn apply<T>(f: const fn(T, T) -> T, a: T) -> T => f(a, a)",
+            "const fn given<T>(a: T) -> T requires add_(T, T) -> T => apply(add_, a)",
+            // In an anonymous function written in the body.
+            "const fn inside<T>(a: T) -> T requires add_(T, T) -> T => apply(fn(x: T, y: T) => x + y, a)",
+        ],
+        &[
+            "m.hgl:3:42 warning/requires.unused GEN-16i",
+            "m.hgl:4:49 warning/requires.unused GEN-16i",
+        ],
+    );
+    assert!(!checked.rejected);
+    assert!(
+        checked
+            .report
+            .contains("the body of `repeated` has no use of `add_` that this requirement states"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16i, condition 3: one requirement of an operator states a use and
+/// another none, and an integer literal is no operand of a type that takes
+/// none (EXPR-5).
+#[test]
+fn a_requirement_beside_another_of_its_operator_is_warned_of() {
+    assert_found(
+        &[
+            "const fn one<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U => a + a",
+            "const fn both<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U {",
+            "    let other = b + b",
+            "    return a + a",
+            "}",
+            "const fn fixed<T>(a: T) -> T requires add_(i64, i64) -> i64 && add_(T, T) -> T => a + a",
+            "const fn whole<T>(a: T) -> i64 requires add_(list<T>, list<T>) -> list<T> => 1 + 2",
+            // The literal may be the `f64` that is asked for.
+            "const fn real<T>(a: T) -> f64 requires add_(f64, f64) -> f64 => 1 + 2.5",
+            // Given as a function, beside a use by a symbol.
+            "const fn apply<T>(f: const fn(T, T) -> T, a: T) -> T => f(a, a)",
+            "const fn given<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U => apply(add_, a)",
+            // What one use gives is not known where it is declared.
+            "const fn open<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U {",
+            "    let other = [b, b][0] + b",
+            "    return a + a",
+            "}",
+        ],
+        &[
+            "m.hgl:2:65 warning/requires.unused GEN-16i",
+            "m.hgl:7:39 warning/requires.unused GEN-16i",
+            "m.hgl:8:41 warning/requires.unused GEN-16i",
+            "m.hgl:11:67 warning/requires.unused GEN-16i",
+        ],
+    );
+}
+
+/// GEN-16i, conditions 3, 5 and 7: none for a requirement under `!`, beside
+/// `||` or in an `any`, for a candidate, for a declaration with no HGL body
+/// or for one that acknowledges it.
+#[test]
+fn a_requirement_that_need_not_state_a_use_is_not_warned_of() {
+    assert_found(
+        &[
+            "const fn without<T>(a: T) -> T requires !(add_(T, T) -> T) => a",
+            "const fn either<T>(a: T) -> T requires add_(T, T) -> T || T in {bool} => a",
+            "operator summed<T>(a: T) -> T",
+            "impl const fn summed<T>(a: T) -> T requires add_(T, T) -> T => a",
+            "struct Sum<T> requires add_(T, T) -> T { value: T }",
+            "@suppress_warning(\"requires.unused\")",
+            "const fn has_sum<T>(a: T) -> bool requires add_(T, T) -> T => true",
+        ],
+        &[],
+    );
+}
+
+/// GEN-16i, condition 3, GEN-7b, condition 6: the report gives the
+/// requirement that states the call whose candidate needs this one.
+#[test]
+fn a_requirement_a_candidate_asks_for_names_the_one_to_write() {
+    let checked = assert_found(
+        &[
+            "operator summed<T>(a: T) -> T",
+            "impl const fn summed<T>(a: T) -> T requires add_(T, T) -> T => a + a",
+            "const fn user<T>(a: T) -> T requires add_(T, T) -> T => summed(a)",
+        ],
+        &["m.hgl:4:38 warning/requires.unused GEN-16i"],
+    );
+    assert!(
+        checked
+            .report
+            .contains("write `requires summed(T) -> T` in"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16i, condition 2: a use whose options no requirement that states it
+/// names. The report gives the one to write, at the use, and nothing is
+/// said of the requirement (condition 4).
+#[test]
+fn a_use_with_other_options_than_stated_is_warned_of() {
+    let checked = assert_found(
+        &[
+            "const fn near<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a =={abs: 0.1} b",
+            "const fn same<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a == b",
+            "const fn exact<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b",
+            // Both are stated.
+            "const fn both<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool && eq_{abs: f64}(T, T) -> bool => a == b && a =={abs: 0.1} b",
+            // A membership makes the use known with its options.
+            "const fn listed<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool && T in {i64, f64} => a =={abs: 0.1} b",
+            "@suppress_warning(\"requires.incomplete\")",
+            "const fn quiet<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a =={abs: 0.1} b",
+        ],
+        &[
+            "m.hgl:2:70 warning/requires.incomplete GEN-16i",
+            "m.hgl:3:80 warning/requires.incomplete GEN-16i",
+        ],
+    );
+    for named in [
+        "leaves out its option `abs`",
+        "write `requires eq_{abs: f64}(T, T) -> bool`",
+        "names the option `abs`, which this use does not give",
+        "write `requires eq_(T, T) -> bool`",
+    ] {
+        assert!(
+            checked.report.contains(named),
+            "{named}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-16i, condition 6: the calls of a body are followed "at any depth
+/// within the bound of GEN-13", so a fault past many others is found.
+#[test]
+fn a_listed_type_is_judged_past_many_calls() {
+    let many = 1_100;
+    let mut lines = vec![TOTAL.to_string()];
+    lines.extend((0..many).map(|index| format!("const fn same{index}<T>(a: T) -> T => a")));
+    lines.push("const fn either<T>(a: T) -> T requires T in {i64, bool} {".to_string());
+    lines.extend((0..many).map(|index| format!("    let v{index} = same{index}(a)")));
+    lines.push("    return total(a, a)".to_string());
+    lines.push("}".to_string());
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let at = format!(
+        "m.hgl:{}:51 warning/requires.excluded GEN-16i",
+        many + 3 // The module header, `total`, and those before `either`.
+    );
+    assert_found(&lines, &[&at]);
+}
+
+/// GEN-16i, condition 2: an operator given as a function gives no option, so
+/// one whose requirement names an option is warned of at its name.
+#[test]
+fn an_operator_given_under_a_requirement_with_options_is_warned_of() {
+    let checked = assert_found(
+        &[
+            "const fn combine<T>(f: const fn(T, T) -> T, a: T, b: T) -> T => f(a, b)",
+            "const fn summed<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T => combine(add_, a, b)",
+            "const fn exact<T>(a: T, b: T) -> T requires add_(T, T) -> T => combine(add_, a, b)",
+            // A membership makes the use known.
+            "const fn listed<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T && T in {i64, f64} => combine(add_, a, b)",
+            "@suppress_warning(\"requires.incomplete\")",
+            "const fn quiet<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T => combine(add_, a, b)",
+        ],
+        &["m.hgl:3:93 warning/requires.incomplete GEN-16i"],
+    );
+    for named in [
+        "names the option `invalid`, which this use does not give",
+        "write `requires add_(T, T) -> T`",
+    ] {
+        assert!(checked.report.contains(named), "{}", checked.report);
+    }
+}
+
+/// GEN-16i, condition 6: a listed type that what a function called asks of
+/// an operator rejects at every call, through functions that state nothing.
+#[test]
+fn a_listed_type_that_every_call_rejects_is_warned_of() {
+    let checked = assert_found(
+        &[
+            TOTAL,
+            TWICE,
+            "const fn either<T>(a: T) -> T requires T in {i64, bool} => twice(a)",
+            "const fn direct<T>(a: T) -> T requires T in {i64, bool} => total(a, a)",
+            "const fn narrowed<T>(a: T) -> T requires T in {i64, bool} && !(T == bool) => twice(a)",
+            "struct Sum<T> requires add_(T, T) -> T { value: T }",
+            "const fn held<T>(a: T) -> i64 requires T in {i64, bool} {",
+            "    let sum = Sum<T>(value: a)",
+            "    return 1",
+            "}",
+            "const fn four() -> i64 => either(2)",
+            "const fn wrong() -> bool => either(true)",
+        ],
+        &[
+            "m.hgl:4:51 warning/requires.excluded GEN-16i",
+            "m.hgl:5:51 warning/requires.excluded GEN-16i",
+            "m.hgl:8:51 warning/requires.excluded GEN-16i",
+            "m.hgl:13:29 constraint/requires.unmet GEN-3",
+        ],
+    );
+    for named in [
+        "`total` requires `add_(T, T) -> T`, which does not hold there",
+        "`either` reaches `twice`, which reaches `total`",
+        "`Sum` requires `add_(T, T) -> T`",
+    ] {
+        assert!(
+            checked.report.contains(named),
+            "{named}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7b, condition 4, and GEN-16h: a requirement whose option alone names
+/// a generic parameter states the use that gives it.
+#[test]
+fn a_requirement_generic_in_an_option_alone_states_the_use() {
+    assert_found(
+        &[
+            "enum Mode { fast, slow }",
+            "operator paced(v: i64) -> i64",
+            "impl const fn paced<const mode: Mode>(v: i64) -> i64 requires mode == .fast => v",
+            "const fn moved<const M: Mode>(v: i64) -> i64 requires paced{mode: M}(i64) -> i64 => paced(v, mode: M)",
+            "const fn fast() -> i64 => moved<.fast>(1)",
+            "const fn slow() -> i64 => moved<.slow>(1)",
+        ],
+        &["m.hgl:7:27 constraint/requires.unmet GEN-3"],
+    );
+}
+
+/// GEN-16i, condition 6: a value that a membership of a constant lists.
+#[test]
+fn a_listed_value_that_every_call_rejects_is_warned_of() {
+    assert_found(
+        &[
+            "enum Mode { fast, slow }",
+            "operator paced(v: i64) -> i64",
+            "impl const fn paced<const mode: Mode>(v: i64) -> i64 requires mode == .fast => v",
+            "const fn moved<const M: Mode>(v: i64) -> i64 requires paced{mode: M}(i64) -> i64 => paced(v, mode: M)",
+            "const fn both<const M: Mode>(v: i64) -> i64 requires M in {.fast, .slow} => moved<M>(v)",
+        ],
+        &["m.hgl:6:67 warning/requires.excluded GEN-16i"],
+    );
+}
+
+/// GEN-16i, condition 6: no warning of a call in a pass or in a branch that
+/// an instance may not compose (GEN-7j), of a listed type that names a
+/// generic parameter, or of a type that only an instance gives.
+#[test]
+fn a_listed_type_that_some_call_may_admit_is_not_warned_of() {
+    assert_found(
+        &[
+            TOTAL,
+            "const fn guarded<T, ...Ps, const key: str = \"x\">(a: T, args: ...{Ps}) -> T requires T in {i64, bool} {",
+            "    if key in arg_keys(Ps) { return total(a, a) }",
+            "    return a",
+            "}",
+            "fn looped<T, const N: i64>(a: T) -> T requires T in {i64, bool} {",
+            "    for i in 0..<N { let sum = total(a, a) }",
+            "    return a",
+            "}",
+            "const fn nested<T, U>(a: T, u: U) -> T requires T in {i64, list<U>} => total(a, a)",
+            "operator kind<T, R>(a: T) -> R",
+            "impl const fn kind(a: i64) -> i64 => a",
+            "impl const fn kind(a: bool) -> str => \"b\"",
+            "const fn through<T>(a: T) -> i64 requires T in {i64, bool} {",
+            "    let k = kind(a)",
+            "    let sum = total(k, k)",
+            "    return 1",
+            "}",
+        ],
+        &[],
+    );
+}

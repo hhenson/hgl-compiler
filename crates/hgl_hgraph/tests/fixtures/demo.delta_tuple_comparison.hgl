@@ -29,6 +29,23 @@ test typed_right {
     assert changed.cells == right
 }
 
+# TYPE-16d: a held tuple, nullable or not, is compared as the delta it widens
+# to, with nothing removed.
+test held_nullable {
+    let changed = delta<Row>(cells: ("a", 3))
+    let right: tuple<str?, i64?>? = ("a", 3)
+    let none: tuple<str?, i64?>? = null
+    assert changed.cells == right
+    assert none != changed.cells
+}
+
+test held_beside_a_removal {
+    let changed = delta<Row>(cells: delta<tuple<str, i64>>(updated: ("a", null), removed: [1]))
+    let right: tuple<str?, i64?> = ("a", null)
+    assert changed.cells != right
+    assert right != changed.cells
+}
+
 test presence {
     let changed = delta<Row>(cells: ("a", 3))
     assert changed.cells != null

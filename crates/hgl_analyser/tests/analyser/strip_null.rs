@@ -300,7 +300,7 @@ fn a_bare_operator_resolves_through_the_alternatives_that_remain() {
 #[test]
 fn an_unresolved_strip_null_nested_in_an_alternative_leaves_the_rest() {
     let checked = module(concat!(
-        "const fn unit(x: i64) { 1 }\n",
+        "const fn unit(x: i64) { }\n",
         "native const fn keyed<T, R, ...Ps, ...As>(\n",
         "    f: fn(...{Ps}) -> R,\n",
         "    args: ...{As for f},\n",

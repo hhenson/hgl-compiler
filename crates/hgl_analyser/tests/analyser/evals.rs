@@ -869,7 +869,7 @@ fn a_tuple_cell_is_the_whole_tuple_where_it_is_one() {
                     .iter()
                     .filter_map(|cell| cell.value.as_ref())
                     .map(|value| value.ty.to_string())
-                    .filter(|ty| ty.starts_with("tuple")),
+                    .filter(|ty| ty.contains("tuple")),
             );
         }
     });
@@ -883,13 +883,13 @@ fn a_tuple_cell_is_the_whole_tuple_where_it_is_one() {
             "tuple<i64, list<i64>>",
             // Whole, then the delta.
             "tuple<i64, list<i64>>",
-            "tuple<i64?, delta<list<i64>>?>",
+            "delta<tuple<i64, list<i64>>>",
             "tuple<i64, i64>",
-            "tuple<i64?, i64?>",
+            "delta<tuple<i64, i64>>",
             // An expectation's: whole, and whole then the delta.
             "tuple<i64, list<i64>>",
             "tuple<i64, i64?>",
-            "tuple<i64?, delta<i64?>?>",
+            "delta<tuple<i64, i64?>>",
         ]
     );
     assert_eq!(locals(&checked, "cells"), ["count: i64"]);
@@ -970,7 +970,7 @@ fn a_tuple_trace_is_given_to_a_generic_target() {
             "i64",
             "i64",
             "tuple<i64, i64>",
-            "tuple<i64?, i64?>",
+            "delta<tuple<i64, i64>>",
             "i64",
             "i64",
             "i64",

@@ -1,0 +1,328 @@
+module is_values.proved
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+abstract struct Tagged { tag: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Rect : Flat { width: f64 }
+
+struct Label : Shape, Tagged { size: i64 }
+
+struct Other { size: i64 }
+
+struct Frame { inner: Shape }
+
+abstract struct Base<T> { v: T }
+
+struct Whole : Base<i64> { n: i64 }
+
+const fn round_area(round: Round) -> f64 => 3.0 * round.radius * round.radius
+
+operator kind<T>(value: T) -> str
+
+impl const fn kind(value: Shape) -> str => "shape"
+
+impl const fn kind(value: Round) -> str => "round"
+
+# the branch, the operands of && and ||, and what follows a return
+const fn area(shape: Shape) -> f64 {
+    if shape is Round { return 3.0 * shape.radius * shape.radius }
+    if shape is Square { return shape.side * shape.side }
+    return 0.0
+}
+
+const fn large(shape: Shape?) -> bool => shape is Round && shape.radius > 1.0
+
+const fn small(shape: Shape) -> bool => !(shape is Round) || shape.radius < 1.0
+
+const fn radius(shape: Shape) -> f64 {
+    if !(shape is Round) { return 0.0 }
+    return shape.radius
+}
+
+const fn chosen(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+
+# given on as the struct proved
+const fn given(shape: Shape) -> f64 {
+    if shape is Round {
+        let round: Round = shape
+        return round_area(shape) + round.radius
+    }
+    return 0.0
+}
+
+const fn told(shape: Shape) -> str {
+    if shape is Round { return kind(shape) }
+    return kind(shape)
+}
+
+# an iteration binding and a let
+const fn total(shapes: list<Shape>) -> f64 {
+    var sum = 0.0
+    for shape in shapes {
+        if shape is Round { sum = sum + shape.radius }
+    }
+    let first = shapes[0]
+    if first is Square { sum = sum + first.side }
+    return sum
+}
+
+# where paths meet: Flat is proved on both, as itself and as Square
+const fn sides(shape: Shape) -> i64 {
+    if !(shape is Flat) { return 0 }
+    var extra = 0
+    if shape is Square { if shape.side > 2.0 { extra = 1 } }
+    return shape.sides + extra
+}
+
+const fn joined(shape: Shape) -> i64 {
+    if shape is Square {
+        if shape.side < 0.0 { return -1 }
+    } else {
+        if !(shape is Flat) { return 0 }
+    }
+    return shape.sides
+}
+
+# a field, an entry, a generic parent, an unrelated abstract struct
+const fn framed(frame: Frame) -> bool => frame.inner is Round
+
+const fn based(base: Base<i64>) -> i64 {
+    if base is Whole { return base.n }
+    return base.v
+}
+
+const fn tagged(shape: Shape?) -> str {
+    if shape is Tagged { return shape.name }
+    return "none"
+}
+
+const fn alike(a: Shape, b: Shape) -> bool => a is Round == b is Round
+
+const fn always(round: Round, n: i64) -> bool => round is Shape && n is i64
+
+# the paths of a loop, an `else if`, an operand and a switch
+const fn each_round(shapes: list<Shape>) -> list<bool> => [for s in shapes: s is Round]
+
+const fn in_loop(shapes: list<Shape>) -> f64 {
+    var sum = 0.0
+    for s in shapes {
+        if !(s is Round) { sum = sum - 1.0 } else { sum = sum + s.radius }
+    }
+    return sum
+}
+
+const fn else_if_met(shape: Shape) -> i64 {
+    if shape is Square { let s = shape.side } else if shape is Flat { let w = shape.sides } else { return 0 }
+    return shape.sides
+}
+
+const fn or_met(shape: Shape) -> i64 {
+    if shape is Square || shape is Flat { return shape.sides }
+    return 0
+}
+
+const fn deeper_kept(shape: Shape) -> i64 {
+    if shape is Flat {
+        if shape is Square { let s = shape.side }
+        return shape.sides
+    }
+    return 0
+}
+
+const fn inferred(shape: Shape) -> list<Round> {
+    if shape is Round { return [shape] }
+    return []
+}
+
+const fn blocks(shape: Shape) -> i64 {
+    let n = if shape is Square { 1 } else { return 0 }
+    return shape.sides + n
+}
+
+const fn switched(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Square) { return 0 } }
+        case 2: { if !(shape is Flat) { return 1 } }
+        default: { return 2 }
+    }
+    return shape.sides
+}
+
+const fn on_test_after(shape: Shape) -> i64 {
+    switch shape is Flat {
+        case true: { let n = shape.sides }
+        case false: { return 0 }
+    }
+    return shape.sides
+}
+
+# a type parameter: the instance answers, and an S the `requires` states is proved
+const fn held_round<T>(x: T) -> bool => x is Round
+
+const fn through<T>(x: T) -> f64 requires T is Shape {
+    let shape: Shape = x
+    if shape is Round { return shape.radius }
+    return 0.0
+}
+
+const fn only<S>(shape: Shape) -> S? requires S is Shape {
+    if shape is S { return shape }
+    return null
+}
+
+const fn is_number<const N: i64>() -> bool => N is i64
+
+const fn unlike<T, S>(x: T) -> bool requires S is Shape => x is S
+
+# the call makes `T` a value, or a type
+const fn free<T>() -> bool => T is Round
+
+# a pack's member in each pass
+const fn takes(a: Round, b: Square) -> i64 => 0
+
+const fn among<...Ps>(f: const fn(...{Ps}) -> i64, shape: Shape) -> i64 {
+    var n = 0
+    for k in arg_keys(Ps) { if shape is Ps[k] { n = n + 1 } }
+    return n
+}
+
+# what a block, a branch, a loop's condition and each case prove holds after them
+const fn after_block(shape: Shape) -> f64 {
+    { if !(shape is Round) { return 0.0 } }
+    return shape.radius
+}
+
+const fn after_while(shape: Shape) -> f64 {
+    while !(shape is Round) { return 0.0 }
+    return shape.radius
+}
+
+const fn present_after(flag: bool, shape: Shape?) -> str {
+    if flag { if !(shape is Round) { return "" } } else { if !(shape is Square) { return "" } }
+    let held: Shape = shape
+    return shape.name + held.name
+}
+
+const fn present_type(flag: bool, shape: Shape?) -> list<Shape> {
+    if flag { if !(shape is Round) { return [] } } else { if !(shape is Square) { return [] } }
+    let held = shape
+    let all = [held]
+    return all
+}
+
+const fn present_cases(n: i64, shape: Shape?) -> str {
+    switch n {
+        case 1: { if !(shape is Round) { return "" } }
+        case 2: { if shape == null { return "" } }
+        default: { if !(shape is Flat) { return "" } }
+    }
+    return shape.name
+}
+
+# the order of the cases says nothing: Flat is met on all three
+const fn flat_last(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Square) { return 0 } }
+        case 2: { if !(shape is Rect) { return 0 } }
+        default: { if !(shape is Flat) { return 0 } }
+    }
+    return shape.sides
+}
+
+const fn flat_first(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Flat) { return 0 } }
+        case 2: { if !(shape is Rect) { return 0 } }
+        default: { if !(shape is Square) { return 0 } }
+    }
+    return shape.sides
+}
+
+# an S that the `requires` states to be a Flat meets Flat
+const fn stated_met<S>(shape: Shape) -> i64 requires S is Flat {
+    if shape is S || shape is Flat { return shape.sides }
+    return 0
+}
+
+# V names `T`: nothing rejects, there or in a branch that is left to the instance
+const fn list_is<T>(xs: list<T>) -> bool => xs is i64
+
+const fn left_to_instance<T>(x: T, xs: list<T>) -> list<bool> {
+    if T is Round {
+        let y = x
+        return [x is Square, y is Square, xs is i64, [for one in xs: one is Square] == [false]]
+    }
+    return []
+}
+
+# in such a branch, a binding of a type that names no `T` is proved, whatever gives it
+const fn first_of(shapes: list<Shape>) -> Shape => shapes[0]
+
+const fn proved_in_instance<T>(x: T, frame: Frame, d: dict<str, Shape>) -> f64 {
+    var sum = 0.0
+    if T is Round {
+        let inner = frame.inner
+        if inner is Round { sum = sum + inner.radius }
+        for k, v in d { if v is Round { sum = sum + v.radius } }
+        let first = first_of([frame.inner])
+        if first is Round { sum = sum + first.radius }
+        let f = fn(a: Shape) -> f64 => if a is Round { a.radius } else { 0.0 }
+        sum = sum + f(inner) + x.radius
+    }
+    return sum
+}
+
+test is_values {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", sides: 4, side: 3.0)
+    let rect = Rect(name: "rect", sides: 4, width: 1.0)
+    let label = Label(name: "label", tag: 1, size: 5)
+    assert [area(round), area(square), area(label)] == [12.0, 9.0, 0.0]
+    assert [large(round), large(square), large(null)] == [true, false, false]
+    assert [small(round), small(square)] == [false, true]
+    assert [radius(round), radius(square)] == [2.0, 0.0]
+    assert [chosen(round), chosen(square)] == [2.0, 0.0]
+    assert [given(round), given(square)] == [14.0, 0.0]
+    assert [told(round), told(square)] == ["round", "shape"]
+    assert total([square, round, round]) == 7.0
+    assert [sides(square), sides(rect), sides(round)] == [5, 4, 0]
+    assert [joined(square), joined(rect), joined(round)] == [4, 4, 0]
+    assert [framed(Frame(inner: round)), framed(Frame(inner: square))] == [true, false]
+    assert based(Whole(v: 1, n: 2)) == 2
+    assert [tagged(label), tagged(round), tagged(null)] == ["label", "none", "none"]
+    assert [alike(square, rect), alike(round, rect)] == [true, false]
+    assert always(round, 1)
+    assert [each_round([round, square]), each_round([label])] == [[true, false], [false]]
+    assert in_loop([round, square]) == 1.0
+    assert [else_if_met(square), else_if_met(rect), else_if_met(round)] == [4, 4, 0]
+    assert [or_met(rect), or_met(round), deeper_kept(square)] == [4, 0, 4]
+    assert [inferred(round), inferred(square)] == [[round], []]
+    assert [blocks(square), blocks(round)] == [5, 0]
+    assert [switched(square, 1), switched(rect, 1), switched(rect, 2)] == [4, 0, 4]
+    assert [on_test_after(rect), on_test_after(round)] == [4, 0]
+    let shape: Shape = round
+    assert [held_round(round), held_round(shape), held_round(square), held_round(7)] == [true, true, false, false]
+    assert [through(round), through(shape), through(square)] == [2.0, 2.0, 0.0]
+    assert [only<Round>(shape) == round, only<Flat>(shape) == null, only<Flat>(square) != null] == [true, true, true]
+    assert [is_number<3>(), unlike<Round, Square>(round)] == [true, false]
+    assert [free<Round>(), free<3>()] == [true, false]
+    assert [among(takes, square), among(takes, label)] == [1, 0]
+    assert [after_block(round), after_block(square)] == [2.0, 0.0]
+    assert [after_while(round), after_while(square)] == [2.0, 0.0]
+    assert [present_after(true, round), present_after(false, round), present_after(true, null)] == ["roundround", "", ""]
+    assert [present_type(true, round) == [round], present_type(false, round) == []] == [true, true]
+    assert [present_cases(1, round), present_cases(2, label), present_cases(3, null)] == ["round", "label", ""]
+    assert [flat_last(square, 1), flat_last(square, 2), flat_last(rect, 3)] == [4, 0, 4]
+    assert [flat_first(square, 1), flat_first(square, 2), flat_first(square, 3)] == [4, 0, 4]
+    assert [stated_met<Square>(rect), stated_met<Square>(round)] == [4, 0]
+    assert [list_is([1]), list_is([round])] == [false, false]
+    assert proved_in_instance(round, Frame(inner: round), {"a": round, "b": square}) == 10.0
+    assert left_to_instance(round, [round]) == [false, false, false, true]
+}

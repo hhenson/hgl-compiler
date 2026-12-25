@@ -13,24 +13,22 @@ fn type_names_reject_in_value_positions() {
         "m.hgl",
         r#"module m
 struct Quote { bid: f64 }
-const fn as_text<T>(value: T) -> str => str(T)
 const fn converted<T>(value: T) -> str => convert<str>(T)
 const fn stored<T>(value: T) -> i64 {
     let held = T
     return 1
 }
-const fn nominal() -> str => str(Quote)
+const fn nominal() -> str => convert<str>(Quote)
 const invalid: str = Quote
 "#,
     )]);
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:45 type/type.mismatch GEN-13",
-            "m.hgl:4:56 type/type.mismatch GEN-13",
-            "m.hgl:6:16 type/type.mismatch GEN-13",
-            "m.hgl:9:34 type/type.mismatch GEN-13",
-            "m.hgl:10:22 type/type.mismatch GEN-13",
+            "m.hgl:3:56 type/type.mismatch GEN-13",
+            "m.hgl:5:16 type/type.mismatch GEN-13",
+            "m.hgl:8:43 type/type.mismatch GEN-13",
+            "m.hgl:9:22 type/type.mismatch GEN-13",
         ],
         "{}",
         checked.report
@@ -57,7 +55,12 @@ test values {
 }
 "#,
     )]);
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:9 warning/name.hides_declaration UNIT-12"],
+        "{}",
+        checked.report
+    );
 }
 
 /// TYPE-18: querying an expression keeps only its type, including in
@@ -1062,7 +1065,10 @@ test contextual_names {
 }
 "#,
     )]);
-    assert_eq!(checked.summary(), Vec::<String>::new());
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:9 warning/name.hides_declaration UNIT-12"]
+    );
 }
 
 /// GEN-14 and TYPE-18: the target slot, rather than a value named Type,

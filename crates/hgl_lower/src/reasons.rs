@@ -139,6 +139,14 @@ pub const WIRE_TEMPORAL: Reason = Reason {
     issue: None,
 };
 
+/// TYPE-10: a fixed-size list's connection given to an unsized temporal input.
+pub const WIRE_FIXED_LIST: Reason = Reason {
+    name: "WIRE_FIXED_LIST",
+    text: "a connection of a fixed-size list given to an unsized `list<T>` input",
+    rule: Some("TYPE-10"),
+    issue: Some(1045),
+};
+
 /// FN-7: a `return` with a value here.
 pub const WIRE_RETURN: Reason = Reason {
     name: "WIRE_RETURN",
@@ -472,6 +480,7 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_PACK,
     &WIRE_ARGUMENT,
     &WIRE_TEMPORAL,
+    &WIRE_FIXED_LIST,
     &WIRE_RETURN,
     &WIRE_INJECT,
     &CONNECTION_HERE,

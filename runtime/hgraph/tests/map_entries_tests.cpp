@@ -2,6 +2,7 @@
 // while some of its children have no value.
 #include "core_nodes.h"
 
+#include <hglrt/key_forwards.h>
 #include <hglrt/keyed.h>
 
 #include <doctest/doctest.h>
@@ -140,6 +141,30 @@ TEST_CASE("a child that clears its value keeps its key until it stops (MAP-10, S
     // A clear beside a value is a tick. The last one wakes without a tick,
     // and the exit of a child without a value wakes no reader of the whole.
     CHECK(wakes == std::vector<bool>{true, true, false, true});
+}
+
+using Both = hgraph::TSL<Slots, 2>;
+i64 key_ticks_seen = 0;
+
+struct ObserveKeyTicks {
+    static constexpr auto name = "test::observe_key_ticks";
+
+    static void eval(hgraph::In<"ticks", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>) { ++key_ticks_seen; }
+};
+
+TEST_CASE("a copy of a list that loses its value keeps the keys in it with no key tick (SET-1, END-5)") {
+    key_ticks_seen = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto children = hgraph::wire<Clears>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3, 4}));
+        auto entries = hglrt::published_map_entries(wiring, children.as<Slots>());
+        const hgraph::Port<Both> both{
+            wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Both>::ts_meta(),
+                                                             {entries.erased(), entries.erased()})};
+        auto copy = hglrt::keyed_detail::parts_result(wiring, both);
+        hgraph::wire<ObserveKeyTicks>(wiring, hglrt::key_ticks::KeyTicks<Both>::of(wiring, copy));
+    });
+    // The keys come with the first values, and one goes as its child stops.
+    CHECK(key_ticks_seen == 2);
 }
 
 } // namespace
