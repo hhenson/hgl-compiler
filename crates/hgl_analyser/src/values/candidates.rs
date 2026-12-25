@@ -10,7 +10,10 @@ use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
-use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::program::{
+    Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Program, Role,
+};
+use crate::program_tables::InstanceTagTest;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
 use crate::values::SourceUse;
@@ -25,9 +28,7 @@ mod literals;
 mod report;
 mod sequence_readings;
 mod success;
-mod tag_tests;
 pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
-pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
 mod unselected;
 use super::nullable_ties::CandidateTrial;
@@ -3813,6 +3814,96 @@ pub(super) enum AtInstance<'a> {
     /// compares that this compiler does not work out. The call is not
     /// judged.
     Untold,
+}
+
+/// ERR-3 checks the selected result without choosing its candidate.
+/// Retain tag tests of calls and of directly initialized `let` bindings.
+pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
+    if selections.is_empty() {
+        return;
+    }
+    let mut selections: HashMap<_, _> = selections.iter_mut().map(|call| (call.at, call)).collect();
+    let mut initializers = vec![None; body.locals.len()];
+    let mut counts = vec![(0, 0); body.locals.len()];
+    let count_captures = |callee: &Callee, counts: &mut [(usize, usize)]| {
+        if let Callee::Anonymous(function) = callee {
+            for &local in &function.captures {
+                counts[local].0 += 1;
+            }
+        }
+    };
+    hir::walk_statement_nodes(&body.statements, &mut |node| match node {
+        hir::Node::Statement(hir::Stmt::Declare {
+            local,
+            value: Some(value),
+        }) if body.locals[*local].kind == LocalKind::Let => {
+            initializers[*local] = selected_call_at(value);
+        }
+        hir::Node::Expression(Expr {
+            kind: ExprKind::TagTest { success, value },
+            ..
+        }) => {
+            let (initializer, local) = match value.kind {
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                    counts[local].1 += 1;
+                    (initializers[local], Some(local))
+                }
+                _ => (selected_call_at(value), None),
+            };
+            if let Some(at) = initializer
+                && let Some(call) = selections.get_mut(&at)
+                && call.place.is_none()
+                && call.tag_test.is_none()
+            {
+                call.tag_test = Some(InstanceTagTest {
+                    success: *success,
+                    at: value.at,
+                    local,
+                    keeps_result_type: false,
+                });
+            }
+        }
+        hir::Node::Expression(Expr {
+            kind:
+                ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::DeferredPresent(local),
+            ..
+        }) => counts[*local].0 += 1,
+        hir::Node::Expression(Expr {
+            kind: ExprKind::Call { callee, .. },
+            ..
+        }) => {
+            count_captures(callee, &mut counts);
+        }
+        hir::Node::Expression(Expr {
+            kind: ExprKind::StaticCallable(callee),
+            ..
+        }) => {
+            count_captures(callee, &mut counts);
+        }
+        _ => {}
+    });
+    for test in selections
+        .values_mut()
+        .filter_map(|call| call.tag_test.as_mut())
+    {
+        // A value used elsewhere must still fit the type under which
+        // those other expressions were checked (GEN-7).
+        test.keeps_result_type = test.local.is_some_and(|local| {
+            let (reads, tag_reads) = counts[local];
+            reads != tag_reads
+        });
+    }
+}
+
+fn selected_call_at(value: &Expr) -> Option<Location> {
+    matches!(
+        value.kind,
+        ExprKind::Call {
+            callee: Callee::Unread | Callee::DeferredValue,
+            ..
+        }
+    )
+    .then_some(value.at)
 }
 
 /// `signature`, a generic declaration's, as one instance of it reads its
