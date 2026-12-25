@@ -32,7 +32,10 @@ fn an_element_of_text_or_bytes_has_its_type_in_value_code() {
     let checked = marked(&[(
         "m.hgl",
         r#"module m
-struct Line { text: str, data: bytes }
+struct Line {
+    text: str
+    data: bytes
+}
 const LAST: i64 = -1
 const fn letters(text: str, at: i64) -> list<str> => [text[0], text[-1], text[LAST], text[at], "abc"[3], text[0][0]]
 const fn octets(data: bytes, at: i64) -> list<i64> => [data[0], data[-1], data[LAST], data[at], convert<bytes>("PING")[9]]
@@ -121,26 +124,56 @@ fn lifted(word: str) -> str => tail(word)
 }
 
 /// GEN-19e: value code reads the element of the value a `T?` or a `result`
-/// has. In composition a connection of one rejects, as `trade.month` of a
-/// `date?` does, but where a null test has proved it (ERR-12).
+/// has. In composition a connection of one rejects (condition 3, ERR-15),
+/// but where a null test has proved it (ERR-12).
 #[test]
 fn a_nullable_is_read_in_value_code_and_not_of_a_connection() {
-    marked(&[(
+    let checked = marked(&[(
         "m.hgl",
         r#"module m
+struct Line {
+    text: str
+    note: str?
+}
 const fn text(maybe: str?) -> str => maybe[0]
 const fn data(maybe: bytes?) -> i64 => maybe[-1]
 const fn named(maybe: str?) -> str => getitem_(maybe, 0)
 const fn outcome(given: result<str, error>) -> str => given[0]
+const fn both(given: result<bytes?, error>) -> i64 => given[0]
 fn hook(maybe: str?) -> str {
     when modified(maybe) { return maybe[0] }
 }
-fn month(maybe: date?) -> i64 => maybe.month #! type/type.mismatch ERR-12
-fn lifted_text(maybe: str?) -> str => maybe[0] #! type/type.mismatch ERR-12
-fn lifted_data(maybe: bytes?, i: i64) -> i64 => maybe[i] #! type/type.mismatch ERR-12
-fn lifted_name(maybe: str?) -> str => getitem_(maybe, 0) #! type/type.mismatch ERR-12
+fn proved(maybe: str?) -> str => if maybe != null { maybe[0] } else { "" }
+fn of_a_constant(i: i64, const maybe: str?) -> str => maybe[i]
+fn read(word: str) -> result<str, error> { when { return ok(word) } }
+fn lifted_text(maybe: str?) -> str => maybe[0] #! type/type.mismatch GEN-19
+fn lifted_data(i: i64, maybe: bytes?) -> i64 => maybe[i] #! type/type.mismatch GEN-19
+fn lifted_name(maybe: str?) -> str => getitem_(maybe, 0) #! type/type.mismatch GEN-19
+fn of_a_field(line: Line) -> str => line.note[0] #! type/type.mismatch GEN-19
+fn of_a_result(word: str) -> str => read(word)[0] #! type/type.mismatch GEN-19
+fn of_both(given: result<bytes?, error>) -> i64 => given[0] #! type/type.mismatch GEN-19
 "#,
     )]);
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a connection of `str?`, and an element is read from a `str`: read it in a \
+         node, which says what a null or a failure does"
+    );
+}
+
+/// GEN-7, GEN-19e: an instance that makes the generic base a connection of a
+/// `str?` rejects, and one that makes it an ordinary value does not.
+#[test]
+fn a_nullable_connection_of_an_instance_is_refused_there() {
+    let source = |call: &str| {
+        format!(
+            "module m\nfn first<T>(value: T) -> str => value[0]\nconst WORD: str? = \"ab\"\n\
+             fn graph(word: str, maybe: str?) -> str => {call}\n"
+        )
+    };
+    marked(&[("m.hgl", &source("first(word)"))]);
+    let refused = source("first(maybe) #! type/type.mismatch GEN-19");
+    marked(&[("m.hgl", &refused)]);
 }
 
 /// GEN-20b, EXPR-3: an element of a `str` or a `bytes`, and in a graph one of a
@@ -152,7 +185,7 @@ fn an_element_of_text_bytes_or_a_window_is_never_assigned() {
         "m.hgl",
         r#"module m
 struct Line { text: str }
-const fn put(var letter: str) { letter = "A" }
+const fn set_to(var letter: str) { letter = "A" }
 const fn add(var octet: i64) { octet += 1 }
 const fn values(given: str, octets: bytes, line: Line) -> str {
     var text = given
@@ -161,7 +194,7 @@ const fn values(given: str, octets: bytes, line: Line) -> str {
     var maybe: str? = given
     text[0] = "A" #! name/binding.immutable GEN-20
     text[0] += "A" #! name/binding.immutable GEN-20
-    put(text[0]) #! name/binding.immutable GEN-20
+    set_to(text[0]) #! name/binding.immutable GEN-20
     data[0] = 1 #! name/binding.immutable GEN-20
     data[0] += 1 #! name/binding.immutable GEN-20
     add(data[-1]) #! name/binding.immutable GEN-20

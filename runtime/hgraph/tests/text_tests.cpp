@@ -115,9 +115,9 @@ TEST_CASE("an index outside a text fails (IDX-3)") {
     constexpr i64 lowest = std::numeric_limits<i64>::min();
     constexpr i64 highest = std::numeric_limits<i64>::max();
     for (const i64 outside : {i64{2}, i64{-3}, lowest, highest}) {
-        const auto raised = raised([&] { (void)hglrt::getitem__str_i64("né", outside); });
-        CHECK(raised.code == hglrt::codes::index_out_of_range);
-        CHECK(raised.message == "the index " + std::to_string(outside) + " is outside a `str` of 2 characters");
+        const auto failed = raised([&] { (void)hglrt::getitem__str_i64("né", outside); });
+        CHECK(failed.code == hglrt::codes::index_out_of_range);
+        CHECK(failed.message == "the index " + std::to_string(outside) + " is outside a `str` of 2 characters");
     }
     for (const i64 any : {i64{0}, i64{-1}, lowest, highest}) {
         CHECK_THROWS(hglrt::getitem__str_i64("", any));
@@ -156,9 +156,9 @@ TEST_CASE("an index outside bytes fails (IDX-3)") {
     constexpr i64 lowest = std::numeric_limits<i64>::min();
     constexpr i64 highest = std::numeric_limits<i64>::max();
     for (const i64 outside : {i64{1}, i64{-2}, lowest, highest}) {
-        const auto raised = raised([&] { (void)hglrt::getitem__bytes_i64(bytes{"a"}, outside); });
-        CHECK(raised.code == hglrt::codes::index_out_of_range);
-        CHECK(raised.message == "the index " + std::to_string(outside) + " is outside a `bytes` of 1 octet");
+        const auto failed = raised([&] { (void)hglrt::getitem__bytes_i64(bytes{"a"}, outside); });
+        CHECK(failed.code == hglrt::codes::index_out_of_range);
+        CHECK(failed.message == "the index " + std::to_string(outside) + " is outside a `bytes` of 1 octet");
     }
     for (const i64 any : {i64{0}, i64{-1}, lowest, highest}) {
         CHECK_THROWS(hglrt::getitem__bytes_i64(bytes{}, any));

@@ -843,6 +843,7 @@ impl<'a> Typer<'a> {
         // result's, and a nullable's of a type that brackets read.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
+        self.check_element_read(&base);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = match read {
             Some(value) => (value, index.used),
@@ -1136,6 +1137,45 @@ impl<'a> Typer<'a> {
             at,
             message,
             "EXPR-7",
+        ));
+    }
+
+    /// GEN-19e, condition 3: "In composition, a read ... of an element of a
+    /// `str`, a `bytes` or a window, from a connection of the `T?` or the
+    /// `result<T, error>` of one of these types rejects (`type.mismatch`,
+    /// ERR-15), but where a null test has proved the binding a T (ERR-12)."
+    /// None of the three has a child for the graph to select instead. A
+    /// proved binding is a T already, so `base` holds no such read of it.
+    pub(super) fn check_element_read(&mut self, base: &Expr) {
+        let given = match &base.kind {
+            ExprKind::NullRead { value, .. } => value,
+            ExprKind::Raised { result, .. } => result,
+            _ => return,
+        };
+        // A nullable success is read in two steps, the result's first.
+        let given = match &given.kind {
+            ExprKind::Raised { result, .. } => result,
+            _ => given,
+        };
+        let element_of_a_value = matches!(
+            atomic_payload(&base.ty),
+            Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
+        );
+        // ERR-5: a result of another E has its own report.
+        let reported = matches!(&given.ty, Type::Result { error, .. } if **error != Type::Error);
+        if !element_of_a_value || reported || !self.composes(base) {
+            return;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            base.at,
+            format!(
+                "this is a connection of `{}`, and an element is read from a `{}`: \
+                 read it in a node, which says what a null or a failure does",
+                given.ty, base.ty
+            ),
+            "GEN-19",
         ));
     }
 
