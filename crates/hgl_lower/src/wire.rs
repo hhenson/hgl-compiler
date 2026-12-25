@@ -185,10 +185,11 @@ pub enum Wired {
         /// The connection's type.
         ty: Type,
     },
-    /// An omitted temporal input that never ticks (UNIT-8).
+    /// A connection that never ticks: an omitted temporal input (UNIT-8),
+    /// or the result where a graph returns no value (CTRL-14).
     #[non_exhaustive]
     Silent {
-        /// The parameter's type.
+        /// The parameter's or the result's type.
         ty: Type,
     },
     /// The same publications seen as nullable or as a signal (TYPE-14, TYPE-12).
@@ -383,6 +384,16 @@ pub(crate) fn statement(
             (
                 *at,
                 builder.connection(value, result)?,
+                Some(Output::Returned(result.clone())),
+            )
+        }
+        // CTRL-14: a `return` with no value in a graph that declares a
+        // result publishes nothing while its path is selected.
+        Stmt::Return { value: None, at } if !in_value && let Some(result) = site.result => {
+            let silent = Wired::Silent { ty: result.clone() };
+            (
+                *at,
+                builder.push(*at, silent, result, false),
                 Some(Output::Returned(result.clone())),
             )
         }
