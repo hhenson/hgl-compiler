@@ -558,15 +558,23 @@ impl<'a> Typer<'a> {
         {
             return self.endpoint(operation, &name, &list);
         }
-        // GEN-19: with a constant name, core's `getattr_` is the read
-        // `x.name`, whatever candidates the operator has.
-        if let Some(read) = self.constant_member_read(
-            self.env.program.operand_use(node.owner, node.used),
-            (module, declarations),
-        ) {
-            return read;
-        }
-        self.call_named(&name, &list, (module, declarations), expected, None)
+        self.written_call(&name, &list, (module, declarations), expected, None)
+    }
+
+    /// A call written with its callee's name, its generic arguments written
+    /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
+    /// the read `x.name`, whatever candidates the operator has.
+    pub(super) fn written_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        let call = self.env.program.operand_use(list.owner, list.used);
+        self.constant_member_read(call, name, found, generics)
+            .unwrap_or_else(|| self.call_named(name, list, found, expected, generics))
     }
 
     /// A call of what `name` is bound to: `declarations` of a module.

@@ -308,7 +308,7 @@ struct IndexEvidence {
 
 /// Unwraps transparent value wrappers (TYPE-9, ERR-12, ERR-15) to the
 /// underlying payload type that decides whether a bracket read is valid.
-fn index_base_shape(mut ty: &Type) -> &Type {
+pub(super) fn index_base_shape(mut ty: &Type) -> &Type {
     while let Type::Atomic(payload)
     | Type::Nullable(payload)
     | Type::Result { value: payload, .. } = ty

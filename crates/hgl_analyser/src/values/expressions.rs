@@ -2366,7 +2366,7 @@ impl<'a> Typer<'a> {
                 }
                 match (generics, self.named_declarations(node)) {
                     (Some(generics), Some(found)) => {
-                        self.call_named(&name, &list, found, expected, Some(generics))
+                        self.written_call(&name, &list, found, expected, Some(generics))
                     }
                     _ => self.unread_call(&list),
                 }
