@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
+use hgl_driver::cases::Action;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_hgraph::provider::ProviderFiles;
 use hgl_runner::Selection;
@@ -16,7 +17,7 @@ use hgl_source::SourceMap;
 
 use super::application::{self, RanApplication};
 use super::build::{Interrupt, Workspace};
-use super::plan::{self, Action};
+use super::plan;
 use super::providers::{self, Providers};
 use super::stamp::debug_source_path;
 use super::{BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};

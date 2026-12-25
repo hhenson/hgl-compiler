@@ -19,7 +19,7 @@
 // (admitted.h), what a `ref` parameter designates (references.h), the
 // branches control flow over a connection wires where the language gives
 // none (control.h), the test host (testing.h), the run of an application
-// (application.h), and core's `channel_status` (connector.h), an enum that a
+// (application.h), the buffer pools of a run (run_pools.h, buffer_pool.h), and core's `channel_status` (connector.h), an enum that a
 // module may name though it has no channel. It is built on hgraph's runtime and
 // wiring libraries alone: nothing of hgraph's standard library is used
 // (docs/hgraph-target.md).
@@ -29,6 +29,7 @@
 #include <hglrt/any.h>
 #include <hglrt/application.h>
 #include <hglrt/boundary.h>
+#include <hglrt/buffer_pool.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/checked.h>
@@ -53,6 +54,7 @@
 #include <hglrt/output.h>
 #include <hglrt/parent_order.h>
 #include <hglrt/references.h>
+#include <hglrt/run_pools.h>
 #include <hglrt/scalar.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/sources.h>

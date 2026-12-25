@@ -41,7 +41,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
-| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
+| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
@@ -228,6 +228,7 @@ the runtime case counts.
 | Reads checked when they run: `value.unset_read`, or `err` of it where the place takes a result; an index outside an ordinary list, read or assigned, `value.index_out_of_range` | TIME-1, ERR-14, EXPR-3, EXPR-7 | `checked.h` | `checked_tests.cpp` |
 | `add_`, `sub_`, `mul_`, `neg_`, `floordiv_`, `mod_` of `i64`, checked, with their zero policies | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
 | `add_`, `sub_`, `mul_`, `neg_` of `f64`; `div_` of two `f64` and of two `i64` under each zero policy | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
+| `sqrt` of `f64`, IEEE correctly rounded, preserving `-0.0` and `+inf` | NUM-14 | `scalar.h` | `scalar_tests.cpp` |
 | `add_`, `sub_`, `mul_` of an `i64` and an `f64`; `div_`, `floordiv_`, `mod_` of an `i64` and an `f64`, and `floordiv_`, `mod_` of two `f64`, under each zero policy, special values included | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
 | `eq_`, `ne_` of `i64` and `i64`, `f64` and `f64`, `i64` and `f64`: exact, and within `abs` and `rel` | NUM-2, NUM-4, NUM-5 | `scalar.h` | `scalar_tests.cpp` |
 | `eq_<T>`, `ne_<T>`; `lt_<T>`, `le_<T>`, `gt_<T>`, `ge_<T>`, `compare_<T>` of each ordered type; `lt_`, `le_`, `gt_`, `ge_`, `compare_` of an `i64` and an `f64`, exactly | OPS-2, OPS-3, NUM-2, NUM-6 | `scalar.h` | `scalar_tests.cpp`, `text_tests.cpp` |
@@ -245,6 +246,7 @@ the runtime case counts.
 | A temporal list, growing or fixed (including zero), published whole or as its delta, with `value.index_out_of_range` when a delta position fails publication; read whole, a gap of a growing list as TIME-1's table has it; `all_valid`; its delta read from hgraph's; a child of one, read, given to the operations on an endpoint, and wired, of a fixed list at a live index through a node of its own; each element through its own form, a tuple's among them | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, TIME-10, END-3, END-7, END-8, ERR-14, EXPR-3, EXPR-7, TST-5 | `list_endpoints.h` | `list_endpoints_tests.cpp`, `list_positions_tests.cpp`, `list_replay_tests.cpp` |
 | `Logger` and `log_message`, `Clock` and its four properties | CAP-1, CAP-2, CAP-3 | `capabilities.h` | `capabilities_tests.cpp` |
 | `Scheduler`: its three properties, `schedule` with a duration or a datetime under a tag or none, on the wall clock in real time and unchanged by it in simulation, `un_schedule`, `reset`; `Alarm` and its `schedule`; what may be asked of each | CAP-4, CAP-5, TIME-8 | `capabilities.h` | `scheduler_tests.cpp` |
+| A buffer pool: buffers of one size, taken without waiting on any thread and closed into a `bytes` with no copy; what it keeps between its marks, and what goes back to the system above them; a pool that outlives its run; the pools of a run, its own and one for each constant | TIME-13, TYPE-24, core's CAP-9 | `buffer_pool.h`, `run_pools.h` | `buffer_pool_tests.cpp` |
 | `get`, `has`, `put` of the global store, in a node and where a graph is built, of every ordinary value: a struct, a tuple, a fixed list, a set, a dictionary and a delta among them; a supported tuple or fixed list is stored as hgraph's native value | CAP-6, FN-9 | `capabilities.h` | `capabilities_tests.cpp`, `store_tests.cpp` |
 | `RunConfig`, what `inject run_config` binds, and its three properties | CAP-7, RUN-6 | `capabilities.h` | `capabilities_tests.cpp` |
 | A value wired as a constant connection | FN-3 | `sources.h` | `sources_tests.cpp` |

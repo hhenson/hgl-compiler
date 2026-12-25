@@ -315,6 +315,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | **Not yet** in value code ([core 752][c752]) | [MAP-11][map], [RED-8][map] |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
+| `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own. **Not yet** ([core 825][c825]) | [TIME-8][time] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `len(sizes)` | How many; hgraph's `len_`. **Not yet** ([1337][i1337]) | [COLL-1][coll] |
@@ -361,6 +362,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [c745]: https://github.com/hhenson/hgl_core/issues/745
 [c751]: https://github.com/hhenson/hgl_core/issues/751
 [c752]: https://github.com/hhenson/hgl_core/issues/752
+[c825]: https://github.com/hhenson/hgl_core/issues/825
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1337]: https://github.com/hhenson/hgl-compiler/issues/1337

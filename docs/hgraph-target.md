@@ -379,15 +379,16 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/bytes.h`, `hglrt/values.h`,
-`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
-`hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h`, `hglrt/service_ids.h` and
+`hglrt/buffer_pool.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
 that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
 struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
-names `bytes`, `::hglrt::bytes` in C++. A committed header of an earlier
+names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
+adaptor that has a buffer pool for an option. A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
@@ -421,6 +422,7 @@ those above:
 | Place | Format | Types |
 | --- | --- | --- |
 | An option | 1 | A scalar or a nullable of one |
+| | 5 | A `BufferPool` or a `BufferPool?` ("Memory for what an adaptor offers", below) |
 | The parameter | 1 | A scalar, an enum, a nullable of either, a `list` of either with no fixed size, a struct of those, and an `atomic` of any |
 | | 2 | Those, a `list` with or without a size, a `set`, a `dict`, a tuple, a `result<T, error>`, a struct, and a nullable or an `atomic` of any, at any depth |
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
@@ -434,6 +436,26 @@ window are reported (#2483).
 A run that calls a channel whose result has a delta of its own is reported at
 the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
 offered.
+
+**Memory for what an adaptor offers** (TIME-13, core's CAP-9). A `bytes` can be
+made in a buffer of a pool, and is then offered with no copy. An option of the
+type `BufferPool` or `BufferPool?` is a `::hglrt::BufferPool`: the pool that the
+`bind` gives, or the run's own for a `null`. An adaptor with no such option has
+the run's own as `out.buffer_pool()`:
+
+```cpp
+::hglrt::open_buffer open = pool.take();                            // on any thread, and never waits
+const ::std::size_t size = receive(open.data(), open.capacity());   // the author's own
+(void)out.try_send(::std::move(open).close(size));                  // the `bytes` of the first `size` octets
+```
+
+- A buffer that is not closed goes back to its pool. So does a closed one, when the
+  last value that reads it is gone, on whatever thread that is. One closed with little
+  in it, an eighth or less, is copied and goes back at once.
+- A copy of a `BufferPool` is the same pool, which lives until its last buffer is
+  back, also where the run has ended.
+- A pool never refuses memory. A throw of `std::bad_alloc` says that the system has none.
+- Until core declares `BufferPool` (hgl_core#825), no program has such an option.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the

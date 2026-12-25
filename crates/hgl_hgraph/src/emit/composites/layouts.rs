@@ -162,6 +162,54 @@ pub(super) fn struct_delta_type(
     ))
 }
 
+/// True where the struct application `ty` has an emitted C++ delta layout
+/// (`hglrt::delta_of<S>`, TYPE-6, TYPE-16, TYPE-18): the struct does not hold
+/// itself, neither its declared fields nor this application holds a `Type`
+/// value, each declared field's delta property has a C++ type, and the
+/// application's C++ delta type is written.
+pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return false;
+    };
+    if !read
+        .members
+        .iter()
+        .all(|member| program.holds_type_value(&member.ty) == Ok(false))
+    {
+        return false;
+    }
+    let mut keeps = Keeps::default();
+    if struct_delta_type(
+        program,
+        (*module, *declaration),
+        arguments,
+        None,
+        &mut keeps,
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let queries = layout_queries(program, (*module, *declaration));
+    let delta = Declaring {
+        queries: &queries,
+        delta: true,
+    };
+    read.members.iter().all(|member| {
+        cpp_type_in_with(program, &property_type(&member.ty), Some(delta), &mut keeps).is_some()
+    })
+}
+
 /// `<A, B>` of a struct's generic `arguments`, or nothing for a struct
 /// with no generic parameters. `None` where one is not written yet, and
 /// where the struct takes a pack the target does not write (`pack_shape`).

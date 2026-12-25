@@ -47,7 +47,9 @@ use crate::program::{
     LocalKind, Module, NameUse, PreludeName, Program,
 };
 use crate::struct_lines::{StructId, StructLines, Written};
-use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
+use crate::{
+    BUFFER_POOL, Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning,
+};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
 /// [`Module::decisions`] and their forms by term, and adding to
@@ -306,12 +308,7 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
-        hidden_declarations(
-            store,
-            &module.hidden_declarations,
-            |at| typed.get(&at).copied(),
-            diagnostics,
-        );
+        hidden_declarations(program, store, module, &typed, diagnostics);
     }
 }
 
@@ -320,19 +317,32 @@ pub(crate) fn warn_hidden_callables(
 /// (`name.hides_declaration`), whichever of the three it hides". `typed`
 /// says of each local read, by where it is bound, whether it is of a
 /// function type: a call of one that hides a function calls the local, which
-/// is "a warning (`name.hides_function`), the one warning it then has". A
-/// local that hides a function and was not read says nothing sure (ERR-9).
+/// is "a warning (`name.hides_function`), the one warning it then has". Of a
+/// local that was not read, one in a branch no instance selects (CTRL-16) or
+/// in a generic declaration nothing instantiates, its text says it
+/// ([`written_as_function`]).
 fn hidden_declarations(
+    program: &Program,
     store: &BodyStore,
-    hidden: &[HiddenDeclaration],
-    typed: impl Fn(Location) -> Option<bool>,
+    module: &Module,
+    typed: &HashMap<Location, bool>,
     diagnostics: &mut Diagnostics,
 ) {
-    for found in hidden {
-        if found.callable && typed(found.at) != Some(false)
-            || suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION)
-        {
+    for found in &module.hidden_declarations {
+        if suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION) {
             continue;
+        }
+        if found.callable {
+            let function = match typed.get(&found.at) {
+                Some(&function) => function,
+                None => {
+                    written_as_function(program, store, found.owner, found.at, typed)
+                        || rejected_binding(store.owner(found.owner), found.at, diagnostics)
+                }
+            };
+            if function {
+                continue;
+            }
         }
         diagnostics.emit(
             warning(
@@ -353,6 +363,94 @@ fn hidden_declarations(
             ),
         );
     }
+}
+
+/// Whether a declaration of `kind` is one a call names: a function, an
+/// operator or a service.
+fn names_callable(kind: DeclarationKind) -> bool {
+    kind == DeclarationKind::Operator || kind.binding_role().is_some()
+}
+
+/// The binder of the local of an owner whose name is written at `at`.
+fn local_at(body: &OwnerBody, at: Location) -> Option<&Binder> {
+    body.terms.iter().find_map(|term| match term {
+        Term::Bind { binder } => binder
+            .name
+            .as_ref()
+            .is_some_and(|name| name.span == at.span)
+            .then_some(&**binder),
+        _ => None,
+    })
+}
+
+/// Whether the local at `at`, which no typed body holds, is written as one of
+/// a function type (FN-17): its initializer is an anonymous function, a
+/// declared function or operator, or another binding that is one. No other
+/// initializer gives a function, which is no value, and no local is written
+/// with a function's type. `typed` holds every parameter of a declaration.
+fn written_as_function(
+    program: &Program,
+    store: &BodyStore,
+    owner: OwnerId,
+    mut at: Location,
+    typed: &HashMap<Location, bool>,
+) -> bool {
+    let body = store.owner(owner);
+    // An initializer reads only what is bound before it (UNIT-10), so each
+    // binding followed stands above the last. The bound is for a program that
+    // breaks that rule.
+    for _ in 0..=body.terms.len() {
+        if let Some(&function) = typed.get(&at) {
+            return function;
+        }
+        let Some(initializer) = local_at(body, at)
+            .filter(|binder| binder.annotation.is_none())
+            .and_then(|binder| binder.default)
+        else {
+            return false;
+        };
+        let initializer = walk::ungrouped(body, initializer);
+        match body.term(initializer.term) {
+            Term::Lambda { .. } => return true,
+            // A name, or `helper<i64>`, a function with its generic arguments.
+            Term::Ref(_)
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            } => {}
+            _ => return false,
+        }
+        match program.binding_of(owner, initializer) {
+            Some(Binding::Local { at: bound, .. }) => at = *bound,
+            Some(Binding::Declarations {
+                module,
+                declarations,
+            }) => {
+                let declared = &program.modules[*module].declarations;
+                return declarations
+                    .iter()
+                    .any(|&index| names_callable(declared[index].kind));
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+/// ERR-9: whether an error is reported in the statement that binds the local
+/// at `at`, or in the lines the parser could not read whole. What such a
+/// local is says nothing sure.
+fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
+    let Some(binder) = local_at(body, at) else {
+        return true;
+    };
+    let statement = body.origin(binder.at).span;
+    diagnostics.as_slice().iter().any(|report| {
+        report.severity == hgl_diagnostics::Severity::Error
+            && report.primary.file == at.file
+            && report.primary.span.start < statement.end
+            && statement.start < report.primary.span.end
+    })
 }
 
 fn visit_body_bindings(body: &hir::Body, visit: &mut dyn FnMut(&hir::Local)) {
@@ -1974,6 +2072,22 @@ impl<'a> Resolver<'a> {
                         INJECTABLES.join("`, `")
                     )),
                 );
+            } else if &*name.text == BUFFER_POOL
+                && self.program.core().is_some()
+                && self.program.buffer_pool_type().is_none()
+            {
+                // TIME-13 is later than the pin of core. A capability with
+                // no type would be of any (hgl_core#825).
+                self.diagnostics.emit(
+                    error(
+                        Category::Injectable,
+                        codes::INJECT_UNKNOWN_CAPABILITY,
+                        self.at(name),
+                        format!("`{BUFFER_POOL}` is not a capability yet"),
+                        "TIME-8",
+                    )
+                    .with_note("core declares no `BufferPool`"),
+                );
             }
             // It is bound all the same, so that its uses find it.
             self.bind(origin, name, LocalKind::Inject(Injectable::of(&name.text)));
@@ -2864,8 +2978,7 @@ impl<'a> Resolver<'a> {
         } else {
             self.module_or_prelude(name)
         }?;
-        (declaration.kind == DeclarationKind::Operator || declaration.kind.binding_role().is_some())
-            .then_some(declaration.at)
+        names_callable(declaration.kind).then_some(declaration.at)
     }
 
     // ---- Looking up ----

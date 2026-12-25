@@ -105,8 +105,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 87
-functions_over_400 = 4
+functions_over_150 = 85
+functions_over_400 = 2
 largest_cycle = 98
 largest_cycle_without_doors = 51
 modes_writers = 1
@@ -275,6 +275,7 @@ results_writers = 1
 # 15 Whole-program checks
 "cycles" = 15
 "channel_sites" = 15
+"pools" = 15
 "service_instances" = 15
 "store_keys" = 15
 # 16 Output

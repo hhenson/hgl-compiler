@@ -15,6 +15,7 @@
 //! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
 //! | `invalidate(out.bid)`, `invalidate(out[i])` (END-11) | `::hglrt::invalidate_part(out_, {0}, where)`, the field or position at each step, or `invalidated_.part(...)` where a handler also writes `out` |
 //! | `is_active(a)`, an `endpoint<T>` argument of a native (TIME-9, TYPE-12) | `::hglrt::fn_is_active(a)`: the view itself, which the natives take as it is |
+//! | `inject buffer_pool` (TIME-13) | `::hglrt::run_pools::own()`, the pool of the run under way, which hgraph has no view of |
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
 //! `is_active`, `activate` and `passivate` of an input are the `activity`
@@ -38,8 +39,8 @@ use crate::runtime;
 /// The capability an `inject` binds (TIME-8), as the hook's hgraph
 /// view of it and the library's type made from that (`capabilities.h`).
 /// The borrowed logger and clock views supply CAP-2 and CAP-3.
-/// `None` for `scheduler` and `alarm`, which the timers' work writes, and
-/// for any other capability.
+/// `None` for `scheduler` and `alarm`, which the timers' work writes, for
+/// `buffer_pool`, which has no view, and for any other capability.
 pub(super) fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
     Some(match injected {
         Injectable::Clock => ("::hgraph::EvaluationClockView", "::hglrt::Clock"),
@@ -73,12 +74,23 @@ pub(super) fn capability_type(
         "Alarm",
         "GlobalState",
         "RunConfig",
+        BUFFER_POOL,
         "requestor_id",
         "request_id",
     ]
     .contains(&declared.name.as_str());
     (core && known && declared.kind == DeclarationKind::NativeType)
         .then(|| format!("::{}::{}", runtime::NAMESPACE, declared.name))
+}
+
+/// The name of core's type of a buffer pool, the library's too.
+const BUFFER_POOL: &str = "BufferPool";
+
+/// True where `ty` is core's `BufferPool` (TIME-13).
+pub(super) fn pool(program: &Program, ty: &Type) -> bool {
+    matches!(ty, Type::Named { module, declaration, .. }
+        if program.modules[*module].declarations[*declaration].name == BUFFER_POOL
+            && capability_type(program, *module, *declaration).is_some())
 }
 
 /// The endpoints' family.

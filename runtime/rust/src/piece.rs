@@ -7,9 +7,11 @@
 
 use std::marker::PhantomData;
 
-use crate::hints::Hint;
+use crate::hints::{Hint, Hints};
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
-use crate::sched::{InstanceId, Sched};
+use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
+use crate::sched::InstanceId;
+use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -54,47 +56,63 @@ pub struct Cx<'r> {
     pub(crate) node: u32,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
-    /// The number of the graph's instance and what it shares with others, or
+    /// Whether this is inside a cycle, and not between two.
+    pub(crate) in_cycle: bool,
+    /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
-    run: Option<(InstanceId, &'r mut Sched)>,
+    run: Option<(InstanceId, &'r mut Hints)>,
+    /// The member that the graph is of its host, and the wants of all of these.
+    /// `None` for a graph that is in no other.
+    host: Option<(u32, &'r mut Wants)>,
 }
 
 impl<'r> Cx<'r> {
     /// For the start and the walk of an instance.
-    pub(crate) fn new(now: Time, instance: InstanceId, sched: &'r mut Sched) -> Self {
-        let run = Some((instance, sched));
-        let (node, woken) = (0, false);
+    pub(crate) fn new(
+        now: Time,
+        instance: InstanceId,
+        hints: &'r mut Hints,
+        in_cycle: bool,
+    ) -> Self {
         Cx {
-            now,
-            node,
-            woken,
-            run,
+            in_cycle,
+            run: Some((instance, hints)),
+            ..Cx::ending(now)
         }
     }
 
     /// For the end of an instance.
     pub(crate) fn ending(now: Time) -> Self {
-        let (node, woken, run) = (0, false, None);
         Cx {
             now,
-            node,
-            woken,
-            run,
+            node: 0,
+            woken: false,
+            in_cycle: false,
+            run: None,
+            host: None,
         }
     }
 
-    /// Whether this is inside a cycle, and not between two.
-    pub(crate) fn in_cycle(&self) -> bool {
-        let sched = self.run.as_ref().map(|(_, sched)| sched);
-        sched.is_some_and(|sched| sched.began(self.now))
+    /// The same for a member, which can ask its host for keys.
+    pub(crate) fn wanting(self, member: u32, wants: &'r mut Wants) -> Self {
+        let host = Some((member, wants));
+        Cx { host, ..self }
+    }
+
+    /// From now on the node whose body runs hears of `wanted` and of no other
+    /// key that it asked for with `want`: its host makes it due.
+    pub(crate) fn want(&mut self, want: &mut Want, wanted: Option<Wanted>) {
+        let node = self.node;
+        let (member, wants) = self.host.as_mut().expect("a member runs in its host");
+        wants.set(*member, node, want, wanted);
     }
 
     /// Adds a hint for the node whose body ran.
     pub(crate) fn hint(&mut self, at: Time) {
         let node = self.node;
-        if let Some((instance, sched)) = &mut self.run {
+        if let Some((instance, hints)) = &mut self.run {
             let instance = *instance;
-            sched.hint(at, Hint { instance, node });
+            hints.push(at, Hint { instance, node });
         }
     }
 
@@ -113,7 +131,7 @@ pub trait Piece: Stored + Sized {
     /// Its name and its place, for reports.
     const DESC: &'static NodeDesc;
     /// The inputs that are passive by declaration, one bit for each position
-    /// of [`In`](Self::In), the first lowest. They wake nothing (END-11).
+    /// of [`In`](Self::In), the first lowest. They wake nothing (TIME-3).
     const PASSIVE: u64 = 0;
     /// Whether it has a [`start`](Self::start). One that is written is not
     /// called where this is false.
@@ -134,6 +152,10 @@ pub trait Piece: Stored + Sized {
     type Out: Stored + Default;
 
     /// Makes the node's state when an instance of the graph starts.
+    ///
+    /// It gives the same for the same `consts`, whenever it is called: the
+    /// members of a `map` get the state of the first one, by copy. Only a type
+    /// that needs a `drop` is made anew for each.
     fn init(consts: &Self::Consts) -> Result<Self, Fault>;
 
     /// The node's wake, if it has a timer: a field of the struct. The engine
@@ -181,8 +203,8 @@ pub trait Piece: Stored + Sized {
 /// type. `[T; N]` cannot stand here, as an array may be [`Stored`] itself.
 pub struct Parts<T, const N: usize>(PhantomData<fn(T) -> T>);
 
-/// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`] or
-/// [`Parts`]. No other type can implement it.
+/// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`],
+/// [`Parts`], [`Named`] or [`Keyed`]. No other type can implement it.
 pub trait Inputs: sealed::Sealed {
     /// The views that [`Piece::run`] is given, one for each input.
     type Views<'c>;
@@ -218,14 +240,18 @@ impl<'a, 'c> Reader<'a, 'c> {
     }
 
     fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
-        In::new(self.lower.output(link), self.now)
+        self.lower.input(link, self.now)
     }
 }
 
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
-    use super::{Edges, In, Link, Parts, Reader, Sources, Stored, Wire};
+    use super::{
+        Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
+        Stored, Wire,
+    };
+    use crate::dict::Dict;
 
     pub trait Sealed {}
 
@@ -276,6 +302,42 @@ mod sealed {
 
         fn view<'c>(links: &[Link<T>; N], reader: Reader<'_, 'c>) -> [In<'c, T>; N] {
             links.map(|link| reader.view(link))
+        }
+    }
+
+    impl<T: Stored> Input for Named<T> {
+        type View<'c> = Named<T>;
+        type Wire = Wire<T>;
+        type Links = NamedLink<T>;
+
+        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+            to.add_named(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> NamedLink<T> {
+            from.named()
+        }
+
+        fn view<'c>(link: &NamedLink<T>, reader: Reader<'_, 'c>) -> Named<T> {
+            link.view(reader.lower, reader.now)
+        }
+    }
+
+    impl<T: Stored> Input for Keyed<T> {
+        type View<'c> = KeyedIn<'c, T>;
+        type Wire = Wire<Dict<T>>;
+        type Links = KeyedLink<T>;
+
+        fn wire(wire: Wire<Dict<T>>, to: &mut Edges<'_>) {
+            to.add_keyed(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> KeyedLink<T> {
+            from.keyed()
+        }
+
+        fn view<'c>(link: &KeyedLink<T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, T> {
+            link.view(reader.lower, reader.now)
         }
     }
 }

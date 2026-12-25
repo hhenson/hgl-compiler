@@ -1,0 +1,281 @@
+//! The build of a workspace with Cargo: how it is started, what it says, and
+//! what the user is told where it fails.
+
+use std::io;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use hgl_driver::progress::{self, Phase};
+use hgl_rust::runtime::OLDEST_RUST;
+use hgl_rust::{PROGRAM, TARGET};
+use serde_json::Value;
+
+/// A successful build.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Built {
+    /// The executable of the program's tests.
+    pub(crate) executable: PathBuf,
+    /// How many crates were compiled: none where nothing had changed.
+    pub(crate) compiled: usize,
+}
+
+/// Builds the workspace in `directory`, with `jobs` at once where that is
+/// given.
+pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Built, String> {
+    progress::begin(Phase::Compiling);
+    let output = command(directory, jobs)
+        .output()
+        .map_err(|error| not_started(&error))?;
+    let said = Said::read(
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    );
+    if !output.status.success() {
+        // A Cargo that is too old may refuse the manifests before it looks at
+        // `rust-version`, and then does not say which it is.
+        let asked = Command::new("cargo")
+            .arg("--version")
+            .current_dir(directory)
+            .output();
+        let version = asked.map(|asked| String::from_utf8_lossy(&asked.stdout).into_owned());
+        return Err(said.failure(&version.unwrap_or_default(), directory));
+    }
+    progress::units(said.compiled, Some(said.fresh));
+    let compiled = said.compiled;
+    said.executable
+        .map(|executable| Built {
+            executable,
+            compiled,
+        })
+        .ok_or_else(|| "Cargo named no executable of the program's tests".to_string())
+}
+
+/// `cargo build` of the workspace in `directory`.
+fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(directory)
+        .args(["build", "--offline", "--quiet", "--color", "never"])
+        // Each crate and each error as a line of JSON on standard output:
+        // where the executable is depends on the user's configuration.
+        .args(["--message-format", "json", "--target-dir"])
+        .arg(directory.join("target"))
+        // Flags for the user's own crates: with `panic=abort` among them the
+        // engine does not compile.
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    if let Some(jobs) = jobs {
+        command.args(["--jobs", &jobs.to_string()]);
+    }
+    command
+}
+
+/// What Cargo said of a build.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Said {
+    /// The executable of [`PROGRAM`].
+    executable: Option<PathBuf>,
+    /// The crates compiled, and those found up to date.
+    compiled: usize,
+    fresh: usize,
+    /// The compiler's errors, as it prints them.
+    errors: String,
+    /// Whether one of them is the linker's, which is no fault of the code.
+    linker: bool,
+    /// What Cargo itself printed.
+    printed: String,
+}
+
+impl Said {
+    /// Reads Cargo's standard output, a message a line, and its standard error.
+    fn read(messages: &str, printed: &str) -> Self {
+        let mut said = Self {
+            printed: printed.trim_end().to_string(),
+            ..Self::default()
+        };
+        let messages = messages.lines().map(serde_json::from_str::<Value>);
+        for message in messages.filter_map(Result::ok) {
+            match message["reason"].as_str() {
+                Some("compiler-artifact") => {
+                    if message["fresh"] == true {
+                        said.fresh += 1;
+                    } else {
+                        said.compiled += 1;
+                    }
+                    if message["target"]["name"] == PROGRAM {
+                        said.executable = message["executable"].as_str().map(PathBuf::from);
+                    }
+                }
+                Some("compiler-message") if message["message"]["level"] == "error" => {
+                    let error = &message["message"];
+                    let starts = |with| {
+                        let text = error["message"].as_str();
+                        text.is_some_and(|text| text.starts_with(with))
+                    };
+                    said.linker |= starts("linker `") || starts("linking with `");
+                    said.errors
+                        .push_str(error["rendered"].as_str().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+        said
+    }
+
+    /// Why the build in `directory` failed, for the user. `version` is what
+    /// `cargo --version` prints.
+    fn failure(&self, version: &str, directory: &Path) -> String {
+        let old = refused_version(&self.printed).or_else(|| old_version(version));
+        let directory = directory.display();
+        let all = [self.errors.trim_end(), &self.printed]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(found) = old {
+            format!(
+                "the {TARGET} target builds with Rust {OLDEST_RUST} or later, and this is Rust \
+                 {found}: update it, see https://rustup.rs"
+            )
+        } else if !self.errors.is_empty() && !self.linker {
+            format!(
+                "the Rust that hgl wrote does not compile, which is a fault of hgl and not of the \
+                 program. It is in {directory}\n{all}"
+            )
+        } else {
+            format!("Cargo could not build {directory}\n{all}")
+        }
+    }
+}
+
+/// Why Cargo was not started, for the user.
+fn not_started(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        format!(
+            "the {TARGET} target builds with Rust {OLDEST_RUST} or later, and there is no `cargo` \
+             on the PATH: install Rust, see https://rustup.rs"
+        )
+    } else {
+        format!("`cargo` could not be started: {error}")
+    }
+}
+
+/// The compiler's version where Cargo refused it for a crate's `rust-version`:
+/// `error: rustc 1.98.1 is not supported by the following packages:`.
+fn refused_version(printed: &str) -> Option<&str> {
+    printed.lines().find_map(|line| {
+        let line = line.strip_prefix("error: rustc ")?;
+        let (version, _) = line.split_once(" is not supported by the following package")?;
+        Some(version)
+    })
+}
+
+/// The version in `cargo 1.80.0 (376290515 2024-07-16)`, where it is older than
+/// [`OLDEST_RUST`].
+fn old_version(said: &str) -> Option<&str> {
+    let version = said.strip_prefix("cargo ")?.split_whitespace().next()?;
+    (numbers(version)? < numbers(OLDEST_RUST)?).then_some(version)
+}
+
+/// The numbers of a release, without what follows a `-`: `1.101.0-nightly`.
+fn numbers(version: &str) -> Option<Vec<u32>> {
+    let release = version.split('-').next()?;
+    release.split('.').map(|part| part.parse().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first two rows of the issue's table, and an old Cargo that reads no
+    /// such manifest: each from what is said, with no process started.
+    #[test]
+    fn a_missing_or_old_rust_is_named_with_the_oldest_one() {
+        let missing = not_started(&io::Error::from(io::ErrorKind::NotFound));
+        assert_eq!(
+            missing,
+            format!(
+                "the hgl-rust target builds with Rust {OLDEST_RUST} or later, and there is no \
+                 `cargo` on the PATH: install Rust, see https://rustup.rs"
+            )
+        );
+        let refused = "error: rustc 1.98.1 is not supported by the following packages:\n  \
+                       hgl_engine@0.0.0 requires rustc 1.100.0\n";
+        let unread = "error: failed to parse manifest at `/w/Cargo.toml`\n";
+        for (printed, version, found) in [
+            (refused, "cargo 1.98.1 (e8bbc3f6c 2026-09-08)\n", "1.98.1"),
+            (unread, "cargo 1.80.0 (376290515 2024-07-16)\n", "1.80.0"),
+        ] {
+            assert_eq!(
+                Said::read("", printed).failure(version, Path::new("/w")),
+                format!(
+                    "the hgl-rust target builds with Rust {OLDEST_RUST} or later, and this is \
+                     Rust {found}: update it, see https://rustup.rs"
+                )
+            );
+        }
+    }
+
+    /// The third row: the errors are kept and the warnings are not.
+    #[test]
+    fn code_that_does_not_compile_is_a_fault_of_hgl() {
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_engine"},"fresh":true,"executable":null}
+{"reason":"compiler-message","message":{"level":"warning","message":"unused","rendered":"warning: unused\n"}}
+{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","rendered":"error[E0308]: mismatched types\n --> crates/a/src/lib.rs:3:5\n\n"}}
+{"reason":"build-finished","success":false}
+"#;
+        let printed = "error: could not compile `a` (lib) due to 1 previous error\n";
+        let said = Said::read(messages, printed);
+        assert_eq!((said.fresh, said.compiled), (1, 0));
+        let current = format!("cargo {OLDEST_RUST} (0 2026-12-01)");
+        assert_eq!(
+            said.failure(&current, Path::new("/w")),
+            "the Rust that hgl wrote does not compile, which is a fault of hgl and not of the \
+             program. It is in /w\n\
+             error[E0308]: mismatched types\n --> crates/a/src/lib.rs:3:5\n\
+             error: could not compile `a` (lib) due to 1 previous error"
+        );
+    }
+
+    /// Anything else is Cargo's to say: a host with no linker, or a rustup with
+    /// no toolchain.
+    #[test]
+    fn another_failure_is_not_blamed_on_hgl() {
+        let linker = r#"{"reason":"compiler-message","message":{"level":"error","message":"linker `cc` not found","rendered":"error: linker `cc` not found\n"}}"#;
+        assert_eq!(
+            Said::read(linker, "").failure("", Path::new("/w")),
+            "Cargo could not build /w\nerror: linker `cc` not found"
+        );
+        let toolchain = "error: rustup could not choose a version of cargo to run\n";
+        assert_eq!(
+            Said::read("", toolchain).failure("", Path::new("/w")),
+            format!("Cargo could not build /w\n{}", toolchain.trim_end())
+        );
+    }
+
+    #[test]
+    fn a_newer_rust_is_not_old() {
+        assert_eq!(old_version(&format!("cargo {OLDEST_RUST}")), None);
+        assert_eq!(old_version("cargo 1.101.0-nightly (a 2026-12-20)"), None);
+        assert_eq!(old_version("cargo 2.0.0"), None);
+        assert_eq!(old_version(""), None);
+    }
+
+    /// The user's flags for their own crates do not reach the engine, and the
+    /// number of jobs does reach Cargo.
+    #[test]
+    fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
+        let command = command(Path::new("/w"), NonZeroUsize::new(3));
+        let arguments: Vec<_> = command.get_args().map(|part| part.to_str()).collect();
+        let arguments: Vec<_> = arguments.into_iter().flatten().collect();
+        assert_eq!(arguments[..2], ["build", "--offline"]);
+        assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, set)| set.is_none())
+            .collect();
+        assert_eq!(removed.len(), 2);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+    }
+}

@@ -26,9 +26,32 @@ pub enum Phase {
 }
 
 /// Which instance of a graph a node is in, from the root of the run. It is
-/// empty: there are no nested graphs yet.
+/// empty for a node of the root itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Path {}
+pub struct Path {
+    /// The way there, the outermost graph first.
+    pub steps: Vec<Step>,
+}
+
+/// One graph in another: the node that holds it, and which of its graphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The node: a `map`.
+    pub node: &'static NodeDesc,
+    /// The key of the member.
+    pub key: i64,
+}
+
+impl fmt::Display for Path {
+    /// As `` `outer`[1] `inner`[20] ``.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (nth, Step { node, key }) in self.steps.iter().enumerate() {
+            let space = if nth > 0 { " " } else { "" };
+            write!(f, "{space}`{}`[{key}]", node.name)?;
+        }
+        Ok(())
+    }
+}
 
 /// The failure of a node (ERR-4, ERR-17).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +83,7 @@ impl Failure {
             at,
             node,
             phase,
-            path: Path {},
+            path: Path::default(),
             panic: None,
         }
     }
@@ -96,6 +119,9 @@ impl fmt::Display for Failure {
             "{file}:{line}: {}, in {phase} of `{}`",
             self.code, self.node.name
         )?;
+        if !self.path.steps.is_empty() {
+            write!(f, " in {}", self.path)?;
+        }
         self.panic.iter().try_for_each(|said| write!(f, ": {said}"))
     }
 }

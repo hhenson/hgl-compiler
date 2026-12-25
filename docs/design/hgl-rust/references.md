@@ -111,6 +111,12 @@ reader's link re-pointed when it changes, exact subscriber lists, no code inside
 | Unsafe | none new; a typed offset is forged from data in three helpers | same | same |
 Not suited to S: a collection or a window (the copy is by size); those readers resolve inline, with held bits (P).
 
+**As built (R1b.2, hgl-compiler#3040): S, for scalars and the entries of a dictionary.** A reference adds one node: the value, the
+designation and the place of its want. One that selects a key adds that want, 24 B, at the host; a member of a `map` that selects
+takes 85 B more than one that reads its own entry (100,000 members, `tests/counts.rs`). No reader registers, and nothing is asked
+when an instance starts. The two answers of the table that a host changes: a watch is not dropped by its generation when met, but
+goes with its member; and readers in other instances read the resolver as any outer output.
+
 ### 4.1 What a reader held, at every depth
 **Agreed by the architect (25 December); not built.** CTRL-13 (hgl_spec#648) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
 with a `dict<str, Quote>` whose entry x stays but has no ask in the new target, the delta is x with `ask` removed. The prototype's

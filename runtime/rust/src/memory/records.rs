@@ -1,28 +1,25 @@
 //! The second kind of block: values of many types that are called without
-//! knowing which type each one has.
-//!
-//! The plan of a graph has one record a node, and each kind of node has its
-//! own type of record. Before a record stands the one function that knows its
-//! type, and after it stands a list of numbers, the node's readers:
+//! knowing which type each one has. A plan has one record a node. Before it
+//! stands the one function that knows its type, and after it the node's readers:
 //!
 //! ```text
 //! | function | the record | count | reader | reader | ...
 //! ```
 //!
 //! So all that one step of a walk needs lies together. A record is only ever
-//! shared, by all instances of the plan and by their threads.
+//! shared, by the instances of the plan and by their threads.
 
 use std::mem::offset_of;
 use std::slice;
 
-use super::{Block, Dropped, after};
+use super::{Block, Dropped};
 use crate::flow::{Flow, Job};
+use crate::places::after;
 
 /// What a record does when it is called.
 ///
-/// The bounds let a block outlive any borrow and be read by several threads.
-/// It need not be [`Stored`](super::Stored): no exclusive view of a record is
-/// ever made.
+/// The bounds let a block outlive any borrow and be read by several threads. It
+/// need not be [`Stored`](super::Stored): no exclusive view of one is made.
 pub(crate) trait Called: 'static + Send + Sync {
     /// Does `job`. `readers` are the numbers that were given with the record.
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p>;
@@ -32,8 +29,8 @@ pub(crate) trait Called: 'static + Send + Sync {
 /// of that type lies there, made.
 type Call = for<'p> unsafe fn(&'p Block, u32, Job<'_, '_>) -> Flow<'p>;
 
-/// How a record lies in the block. The readers begin right after `count`,
-/// before the end of the struct where it is padded.
+/// How a record lies in the block. The readers begin right after `count`, inside
+/// the struct where it is padded.
 #[repr(C)]
 struct Entry<T> {
     call: Call,
@@ -54,7 +51,7 @@ impl<T> Entry<T> {
 
 /// The function that stands before a `T`. Safe as [`Call`] says.
 unsafe fn call<'p, T: Called>(block: &'p Block, at: u32, job: Job<'_, '_>) -> Flow<'p> {
-    let entry = block.at(at).cast::<Entry<T>>();
+    let entry = block.bytes.at(at).cast::<Entry<T>>();
     // SAFETY: the caller's promise: the entry of a `T` lies there, and
     // `Records::push` wrote its count and as many readers after it. Nothing
     // writes to the block while it is borrowed.
@@ -89,8 +86,7 @@ fn next<T: Called>(used: u64, readers: usize) -> (u32, u64) {
     place.expect("the records of a plan take less than 4 GiB")
 }
 
-/// Records in one block. Each is made when it is added, so all of them always
-/// are.
+/// Records in one block. Each is made when it is added.
 pub(crate) struct Records {
     block: Block,
     /// The bytes that the block has, and how many are used.
@@ -102,11 +98,6 @@ pub(crate) struct Records {
     sorted: Box<[u32]>,
     drops: Vec<Dropped>,
 }
-
-// SAFETY: a block of records owns them, and each is `Send`.
-unsafe impl Send for Records {}
-// SAFETY: it only gives shared references, and each record is `Sync`.
-unsafe impl Sync for Records {}
 
 impl Records {
     /// A block with `room`, and no record yet.
@@ -131,10 +122,10 @@ impl Records {
             record,
             count,
         };
-        let to = self.block.at(at);
-        // SAFETY: `at` is aligned for the entry, and the entry with its
-        // readers ends inside the block, above all that was added before. The
-        // readers are written last, as they may lie in the entry's padding.
+        let to = self.block.bytes.at(at);
+        // SAFETY: `at` is aligned for the entry, and the entry with its readers
+        // ends inside the block, above all that was added before. The readers
+        // are written last, as they may lie in the entry's padding.
         unsafe {
             to.cast::<Entry<T>>().write(entry);
             let list = to.add(Entry::<T>::READERS).cast::<u32>();
@@ -145,14 +136,12 @@ impl Records {
         }
         self.used = end;
         self.places.push(at);
-        // The record begins inside the entry, and only it may need a `drop`.
         let record = at + offset_of!(Entry<T>, record) as u32;
         self.drops.extend(Dropped::of::<T>(record));
     }
 
-    /// Gives the records a second order. `order[n]` is the place, in the
-    /// order they were added, of the record that [`call`](Self::call) calls
-    /// `n`. Panics if there is no such record.
+    /// Gives the records a second order: [`call`](Self::call) calls the one that
+    /// was added as `order[n]` by `n`. Panics if there is no such record.
     pub(crate) fn sort(&mut self, order: &[u32]) {
         let place = |added: &u32| self.places[*added as usize];
         self.sorted = order.iter().map(place).collect();
@@ -181,7 +170,7 @@ impl Records {
         // SAFETY: the caller's promise. An entry begins with its function,
         // which was made for its type.
         unsafe {
-            let call = self.block.at(at).cast::<Call>().read();
+            let call = self.block.bytes.at(at).cast::<Call>().read();
             call(&self.block, at, job)
         }
     }
@@ -190,6 +179,6 @@ impl Records {
 impl Drop for Records {
     fn drop(&mut self) {
         // SAFETY: `push` made each of these, and no view outlives this.
-        unsafe { self.block.drop_values(&self.drops) }
+        unsafe { self.block.bytes.drop_values(&self.drops) }
     }
 }

@@ -1,6 +1,7 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
 # (file.builder.recipe.v1). It builds, checks the source and packs, and runs no program that
-# it built; tests.toml runs what is packed here, on a host with no checkout. v2 does not read this file: its recipe is
+# it built, but for `hgl-rust-cargo`, whose tests need Cargo; tests.toml runs what is packed
+# here, on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
 #
@@ -73,6 +74,32 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
+
+# --- The hgl-rust target's tests that build with Cargo ---
+# The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
+# They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
+# CARGO_BUILD_JOBS. CARGO_BUILD_BUILD_DIR is unset: the workspaces they build have crates of
+# the same names, and would take each other's from the one directory that it names. `paths`
+# has every crate of the workspace that hgl_rust_driver is built from or carries.
+[[step]]
+name = "hgl-rust-cargo"
+paths = [
+    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
+    "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
+    "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_parser/**",
+    "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
+    "crates/hgl_value_rules/**",
+]
+env = { RUST_TEST_THREADS = "1" }
+run = "env -u CARGO_BUILD_BUILD_DIR cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 4
+time = "20m"
+parser = "cargo"
+needs = ["tool:cargo"]
 
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.

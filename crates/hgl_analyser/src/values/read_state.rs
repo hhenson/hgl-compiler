@@ -313,6 +313,9 @@ impl LengthConstraints {
 
     /// [`LengthConstraints::can_hold`], or `None` where a number overflows.
     fn solve(mut self, bounds: &dyn Fn(&LengthTerm) -> (i128, i128)) -> Option<bool> {
+        if !whole_numbers_meet(self.equal.clone())? {
+            return Some(false);
+        }
         // Each equality gives one term by the others, everywhere else.
         for at in 0..self.equal.len() {
             let row = self.equal[at].clone();
@@ -384,6 +387,52 @@ impl LengthConstraints {
         }
         Some(true)
     }
+}
+
+/// False where no whole numbers, of any size, make every sum of `equal` zero
+/// at once: `2 * M + 2 * K - 1` is never zero, and `2 * M + N - 4` and
+/// `2 * K + N - 3` never both are. `None` where a number overflows.
+fn whole_numbers_meet(mut equal: Vec<Length>) -> Option<bool> {
+    while let Some(mut row) = equal.pop() {
+        // Euclid's algorithm on the row's counts. Its least counted term is
+        // written as a new whole number less what it divides out of the
+        // others, in every sum. The counts left over are smaller each time,
+        // until one term is left, or none.
+        while let Some((term, least)) = row
+            .terms
+            .iter()
+            .min_by_key(|(_, times)| times.unsigned_abs())
+            .cloned()
+        {
+            let last = row.terms.len() == 1;
+            if last && row.constant.checked_rem(least)? != 0 {
+                return Some(false);
+            }
+            // What to add for each time the term counts. The last term is
+            // replaced by its value, and any other stands for the new number.
+            let mut change = Length::default();
+            for (other, times) in &row.terms {
+                let share = if *other != term {
+                    times.checked_div(least)?.checked_neg()?
+                } else if last {
+                    -1
+                } else {
+                    0
+                };
+                change.terms.push((other.clone(), share));
+            }
+            if last {
+                change.constant = row.constant.checked_div(least)?.checked_neg()?;
+            }
+            for sum in std::iter::once(&mut row).chain(&mut equal) {
+                *sum = sum.plus(&change, sum.times(&term))?;
+            }
+        }
+        if row.constant != 0 {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// A child of a temporal input that the program names when it is

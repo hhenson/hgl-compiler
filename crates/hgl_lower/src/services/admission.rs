@@ -100,6 +100,9 @@ pub(super) struct Admission {
     /// By the number of each channel instance called, the graph that calls
     /// it and the call.
     callers: BTreeMap<usize, (usize, Location)>,
+    /// Made generic-binding graphs in an application whose `GEN-7` body
+    /// obligations are checked once every graph is joined (SVC-35, GEN-7).
+    pending_gen7: Vec<(usize, Bind)>,
     /// A `bind` of the run has a path that is not known, and may serve any
     /// instance: none is then said to be unbound.
     unread_bind: bool,
@@ -136,6 +139,7 @@ impl Admission {
             next: 0,
             uses: BTreeMap::new(),
             callers: BTreeMap::new(),
+            pending_gen7: Vec::new(),
             unread_bind: false,
             finished: false,
             idle,
@@ -481,6 +485,7 @@ impl Step<'_, '_, '_> {
     fn join(&mut self) {
         while let Some(graph) = self.state.plan.graphs.get(self.state.next) {
             let next = self.state.next;
+            let mut checked_made = false;
             if graph.body.is_none()
                 && let Some((used, applied)) = self.state.uses.get(&next).cloned()
             {
@@ -491,33 +496,41 @@ impl Step<'_, '_, '_> {
                     _ => None,
                 };
                 match made {
-                    Some(body) => self.made(next, body),
+                    Some(body) => {
+                        self.made(next, body);
+                        checked_made = true;
+                    }
                     None if self.shared.asked.insert(used) => {
                         self.shared.wanted.push(applied);
                         return;
                     }
                     // Another run asked for it in this round.
                     None if self.waits(&applied) => return,
-                    // It has none: reported below.
+                    // It has none: checked and reported below.
                     None => {}
                 }
             }
-            if let Some(body) = self.state.plan.graphs[next].body
-                && let Some(sites) = self.shared.sites.get(&body)
-            {
-                self.join_from(sites, Some(next));
-                self.channels(sites, next);
-            }
-            if self.state.plan.graphs[next].body.is_none()
-                && let Some(mut report) = self.unmade_adaptor(next)
-            {
-                if let Some((_, applied)) = self.state.uses.get(&next) {
-                    report = report.with_related(applied.used, "this call uses the binding");
+            if let Some(body) = self.state.plan.graphs[next].body {
+                if !checked_made && let BodyId::Instance(made) = body {
+                    self.check_channel_sites(next, made);
                 }
-                self.fail(report);
+                if let Some(sites) = self.shared.sites.get(&body) {
+                    self.join_from(sites, Some(next));
+                    self.channels(sites, next);
+                }
+            }
+            if self.state.plan.graphs[next].body.is_none() {
+                let rejected = self.check_unmade_adaptor(next);
+                if !rejected && let Some(mut report) = self.unmade_adaptor(next) {
+                    if let Some((_, applied)) = self.state.uses.get(&next) {
+                        report = report.with_related(applied.used, "this call uses the binding");
+                    }
+                    self.fail(report);
+                }
             }
             self.state.next += 1;
         }
+        self.check_pending_gen7();
         self.compare_bursts();
         self.state.finished = true;
     }
@@ -541,6 +554,7 @@ impl Step<'_, '_, '_> {
         let instances = self.shared.bodies.made.instances();
         let mut seen = BTreeSet::from([made]);
         let mut waiting = VecDeque::from([made]);
+        let mut rejected = false;
         while let Some(position) = waiting.pop_front() {
             let one = &instances[position];
             let makes = one.makes.iter().map(|&(_, next)| next);
@@ -549,6 +563,7 @@ impl Step<'_, '_, '_> {
             if instance.state() != InstanceState::Rejected {
                 continue;
             }
+            rejected = true;
             self.state.failed = true;
             let mut errors = instance
                 .reports()
@@ -562,12 +577,90 @@ impl Step<'_, '_, '_> {
                 self.state.rejected = Some(report);
             }
         }
-        let made = &instances[made];
+        if !rejected
+            && self.run.test.is_none()
+            && let Some(applied) = self.state.plan.graphs[graph].applied.clone()
+        {
+            // SVC-35, GEN-7: in an application, monomorphisation may skip
+            // rereading an adaptor body that has no test-scope obligation.
+            self.state.pending_gen7.push((graph, *applied));
+        }
+        self.check_channel_sites(graph, made);
+    }
+
+    /// Checks `GEN-7` obligations for made generic-binding graphs in an
+    /// application once every graph has been joined (SVC-35, GEN-7).
+    fn check_pending_gen7(&mut self) {
+        let pending = std::mem::take(&mut self.state.pending_gen7);
+        if pending.is_empty() || self.state.failed || !self.state.failures.is_empty() {
+            return;
+        }
+        let program = self.shared.bodies.program;
+        let calls: Vec<&Expr> = pending.iter().map(|(_, bind)| &bind.call).collect();
+        let mut found = Diagnostics::new();
+        program.check_adaptor_instances(&calls, &mut found);
+        for report in found.as_slice() {
+            let mut report = report.clone();
+            if let Some((graph, _)) = pending
+                .iter()
+                .find(|(_, bind)| bind.call.at == report.primary)
+                && let Some((_, applied)) = self.state.uses.get(graph)
+            {
+                report = report.with_related(applied.used, "this call uses the binding");
+            }
+            self.fail(report);
+        }
+    }
+
+    /// Checks channel call sites on a made adaptor instance (SVC-13 item 2).
+    fn check_channel_sites(&mut self, graph: usize, made: usize) {
+        let program = self.shared.bodies.program;
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        let made = &self.shared.bodies.made.instances()[made];
         let mut found = Diagnostics::new();
         program.check_channel_sites(binding.adaptor, &made.body, &mut found);
         for report in found.as_slice() {
             self.fail(report.clone().with_related(binding.at, "the `bind`"));
         }
+    }
+
+    /// Checks `GEN-7` body rejection and channel call sites for an unmade
+    /// bound HGL adaptor (`SVC-35`, `GEN-7`, `SVC-13`). True where a report
+    /// rejected the adaptor.
+    fn check_unmade_adaptor(&mut self, graph: usize) -> bool {
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        if binding.native {
+            return false;
+        }
+        let (bind, check_gen7) = match self.state.plan.graphs[graph].applied.clone() {
+            Some(applied) => (*applied, true),
+            None => match self.written(self.state.plan.graphs[graph].binding) {
+                Some(written) => (written.clone(), false),
+                None => return false,
+            },
+        };
+        self.report_adaptor_checks(graph, &bind, check_gen7)
+    }
+
+    /// Runs [`hgl_analyser::Program::check_adaptor_instance`] for `graph` and
+    /// records each diagnostic on the run.
+    fn report_adaptor_checks(&mut self, graph: usize, bind: &Bind, check_gen7: bool) -> bool {
+        let program = self.shared.bodies.program;
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        let mut found = Diagnostics::new();
+        program.check_adaptor_instance(bind, check_gen7, &mut found);
+        let rejected = found.has_errors();
+        for report in found.as_slice() {
+            let mut report = report.clone();
+            if report.code == Code::Local(hgl_analyser::codes::local::CHANNEL_CALL) {
+                report = report.with_related(binding.at, "the `bind`");
+            }
+            if let Some((_, applied)) = self.state.uses.get(&graph) {
+                report = report.with_related(applied.used, "this call uses the binding");
+            }
+            self.fail(report);
+        }
+        rejected
     }
 
     /// Joins each instance that a client reaches from `root`, the entry's

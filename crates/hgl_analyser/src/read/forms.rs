@@ -3,6 +3,7 @@
 use hgl_diagnostics::Category;
 use hgl_source::Span;
 
+use crate::Program;
 use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
@@ -439,6 +440,10 @@ impl Reader<'_> {
         if (parameter && self.value_function) || self.operator_type_member(used) {
             return;
         }
+        if self.program.buffer_pool_type().as_ref() == Some(ty) {
+            self.pool_position(used, ty);
+            return;
+        }
         self.diagnostics.emit(
             error(
                 Category::Injectable,
@@ -452,6 +457,53 @@ impl Reader<'_> {
                 "TIME-8",
             )
             .with_note("a node has a capability by `inject`, and does not keep one"),
+        );
+    }
+
+    /// TIME-13, condition 2: "`BufferPool` may be the type of a constant
+    /// (UNIT-13) and of an adaptor's option (SVC-10), and `BufferPool?`
+    /// that of an option." Condition 1: core's `make_buffer_pool` "is the
+    /// one function that gives a `BufferPool`".
+    fn pool_position(&mut self, used: Use, ty: &Type) {
+        // `BufferPool?`: what holds the whole of it.
+        let nullable = self
+            .parent_use(used)
+            .filter(|parent| self.is_constructor(*parent, TypeConstructor::Nullable));
+        let whole = nullable.unwrap_or(used);
+        let role = self.body().declaration.role;
+        let option = self.holds(whole) == Holds::Parameter
+            && matches!(role, OwnerRole::Adaptor | OwnerRole::NativeAdaptor)
+            && self
+                .parameter_of(whole)
+                .is_some_and(|parameter| parameter.policy == Policy::Configuration);
+        let constant = nullable.is_none() && self.holds(whole) == Holds::Constant;
+        let maker = nullable.is_none()
+            && self.module.path == Program::CORE
+            && role == OwnerRole::NativeFunction
+            && self
+                .body()
+                .declaration
+                .name
+                .as_ref()
+                .is_some_and(|name| &*name.text == crate::MAKE_BUFFER_POOL)
+            && matches!(self.around(whole), Around::Root(Slot::Result));
+        if option || constant || maker {
+            return;
+        }
+        self.diagnostics.emit(
+            error(
+                Category::Injectable,
+                codes::CAPABILITY_AS_VALUE,
+                self.location(used),
+                format!(
+                    "`{ty}` is a buffer pool's type, and is written only as the type of a \
+                     constant, of an adaptor's option, or of a parameter of a `const fn` or \
+                     native value function, or as a type in an operator declaration's \
+                     membership"
+                ),
+                "TIME-13",
+            )
+            .with_note("`BufferPool?` is the type of an adaptor's option, and of nothing else"),
         );
     }
 

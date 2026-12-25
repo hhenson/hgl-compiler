@@ -47,7 +47,13 @@ use super::types::BYTES;
 /// as hgraph's `Bytes`. A header of theirs is still written so, to the byte.
 /// Generated code no longer has that type, so what names it there is refused
 /// where it is used.
-pub const FORMAT: u32 = 4;
+///
+/// Format 5 is of a module with a native adaptor that has a buffer pool for an
+/// option (TIME-13), which no release before it had a type for.
+pub const FORMAT: u32 = 5;
+
+/// The format that has an adaptor's option that is a buffer pool.
+const BUFFER_POOLS: u32 = 5;
 
 /// The format that has `bytes` as the library's own type.
 const LIBRARY_BYTES: u32 = 4;

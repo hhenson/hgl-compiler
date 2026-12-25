@@ -181,7 +181,10 @@ impl Builder<'_, '_> {
                 .filter(|&index| index < inputs.len())
                 .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_PACK))?;
             let parameter = &signature.parameters[index];
-            if locals.iter().any(|local| local.name == parameter.name) {
+            // One argument to a parameter. Two parameters may share a name:
+            // an anonymous function takes on the captures of one it calls
+            // (FN-14, #3053), and a target tells them apart by their place.
+            if inputs[index].is_some() {
                 return Err(Unwritten::new(at, &reasons::LIFT_CALL));
             }
             let raw = reader_operand(arg);

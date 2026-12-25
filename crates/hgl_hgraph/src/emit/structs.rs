@@ -89,8 +89,9 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
 }
 
 /// True where `ty` is an abstract struct that hgraph can hold whole as an
-/// atomic value (`TS<S>`, TYPE-3, TYPE-9): its C++ class and `type_named`
-/// are written, with every generic argument supported.
+/// atomic value (`TS<S>`, TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18): its C++
+/// class, `type_named`, and `delta_of<S>` layout are written, with every
+/// generic argument supported.
 pub(super) fn abstract_atomic(program: &Program, ty: &Type) -> bool {
     abstract_atomic_in(program, ty, 0, &mut Vec::new())
 }
@@ -114,7 +115,14 @@ fn abstract_atomic_in(
     else {
         return false;
     };
-    if !inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+    // TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18: trace cells and
+    // `as_struct_recording<S>` need an emitted `hglrt::delta_of<S>`
+    // specialization, so delta-less abstract structs (self-holding or
+    // `Type`-holding) are declined just as concrete ones are in `bundles`.
+    if !inherited(program, *module, *declaration)
+        || cpp_type(program, ty).is_none()
+        || !super::composites::has_delta(program, ty)
+    {
         return false;
     }
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)

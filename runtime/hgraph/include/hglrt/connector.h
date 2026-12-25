@@ -15,6 +15,7 @@
 // `failed`, each does nothing (CSVC-31).
 #pragma once
 
+#include <hglrt/buffer_pool.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
 
@@ -57,6 +58,10 @@ class link {
     /// `stop` is called once no other call of the adaptor is under way, and
     /// only a reset starts it again (CSVC-42).
     virtual void end_failed(error failure) = 0;
+
+    /// The run's own buffer pool (CAP-9, item 3), for an adaptor that has no option of the type `BufferPool`. It is
+    /// there on any thread, whether the channel is open or closed, and may be kept.
+    [[nodiscard]] virtual BufferPool buffer_pool() const = 0;
 
   protected:
     link() = default;

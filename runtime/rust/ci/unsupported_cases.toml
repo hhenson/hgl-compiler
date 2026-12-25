@@ -3,24 +3,5 @@
 # missing. `hgl_build_tool compare-records` reads it: a test listed here may be
 # absent from hgl-rust's record, and one that is in it fails the comparison
 # until it is taken off, so the list only gets shorter.
-
-"nested graphs (#3037)" = [
-    "bench.children::life_5",
-    "bench.children::timed_wakes",
-    "bench.children::soon_in_start",
-    "bench.children::outer_join",
-    "bench.children::inner_join",
-    "bench.children::disjoint_keys",
-    "bench.children::key_without_value",
-    "bench.children::quiet_member",
-    "bench.children::emptied_and_filled",
-    "bench.children::map_in_map",
-    "bench.children::failing_member",
-    "bench.keyed::control_100",
-    "bench.keyed::control_dense_100",
-    "bench.keyed::mapped_1",
-    "bench.keyed::mapped_100",
-    "bench.keyed::mapped_5000",
-    "bench.keyed::mapped_dense_100",
-    "bench.keyed::mapped_out_3",
-]
+#
+# It is empty: the engine runs every baseline program.

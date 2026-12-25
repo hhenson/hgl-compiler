@@ -8,8 +8,8 @@ mod test_executable;
 
 use hgl_driver::program::{chosen_application, prepare_program};
 use hgl_driver::report::{
-    count, print_empty_test_selection, print_outcomes, print_problems, print_report,
-    print_test_prevention, report, write_problems,
+    count, print_empty_test_selection, print_problems, print_report, print_test_prevention, report,
+    write_problems,
 };
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, BuildFormat, LimitArgs, RunArgs, TestArgs};

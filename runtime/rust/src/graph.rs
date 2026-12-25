@@ -1,0 +1,173 @@
+//! The steps of one graph, whoever holds it: the run, or a host. Each works on
+//! the graph's plan and its frame, and on nothing else.
+//!
+//! A panic in a node is caught here, once around each step, and becomes the
+//! failure of that node.
+
+use std::any::Any;
+
+use crate::failure::{Failure, Failures, Phase, caught};
+use crate::flow::{Flow, Job};
+use crate::memory::{FrameMut, Start};
+use crate::piece::{Cx, NodeDesc};
+use crate::plan::Plan;
+use crate::views::Time;
+
+/// How a walk ended that did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Walked {
+    /// No node is due any more.
+    Done,
+    /// A node waits. It is due, as all after it that were.
+    Waits,
+}
+
+/// What the answer tells to a job that wakes nobody.
+fn answer(flow: Flow<'_>) -> Result<(), Box<Failure>> {
+    match flow {
+        Flow::Idle | Flow::Ran(_) => Ok(()),
+        Flow::Fail(failure) => Err(failure),
+        Flow::Waits => unreachable!("only an evaluation waits"),
+    }
+}
+
+/// What the plan says of the node that `call` calls.
+fn described<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'static NodeDesc {
+    let mut node = None;
+    call(Job::Describe(&mut node));
+    node.expect("every record describes its node")
+}
+
+/// The report of a panic in the node `seq`.
+fn panicked(plan: &Plan, said: Box<dyn Any + Send>, seq: u32, phase: Phase) -> Box<Failure> {
+    let node = described(|job| plan.records.call(seq, job));
+    Box::new(Failure::panicked(said, node, phase))
+}
+
+/// Makes the values of a frame, and knows which one it is at.
+pub(crate) struct Inits<'p> {
+    plan: &'p Plan,
+    making: usize,
+}
+
+impl Inits<'_> {
+    /// Makes each value that `start` has still to get.
+    pub(crate) fn run(&mut self, start: &mut Start<'_>) -> Result<(), Box<Failure>> {
+        let plan = self.plan;
+        let copied = start.copied();
+        let mut init = |node| {
+            self.making = node;
+            answer(plan.records.call_added(node, Job::Init(start)))
+        };
+        if copied {
+            let mut owners = plan.owners.iter();
+            owners.try_for_each(|node| init(*node as usize))
+        } else {
+            (0..plan.records.len()).try_for_each(init)
+        }
+    }
+}
+
+/// Makes a frame: `start` finds its place, and runs the [`Inits`] there.
+pub(crate) fn make<R>(
+    plan: &Plan,
+    start: impl FnOnce(&mut Inits<'_>) -> Result<R, Box<Failure>>,
+) -> Result<R, Box<Failure>> {
+    let mut inits = Inits { plan, making: 0 };
+    caught(|| start(&mut inits)).unwrap_or_else(|said| {
+        let node = described(|job| plan.records.call_added(inits.making, job));
+        Err(Box::new(Failure::panicked(said, node, Phase::Init)))
+    })
+}
+
+/// Calls each `start`, by rank, and makes the nodes due that run in the first
+/// cycle whatever ticks (TIME-10). If one fails, the nodes that had started are
+/// stopped, the last first. The one that failed has not started.
+pub(crate) fn start(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(), Failures> {
+    let started = caught(|| {
+        for &seq in &plan.starts {
+            cx.node = seq;
+            answer(plan.records.call(seq, Job::Start(frame.again(), cx)))?;
+            if std::mem::take(&mut cx.woken) {
+                plan.levels.add(frame.due(), seq);
+            }
+        }
+        for &seq in &plan.begins {
+            plan.levels.add(frame.due(), seq);
+        }
+        Ok(())
+    });
+    let node = cx.node;
+    let started = started.unwrap_or_else(|said| Err(panicked(plan, said, node, Phase::Start)));
+    started.map_err(|first| Failures::new(*first, end(plan, frame, cx.now(), node)))
+}
+
+/// Evaluates the nodes that are due, by rank, and with them each node that
+/// reads a value which ticks or is lost (TIME-2, TIME-3, END-4).
+///
+/// It begins with what is due and nothing else, resets nothing and clears
+/// nothing up. So a frame may be walked more than once at one time.
+pub(crate) fn walk(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Walked, Box<Failure>> {
+    let walked = caught(|| {
+        while let Some(seq) = plan.levels.take(frame.due()) {
+            // For a hint that the node needs, and for the report of a panic.
+            cx.node = seq;
+            #[cfg(test)]
+            if crate::trial::waits() {
+                plan.levels.add(frame.due(), seq);
+                return Ok(Walked::Waits);
+            }
+            #[cfg(test)]
+            crate::trial::count(|counts| counts.nodes += 1);
+            match plan.records.call(seq, Job::Run(frame.again(), cx)) {
+                Flow::Idle => {}
+                Flow::Ran(readers) => {
+                    let due = frame.due();
+                    for &reader in readers {
+                        plan.levels.add(due, reader);
+                    }
+                }
+                Flow::Fail(failure) => return Err(failure),
+                Flow::Waits => {
+                    plan.levels.add(frame.due(), seq);
+                    return Ok(Walked::Waits);
+                }
+            }
+        }
+        Ok(Walked::Done)
+    });
+    walked.unwrap_or_else(|said| Err(panicked(plan, said, cx.node, Phase::Run)))
+}
+
+/// Ends a graph: nothing in it is due any more, and the nodes that started,
+/// those with a `seq` below `started`, are stopped, the last first (CRUN-6).
+///
+/// A `stop` that fails or panics does not keep the others from stopping. The
+/// first of these failures is returned.
+pub(crate) fn end(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    now: Time,
+    started: u32,
+) -> Result<(), Failure> {
+    frame.due().fill(0);
+    let started = plan.stops.partition_point(|seq| *seq < started);
+    let mut cx = Cx::ending(now);
+    let mut first = Ok(());
+    for &seq in plan.stops[..started].iter().rev() {
+        let stop = || answer(plan.records.call(seq, Job::Stop(frame.again(), &mut cx)));
+        let stopped = caught(stop)
+            .unwrap_or_else(|said| Err(panicked(plan, said, seq, Phase::Stop)))
+            .map_err(|failure| *failure);
+        first = first.and(stopped);
+    }
+    first
+}

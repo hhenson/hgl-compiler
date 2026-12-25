@@ -34,8 +34,8 @@
 
 use std::collections::BTreeMap;
 
-use hgl_analyser::InterfaceKind;
 use hgl_analyser::hir::{Bind, Body, ExprKind};
+use hgl_analyser::{DeclarationKind, InterfaceKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
@@ -45,6 +45,7 @@ use hgl_lower::services::{
 use hgl_lower::wire::Call;
 
 use super::Emitter;
+use super::endpoints::pool;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::Placed;
@@ -75,6 +76,9 @@ pub(super) struct RunServices {
     /// True where `options` declares what holds the run's native adaptors
     /// (`channels`).
     pub(super) adaptors: bool,
+    /// True where the first of `options` opens the run's buffer pools, ahead
+    /// of an option that is one (TIME-13, condition 3).
+    pub(super) pools: bool,
 }
 
 /// The names of the instances whose clients, or whose channel calls, stand
@@ -403,7 +407,7 @@ impl<'a> Emitter<'a> {
                     channels.insert(composed.serves.first()?.instance, opened);
                     continue;
                 }
-                given[graph] = self.bind_options(bind, composed.body, locals, &mut run.options)?;
+                given[graph] = self.bind_options(bind, composed.body, locals, &mut run)?;
             }
         }
         // Each instance is opened before any graph that calls one.
@@ -511,7 +515,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Holds each option that `bind` gives the graph of `body`, or leaves
-    /// to its default, in `options`: the arguments written, then the
+    /// to its default, in the options of `run`: the arguments written, then the
     /// defaults (EXPR-2, EXPR-10). Gives the name of each, in the order of
     /// the adaptor's parameters.
     pub(super) fn bind_options(
@@ -519,7 +523,7 @@ impl<'a> Emitter<'a> {
         bind: &Bind,
         body: Option<BodyId>,
         written_in: &Body,
-        options: &mut Vec<(Location, String)>,
+        run: &mut RunServices,
     ) -> Option<Vec<String>> {
         let program = self.program;
         let ExprKind::Call {
@@ -538,6 +542,22 @@ impl<'a> Emitter<'a> {
             (None, Some(hgl_analyser::Detail::Callable(signature))) => signature,
             _ => return None,
         };
+        // TIME-13, condition 3: a pool given here is the run's, which joins
+        // the pools that this opens.
+        if !run.pools
+            && signature
+                .parameters
+                .iter()
+                .any(|option| pool_option(program, &option.ty))
+        {
+            run.pools = true;
+            let opened = format!("const ::{}::run_pools pools_;", crate::runtime::NAMESPACE);
+            run.options.insert(0, (bind.at, opened));
+        }
+        let native = matches!(
+            program.modules[module].declarations[declaration].kind,
+            DeclarationKind::NativeAdaptor | DeclarationKind::NativeAdaptorImplementation
+        );
         let mut scope = Scope::cold(program, written_in);
         let mut held: Vec<Option<String>> = vec![None; signature.parameters.len()];
         for (_, argument) in runtime_arguments(arguments) {
@@ -548,10 +568,10 @@ impl<'a> Emitter<'a> {
             let written = self.expression(&mut scope, &argument.value);
             held[index] = Some(self.held_option(
                 &mut scope,
-                &signature.parameters[index],
+                (&signature.parameters[index], native),
                 written,
                 bind.at,
-                options,
+                &mut run.options,
             )?);
         }
         for (index, parameter) in signature.parameters.iter().enumerate() {
@@ -563,26 +583,50 @@ impl<'a> Emitter<'a> {
                 LeftOut::Default(default) => self.write_default(&default)?,
                 LeftOut::Null => "::std::nullopt".to_string(),
             };
-            held[index] = Some(self.held_option(&mut scope, parameter, written, bind.at, options)?);
+            held[index] = Some(self.held_option(
+                &mut scope,
+                (parameter, native),
+                written,
+                bind.at,
+                &mut run.options,
+            )?);
         }
         held.into_iter().collect()
     }
 
-    /// Holds the option `parameter`, written as `written`, in `options`.
+    /// Holds the option `parameter` of an adaptor, `native` or not, written as
+    /// `written`, in `options`.
     fn held_option(
         &mut self,
         scope: &mut Scope,
-        parameter: &hgl_analyser::Parameter,
+        (parameter, native): (&hgl_analyser::Parameter, bool),
         written: String,
         at: Location,
         options: &mut Vec<(Location, String)>,
     ) -> Option<String> {
-        let ty = self.written_type(&parameter.ty, parameter.at)?;
+        // A native adaptor is given a pool where its option has none, the run's
+        // own. One of HGL has the option as it is written, a null too.
+        let (ty, written) = match &parameter.ty {
+            Type::Nullable(pool) if native && pool_option(self.program, pool) => (
+                self.written_type(pool, parameter.at)?,
+                format!("::{}::given_pool({written})", crate::runtime::NAMESPACE),
+            ),
+            ty => (self.written_type(ty, parameter.at)?, written),
+        };
         let name = names::temporary("option", self.temporary());
         let mut lines = std::mem::take(&mut scope.before);
         lines.push(format!("const {ty} {name} = {written};"));
         options.push((at, lines.join("\n")));
         Some(name)
+    }
+}
+
+/// True where an option of the type `ty` is a buffer pool, `BufferPool` or
+/// `BufferPool?` (TIME-13, condition 2).
+fn pool_option(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => pool(program, inner),
+        ty => pool(program, ty),
     }
 }
 

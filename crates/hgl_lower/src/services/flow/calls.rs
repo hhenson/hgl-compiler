@@ -8,6 +8,7 @@ use hgl_analyser::{Detail, InterfaceKind, Phase, Type};
 use hgl_diagnostics::Location;
 
 use super::super::bodies::Named;
+use super::generics::Generics;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
 use super::walk::{node, read, root, source};
@@ -166,15 +167,10 @@ impl<'a> Flows<'a> {
         if !graph {
             return self.native(arguments, &given, path);
         }
-        let instance = if instances.instanced_call(program, callee) {
-            // A call past the target's limits has no instance (FN-17).
-            let Some(instance) = instances.find_call(program, callee, arguments) else {
-                return Shape::Leaf(all(&given).possible());
-            };
-            Some(instance)
-        } else {
-            None
-        };
+        let instanced = instances.instanced_call(program, callee);
+        let instance = instanced
+            .then(|| instances.find_call(program, callee, arguments))
+            .flatten();
         let (key, body, signature) = match instance {
             Some(instance) => (
                 BodyId::Instance(instance.position),
@@ -185,12 +181,33 @@ impl<'a> Flows<'a> {
                 let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
                     return node(all(&given), path);
                 };
+                // An unmade instanced graph whose declared signature holds a
+                // parameter pack cannot map packed arguments to declared locals,
+                // so keep the conservative fallback there (FN-8, FN-17, SVC-39).
+                if instanced
+                    && signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.pack.is_some())
+                {
+                    return Shape::Leaf(all(&given).possible());
+                }
                 let body = owner.bodies.get(declaration).and_then(Option::as_ref);
                 (BodyId::Declared((module, declaration)), body, signature)
             }
         };
         let Some(body) = body else {
             return node(all(&given), path);
+        };
+        let generics = match instance {
+            Some(_) => Generics::default(),
+            None if instanced => Generics::of(
+                program,
+                (module, declaration),
+                callee.generics(),
+                &self.generics,
+            ),
+            None => Generics::default(),
         };
         let mut slots: Vec<Option<Given>> = vec![None; signature.parameters.len()];
         for (argument, mut given) in arguments.iter().zip(given) {
@@ -213,7 +230,7 @@ impl<'a> Flows<'a> {
                 let omitted = parameter.constant && !matches!(parameter.ty, Type::Function(_));
                 let default = omitted.then(|| left_out(program, callee, declared, parameter));
                 let known = match default.flatten() {
-                    Some(LeftOut::Default(default)) => self.known(&default, None),
+                    Some(LeftOut::Default(default)) => self.known_with(&default, None, &generics),
                     _ => None,
                 };
                 Given {
@@ -223,7 +240,7 @@ impl<'a> Flows<'a> {
             })
         });
         let slots = slots.collect();
-        let exit = self.body(key, body, slots);
+        let exit = self.body(key, body, slots, generics);
         enter(exit, self, path)
     }
 

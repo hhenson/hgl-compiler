@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::launch::select_tests;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use hgl_source::SourceMap;
@@ -13,8 +15,7 @@ use serde::Serialize;
 
 use super::application::{DebugLaunch, debug_path};
 use super::commands::{BuildRequest, TestFailure, build_error};
-use super::plan::{Action, TestCase};
-use super::{BuildSession, Description, Interrupt, sdk, select_tests};
+use super::{BuildSession, Description, Interrupt, sdk};
 use crate::case_outcome::CaseOutcome;
 use crate::{EXIT_FAILED, EXIT_REJECTED, ProgramSources, TestArgs, write_problems};
 

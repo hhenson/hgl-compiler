@@ -1,4 +1,5 @@
-//! The queue of hints of a run: at which times a node may have to wake.
+//! A queue of hints: at which times a node may have to wake. The run has one,
+//! and each host has one for its members.
 //!
 //! A hint is no wake. It says where to look: the truth is what its node holds
 //! ([`Wakes`](crate::Wakes)). So a wake that is cancelled or moves later
@@ -10,11 +11,12 @@
 //! again: once the queue has grown, it allocates nothing.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
-use std::hash::{BuildHasherDefault, DefaultHasher};
+use std::collections::BinaryHeap;
 
+use crate::numbers::ByNumber;
 use crate::sched::InstanceId;
 use crate::views::Time;
+use crate::wakes::Found;
 
 /// Where to look: a node of an instance, by its `seq`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,13 +34,13 @@ struct Entry {
     next: u32,
 }
 
-/// The hints of a run.
+/// The hints of a run, or of the members of one host.
 pub(crate) struct Hints {
     /// The times that have a hint, each once, the first on top.
     times: BinaryHeap<Reverse<Time>>,
     /// The first entry of each of these times. It is only looked up and never
-    /// walked, and its hash has a constant seed.
-    lists: HashMap<Time, u32, BuildHasherDefault<DefaultHasher>>,
+    /// walked.
+    lists: ByNumber<Time, u32>,
     /// The time looked up last, with its first entry. Most hints of a burst
     /// find it here.
     last: Option<(Time, u32)>,
@@ -52,7 +54,7 @@ impl Hints {
     pub(crate) fn new() -> Self {
         Hints {
             times: BinaryHeap::new(),
-            lists: HashMap::default(),
+            lists: ByNumber::default(),
             last: None,
             entries: Vec::new(),
             free: NONE,
@@ -105,6 +107,42 @@ impl Hints {
         let Reverse(at) = *self.times.peek()?;
         let first = self.list(at).expect("each time has a list");
         Some((at, self.entries[first as usize].hint))
+    }
+
+    /// The first time at which a node wakes. `find` compares a hint with the
+    /// wake of its node. Hints that are out of date go.
+    pub(crate) fn first_wake(&mut self, mut find: impl FnMut(Time, Hint) -> Found) -> Option<Time> {
+        while let Some((at, hint)) = self.first() {
+            match find(at, hint) {
+                Found::Due => return Some(at),
+                Found::Later(later) => {
+                    self.drop_first();
+                    self.push(later, hint);
+                }
+                Found::Nothing => self.drop_first(),
+            }
+        }
+        None
+    }
+
+    /// Takes a hint whose node wakes at `now` or before, or gives `None` where
+    /// no more do.
+    pub(crate) fn take_due(
+        &mut self,
+        now: Time,
+        mut find: impl FnMut(Time, Hint) -> Found,
+    ) -> Option<Hint> {
+        while let Some((at, hint)) = self.first()
+            && at <= now
+        {
+            self.drop_first();
+            match find(at, hint) {
+                Found::Due => return Some(hint),
+                Found::Later(later) => self.push(later, hint),
+                Found::Nothing => {}
+            }
+        }
+        None
     }
 
     /// Takes away the hint that [`first`](Self::first) gives.

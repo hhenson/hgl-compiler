@@ -6,6 +6,8 @@
 //
 // A variable that `+=` writes to (TYPE-1, EXPR-3) keeps the end of its last block to itself while that is short, and
 // gives a copy of it on, so that octets which come a few at a time make no chain of tiny blocks (hgl-compiler#2824).
+// What fills a block is moved into a buffer of the run's own pool (buffer_pool.h; core's CAP-9, hgl-compiler#2825), so
+// a program that fills none takes no memory of it.
 //
 // `is_contiguous` tells whether the octets are in one block (TYPE-24). The value of a constant is made by
 // `constant_value`, which puts each `bytes` in it into one block.
@@ -30,6 +32,8 @@
 #include <utility>
 
 namespace hglrt {
+
+class [[gnu::visibility("default")]] open_buffer;
 
 /// `bytes` (TYPE-1): a sequence of octets. src/bytes.cpp is compiled with everything else hidden, so the class is
 /// marked as exported.
@@ -77,7 +81,7 @@ class [[gnu::visibility("default")]] bytes {
 
     /// `data += more` (TYPE-1, EXPR-3): puts the octets of `more` after these, at the cost of `more`. No copy made
     /// before changes. A long `more` shares its blocks. A short one is copied into the last block, which starts small
-    /// and grows as the value does.
+    /// and grows as the value does, up to the size of a buffer of the run's own pool, which then has its octets.
     void append(const bytes& more);
     bytes& operator+=(const bytes& more) {
         append(more);
@@ -99,11 +103,13 @@ class [[gnu::visibility("default")]] bytes {
     friend std::ostream& operator<<(std::ostream& out, const bytes& value) { return value.written(out); }
 
   private:
+    friend class open_buffer;
     struct given {};
     struct access;
 
     bytes(given, std::string&& octets);
     void visit(void (*read)(const void* reader, std::string_view block), const void* reader) const;
+    [[nodiscard]] bool fill_buffer(const bytes& more);
     [[nodiscard]] bytes joined(const bytes& more) const;
     [[nodiscard]] bool equals(const bytes& other) const noexcept;
     [[nodiscard]] std::strong_ordering compared(const bytes& other) const noexcept;

@@ -193,6 +193,7 @@ analyser: partial
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
+- Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
 - Left: Labels using module constants computed by calls still depend on
@@ -300,6 +301,7 @@ analyser: done
 
 - In value functions and hooks, tracks assignment after conditionals and loops,
   ignoring paths that return. An uninitialized `var` written `T?` starts as null.
+- After a `switch` whose coverage only an instance knows, by its labels or by its selector's type, the instance judges the assignment (CTRL-6, GEN-7).
 
 ## CTRL-12
 
@@ -378,7 +380,7 @@ analyser: done
 - The same holds in the cases of a `switch` selected at runtime
 - After specialization, the analyser checks the assignment against the first value's category and against any enclosing branch now selected at runtime (GEN-7, `graph_instances_recheck_assignments`).
 - An instance applies the same temporal-branch restrictions to assignments through a call's `var` parameter (FN-15).
-- A final switch whose cases all return can complete a graph's return when its enum or `bool` coverage becomes known in an instance, including at the end of an arm of a final two-branch conditional (FN-7, CTRL-6).
+- A final switch whose cases all return can complete a graph's return when its enum or `bool` coverage becomes known in an instance, including at the end of an arm of a final two-branch conditional or of a case of an outer `switch` that leaves no value out (FN-7, CTRL-6).
 
 lowering: partial
 

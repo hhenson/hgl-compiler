@@ -73,7 +73,7 @@ fn an_evaluation_without_a_write_wakes_nobody() {
     assert_eq!(run.walk(30, &source, &[]), ["run 1"]);
 }
 
-/// END-11.
+/// TIME-3.
 #[test]
 fn a_passive_input_wakes_nobody_and_its_latest_value_is_read() {
     let mut wiring = Wiring::new();

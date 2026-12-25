@@ -8,6 +8,7 @@
 #include <hglrt/channel_calls.h>
 #include <hglrt/channels.h>
 #include <hglrt/hglrt.h>
+#include <hglrt/run_pools.h>
 
 #include <doctest/doctest.h>
 
@@ -1148,6 +1149,38 @@ TEST_CASE("CSVC-9, CSVC-31: an offer to a closed instance is not made the progra
         CHECK(taken() == "3");
     }
     adaptors.stop(now);
+}
+
+TEST_CASE("CAP-9: a connector gives its adaptor the pool of its run, on any thread, and past a reset") {
+    using Provider = Scripted<i64, i64>;
+    std::vector<hglrt::BufferPool> of_run;
+    for (int number = 0; number < 2; ++number) {
+        const hglrt::run_pools pools;
+        Provider::Script one;
+        Provider::Script two;
+        Adaptors adaptors;
+        auto& channel = adaptors.bind<Provider>({&one}, {});
+        // This one's types are its header's, so its connector is another (`Crossing`).
+        auto& other = adaptors.bind<Provider, i64, void, str>({&two}, {}, [](i64 value) { return std::to_string(value); });
+        channel.wakes([] {});
+        other.wakes([] {});
+        std::vector<hglrt::BufferPool> given;
+        const auto asks = [&](auto& out) { given.push_back(out.buffer_pool()); };
+        one.start = [&](auto& out) {
+            // No run is under way on this thread.
+            std::jthread{[&] { asks(out); }}.join();
+        };
+        two.start = asks;
+        adaptors.start(datetime{1h});
+        channel.reset(datetime{1h});
+        adaptors.stop(datetime{1h});
+        REQUIRE(given.size() >= 2);
+        for (const hglrt::BufferPool& each : given) {
+            CHECK(each.same(hglrt::run_pools::own()));
+        }
+        of_run.push_back(given.front());
+    }
+    CHECK_FALSE(of_run[0].same(of_run[1]));
 }
 
 TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, whatever fails") {

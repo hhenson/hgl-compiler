@@ -1,0 +1,384 @@
+//! The driver on a program written by hand, `tests/goldens/scalar`, in the
+//! form that the transpiler will write (slice R2 of
+//! `docs/design/hgl-rust/PLAN.md`): `chain_10` and `chain_out_10` of the
+//! baseline programs, as the crates of `bench.common` and `bench.scalar` and
+//! the `main`. Its HGL is in `hgl/`, and `hgraph.txt` is hgraph's record of
+//! that, made with `hgl test hgl --target hgraph --record hgraph.txt`.
+//!
+//! The tests that build it need Cargo, which the hosts that run the tests of a
+//! pull request do not have. The builder runs them (`hgl-rust-cargo` of
+//! `recipe.toml`), and by hand `cargo test -p hgl_rust_driver -- --ignored`
+//! does.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Barrier;
+
+use hgl_diagnostics::Location;
+use hgl_driver::launch::run_cases;
+use hgl_driver::target::LimitArgs;
+use hgl_parser::Limits;
+use hgl_rust::{Crate, File, Test};
+use hgl_source::Span;
+
+use super::*;
+
+const COMMON: &str = "crates/bench_common/src/lib.rs";
+const SCALAR: &str = "crates/bench_scalar/src/lib.rs";
+const MAIN: &str = "program/src/main.rs";
+
+fn golden() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/scalar")
+}
+
+/// The files and crates of the hand-made program, with no test.
+fn written_by_hand() -> Output {
+    let files = [COMMON, SCALAR, MAIN].map(|path| File {
+        path: path.to_string(),
+        text: fs::read_to_string(golden().join(path)).unwrap(),
+    });
+    let made = |name: &str, uses: &[&str]| Crate {
+        name: name.to_string(),
+        uses: uses.iter().map(ToString::to_string).collect(),
+    };
+    Output {
+        files: files.into(),
+        crates: vec![
+            made("bench_common", &["hgl_engine", "hgl_value_rules"]),
+            made(
+                "bench_scalar",
+                &[
+                    "bench_common",
+                    "hgl_engine",
+                    "hgl_test_host",
+                    "hgl_value_rules",
+                ],
+            ),
+            made(hgl_rust::PROGRAM, &["bench_scalar", "hgl_test_host"]),
+        ],
+        tests: Vec::new(),
+    }
+}
+
+/// The hand-made program with its checked HGL, as `hgl test` has them.
+struct Checked {
+    output: Output,
+    report: Report,
+    sources: SourceMap,
+    arguments: TestArgs,
+}
+
+impl Checked {
+    /// The program, to be built in `keep`.
+    fn new(keep: &Path) -> Self {
+        let limits = Limits::default();
+        let arguments = TestArgs {
+            roots: vec![SourcePath::given(golden().join("hgl"))],
+            debug_build: None,
+            keep: Some(keep.to_path_buf()),
+            record: None,
+            limits: LimitArgs {
+                nesting_limit: limits.nesting,
+                tree_depth_limit: limits.tree_depth,
+            },
+            // `CARGO_BUILD_JOBS` says, which the builder sets.
+            jobs: None,
+        };
+        let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
+        let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
+        let sources = parsed.sources;
+        let prepared = hgl_runner::prepare_all(
+            &sources,
+            &parsed.files,
+            &parsed.diagnostics,
+            &Selection::default(),
+        );
+        let report = prepared.report;
+        let mut output = written_by_hand();
+        output.tests = report
+            .cases
+            .iter()
+            .map(|case| {
+                let (module, name) = case.identity.split_once("::").unwrap();
+                let text = sources.file(case.file).text();
+                let start = text.find(&format!("test {name} ")).unwrap();
+                let start = (start + text[start..].find("eval").unwrap()) as u32;
+                Test {
+                    module: module.to_string(),
+                    name: name.to_string(),
+                    integration: false,
+                    timeout: None,
+                    blocked: None,
+                    statements: vec![Location::new(case.file, Span::new(start, start + 4))],
+                }
+            })
+            .collect();
+        assert_eq!(output.tests.len(), 2);
+        Self {
+            output,
+            report,
+            sources,
+            arguments,
+        }
+    }
+
+    /// The program with `from`, which the file `path` has once, made `to`.
+    fn with(&self, path: &str, from: &str, to: &str) -> Output {
+        let mut output = self.output.clone();
+        let mut files = output.files.iter_mut();
+        let file = files.find(|file| file.path == path).unwrap();
+        assert_eq!(file.text.matches(from).count(), 1, "{from}");
+        file.text = file.text.replace(from, to);
+        output
+    }
+
+    /// Builds `output` and runs its tests: how many crates were compiled, and
+    /// the outcome and record of each test. The error is that of the build.
+    fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
+        let workspace = Workspace::open(self.arguments.keep.as_deref(), &self.arguments.roots)?;
+        let built = workspace.build(output, self.arguments.jobs)?;
+        let cases = self.report.cases.iter();
+        let cases: Vec<_> = cases
+            .map(|case| test_case(case, output, &self.sources))
+            .collect();
+        let host = Host {
+            directory: &workspace.directory,
+            executable: &|_| built.executable.clone(),
+            libraries: None,
+            jobs: None,
+            written: &|_| {},
+        };
+        let ran = run_cases(&cases.iter().collect::<Vec<_>>(), Ok(&host), true);
+        let ran = ran.into_iter();
+        let ran = ran.map(|(outcome, record)| (outcome, record.ending()));
+        Ok((built.compiled, ran.collect()))
+    }
+
+    /// The place of the only statement of test `index`, as a report has it.
+    fn place(&self, index: usize) -> String {
+        place(&self.sources, self.output.tests[index].statements[0])
+    }
+}
+
+/// A directory for a test's workspace, removed when the value is dropped.
+fn scratch() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+/// Every text of an outcome.
+fn said(outcome: &CaseOutcome) -> &str {
+    match outcome {
+        CaseOutcome::Passed => "passed",
+        CaseOutcome::Failed(said) | CaseOutcome::NotRun(said) => said,
+    }
+}
+
+/// The driver writes a manifest for every package, whose dependencies are
+/// where it says, and nothing else is needed: `hgl` carries the rest.
+#[test]
+fn the_manifests_name_every_package_and_its_place() {
+    let output = written_by_hand();
+    let directory = scratch();
+    let count = workspace::write(&output, directory.path()).unwrap();
+    let files = hgl_rust::runtime::FILES;
+    assert_eq!(count, output.files.len() + files.len() + 7);
+
+    let read = |path: &str| fs::read_to_string(directory.path().join(path)).unwrap();
+    assert_eq!(
+        read("Cargo.toml"),
+        "# Written by the hgl compiler. Do not edit.\n\n\
+         [workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/bench_common\",\n    \
+         \"crates/bench_scalar\",\n    \"program\",\n    \"runtime/engine\",\n    \
+         \"runtime/test_host\",\n    \"runtime/value_rules\",\n]\n\n\
+         [profile.dev]\nopt-level = 0\ndebug = \"line-tables-only\"\n\n\
+         [profile.dev.package.hgl_engine]\nopt-level = 3\n\n\
+         [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
+         [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
+    );
+    assert_eq!(
+        read("runtime/test_host/Cargo.toml"),
+        format!(
+            "# Written by the hgl compiler. Do not edit.\n\n\
+             [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             rust-version = \"{}\"\npublish = false\n\n\
+             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
+            hgl_rust::runtime::OLDEST_RUST
+        )
+    );
+    let root: toml::Table = read("Cargo.toml").parse().unwrap();
+    let mut packages = Vec::new();
+    for member in root["workspace"]["members"].as_array().unwrap() {
+        let member = member.as_str().unwrap();
+        let manifest: toml::Table = read(&format!("{member}/Cargo.toml")).parse().unwrap();
+        let name = manifest["package"]["name"].as_str().unwrap().to_string();
+        let generated = !member.starts_with("runtime/");
+        // Only the carried crates say which Rust they need.
+        let package = manifest["package"].as_table().unwrap();
+        assert_eq!(package.contains_key("rust-version"), !generated, "{name}");
+        let uses = manifest["dependencies"].as_table().unwrap();
+        for (used, at) in uses {
+            let at = format!("{member}/{}/Cargo.toml", at["path"].as_str().unwrap());
+            let found: toml::Table = read(&at).parse().unwrap();
+            assert_eq!(found["package"]["name"].as_str(), Some(used.as_str()));
+        }
+        packages.push(name);
+    }
+    assert_eq!(packages.len(), 6);
+}
+
+/// The unsafe code is all in the engine: generated code forbids it.
+#[test]
+fn every_generated_crate_forbids_unsafe_code() {
+    for file in written_by_hand().files {
+        let forbids = file.text.starts_with("#![forbid(unsafe_code)]\n");
+        assert!(forbids, "{}", file.path);
+    }
+}
+
+/// A file with the same text keeps its time, by which Cargo knows that nothing
+/// changed.
+#[test]
+fn an_unchanged_file_is_not_written_again() {
+    let directory = scratch();
+    let path = directory.path().join(SCALAR);
+    let mut output = written_by_hand();
+    workspace::write(&output, directory.path()).unwrap();
+    // A file with no permission to write would still be replaced by a rename:
+    // the time is what shows it.
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    let set = |path: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(old)
+    };
+    let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    set(&path).unwrap();
+    workspace::write(&output, directory.path()).unwrap();
+    assert_eq!(time(&path), old);
+    output.files[1].text.push('\n');
+    workspace::write(&output, directory.path()).unwrap();
+    assert_ne!(time(&path), old);
+}
+
+/// The hand-made program publishes what hgraph's does, cell by cell, through
+/// the whole of `hgl test --record`. Built again it compiles nothing, and a
+/// changed crate alone is compiled, with the program that links it.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
+    let directory = scratch();
+    let checked = Checked::new(&directory.path().join("w"));
+    let record = directory.path().join("record.txt");
+    let status = run_tests(
+        &checked.output,
+        &checked.report,
+        &checked.sources,
+        &checked.arguments,
+        &Selection::default(),
+        Some(RecordFile::create(&record, TARGET).unwrap()),
+    );
+    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    let hgraphs = fs::read_to_string(golden().join("hgraph.txt")).unwrap();
+    let expected = hgraphs.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(fs::read_to_string(&record).unwrap(), expected);
+
+    let (compiled, _) = checked.run(&checked.output).unwrap();
+    assert_eq!(compiled, 0);
+    let changed = checked.with(SCALAR, "const FILE", "// Changed.\nconst FILE");
+    assert_eq!(checked.run(&changed).unwrap().0, 2);
+}
+
+/// A run that breaks fails its test at the file, line and column of its
+/// statement. One that ends the process stops its own test, and those after
+/// it in the process are not run.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
+    let directory = scratch();
+    let checked = Checked::new(directory.path());
+    let eval = "test.eval(at(24), |wiring| {";
+    let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
+    let (_, ran) = checked.run(&divides).unwrap();
+    for (index, (outcome, ending)) in ran.iter().enumerate() {
+        assert!(matches!(outcome, CaseOutcome::Failed(_)));
+        assert_eq!(
+            said(outcome),
+            format!(
+                "{}: scalar.hgl:6: numeric.division_by_zero, in run of `step`",
+                checked.place(index)
+            )
+        );
+        assert_eq!(*ending, format!("failed {}", 24 + index));
+    }
+    assert!(checked.place(0).ends_with("scalar.hgl:24:17"));
+
+    let stops = |at: &str| checked.with(SCALAR, at, &format!("{at} std::process::exit(7);"));
+    let (_, ran) = checked.run(&stops(eval)).unwrap();
+    assert!(
+        ran.iter()
+            .all(|(end, _)| matches!(end, CaseOutcome::NotRun(_)))
+    );
+    assert!(said(&ran[0].0).ends_with("while running this test"));
+    assert!(said(&ran[1].0).ends_with("before this test"));
+    assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
+
+    let (_, ran) = checked.run(&stops("test.eval(at(25), |wiring| {")).unwrap();
+    assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
+}
+
+/// Two runs of one workspace take turns: one builds, and the other finds it
+/// built.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn two_runs_at_once_in_a_workspace_both_pass() {
+    let directory = scratch();
+    let checked = Checked::new(directory.path());
+    let start = Barrier::new(2);
+    let run = || {
+        start.wait();
+        checked.run(&checked.output).unwrap()
+    };
+    let (one, other) = std::thread::scope(|scope| {
+        let one = scope.spawn(run);
+        (run(), one.join().unwrap())
+    });
+    let mut compiled = [one.0, other.0];
+    compiled.sort_unstable();
+    assert_eq!(compiled, [0, 6]);
+    for (_, ending) in one.1.iter().chain(&other.1) {
+        assert_eq!(ending, "passed");
+    }
+}
+
+/// What `hgl emit` writes is all that Cargo needs, with no option but
+/// `--offline`. Code that does not compile is said to be the compiler's fault.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
+    let directory = scratch();
+    let checked = Checked::new(directory.path());
+    workspace::write(&checked.output, directory.path()).unwrap();
+    let output = std::process::Command::new("cargo")
+        .args(["build", "--offline", "--quiet"])
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTFLAGS")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    // Nor does Cargo or the compiler warn of anything.
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert!(output.status.success());
+    assert!(directory.path().join("target/debug").is_dir());
+
+    let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");
+    let reason = checked.run(&broken).unwrap_err();
+    for part in [
+        "which is a fault of hgl and not of the program. It is in ",
+        &directory.path().display().to_string(),
+        "error[E0308]: mismatched types",
+        "crates/bench_scalar/src/lib.rs:7",
+    ] {
+        assert!(reason.contains(part), "{part}\n{reason}");
+    }
+}

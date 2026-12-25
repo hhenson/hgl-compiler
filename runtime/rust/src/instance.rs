@@ -2,25 +2,17 @@
 
 use std::sync::Arc;
 
-use crate::due::Due;
-use crate::failure::{Failure, Failures, Phase, caught};
-use crate::flow::{Flow, Job};
+use crate::due;
+use crate::failure::{Failure, Failures};
+use crate::flow::Job;
+use crate::graph::{self, Walked};
 use crate::memory::{Frame, In, Stored, Time};
-use crate::piece::{Cx, NodeDesc};
+use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::sched::{InstanceId, Sched};
 use crate::views::NEVER;
 use crate::wakes::Found;
 use crate::wiring::NodeId;
-
-/// The failure that an answer tells of. The answer is of a job that wakes
-/// nobody.
-fn failure(flow: Flow<'_>, phase: Phase) -> Result<(), Failure> {
-    match flow {
-        Flow::Idle | Flow::Ran(_) => Ok(()),
-        Flow::Fail(fault, node) => Err(Failure::new(fault, node, phase)),
-    }
-}
 
 /// A live copy of a graph. A plan can have several at once, and a run too: they
 /// share its [`Sched`].
@@ -31,12 +23,13 @@ fn failure(flow: Flow<'_>, phase: Phase) -> Result<(), Failure> {
 pub struct Instance {
     id: InstanceId,
     plan: Arc<Plan>,
+    /// Its values, and which nodes are due.
     frame: Frame,
-    due: Due,
     /// The time of the last cycle, or of the start before the first.
     now: Time,
-    /// The nodes with a lower `seq` have started and are not stopped yet.
-    started: u32,
+    /// Whether it has nodes that run in its first cycle, at the time of its start,
+    /// and has not had that cycle.
+    begins: bool,
     ended: bool,
 }
 
@@ -55,58 +48,30 @@ impl Instance {
     /// Panics if `now` is no time of a run (CRUN-3).
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
-        let mut making = 0;
-        let made = caught(|| {
-            Frame::start(&plan.layout, |start| {
-                (0..plan.records.len()).try_for_each(|node| {
-                    making = node;
-                    let flow = plan.records.call_added(node, Job::Init(start));
-                    failure(flow, Phase::Init)
-                })
-            })
+        let made = graph::make(plan, |inits| {
+            Frame::start(&plan.layout, now, |start| inits.run(start))
         });
-        let made = made.unwrap_or_else(|said| {
-            let node = described(|job| plan.records.call_added(making, job));
-            Err(Failure::panicked(said, node, Phase::Init))
-        });
-        let frame = made.map_err(|first| Failures::new(first, Ok(())))?;
-        let mut instance = Instance {
-            id: sched.number(),
+        let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
+        let id = sched.number();
+        let in_cycle = sched.began(now);
+        let mut cx = Cx::new(now, id, sched.queue(), in_cycle);
+        graph::start(plan, &mut frame.write(), &mut cx)?;
+        // Such a node makes that cycle (TIME-10). In the one that is under way it
+        // is due, and needs no hint.
+        let first = plan.begins.first().filter(|_| !in_cycle);
+        if let Some(first) = first {
+            cx.node = *first;
+            cx.hint(now);
+        }
+        let begins = first.is_some();
+        Ok(Instance {
+            id,
             plan: Arc::clone(plan),
             frame,
-            due: Due::new(plan.records.len()),
             now,
-            started: 0,
+            begins,
             ended: false,
-        };
-        if let Err(first) = instance.start_nodes(sched) {
-            return Err(Failures::new(first, instance.end()));
-        }
-        Ok(instance)
-    }
-
-    /// Calls each `start`, and notes how far it came.
-    fn start_nodes(&mut self, sched: &mut Sched) -> Result<(), Failure> {
-        let mut cx = Cx::new(self.now, self.id, sched);
-        let started = caught(|| {
-            for &seq in &self.plan.starts {
-                cx.node = seq;
-                let flow = self
-                    .plan
-                    .records
-                    .call(seq, Job::Start(&mut self.frame, &mut cx));
-                failure(flow, Phase::Start)?;
-                if std::mem::take(&mut cx.woken) {
-                    self.due.add(seq);
-                }
-            }
-            Ok(())
-        });
-        let node = cx.node;
-        let started = started.unwrap_or_else(|said| Err(self.panicked(said, node, Phase::Start)));
-        // A node whose `start` failed has not started, and no later one has.
-        self.started = if started.is_ok() { u32::MAX } else { node };
-        started
+        })
     }
 
     /// Its number in the run.
@@ -126,20 +91,23 @@ impl Instance {
 
     pub(crate) fn add_due(&mut self, seq: u32) {
         if !self.ended {
-            self.due.add(seq);
+            self.plan.levels.add(self.frame.write().due(), seq);
         }
     }
 
     /// Whether a node is due.
     pub fn is_due(&self) -> bool {
-        !self.due.is_empty()
+        !due::is_empty(self.frame.due())
     }
 
     /// Compares the hint of a node for `at` with its wake.
     pub(crate) fn find(&mut self, at: Time, seq: u32) -> Found {
         let mut found = Found::Nothing;
+        if self.begins && !self.ended && at == self.now {
+            return Found::Due;
+        }
         if !self.ended {
-            let job = Job::Find(&mut self.frame, at, &mut found);
+            let job = Job::Find(self.frame.write(), at, &mut found);
             self.plan.records.call(seq, job);
         }
         found
@@ -153,38 +121,22 @@ impl Instance {
     /// with what is due and nothing else, resets nothing and clears nothing
     /// up. Panics if `now` lies before the last walk.
     ///
+    /// A walk may end though a node [is due](Self::is_due) still: that one
+    /// waits for another graph of the run. The caller walks the instance again
+    /// at the same `now`. No program can cause this yet (#3022).
+    ///
     /// The first failure ends the walk. The caller then calls
     /// [`end`](Self::end). A panic in a node is caught here, once for the
     /// whole walk, and is a failure of that node.
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
         self.now = now;
-        let mut cx = Cx::new(now, self.id, sched);
-        let walked = caught(|| self.walk(&mut cx));
-        walked.unwrap_or_else(|said| Err(self.panicked(said, cx.node, Phase::Run)))
-    }
-
-    fn walk(&mut self, cx: &mut Cx<'_>) -> Result<(), Failure> {
-        while let Some(seq) = self.due.take() {
-            // For a hint that the node needs, and for the report of a panic.
-            cx.node = seq;
-            match self.plan.records.call(seq, Job::Run(&mut self.frame, cx)) {
-                Flow::Idle => {}
-                Flow::Ran(readers) => {
-                    for &reader in readers {
-                        self.due.add(reader);
-                    }
-                }
-                Flow::Fail(fault, node) => return Err(Failure::new(fault, node, Phase::Run)),
-            }
+        self.begins = false;
+        let mut cx = Cx::new(now, self.id, sched.queue(), true);
+        match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
+            Ok(Walked::Done | Walked::Waits) => Ok(()),
+            Err(failure) => Err(*failure),
         }
-        Ok(())
-    }
-
-    /// The report of a panic in the node `seq`.
-    fn panicked(&self, said: Box<dyn std::any::Any + Send>, seq: u32, phase: Phase) -> Failure {
-        let node = described(|job| self.plan.records.call(seq, job));
-        Failure::panicked(said, node, phase)
     }
 
     /// The result of the run as the last cycle left it, or `None` where the
@@ -209,26 +161,9 @@ impl Instance {
     /// The first failure of a `stop` is returned: it fails the run, also where
     /// the failure before it was captured. A second call does nothing.
     pub fn end(&mut self) -> Result<(), Failure> {
-        self.ended = true;
-        self.due.clear();
-        let started = std::mem::take(&mut self.started);
-        let stops = &self.plan.stops;
-        let started = stops.partition_point(|seq| *seq < started);
-        let mut cx = Cx::ending(self.now);
-        let mut first = Ok(());
-        for &seq in stops[..started].iter().rev() {
-            let job = Job::Stop(&mut self.frame, &mut cx);
-            let stopped = caught(|| failure(self.plan.records.call(seq, job), Phase::Stop));
-            let stopped = stopped.unwrap_or_else(|said| Err(self.panicked(said, seq, Phase::Stop)));
-            first = first.and(stopped);
+        if std::mem::replace(&mut self.ended, true) {
+            return Ok(());
         }
-        first
+        graph::end(&self.plan, &mut self.frame.write(), self.now, u32::MAX)
     }
-}
-
-/// What the plan says of the node that `call` calls.
-fn described<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'static NodeDesc {
-    let mut node = None;
-    call(Job::Describe(&mut node));
-    node.expect("every record describes its node")
 }

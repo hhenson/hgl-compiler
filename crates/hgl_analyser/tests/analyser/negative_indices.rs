@@ -727,3 +727,50 @@ fn dependent_positions_need_one_length_that_meets_every_step() {
         rejected.report
     );
 }
+
+/// GEN-7a, TIME-1, TIME-4: lengths are whole numbers. A path whose lengths
+/// only a fraction would meet, in one sum or across two, rejects at the
+/// declaration.
+#[test]
+fn dependent_positions_need_whole_number_lengths() {
+    let accepted = module(concat!(
+        "fn halves<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, N + M + M + K + K>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-1] }\n",
+        "}\n",
+        "fn coprime<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, N + 2 * M + 3 * K>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn parity<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, M + M + N>, K + K + N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-1] }\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn halves<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, N + M + M + K + K>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn thirds<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, N + 6 * M - 9 * K>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn parity<const N: i64, const M: i64, const K: i64>(\n",
+        "    xs: list<list<i64, M + M + N>, K + K + N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:4:35 phase/payload.unguarded TIME-1",
+            "m.hgl:8:35 phase/payload.unguarded TIME-1",
+            "m.hgl:12:35 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}

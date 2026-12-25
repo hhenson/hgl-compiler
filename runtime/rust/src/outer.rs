@@ -1,0 +1,144 @@
+//! What the nodes of a nested graph see of the graphs around it.
+//!
+//! A member of a host is never given an address outside its own frame. While
+//! the host walks it, an [`Up`] on the stack says what lies around: what the
+//! host itself sees, the dictionaries that it splits, and where this member's
+//! key is in them. A [`Link`] then says how many hosts up it leads.
+
+use std::any::Any;
+
+use crate::dict::{Dict, Keys};
+use crate::memory::{Link, Lower, Others, Stamped, Stored};
+use crate::views::{In, NEVER, News, Time};
+
+/// In a host's list of slots: the dictionary has not the key.
+pub(crate) const ABSENT: u32 = u32::MAX;
+/// It lost the key in the cycle of the host's last turn.
+pub(crate) const GONE: u32 = u32::MAX - 1;
+
+/// What a member sees of its host.
+pub(crate) struct Up<'c> {
+    /// What the host sees in its own graph, and above.
+    pub(crate) host: Lower<'c>,
+    pub(crate) splits: &'c Splits<'c>,
+    /// The slot of this member's key in each of these, or [`ABSENT`] or
+    /// [`GONE`].
+    pub(crate) slots: &'c [u32],
+    /// In which of these its entry had a value at the host's last turn: a bit
+    /// for each.
+    pub(crate) valid: u8,
+    /// When the member started.
+    pub(crate) started: Time,
+    /// Whether it stops. Its host may not have seen yet what happened to the
+    /// dictionaries in this cycle.
+    pub(crate) stops: bool,
+    /// The other members of the host, for a graph whose members read each
+    /// other (#3022).
+    #[cfg_attr(not(test), expect(dead_code, reason = "a `mesh` is its user"))]
+    pub(crate) others: Option<Others<'c>>,
+}
+
+/// A dictionary that a host splits, as the host found it at its turn.
+#[derive(Clone, Copy)]
+pub(crate) struct Split<'c> {
+    /// The `Stamped<Dict<_>>`, or `None` where it was an entry and has left.
+    place: Option<&'c (dyn Any + Send + Sync)>,
+    keys: Option<&'c Keys>,
+    /// Whether it ever had a value or a key.
+    pub(crate) begun: bool,
+}
+
+/// The most dictionaries that a host splits.
+pub(crate) const MOST_SPLITS: usize = 2;
+
+/// Those of one host. The ones past its count are empty.
+pub(crate) type Splits<'c> = [Split<'c>; MOST_SPLITS];
+
+impl<'c> Split<'c> {
+    /// No dictionary.
+    pub(crate) const NONE: Self = Split {
+        place: None,
+        keys: None,
+        begun: false,
+    };
+
+    /// The dictionary of an input.
+    pub(crate) fn of<V: Stored>(input: In<'c, Dict<V>>) -> Self {
+        let Some(place) = input.place() else {
+            return Split::NONE;
+        };
+        let keys = &place.inside().keys;
+        Split {
+            place: Some(place),
+            keys: Some(keys),
+            begun: place.stamp() != NEVER || keys.at() != NEVER,
+        }
+    }
+
+    /// Its keys, where the dictionary is there.
+    pub(crate) fn keys(&self) -> Option<&'c Keys> {
+        self.keys
+    }
+}
+
+impl<'c> Lower<'c> {
+    /// The view of the input that `link` names, here or further up. Panics if
+    /// there is no such output, or not below the split of its frame.
+    pub(crate) fn input<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
+        if link.levels() == 0 {
+            return In::new(self.output(link), now);
+        }
+        self.outer(link, now)
+    }
+
+    /// The view of an input outside the reader's graph.
+    // Not in line: most readers have no such input, and their code stays short.
+    #[inline(never)]
+    fn outer<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
+        const NO_HOST: &str = "there is no host so many levels up";
+        let mut up = self.up.expect(NO_HOST);
+        // It is the reader's own graph that counts, however far out this leads.
+        let started = up.started;
+        for _ in 1..link.levels() {
+            up = up.host.up.expect(NO_HOST);
+        }
+        let place = if let Some(split) = link.split() {
+            let split = usize::from(split);
+            // A graph that started now held nothing that it could lose.
+            let first = started == now;
+            let left = if first { In::absent() } else { In::gone(now) };
+            let slot = match up.slots[split] {
+                ABSENT => return In::absent(),
+                GONE => return left,
+                slot => slot,
+            };
+            let Split { place, keys, .. } = up.splits[split];
+            let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
+            let Some(place) = place.filter(|_| held) else {
+                // It left in this cycle, and the host will have no turn any more:
+                // the key did, or the dictionary, which was itself an entry. If
+                // it had no value, none is lost (END-5).
+                let valid = up.valid & 1 << split != 0;
+                return if valid { left } else { In::absent() };
+            };
+            let place: &'c Stamped<Dict<T>> =
+                place.downcast_ref().expect("the split is of this type");
+            place.inside().entry(slot)
+        } else {
+            up.host.output(link)
+        };
+        In::outside(place, now, started)
+    }
+}
+
+/// Tells what is new at an input whose type is not known here, and whether it is
+/// valid. The view is that of the graph that the [`Lower`] is of.
+pub(crate) type Tell = Box<dyn Fn(&Lower<'_>, Time) -> (News, bool) + Send + Sync>;
+
+/// Makes the [`Tell`] of a link.
+pub(crate) fn tell<T: Stored>(link: Link<T>) -> Tell {
+    Box::new(move |lower, now| {
+        let input = lower.input(link, now);
+        (input.news(), input.valid())
+    })
+}

@@ -1,6 +1,7 @@
-// `bytes` over Abseil's Cord (bytes.h). The one file of the library that includes Abseil. CMakeLists.txt compiles it
+// `bytes` over Abseil's Cord (bytes.h), and how a buffer of a pool becomes one (buffer_pool.h). The one file of the library that includes Abseil. CMakeLists.txt compiles it
 // with hidden visibility, as what Abseil's headers define inline is instantiated here.
 #include <hglrt/bytes.h>
+#include <hglrt/run_pools.h>
 
 #include <hgraph/types/primitive_types.h>
 #include <hgraph/types/value/binary_codec.h>
@@ -17,6 +18,8 @@
 #include <mutex>
 #include <new>
 #include <ostream>
+#include <stdexcept>
+#include <utility>
 
 namespace hglrt {
 
@@ -36,6 +39,11 @@ constexpr std::size_t copied_by_abseil = 2048;
 
 /// What part of a block is short: it is copied, and the block it is in is not kept for it, nor given on with it.
 constexpr std::size_t short_share = 8;
+/// The size of a full block of a value that `+=` writes: a buffer of the run's own pool.
+constexpr std::size_t full_block = pool_settings{}.buffer_size;
+/// The most octets that the last block, which `+=` still writes to, has. It is ordinary memory, a block of Abseil's,
+/// and what fills it is moved into a buffer of the pool.
+constexpr std::size_t open_most = absl::CordBuffer::MaximumPayload(full_block);
 /// The most octets that are copied where a longer value shares its blocks: a short part of a full block of Abseil's.
 constexpr std::size_t short_part = absl::CordBuffer::kDefaultLimit / short_share;
 
@@ -61,7 +69,16 @@ void put(absl::CordBuffer& block, const absl::Cord& more) {
     }
 }
 
-/// Puts a copy of `more`, of no more than a full block, after `value`, in a block of its own and of its size.
+/// Copies the octets of `from` to `to`, and gives the end of them there.
+char* copied_to(char* to, const absl::Cord& from) {
+    for (const std::string_view octets : from.Chunks()) {
+        to = std::copy(octets.begin(), octets.end(), to);
+    }
+    return to;
+}
+
+/// Puts a copy of `more`, of no more than a full block of Abseil's, after `value`, in a block of its own and of its
+/// size.
 void append_block(absl::Cord& value, const absl::Cord& more) {
     absl::CordBuffer block = absl::CordBuffer::CreateWithDefaultLimit(more.size());
     put(block, more);
@@ -79,10 +96,7 @@ absl::Cord one_block_of(const absl::Cord& value) {
         return one;
     }
     auto memory = std::make_unique_for_overwrite<char[]>(value.size());
-    char* at = memory.get();
-    for (const std::string_view block : value.Chunks()) {
-        at = std::copy(block.begin(), block.end(), at);
-    }
+    (void)copied_to(memory.get(), value);
     const std::string_view block{memory.get(), value.size()};
     return absl::MakeCordFromExternal(block, [memory = std::move(memory)] {});
 }
@@ -232,10 +246,15 @@ void bytes::append(const bytes& more) {
         open_ = 0;
         return;
     }
+    if (open_ + more.size() > open_most && fill_buffer(more)) {
+        return;
+    }
     const absl::Cord& octets = access::cord(more);
     // The last block with what it holds, where it is this value's alone and has the room, and else a new one. Each new
-    // one has twice the size of the last, up to that of a full block.
-    absl::CordBuffer block = value.GetAppendBuffer(2 * std::max(open_, octets.size()), octets.size());
+    // one has twice the size of the last, up to that of a full block. Of a size between, Abseil would take the half.
+    const std::size_t wanted = 2 * std::max(open_, octets.size());
+    absl::CordBuffer block = value.GetCustomAppendBuffer(
+        full_block, wanted > absl::CordBuffer::kDefaultLimit ? full_block : wanted, octets.size());
     if (block.length() == 0 && !value.empty() && value.size() <= short_part) {
         // A short value stays one block, which grows.
         block = absl::CordBuffer::CreateWithDefaultLimit(2 * (value.size() + octets.size()));
@@ -245,6 +264,31 @@ void bytes::append(const bytes& more) {
     put(block, octets);
     open_ = block.length();
     value.Append(std::move(block));
+}
+
+/// Moves the last block, which has no room for the short `more`, into a buffer of the run's own pool, with as much of
+/// `more` as fits, and opens a full block for the rest, an octet at least: the next octets then go on there, where
+/// after none they would begin a small one. It does nothing, and says so, where no run is under way, or a
+/// constant is evaluated, whose blocks come from no pool (TYPE-24, condition 3).
+bool bytes::fill_buffer(const bytes& more) {
+    if (making != detail::constant_stage::none || run_pools::current() == nullptr) {
+        return false;
+    }
+    absl::Cord& value = access::cord(*this);
+    const absl::Cord& octets = access::cord(more);
+    open_buffer buffer = run_pools::own().take();
+    const std::size_t taken = std::min(octets.size() - 1, buffer.capacity() - open_);
+    char* const end = copied_to(buffer.data(), value.Subcord(value.size() - open_, open_));
+    (void)copied_to(end, octets.Subcord(0, taken));
+    bytes full = std::move(buffer).close(open_ + taken);
+    // Made before the value changes: where the system has no memory for it, the value and `open_` stay as they were.
+    absl::CordBuffer block = absl::CordBuffer::CreateWithCustomLimit(full_block, full_block);
+    put(block, octets.Subcord(taken, octets.size() - taken));
+    value.RemoveSuffix(open_);
+    value.Append(std::move(access::cord(full)));
+    open_ = block.length();
+    value.Append(std::move(block));
+    return true;
 }
 
 bytes bytes::joined(const bytes& more) const {
@@ -306,6 +350,23 @@ bool bytes::equals(const bytes& other) const noexcept { return access::cord(*thi
 
 std::strong_ordering bytes::compared(const bytes& other) const noexcept {
     return access::cord(*this).Compare(access::cord(other)) <=> 0;
+}
+
+bytes open_buffer::close(std::size_t size) && {
+    if (data_ == nullptr || size > capacity()) {
+        throw std::invalid_argument("hglrt: a buffer is closed with more octets than it has, or a second time");
+    }
+    open_buffer closed{std::move(*this)};
+    const std::string_view whole{closed.data_, closed.capacity()};
+    if (size <= whole.size() / short_share) {
+        return bytes{whole.substr(0, size)};
+    }
+    // The block is the whole buffer, so that Abseil's estimate of what a part of it keeps counts all of it.
+    absl::Cord block = absl::MakeCordFromExternal(whole, [closed = std::move(closed)] {});
+    block.RemoveSuffix(whole.size() - size);
+    bytes value;
+    bytes::access::cord(value) = std::move(block);
+    return value;
 }
 
 std::ostream& bytes::written(std::ostream& out) const { return out << hgraph::Bytes{text()}; }
