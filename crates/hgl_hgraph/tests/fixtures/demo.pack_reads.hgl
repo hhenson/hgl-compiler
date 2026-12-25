@@ -209,3 +209,37 @@ test a_packed_dictionary_reports_a_partial_entry {
     ]) == [false, true]
 }
 # eval-run: compiler, 15 tests: baseline 2026-12-06
+
+# FN-19, TIME-1 and ERR-14: an entry read whole takes the form of its place.
+# Written bare it is the argument it is in parentheses, at each position.
+const fn form_of(x: result<list<i64>, error>) -> str =>
+    if is_ok(x) { "ok" } else { x.error.code }
+const fn second_form(n: i64, x: result<list<i64>, error>) -> str => form_of(x)
+
+fn first_bare(parts: ...list<i64>) -> str {
+    when { return form_of(parts[0]) }
+}
+fn second_bare(parts: ...list<i64>) -> str {
+    when { return second_form(1, parts[0]) }
+}
+fn first_grouped(parts: ...list<i64>) -> str {
+    when { return form_of((parts[0])) }
+}
+fn first_graph(items: list<i64>) -> str => first_bare(items)
+fn second_graph(items: list<i64>) -> str => second_bare(items)
+fn grouped_graph(items: list<i64>) -> str => first_grouped(items)
+
+test a_bare_entry_takes_the_form_of_its_place {
+    assert eval first_graph(items: [
+        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
+        delta<list<i64>>(updated: [0: 9]),
+    ]) == ["value.unset_read", "ok"]
+    assert eval second_graph(items: [
+        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
+        delta<list<i64>>(updated: [0: 9]),
+    ]) == ["value.unset_read", "ok"]
+    assert eval grouped_graph(items: [
+        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
+        delta<list<i64>>(updated: [0: 9]),
+    ]) == ["value.unset_read", "ok"]
+}

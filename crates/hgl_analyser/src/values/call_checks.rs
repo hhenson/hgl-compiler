@@ -107,6 +107,9 @@ impl<'a> Typer<'a> {
         };
         self.wake_durations(&selected, &sites);
         self.service_options(&selected, &sites);
+        if self.reserved_format_keys(kind, &sites) {
+            return;
+        }
         self.format_arguments(kind, &sites);
     }
 
@@ -482,7 +485,7 @@ impl<'a> Typer<'a> {
                         | ExprKind::PackEntry { .. }
                 )
             {
-                self.retract_unproven_reads(&argument.value);
+                self.retract_unproven_reads(self.construct_reported, &argument.value);
             }
             let takes = format!("the `var` parameter `{}` of `{callee}`", parameter.name);
             // "that holds an ordinary value of the parameter's type":

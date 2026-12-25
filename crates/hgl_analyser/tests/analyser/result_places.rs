@@ -514,3 +514,44 @@ const fn make(items: result<list<i64>, error>) -> i64 {
     });
     assert_eq!(constructs, 1);
 }
+
+/// ERR-15: "a property is read and not assigned". A write through one is
+/// reported once, where it stands, whether it is assigned or given to a
+/// `var` parameter, through a nested result, and again at the next write
+/// (#1764).
+#[test]
+fn a_write_through_a_result_property_is_reported_once() {
+    let checked = module(
+        r#"struct Row { qty: i64 }
+const fn bump(var x: i64) { x += 1 }
+const fn assigned(var held: result<result<Row, error>, error>) {
+    held.value.qty = 1
+}
+const fn given(var held: result<result<Row, error>, error>) {
+    bump(held.value.qty)
+}
+const fn repeated(var held: result<i64, error>) {
+    held.value = 1
+    held.value = 2
+    bump(held.value)
+}
+"#,
+    );
+    let codes: Vec<String> = checked
+        .findings
+        .iter()
+        .map(|finding| format!("{} {}", finding.at, finding.code))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "m.hgl:5:5 name/binding.immutable",
+            "m.hgl:8:10 name/binding.immutable",
+            "m.hgl:11:5 name/binding.immutable",
+            "m.hgl:12:5 name/binding.immutable",
+            "m.hgl:13:10 name/binding.immutable",
+        ],
+        "{}",
+        checked.report
+    );
+}

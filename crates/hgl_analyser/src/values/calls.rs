@@ -2171,8 +2171,9 @@ impl<'a> Typer<'a> {
             self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs), &given);
         }
         // ERR-9: a rejection already reported here must not be diagnosed
-        // again by the graph when its pack settles.
-        if pack_pending
+        // again, by the graph when its pack settles or by the instance of
+        // a callback and the inputs a pack keeps for it.
+        if (pack_pending || !type_packs.is_empty())
             && (faulty
                 || self.results.diagnostics.as_slice()[reported..]
                     .iter()

@@ -688,3 +688,22 @@ fn a_reflected_anonymous_function_may_still_compose() {
     let (_, taken) = callback(&checked, "g");
     assert!(!taken.value, "{taken:?}");
 }
+
+/// ERR-9: a call whose callback is refused is not also reported for the
+/// pack its arguments were to fill (#713).
+#[test]
+fn a_refused_callback_has_one_report() {
+    let checked = module(
+        r#"const fn identity<T>(value: T) -> T => value
+const fn invoke<...Ps, ...As>(f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+test bad { assert invoke(identity<f64>, value: 1) == 1 }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 type/type.mismatch FN-17"],
+        "{}",
+        checked.report
+    );
+}
