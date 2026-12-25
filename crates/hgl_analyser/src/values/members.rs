@@ -772,7 +772,8 @@ impl<'a> Typer<'a> {
             let (kind, ty) = self.pack_entry(pack, named, index);
             let at = node.at();
             let input = self.is_temporal_input(pack);
-            let child = self.reads_children() && self.continues_chain(node, &ty);
+            let child = self.reads_children()
+                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child

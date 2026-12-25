@@ -145,6 +145,8 @@ pub(super) enum Step {
 pub(super) enum WrittenStep {
     /// A member, by the name written.
     Member(String),
+    /// A member whose name each instance gives (GEN-8c).
+    InstanceMember(ConstantValue),
     /// A constant index or key. It can name a generic value parameter.
     Constant(ConstantValue),
     /// An index known only when the program runs (TIME-1).
@@ -156,7 +158,10 @@ impl PartialEq for WrittenStep {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Member(left), Self::Member(right)) => left == right,
-            (Self::Constant(left), Self::Constant(right)) => left.same(right) == Some(true),
+            (Self::Constant(left), Self::Constant(right))
+            | (Self::InstanceMember(left), Self::InstanceMember(right)) => {
+                left.same(right) == Some(true)
+            }
             (Self::Runtime, Self::Runtime) => true,
             _ => false,
         }
@@ -171,6 +176,9 @@ impl WrittenStep {
         match (self, guard) {
             (Self::Member(read), Self::Member(guard)) => read == guard,
             (Self::Constant(read), Self::Constant(guard)) => read.equals(guard) != Some(false),
+            // GEN-8c: the instance says which member it is.
+            (Self::InstanceMember(_), Self::Member(_) | Self::InstanceMember(_))
+            | (Self::Member(_), Self::InstanceMember(_)) => true,
             _ => false,
         }
     }

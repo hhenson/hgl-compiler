@@ -906,6 +906,298 @@ fn scheduled_in_a_cold_test_query() {
     );
 }
 
+/// GEN-19b, GEN-19c: in a hook `getattr_(quote, "bid")` is the read
+/// `quote.bid`, a child: it is admitted, named as an endpoint, bound and
+/// designated as the dot is, the name of a field loop's pass among the
+/// constants, and a generic value parameter in each instance.
+#[test]
+fn a_written_member_read_in_a_hook_reads_the_child() {
+    let declared = "struct Quote {\n    bid: i64\n    ask: i64\n}\n";
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn guarded(quote: Quote) -> i64 {\n",
+            "    when valid(quote.bid) { return getattr_(quote, \"bid\") }\n",
+            "}\n",
+            "fn typed(quote: Quote) -> i64 {\n",
+            "    when valid(quote.bid) { return getattr_<Quote, i64>((quote), \"bid\") }\n",
+            "}\n",
+            "fn ticked(quote: Quote) -> i64 {\n",
+            "    when modified(quote.bid) { return getattr_(quote, \"bid\") }\n",
+            "}\n",
+            "fn named(quote: Quote) -> i64 {\n",
+            "    when valid(getattr_(quote, \"bid\")) && modified(getattr_(quote, \"bid\")) {\n",
+            "        return delta_value(getattr_(quote, \"bid\"))\n",
+            "    }\n",
+            "}\n",
+            "fn aliased(quote: Quote) -> i64 {\n",
+            "    when valid(quote) {\n",
+            "        let e = getattr_(quote, \"bid\")\n",
+            "        if valid(e) { return e }\n",
+            "    }\n",
+            "}\n",
+            "fn chosen(ref quote: Quote) -> ref i64 {\n",
+            "    when { return getattr_(quote, \"bid\") }\n",
+            "}\n",
+            "fn total(quote: Quote) -> i64 {\n",
+            "    when valid(quote) {\n",
+            "        var sum = 0\n",
+            "        for name in quote {\n",
+            "            if valid(getattr_(quote, name)) { sum += getattr_(quote, name) }\n",
+            "        }\n",
+            "        return sum\n",
+            "    }\n",
+            "}\n",
+            "fn nested(rows: list<Quote, 2>, i: i64) -> i64 {\n",
+            "    when valid(rows) && valid(i) { return getattr_(rows[i], \"bid\") }\n",
+            "}\n",
+            "fn generic<const f: str>(quote: Quote) -> i64 {\n",
+            "    when valid(getattr_(quote, f)) { return getattr_(quote, f) }\n",
+            "}\n",
+            "fn wired(quote: Quote) -> i64 => generic<\"bid\">(quote)\n",
+        )
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn other(quote: Quote) -> i64 {\n",
+            "    when valid(quote.bid) { return getattr_(quote, \"ask\") }\n",
+            "}\n",
+            "fn generic<const f: str>(quote: Quote) -> i64 {\n",
+            "    when valid(quote.bid) { return getattr_(quote, f) }\n",
+            "}\n",
+            "fn wired(quote: Quote) -> i64 => generic<\"ask\">(quote)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:36 phase/payload.unguarded TIME-1",
+            "m.hgl:12:34 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-12, CTRL-15, TIME-1: `for name in quote` in a hook takes the
+/// names from the type and reads nothing of `quote`, so the loop needs no
+/// guard. Each field its body reads needs its own.
+#[test]
+fn a_loop_over_field_names_in_a_hook_reads_no_field() {
+    let declared = concat!(
+        "struct Quote {\n    bid: i64\n    ask: i64\n}\n",
+        "struct Book {\n    quote: Quote\n    last: atomic<Quote>\n}\n",
+    );
+    // A loop with no guard over it, on each way a struct is named.
+    let accepted = [
+        ("quote: Quote", "quote"),
+        ("quote: Quote", "(quote)"),
+        ("ref quote: Quote", "quote"),
+        ("quote: atomic<Quote>", "quote"),
+        ("book: Book", "book.quote"),
+        ("book: Book", "book.last"),
+        ("book: Book", "getattr_(book, \"quote\")"),
+        ("rows: list<Quote, 2>", "rows[0]"),
+        ("rows: list<Quote, 2>, const i: i64", "rows[i]"),
+        ("rows: dict<str, Quote>", "rows[\"a\"]"),
+    ];
+    for (input, over) in accepted {
+        let checked = module(&format!(
+            "{declared}fn names({input}, tick: i64) -> str {{\n    when valid(tick) {{\n        \
+             var text = \"\"\n        for name in {over} {{ text += name }}\n        \
+             return text\n    }}\n}}\n"
+        ));
+        assert!(checked.summary().is_empty(), "{over}: {}", checked.report);
+    }
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn unguarded(quote: Quote) -> i64 {\n",
+            "    when valid(quote.bid) {\n",
+            "        var sum = 0\n",
+            "        for name in quote { sum += getattr_(quote, name) }\n",
+            "        return sum\n",
+            "    }\n",
+            "}\n",
+            // A second name binds each field's value.
+            "fn paired(quote: Quote) -> i64 {\n",
+            "    when valid(quote) {\n",
+            "        var sum = 0\n",
+            "        for name, value in quote { sum += value }\n",
+            "        return sum\n",
+            "    }\n",
+            "}\n",
+            // A list's elements are read, whatever the loop names.
+            "fn elements(rows: list<i64, 2>) -> i64 {\n",
+            "    when valid(rows) {\n",
+            "        var sum = 0\n",
+            "        for row in rows { sum += row }\n",
+            "        return sum\n",
+            "    }\n",
+            "}\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:36 phase/payload.unguarded TIME-1",
+            "m.hgl:20:28 phase/payload.unguarded TIME-1",
+            "m.hgl:27:20 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-12, FN-16, TIME-5: what a loop over field names in a hook still
+/// rejects: an index on the way to the struct with no guard, any loop over
+/// an input in `start`, and a second name over a `ref` parameter.
+#[test]
+fn a_loop_over_field_names_in_a_hook_reads_its_index_and_no_input_in_start() {
+    let declared = "struct Quote {\n    bid: i64\n    ask: i64\n}\n";
+    let looped = |input: &str, head: &str, names: &str| {
+        module(&format!(
+            "{declared}fn f({input}, tick: i64) -> str {{\n    when valid(tick) {{\n        \
+             var text = \"\"\n        for {names} in {head} {{ text += name }}\n        \
+             return text\n    }}\n}}\n"
+        ))
+        .summary()
+    };
+    assert_eq!(
+        looped("rows: list<Quote, 2>, i: i64", "rows[i]", "name"),
+        ["m.hgl:9:26 phase/payload.unguarded TIME-4"]
+    );
+    assert_eq!(
+        looped("ref quote: Quote", "quote", "name, value"),
+        ["m.hgl:9:28 phase/ref.read FN-16"]
+    );
+    let checked = module(&format!(
+        "{declared}fn f(quote: Quote) -> i64 {{\n    state n: i64 = 0\n    start {{\n        \
+         for name in quote {{ n += 1 }}\n    }}\n    when valid(quote.bid) {{ return n }}\n}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:21 phase/input.lifecycle TIME-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8c, TIME-9, TIME-5, FN-16: with a name each instance gives, the
+/// written call is a child only where its base has children, and what holds
+/// of every child is judged where the function is declared.
+#[test]
+fn a_member_an_instance_names_is_judged_as_a_child_where_it_is_declared() {
+    let declared = concat!(
+        "struct Quote {\n    bid: i64\n    ask: i64\n}\n",
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy\n",
+    );
+    let given = |input: &str, body: &str| {
+        module(&format!(
+            "{declared}fn f<const f: str>({input}) -> i64 {{\n    {body}\n}}\n"
+        ))
+        .summary()
+    };
+    for operation in ["valid", "modified"] {
+        for input in ["x: Side", "x: atomic<Quote>"] {
+            assert_eq!(
+                given(
+                    input,
+                    &format!("when {operation}(getattr_(x, f)) {{ return 1 }}")
+                )
+                .iter()
+                .filter(|report| report.contains("phase/endpoint.argument TIME-9"))
+                .count(),
+                1,
+                "{operation} of a {input}"
+            );
+        }
+        assert!(
+            given(
+                "x: Quote",
+                &format!("when {operation}(getattr_(x, f)) {{ return 1 }}")
+            )
+            .is_empty(),
+            "{operation}"
+        );
+    }
+    assert_eq!(
+        given(
+            "x: Quote",
+            "start { let a = valid(getattr_(x, f)) }\n    when valid(x) { return 1 }"
+        ),
+        ["m.hgl:9:21 phase/input.lifecycle TIME-5"]
+    );
+    for read in ["getattr_(x, f)", "delta_value(getattr_(x, f))"] {
+        let found = given(
+            "ref x: Quote",
+            &format!("when {{ let a: i64 = {read}\n        return 1 }}"),
+        );
+        assert!(
+            matches!(found.as_slice(), [report] if report.contains("phase/ref.read FN-16")),
+            "{read}: {found:?}"
+        );
+    }
+    assert!(
+        given(
+            "x: list<Quote, 2>, i: i64",
+            "when valid(x) && valid(i) {\n        let e = getattr_(x[i], f)\n        \
+             if valid(e) { return e }\n    }"
+        )
+        .is_empty()
+    );
+}
+
+/// GEN-8, TIME-1, FN-16: written generic arguments leave the read of a
+/// child what the dot's is, so its admission is judged, a nullable field's
+/// too, and a `ref` parameter's child is not read.
+#[test]
+fn a_member_read_with_written_generics_is_admitted_as_the_dot_is() {
+    let declared = "struct Quote {\n    bid: i64?\n    ask: result<i64, error>\n}\n";
+    let read = |input: &str, guard: &str, call: &str| {
+        module(&format!(
+            "{declared}fn f({input}) -> i64 {{\n    when {guard}{{\n        let a = {call}\n        \
+             return 1\n    }}\n}}\n"
+        ))
+        .summary()
+    };
+    for (types, name) in [
+        ("Quote, i64?", "bid"),
+        ("Quote, result<i64, error>", "ask"),
+        ("Quote?, i64?", "bid"),
+    ] {
+        let call = format!("getattr_<{types}>(x, \"{name}\")");
+        assert!(
+            read("x: Quote", &format!("valid(x.{name}) "), &call).is_empty(),
+            "{call}"
+        );
+        assert_eq!(
+            read("x: Quote, t: i64", "valid(t) ", &call),
+            read("x: Quote, t: i64", "valid(t) ", &format!("x.{name}")),
+            "{call}"
+        );
+        assert_eq!(
+            read("ref x: Quote", "", &call),
+            read("ref x: Quote", "", &format!("x.{name}")),
+            "{call}"
+        );
+    }
+    // V is the field's type: a result is not converted (GEN-8).
+    for (types, name) in [("Quote, i64", "bid"), ("Quote, i64", "ask")] {
+        assert_eq!(
+            read(
+                "x: Quote, t: i64",
+                "valid(t) ",
+                &format!("getattr_<{types}>(x, \"{name}\")")
+            ),
+            ["m.hgl:8:17 type/type.mismatch EXPR-5"]
+        );
+    }
+}
+
 /// TIME-3: `modified([])` is warned of where the node "uses the one it
 /// injects neither in `start` nor in a handler whose header subscribes to an
 /// input and has no `scheduled()` alone or as a top-level conjunct". The

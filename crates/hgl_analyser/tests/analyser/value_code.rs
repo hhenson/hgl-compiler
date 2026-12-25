@@ -192,6 +192,184 @@ fn a_constant_getattr_name_keeps_a_program_candidate() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// GEN-19b, GEN-8c: a generic value parameter is a constant of the callee,
+/// so `getattr_(p, f)` is the member read each instance names.
+#[test]
+fn a_generic_value_parameter_names_a_member() {
+    let checked = module(concat!(
+        "struct P {\n    x: i64\n    s: str\n}\n",
+        "const fn ge<const f: str>(p: P) -> i64 => getattr_(p, f)\n",
+        "const fn gn<const f: str>(p: P) -> i64 => getattr_(name: f, value: p)\n",
+        "const fn gt<T, const f: str>(p: T) -> i64 requires T in struct => getattr_(p, f)\n",
+        "fn node<const f: str>(p: P) -> i64 => getattr_(p, f)\n",
+        "const fn uses(p: P) -> i64 => ge<\"x\">(p) + gn<\"x\">(p) + gt<P, \"x\">(p)\n",
+        "fn wired(p: P) -> i64 => node<\"x\">(p)\n",
+        "const fn runtime(p: P, name: str) -> i64 => getattr_(p, name)\n",
+        "const fn missing(p: P) -> i64 => ge<\"z\">(p)\n",
+        "const fn typed(p: P) -> i64 => ge<\"s\">(p)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:45 operator/operator.no_candidate GEN-5",
+            "m.hgl:13:34 name/member.unknown EXPR-7",
+            "m.hgl:14:32 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-19b, GEN-19 condition 6, GEN-8: the call that writes its generic
+/// arguments is the same member read, and no candidate a program declares
+/// takes it. The arguments written are held to the value and the field.
+#[test]
+fn a_member_read_can_write_its_generic_arguments() {
+    let declared = "impl const fn getattr_<C>(value: C, const name: str) -> f64 => 100.0\n";
+    for candidate in ["\n", declared] {
+        let checked = module(&format!(
+            "{candidate}{}",
+            concat!(
+                "struct Quote {\n    bid: f64\n    ask: f64\n}\n",
+                "const fn both(q: Quote) -> f64 => getattr_<Quote, f64>(q, \"bid\")\n",
+                "const fn first(q: Quote) -> f64 => getattr_<Quote>(q, \"bid\")\n",
+                "const fn maybe(q: Quote?) -> f64 => getattr_<Quote, f64>(q, \"bid\")\n",
+                "fn wired(q: Quote) -> f64 => getattr_<Quote, f64>(q, \"bid\")\n",
+                "const fn of<S>(v: S) -> f64 requires S in struct => getattr_<S, f64>(v, \"bid\")\n",
+                "const fn uses(q: Quote) -> f64 => of(q)\n",
+                "const fn missing(q: Quote) -> f64 => getattr_<Quote, f64>(q, \"mid\")\n",
+                "const fn texts(q: Quote) -> str => getattr_<Quote, str>(q, \"bid\")\n",
+                "const fn value(q: Quote) -> f64 => getattr_<str, f64>(q, \"bid\")\n",
+                "const fn count(q: Quote) -> f64 => getattr_<Quote, f64, f64>(q, \"bid\")\n",
+            )
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:13:62 name/member.unknown EXPR-7",
+                "m.hgl:14:36 type/type.mismatch EXPR-5",
+                "m.hgl:15:55 type/type.mismatch EXPR-5",
+                "m.hgl:16:36 type/generic.argument_count GEN-8",
+            ],
+            "{}",
+            checked.report
+        );
+        let mut calls = 0;
+        walk_statement_nodes(&body(&checked, "both").statements, &mut |node| {
+            calls += usize::from(matches!(
+                node,
+                Node::Expression(expr) if matches!(expr.kind, ExprKind::Call { .. })
+            ));
+        });
+        assert_eq!(calls, 0, "the field is read, and no candidate called");
+    }
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy\n",
+        "const fn bought(side: Side) -> bool => getattr_<Side, bool>(side, \"buy\")\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-8, GEN-19b: the generic arguments of a field loop's read are judged
+/// where the generic function is declared, and its field in each instance.
+/// A result is of the field's own type, and a struct given as its parent
+/// has the parent's fields.
+#[test]
+fn a_member_reads_written_generic_arguments_are_judged_in_every_form() {
+    let looped = |call: &str| {
+        module(&format!(
+            "struct Quote {{ bid: i64 }}\nconst fn f<S>(v: S) -> i64 requires S in struct {{\n    \
+             for name in v {{ let x = {call} }}\n    return 0\n}}\n\
+             const fn uses(q: Quote) -> i64 => f(q)\n"
+        ))
+        .summary()
+    };
+    assert_eq!(
+        looped("getattr_<S, i64, i64>(v, name)"),
+        ["m.hgl:4:29 type/generic.argument_count GEN-8"]
+    );
+    assert_eq!(
+        looped("getattr_<1, 2>(v, name)"),
+        [
+            "m.hgl:4:38 type/generic.argument_kind GEN-14",
+            "m.hgl:4:41 type/generic.argument_kind GEN-14",
+        ]
+    );
+    assert_eq!(
+        looped("getattr_<str, i64>(v, name)"),
+        [
+            "m.hgl:4:48 type/type.mismatch EXPR-5",
+            "m.hgl:7:35 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert!(looped("getattr_<S, i64>(v, name)").is_empty());
+    assert_eq!(
+        looped("getattr_<S, str>(v, name)"),
+        ["m.hgl:7:35 type/type.mismatch EXPR-5"]
+    );
+    let checked = module(concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Quote: Base { bid: i64 }\n",
+        "const fn parent(q: Quote) -> i64 => getattr_<Base, i64>(q, \"id\")\n",
+        "const fn own(q: Quote) -> i64 => getattr_<Base, i64>(q, \"bid\")\n",
+        "const fn wider(q: Quote) -> i64? => getattr_<Quote, i64?>(q, \"bid\")\n",
+        "const fn float(q: Quote) -> f64 => getattr_<Quote, f64>(q, \"bid\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:57 name/member.unknown EXPR-7",
+            "m.hgl:6:37 type/type.mismatch EXPR-5",
+            "m.hgl:7:36 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7e, GEN-19 condition 6: an instance whose type is a struct reads the
+/// field, whatever generic candidate the declaration could select. One
+/// whose type has no members keeps the candidate.
+#[test]
+fn an_instance_reads_the_member_of_its_struct() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_<C>(value: C, const name: str) -> f64 => 100.0\n",
+        "const fn open<S>(v: S) -> f64 => getattr_(v, \"bid\")\n",
+        "const fn listed<S>(v: S) -> f64 requires S in {Quote} => getattr_(v, \"bid\")\n",
+        "const fn stated<S>(v: S) -> f64 requires getattr_(S, str) -> f64 => getattr_(v, \"bid\")\n",
+        "fn graph<S>(v: S) -> f64 => getattr_(v, \"bid\")\n",
+        "const fn mid<S>(v: S) -> f64 => getattr_(v, \"mid\")\n",
+        "const fn uses(q: Quote) -> f64 => open(q) + listed(q) + stated(q)\n",
+        "fn wired(q: Quote) -> f64 => graph(q)\n",
+        "const fn side(s: Side) -> f64 => open(s) + mid(s)\n",
+        "const fn missing(q: Quote) -> f64 => mid(q)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:13:38 name/member.unknown EXPR-7"],
+        "{}",
+        checked.report
+    );
+    // GEN-3: with no candidate declared, listed structs that each have the
+    // member admit the read; one that lacks it rejects where it is declared.
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Flat { z: f64 }\n",
+        "const fn listed<S>(v: S) -> f64 requires S in {Quote} => getattr_(v, \"bid\")\n",
+        "const fn lacks<S>(v: S) -> f64 requires S in {Quote, Flat} => getattr_(v, \"bid\")\n",
+        "const fn uses(q: Quote) -> f64 => listed(q)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:63 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-16: in a generic body, an `if` on the names of field loops has
 /// its branch selected and checked in each instance; here only the
 /// matching pass of the inner loop reads both fields.
