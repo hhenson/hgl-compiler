@@ -1188,6 +1188,106 @@ test relayed {
     });
 }
 
+/// SVC-35, GEN-7, SVC-13: an unmade bound adaptor that calls no service still
+/// checks `GEN-7` body obligations and channel call sites (hgl-compiler#3054).
+#[test]
+fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
+    let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
+        format!(
+            r#"{header}
+const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+feed numbers<T, const K: i64>() -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+adaptor bad<T, const K: i64> serves numbers<T, K> {{
+    let checked = {body_call}
+    numbers = quiet(checked + K)
+}}
+fn entry() -> {ty} => numbers<{ty}, {arg}>()
+{footer}
+"#
+        )
+    };
+    let in_test = (
+        "module m",
+        "test t {\n    bind bad\n    let seen = eval entry()\n}",
+    );
+    let in_app = ("application m", "bind bad\neval entry()");
+
+    // Rejected `GEN-7` body in an unmade bound adaptor (direct and indirect,
+    // test and application), plus made generic binding in an application.
+    for (arg, call, (header, footer)) in [
+        ("N + 1", "need_add<T>()", in_test),
+        ("N + 1", "mid<T>()", in_test),
+        ("N + 1", "need_add<T>()", in_app),
+        ("2", "need_add<T>()", in_app),
+    ] {
+        let text = gen7(header, "bool", arg, call, footer);
+        let failed = failures(&[("m.hgl", &text)]);
+        assert_eq!(failed.len(), 1, "{header} {arg} {call}: {failed:#?}");
+        assert!(
+            failed[0].starts_with("requires.unmet"),
+            "{header} {arg} {call}: {failed:#?}"
+        );
+    }
+
+    // Valid generic arguments pass `hgl check` even when the adaptor is unmade.
+    for (header, footer) in [in_test, in_app] {
+        let text = gen7(header, "i64", "N + 1", "need_add<T>()", footer);
+        let failed = failures(&[("m.hgl", &text)]);
+        assert!(failed.is_empty(), "{header}: {failed:#?}");
+    }
+
+    // SVC-13 item 2: channel call sites are checked on unmade and explicit
+    // generic adaptor bindings alike.
+    let channels = |bind: &str, arg: &str| {
+        format!(
+            r#"module m
+const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+feed heard<const K: i64, const M: i64>() -> i64
+channel wire(send: i64) -> i64
+adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{
+    for i in 0..<K {{ let got = wire(i) }}
+    heard = M
+}}
+adaptor echo serves wire {{ wire = wire.send }}
+test t {{
+    bind {bind}
+    bind echo
+    let seen = eval heard<{arg}>()
+}}
+"#
+        )
+    };
+    for (bind, arg) in [
+        ("repeated", "2, N + 1"),
+        ("repeated<2, N + 1>", "2, N + 1"),
+        ("repeated<2, 1>", "2, 1"),
+    ] {
+        let failed = failures(&[("m.hgl", &channels(bind, arg))]);
+        assert_eq!(failed.len(), 1, "{bind} <{arg}>: {failed:#?}");
+        assert!(
+            failed[0].starts_with("channel.call SVC-13 `wire(i)`"),
+            "{bind} <{arg}>: {failed:#?}"
+        );
+    }
+    let unmade_channel = failures(&[("m.hgl", &channels("repeated", "1, N + 1"))]);
+    assert_eq!(unmade_channel.len(), 1, "{unmade_channel:#?}");
+    assert!(
+        unmade_channel[0].starts_with("admission.graph_unmade SVC-11 `bind repeated`"),
+        "{unmade_channel:#?}"
+    );
+}
+
 /// A program with no service has no plan, and is lowered as before.
 #[test]
 fn a_program_with_no_service_has_no_plan() {

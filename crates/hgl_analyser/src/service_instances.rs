@@ -16,11 +16,11 @@
 //! them to each use. The analyser settles what a `serves` writes; this
 //! module only reads it.
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostics, Location, Severity};
 
 use crate::declared::placed;
-use crate::hir::{Bind, Stmt, TypePackArgument};
-use crate::instance_set::bounded_instance_key;
+use crate::hir::{Bind, Callee, Expr, ExprKind, Stmt, TypePackArgument};
+use crate::instance_set::{InstanceInputs, InstanceState, bounded_instance_key};
 use crate::program::{DeclarationKind, InterfaceKind, Program};
 use crate::services::{kind_of, lone_parameter, sent, signature_of};
 use crate::types::{Argument, Type};
@@ -207,5 +207,71 @@ impl Program {
                 Stmt::Bind(bind) => Some(*bind),
                 _ => None,
             })
+    }
+
+    /// Checks `GEN-7` body obligations for a batch of applied adaptor calls
+    /// (SVC-35, GEN-7).
+    pub fn check_adaptor_instances(&self, calls: &[&Expr], diagnostics: &mut Diagnostics) {
+        crate::values::check_bind_instances(self, calls, diagnostics);
+    }
+
+    /// Checks the body of an adaptor instantiation that `bind` makes
+    /// (SVC-35, GEN-7, SVC-13): `GEN-7` body rejection when `check_gen7` is
+    /// true, and channel call sites on the placed body.
+    pub fn check_adaptor_instance(
+        &self,
+        bind: &Bind,
+        check_gen7: bool,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let before = diagnostics.len();
+        if check_gen7 {
+            crate::values::check_bind_instances(self, &[&bind.call], diagnostics);
+        }
+        if diagnostics.len() != before {
+            return;
+        }
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &bind.call.kind
+        else {
+            return;
+        };
+        if callee.declaration() != Some(bind.adaptor) {
+            return;
+        }
+        let requirements = match callee {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements.as_slice()
+            }
+            _ => &[],
+        };
+        let constants = self
+            .call_const_inputs(callee, arguments)
+            .unwrap_or_default();
+        let inputs = InstanceInputs {
+            type_packs: callee.type_packs(),
+            constants: &constants,
+            test_candidates: callee.test_candidates(),
+            ..InstanceInputs::default()
+        };
+        let Some(id) = self.make_instance(bind.adaptor, callee.generics(), requirements, inputs)
+        else {
+            return;
+        };
+        let instance = self.instance(id);
+        if check_gen7 && instance.state() == InstanceState::Rejected {
+            for report in instance.reports() {
+                if report.severity == Severity::Error {
+                    let mut here = report
+                        .clone()
+                        .with_related(report.primary, "the instance's body rejects here");
+                    here.primary = bind.call.at;
+                    diagnostics.emit(here);
+                }
+            }
+            return;
+        }
+        self.check_channel_sites(bind.adaptor, instance.body(), diagnostics);
     }
 }

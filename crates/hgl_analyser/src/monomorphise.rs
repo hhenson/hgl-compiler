@@ -786,31 +786,46 @@ impl Monomorphised {
             });
         }
         // A taken default can introduce concrete calls and layouts that
-        // do not exist in the declaration's open expression (UNIT-8).
-        if !generics.is_empty()
-            || matches!(callee, Callee::Candidate { operator_generics, .. } if !operator_generics.is_empty())
-        {
+        // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
+        if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
+            let map: Vec<(Location, &GenericArgument)> = signature
+                .generics
+                .iter()
+                .map(|generic| generic.at)
+                .zip(generics)
+                .collect();
+            let packs = crate::pack_types::PackTypes::new(&signature.generics, callee.type_packs());
             // FN-11: a lifted call gives the default in place of an input
             // that is not valid too, so a connection does not leave it out.
             let kind = program.modules[*module].declarations[*declaration].kind;
             let lifted = kind.role() != Some(Role::Temporal);
             for (index, parameter) in signature.parameters.iter().enumerate() {
                 let key = (*module, *declaration, index);
-                if !(parameter.has_default
-                    || parameter.configuration
-                    || program
-                        .inherited_default(callee, index, parameter)
-                        .is_some())
-                    || arguments.iter().any(|argument| {
-                        argument.parameter == Some(index)
-                            && !(lifted && argument.value.is_connection())
+                if arguments.iter().any(|argument| {
+                    argument.parameter == Some(index) && !(lifted && argument.value.is_connection())
+                }) || expanding.contains(&key)
+                {
+                    continue;
+                }
+                // GEN-6g, UNIT-8: specialize defaults against the candidate's
+                // substituted parameter type, not its open declaration type.
+                let taken = if generics.is_empty() {
+                    std::borrow::Cow::Borrowed(parameter)
+                } else {
+                    let ty = packs.project(&parameter.ty, &map).unwrap_or(Type::Unknown);
+                    std::borrow::Cow::Owned(crate::Parameter {
+                        ty: program.resolve_instance_type(ty),
+                        ..parameter.clone()
                     })
-                    || expanding.contains(&key)
+                };
+                if !(taken.has_default
+                    || taken.configuration
+                    || program.inherited_default(callee, index, &taken).is_some())
                 {
                     continue;
                 }
                 if let Some(LeftOut::Default(DefaultValue::Specialized(default))) =
-                    left_out(program, callee, index, parameter)
+                    left_out(program, callee, index, &taken)
                 {
                     layouts.default_expr(&default);
                     expanding.push(key);

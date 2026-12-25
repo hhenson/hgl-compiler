@@ -142,6 +142,8 @@ hgraph: partial
   function given for a captured function parameter is one of these (FN-17, #2391).
 - An anonymous function given for a captured function parameter is called inside the
   boundary, and what it captures crosses as further inputs (FN-14, FN-17, #2461).
+  Two captures of one name, one of them that of a function it calls, stay apart in
+  the boundary and in a lifted call, inside it or not (FN-6, UNIT-12, #3053).
 - hgraph forwards a dictionary's key-set projection through the boundary for
   direct `capture(keys, rows)` and an HGL graph returning `keys(rows)` (SET-1, #897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits

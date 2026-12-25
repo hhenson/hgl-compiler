@@ -75,15 +75,10 @@ impl LocalNames {
     /// Scans `locals` once to mark bindings whose source spelling appears
     /// more than once in the body.
     pub(crate) fn of(locals: &[Local]) -> Self {
-        let mut counts: HashMap<&str, usize> = HashMap::with_capacity(locals.len());
-        for declared in locals {
-            *counts.entry(declared.name.as_str()).or_insert(0) += 1;
+        let duplicated = repeated(locals.iter().map(|declared| Some(declared.name.as_str())));
+        Self {
+            duplicated: duplicated.into(),
         }
-        let duplicated: Rc<[bool]> = locals
-            .iter()
-            .map(|declared| counts[declared.name.as_str()] > 1)
-            .collect();
-        Self { duplicated }
     }
 
     /// The names of `locals`, whose first `parameters` are the parameters
@@ -138,13 +133,51 @@ impl LocalNames {
     /// with the same source spelling, include the binding identity so two
     /// captured configurations cannot collide in the child's scalar bundle.
     pub(crate) fn scalar_label(&self, locals: &[Local], id: LocalId) -> String {
-        let written = &locals[id].name;
-        if self.duplicated.get(id).copied().unwrap_or(false) {
-            string(&format!("{written}#l{id}"))
-        } else {
-            string(written)
-        }
+        string(&self.label(locals, id))
     }
+
+    /// The text of [`LocalNames::scalar_label`], not yet a C++ literal.
+    pub(crate) fn label(&self, locals: &[Local], id: LocalId) -> String {
+        let duplicated = self.duplicated.get(id).copied().unwrap_or(false);
+        label(&locals[id].name, id, duplicated)
+    }
+}
+
+/// The label of the field at `position` that is written `name`, which
+/// says its position where another field is written so too (UNIT-12). No
+/// HGL name holds a `#`.
+fn label(name: &str, position: usize, duplicated: bool) -> String {
+    if duplicated {
+        format!("{name}#l{position}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// For each of `names`, whether another of them is the same. `None` is a
+/// position with no name.
+fn repeated<'a>(names: impl Iterator<Item = Option<&'a str>> + Clone) -> Vec<bool> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in names.clone().flatten() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    names
+        .map(|name| name.is_some_and(|name| counts[name] > 1))
+        .collect()
+}
+
+/// The label of each of `names`, the fields of one bundle by position, no
+/// two the same, as [`LocalNames::label`] gives those of a body's locals.
+/// `None` is a position that is no field, and has none.
+pub(crate) fn distinct_labels<'a>(
+    names: impl Iterator<Item = Option<&'a str>> + Clone,
+) -> Vec<Option<String>> {
+    let duplicated = repeated(names.clone());
+    names
+        .zip(duplicated)
+        .enumerate()
+        .map(|(position, (name, duplicated))| Some(label(name?, position, duplicated)))
+        .collect()
 }
 
 /// The C++ namespace module `path` is written in, qualified from the
@@ -588,6 +621,38 @@ mod tests {
     fn a_string_is_a_literal() {
         assert_eq!(string("demo.calc::sums"), "\"demo.calc::sums\"");
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
+    }
+
+    /// NUM-14, NATIVE-7: named operators without a trailing underscore take
+    /// one `_` before their parameter types (`sqrt_f64`), unlike symbol
+    /// operators whose HGL name ends with `_` (`neg__f64`).
+    #[test]
+    fn native_candidate_names_sqrt_with_one_underscore() {
+        use hgl_analyser::{Parameter, Scalar, Signature, Type};
+        use hgl_diagnostics::Location;
+        use hgl_source::{SourceMap, Span};
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", "").expect("test file");
+        let signature = Signature {
+            generics: Vec::new(),
+            parameters: vec![Parameter {
+                name: "value".into(),
+                at: Location::new(file, Span::new(0, 0)),
+                configuration: false,
+                constant: false,
+                var: false,
+                reference: false,
+                ty: Type::Scalar(Scalar::F64),
+                pack: None,
+                pack_bounds: (0, None),
+                has_default: false,
+            }],
+            result: Some(Type::Scalar(Scalar::F64)),
+            reference: false,
+        };
+        assert_eq!(super::native_candidate("sqrt", &signature), "sqrt_f64");
+        assert_eq!(super::native_candidate("neg_", &signature), "neg__f64");
     }
 
     /// UNIT-10, UNIT-12 (#1506): unique locals keep their plain `identifier`,
