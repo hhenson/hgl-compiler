@@ -226,8 +226,7 @@ hgraph: partial
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and
   invalidate (hgraph#2198); 0.9.39 agrees with staging there. An atomic entry
-  publishes the whole struct (TYPE-16). CLI traces of these dictionaries
-  remain unsupported (#1429).
+  publishes the whole struct (TYPE-16).
   Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously

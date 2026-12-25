@@ -41,17 +41,15 @@ fn a_struct_of_a_channel_is_named_without_a_bundle() {
 }
 
 /// TYPE-9, TYPE-3, GEN-10, CSVC-6: each other reason for no bundle leaves
-/// the struct its name: an empty tuple, an optional id, no field, a window
-/// maximum computed from a parameter, a type pack beside a generic value.
+/// the struct its name: an optional id, a window maximum computed from a
+/// parameter, a type pack beside a generic value.
 #[test]
 fn a_struct_without_a_bundle_is_named() {
     for (declared, arguments) in [
-        ("struct S { unit: tuple<> }", ""),
         (
             "struct S {\n    client: requestor_id\n    last: request_id?\n}",
             "",
         ),
-        ("struct S { }", ""),
         (
             "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }",
             "<N_p_>",
@@ -116,11 +114,21 @@ fn a_self_holding_abstract_struct_has_no_scalar_written() {
 }
 
 /// TYPE-9: a struct with a bundle is named once, as before, and has its
-/// schema from the bundle alone.
+/// schema from the bundle alone, one with no field and one with an empty
+/// tuple among them (#2659).
 #[test]
 fn a_struct_with_a_bundle_is_named_once() {
-    let types = types("module m\nstruct S { size: i64 }\n");
-    assert_eq!(types.matches("struct hglrt::type_named<").count(), 2);
-    assert_eq!(types.matches("struct hgraph::native_bundle<").count(), 1);
-    assert!(!types.contains("scalar_descriptor<"), "{types}");
+    for declared in [
+        "struct S { size: i64 }",
+        "struct S { }",
+        "struct S { unit: tuple<> }",
+    ] {
+        let types = types(&format!("module m\n{declared}\n"));
+        assert_eq!(types.matches("struct hglrt::type_named<").count(), 2);
+        assert_eq!(types.matches("struct hgraph::native_bundle<").count(), 1);
+        assert!(
+            !types.contains("scalar_descriptor<"),
+            "{declared}:\n{types}"
+        );
+    }
 }

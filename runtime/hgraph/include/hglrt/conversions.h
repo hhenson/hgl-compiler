@@ -21,6 +21,7 @@
 #include <chrono>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <source_location>
@@ -144,6 +145,24 @@ made<bool> flag_of(std::string_view text);
 /// OPS-6, OPS-7, `bytes` to `str`: the bytes, where they are well-formed
 /// UTF-8.
 made<str> decoded(const bytes& value);
+
+/// OPS-6, OPS-7, OPS-8: accumulates the 1 to 8 octets of an `i64` across
+/// blocks in `order` without joining them, then finishes the integer.
+/// `fn_int_in_bytes` feeds each block of `bytes` into this directly.
+class IntFromBlocks {
+  public:
+    explicit IntFromBlocks(ByteOrder order) noexcept : order_{order} {}
+
+    /// Feeds one block of octets in sequence.
+    void add(std::string_view block) noexcept;
+    /// Completes the integer from all octets fed so far.
+    result<i64> finish(bool is_signed) const;
+
+  private:
+    ByteOrder order_;
+    std::uint64_t raw_ = 0;
+    std::size_t length_ = 0;
+};
 } // namespace detail
 
 // ---- Conversions that cannot fail (OPS-6) ----------------------------------

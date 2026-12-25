@@ -10,7 +10,7 @@ use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::fit::{nullable, open, whole};
-use super::forms::{index_result, indexed_payload, iterates, received_type};
+use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
 use super::{CapturedOutput, Typer};
 use crate::hir::{
@@ -1546,7 +1546,7 @@ fn settled_type(
         // The base may have acquired an element type after a conditional
         // inside a list or tuple settled. Keep the existing projection.
         ExprKind::Index { base, index } => {
-            let ty = indexed_payload(&base.ty);
+            let ty = atomic_payload(indexed_payload(&base.ty));
             if matches!(ty, Type::Tuple(_))
                 && whole(&index.ty)
                 && let Some(typer) = typer

@@ -15,6 +15,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -567,5 +569,129 @@ TEST_CASE("fn_int_in_bytes handles multi-block bytes with a cut inside the numbe
                 CHECK(hglrt::fn_int_in_bytes(part, order, is_signed) == value);
             }
         }
+    }
+}
+
+TEST_CASE("production block accumulator decodes explicit multi-block splits (OPS-6, OPS-8)") {
+    // absl::Cord stores 1..8 octets inline in one block, so test the production
+    // `detail::IntFromBlocks` accumulator directly with explicit block splits.
+    const auto decode_blocks = [](const std::vector<std::string_view>& blocks, ByteOrder order,
+                                  bool is_signed) {
+        hglrt::detail::IntFromBlocks accumulator{order};
+        std::size_t non_empty = 0;
+        for (const std::string_view block : blocks) {
+            if (!block.empty()) {
+                ++non_empty;
+            }
+            accumulator.add(block);
+        }
+        return std::pair{accumulator.finish(is_signed), non_empty};
+    };
+
+    // Two explicit 1-octet blocks: catches resetting shift per block in little-endian (`02 | 01 -> 258`,
+    // not `3`) and verifies big-endian (`01 | 02 -> 258`).
+    {
+        const std::string b01{"\x01", 1};
+        const std::string b02{"\x02", 1};
+        const auto [le, le_blocks] = decode_blocks({b02, b01}, ByteOrder::little, false);
+        REQUIRE(le_blocks == 2);
+        CHECK(le == 258);
+        const auto [be, be_blocks] = decode_blocks({b01, b02}, ByteOrder::big, false);
+        REQUIRE(be_blocks == 2);
+        CHECK(be == 258);
+        const auto [le_s, le_s_blocks] = decode_blocks({b02, b01}, ByteOrder::little, true);
+        REQUIRE(le_s_blocks == 2);
+        CHECK(le_s == 258);
+        const auto [be_s, be_s_blocks] = decode_blocks({b01, b02}, ByteOrder::big, true);
+        REQUIRE(be_s_blocks == 2);
+        CHECK(be_s == 258);
+    }
+
+    // Signed negative vs unsigned across two explicit blocks, plus interspersed empty blocks.
+    {
+        const std::string bff{"\xff", 1};
+        const std::string b80{"\x80", 1};
+        const std::string b00{"\x00", 1};
+        const auto [neg1_be, n1] = decode_blocks({"", bff, "", bff, ""}, ByteOrder::big, true);
+        REQUIRE(n1 == 2);
+        CHECK(neg1_be == -1);
+        const auto [neg1_le, n2] = decode_blocks({bff, "", bff}, ByteOrder::little, true);
+        REQUIRE(n2 == 2);
+        CHECK(neg1_le == -1);
+        const auto [u65535, n3] = decode_blocks({bff, bff}, ByteOrder::little, false);
+        REQUIRE(n3 == 2);
+        CHECK(u65535 == 65535);
+        const auto [min16_be, n4] = decode_blocks({b80, b00}, ByteOrder::big, true);
+        REQUIRE(n4 == 2);
+        CHECK(min16_be == -32768);
+        const auto [min16_le, n5] = decode_blocks({b00, b80}, ByteOrder::little, true);
+        REQUIRE(n5 == 2);
+        CHECK(min16_le == -32768);
+    }
+
+    // Sizes 2..8 at every 2-block cut (and 1-octet-per-block), both orders, signed and unsigned,
+    // including 8-byte splits of INT64_MIN (signed ok, unsigned fails) and INT64_MAX.
+    const std::vector<std::tuple<i64, i64, bool>> cases = {
+        {2, 258, false},
+        {2, -258, true},
+        {3, 0x010203, false},
+        {4, -0x01020304, true},
+        {5, 0x0102030405LL, false},
+        {6, -0x010203040506LL, true},
+        {7, 0x01020304050607LL, false},
+        {8, 0x0102030405060708LL, false},
+        {8, most, false},
+        {8, most, true},
+        {8, least, true},
+        {8, -1, true},
+    };
+    for (const auto& [size, value, is_signed] : cases) {
+        for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+            const hglrt::result<bytes> encoded = hglrt::fn_bytes_of_int(value, size, order, is_signed);
+            REQUIRE(encoded.has_value());
+            const std::string octets = encoded->text();
+            for (std::size_t cut = 1; cut < octets.size(); ++cut) {
+                CAPTURE(size);
+                CAPTURE(order);
+                CAPTURE(cut);
+                const std::string_view first{octets.data(), cut};
+                const std::string_view second{octets.data() + cut, octets.size() - cut};
+                const auto [got, count] = decode_blocks({first, second}, order, is_signed);
+                REQUIRE(count == 2);
+                CHECK(got == value);
+            }
+            // One octet per block.
+            std::vector<std::string_view> singles;
+            for (std::size_t at = 0; at < octets.size(); ++at) {
+                singles.emplace_back(octets.data() + at, 1);
+            }
+            const auto [got, count] = decode_blocks(singles, order, is_signed);
+            REQUIRE(count == octets.size());
+            CHECK(got == value);
+        }
+    }
+
+    // 8-byte unsigned with top bit set split across two blocks fails with the exact message.
+    for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+        const std::string octets = hglrt::fn_bytes_of_int(least, 8, order, true)->text();
+        for (std::size_t cut = 1; cut < 8; ++cut) {
+            CAPTURE(order);
+            CAPTURE(cut);
+            const std::string_view first{octets.data(), cut};
+            const std::string_view second{octets.data() + cut, 8 - cut};
+            const auto [got, count] = decode_blocks({first, second}, order, false);
+            REQUIRE(count == 2);
+            check_invalid(got, "the number in these 8 octets is outside `i64`");
+        }
+    }
+
+    // Empty and >8-octet multi-block feeds fail with the exact message without UB.
+    {
+        const auto [empty_res, empty_count] = decode_blocks({"", ""}, ByteOrder::little, false);
+        REQUIRE(empty_count == 0);
+        check_invalid(empty_res, "an `i64` is read from 1 to 8 octets, and these bytes hold 0");
+        const auto [over_res, over_count] = decode_blocks({"1234", "56789"}, ByteOrder::little, false);
+        REQUIRE(over_count == 2);
+        check_invalid(over_res, "an `i64` is read from 1 to 8 octets, and these bytes hold 9");
     }
 }

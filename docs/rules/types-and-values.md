@@ -331,7 +331,7 @@ hgraph: partial
   projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
-  value), a tuple field with no position (#1173) or an atomic one, a tuple as a
+  value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
   bundles with unsupported field or type argument schemas, atomic children of
   tuples, a nullable list, set or
@@ -343,8 +343,7 @@ hgraph: partial
   such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
   nullable tuple with a collection or an atomic position is reported, and so is
   a delta published to one, a key that is a set, a dictionary, a fixed list or
-  a nullable, or a tuple or list of one, and a trace of a list or a dictionary that holds an
-  atomic (TST-5, #1429). The family dispatch
+  a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -450,7 +449,7 @@ hgraph: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an empty tuple field, #1173, say) are declined. A generic
+  bundle is declined (an atomic tuple position, say) are declined. A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).

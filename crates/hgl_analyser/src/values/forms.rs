@@ -389,9 +389,19 @@ pub(super) fn indexed_payload(ty: &Type) -> &Type {
     received_type(ty, index_collection)
 }
 
+/// TYPE-9: the collection that an `atomic` of one holds whole, whose index and
+/// elements are those a bracket read of the atomic has, and any other type
+/// itself.
+pub(super) fn atomic_payload(ty: &Type) -> &Type {
+    match ty {
+        Type::Atomic(payload) if index_collection(payload) => payload,
+        _ => ty,
+    }
+}
+
 /// EXPR-7: the result of indexing an already selected collection type.
 pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
-    match ty {
+    match atomic_payload(ty) {
         Type::List { element, .. } => Some(element),
         Type::Dict { value, .. } => Some(value),
         Type::Tuple(elements) => elements.get(usize::try_from(position?).ok()?),
