@@ -1019,11 +1019,20 @@ impl Program {
             }
             ConstantValue::Field(of, name) => {
                 let base = self.declared_constant(of, at)?;
-                let member = crate::call_inputs::fields_of(self, &base.ty)?
-                    .into_iter()
-                    .enumerate()
-                    .find(|(_, (field, _))| field.name == *name);
-                let (member, (_, ty)) = member?;
+                let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = &base.ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let member = read.members.iter().position(|field| field.name == *name)?;
+                let ty = self.field_types(&base.ty)?.get(member)?.clone();
                 let base = Box::new(base);
                 (ExprKind::Field { base, member }, ty)
             }
