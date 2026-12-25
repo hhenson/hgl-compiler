@@ -442,48 +442,62 @@ detail::made<str> detail::decoded(const bytes& value) {
     return text;
 }
 
+void detail::IntFromBlocks::add(std::string_view block) noexcept {
+    if (length_ > 8 || block.size() > 8 - length_) {
+        length_ += block.size();
+        return;
+    }
+    switch (order_) {
+    case ByteOrder::big:
+        for (const char octet : block) {
+            raw_ = (raw_ << 8) | static_cast<unsigned char>(octet);
+        }
+        break;
+    case ByteOrder::little: {
+        unsigned shift = static_cast<unsigned>(length_) * 8;
+        for (const char octet : block) {
+            raw_ |= static_cast<std::uint64_t>(static_cast<unsigned char>(octet)) << shift;
+            shift += 8;
+        }
+        break;
+    }
+    }
+    length_ += block.size();
+}
+
+result<i64> detail::IntFromBlocks::finish(bool is_signed) const {
+    if (length_ == 0 || length_ > 8) {
+        return std::unexpected(detail::invalid_conversion(
+            "an `i64` is read from 1 to 8 octets, and these bytes hold " + std::to_string(length_)));
+    }
+    if (!is_signed) {
+        if (raw_ > static_cast<std::uint64_t>(std::numeric_limits<i64>::max())) {
+            return std::unexpected(
+                detail::invalid_conversion("the number in these 8 octets is outside `i64`"));
+        }
+        return static_cast<i64>(raw_);
+    }
+    std::uint64_t value = raw_;
+    // `size: 8` holds all 64 bits already; a shift by 64 would be undefined.
+    if (length_ < 8) {
+        const unsigned bits = static_cast<unsigned>(length_) * 8;
+        const std::uint64_t sign_bit = std::uint64_t{1} << (bits - 1);
+        if ((value & sign_bit) != 0) {
+            value |= ~std::uint64_t{0} << bits;
+        }
+    }
+    return std::bit_cast<i64>(value);
+}
+
 result<i64> fn_int_in_bytes(const bytes& data, ByteOrder order, bool is_signed) {
     const std::size_t length = data.size();
     if (length == 0 || length > 8) {
         return std::unexpected(detail::invalid_conversion(
             "an `i64` is read from 1 to 8 octets, and these bytes hold " + std::to_string(length)));
     }
-    std::uint64_t raw = 0;
-    switch (order) {
-    case ByteOrder::big:
-        data.each_block([&](std::string_view block) {
-            for (const char octet : block) {
-                raw = (raw << 8) | static_cast<unsigned char>(octet);
-            }
-        });
-        break;
-    case ByteOrder::little: {
-        unsigned shift = 0;
-        data.each_block([&](std::string_view block) {
-            for (const char octet : block) {
-                raw |= static_cast<std::uint64_t>(static_cast<unsigned char>(octet)) << shift;
-                shift += 8;
-            }
-        });
-        break;
-    }
-    }
-    if (!is_signed) {
-        if (raw > static_cast<std::uint64_t>(std::numeric_limits<i64>::max())) {
-            return std::unexpected(
-                detail::invalid_conversion("the number in these 8 octets is outside `i64`"));
-        }
-        return static_cast<i64>(raw);
-    }
-    // `size: 8` holds all 64 bits already; a shift by 64 would be undefined.
-    if (length < 8) {
-        const unsigned bits = static_cast<unsigned>(length) * 8;
-        const std::uint64_t sign_bit = std::uint64_t{1} << (bits - 1);
-        if ((raw & sign_bit) != 0) {
-            raw |= ~std::uint64_t{0} << bits;
-        }
-    }
-    return std::bit_cast<i64>(raw);
+    detail::IntFromBlocks accumulator{order};
+    data.each_block([&](std::string_view block) { accumulator.add(block); });
+    return accumulator.finish(is_signed);
 }
 
 result<bytes> fn_bytes_of_int(i64 value, i64 size, ByteOrder order, bool is_signed) {
