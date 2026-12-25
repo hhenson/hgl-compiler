@@ -693,8 +693,7 @@ fn an_empty_literal_is_read_as_its_callback_takes_it_before_the_group() {
 }
 
 /// GEN-5: a valid exact reading whose condition fails is not a misfit and must
-/// not admit another candidate through widening. The call is accepted today.
-#[ignore = "known: hgl-compiler#2912"]
+/// not admit another candidate through widening.
 #[test]
 fn a_failed_condition_admits_no_widening() {
     // EXPR-9 makes each `["x": 1]` a dictionary and a list of pairs, so the
