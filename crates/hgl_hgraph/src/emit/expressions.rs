@@ -24,8 +24,8 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Node, Raise, Stmt, Tenor,
-    UnaryOperator, Value,
+    Argument, BinaryOperator, Callee, EndpointOperation, ErrorPart, Expr, ExprKind, Node, Raise,
+    Stmt, Tenor, UnaryOperator, Value,
 };
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -43,7 +43,76 @@ use crate::runtime;
 impl Emitter<'_> {
     /// `value` as a C++ expression. A form that is not written yet is
     /// reported, and `0` stands in its place: the piece is left out.
+    ///
+    /// EXPR-2: after any form but a [`Self::certain`] one, nothing that
+    /// follows it may be evaluated ahead of it ([`Self::hoisted`]).
     pub(super) fn expression(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        let written = self.expression_text(scope, value);
+        if !self.certain(value) {
+            scope.acted = true;
+        }
+        written
+    }
+
+    /// True for a form that cannot fail and does nothing but read ordinary
+    /// bindings, once its parts are evaluated: each part answers for itself,
+    /// as it is an expression of its own, and so do the arms of a block or an
+    /// `if`. A form not named here is taken as one that may fail.
+    fn certain(&self, value: &Expr) -> bool {
+        match &value.kind {
+            // LEX-12: the run's provider checks a zone, which may fail.
+            ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_none(),
+            // UNIT-13: a constant's value is made where it is first read.
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => matches!(
+                self.program.modules[*module].constants.get(*declaration),
+                Some(Some(constant))
+                    if matches!(constant.value.kind, ExprKind::Literal(_))
+                        && self.certain(&constant.value)
+            ),
+            // TIME-1: a read of an input or of `out` is checked.
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                self.input_reader(*local).is_none()
+                    && matches!(
+                        self.role(*local),
+                        super::nodes::Role::Plain | super::nodes::Role::Config
+                    )
+            }
+            // EXPR-7: a tuple's position is a constant; a list's index and a
+            // dictionary's key are checked.
+            ExprKind::Index { base, .. } => matches!(base.ty, Type::Tuple(_)),
+            // EXPR-9: a set or a dictionary checks its keys (TYPE-1).
+            ExprKind::Sequence(_) => matches!(value.ty, Type::List { .. }),
+            // OPS-2: another `==` may be one the program declares.
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => match operator {
+                BinaryOperator::And | BinaryOperator::Or => true,
+                BinaryOperator::Equal | BinaryOperator::NotEqual => is_null(left) || is_null(right),
+                _ => false,
+            },
+            ExprKind::Unary { operator, .. } => *operator == UnaryOperator::Not,
+            ExprKind::Literal(_)
+            | ExprKind::EnumMember { .. }
+            | ExprKind::Widen(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Tagged { .. }
+            | ExprKind::TagTest { .. }
+            | ExprKind::Payload { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The text of [`Self::expression`].
+    fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
         if let Some((place, written)) = &scope.read_as
             && place == value
         {
@@ -61,12 +130,14 @@ impl Emitter<'_> {
         if let Some(local) = value.local_read()
             && let Some(written) = self.reader_value(scope, local, value.is_narrowed(), value.at)
         {
-            // TIME-1, ERR-12: the consumer's read of its input, which may fail.
-            scope.read = true;
-            scope.acted = true;
             return written;
         }
         if let Some(written) = self.form_expression(scope, value) {
+            // TIME-1, TIME-9: a read or a query of an endpoint, but for a
+            // binding, whose role says what it is (`certain`).
+            if value.local_read().is_none() {
+                scope.acted = true;
+            }
             return written;
         }
         if matches!(
@@ -76,16 +147,7 @@ impl Emitter<'_> {
             scope.read = true;
         }
         match &value.kind {
-            ExprKind::Literal(literal) => {
-                // LEX-12: an offset left out is found where it is evaluated,
-                // which may warn (ERR-10).
-                if let Value::Temporal(temporal) = literal
-                    && temporal.leaves_out_offset()
-                {
-                    scope.acted = true;
-                }
-                self.literal(literal, &value.ty, value.at)
-            }
+            ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
             ExprKind::Local(local) => scope.local(*local),
             // ERR-12: a binding a test has proved is not null is read as
             // its payload, which the optional it holds gives.
@@ -483,11 +545,9 @@ impl Emitter<'_> {
             }
             // ERR-5, ERR-12 and ERR-15: the HIR records the form
             // and where a failure goes. Read it at this expression:
-            // conditional and earlier effects retain their order. Each may
-            // fail here, so nothing after it is evaluated ahead (EXPR-2).
+            // conditional and earlier effects retain their order.
             ExprKind::Raised { result, raise } => {
                 let result = self.expression(scope, result);
-                scope.acted = true;
                 self.result_value(*raise, &result, value.at)
             }
             ExprKind::OrNull { result, .. } => {
@@ -500,12 +560,10 @@ impl Emitter<'_> {
                 ..
             } => {
                 let operand = self.expression(scope, operand);
-                scope.acted = true;
                 self.nullable_payload(*raise, &operand, &value.ty, value.at)
             }
             ExprKind::PresentChild(read) => {
                 let operand = self.expression(scope, read);
-                scope.acted = true;
                 self.nullable_payload(Raise::Execution, &operand, &value.ty, value.at)
             }
             // An eval is the Tests family's (`forms`), which answers
@@ -1209,18 +1267,34 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// True where evaluating `value` assigns a place bound outside it (EXPR-3,
-/// FN-15), which something evaluated before it may have read.
+/// FN-15), or changes an endpoint (END-4, END-5), which something evaluated
+/// before it may have read.
 fn assigns_outside(program: &hgl_analyser::Program, scope: &Scope, value: &Expr) -> bool {
     let mut inside = Vec::new();
-    value.walk_nodes(&mut |node| {
-        if let Node::Statement(Stmt::Declare { local, .. }) = node {
-            inside.push(*local);
+    let mut endpoint = false;
+    value.walk_nodes(&mut |node| match node {
+        Node::Statement(Stmt::Declare { local, .. }) => inside.push(*local),
+        Node::Expression(Expr {
+            kind:
+                ExprKind::Endpoint { operation, .. }
+                | ExprKind::PackedEndpoint { operation, .. }
+                | ExprKind::ChildEndpoint { operation, .. },
+            ..
+        }) => {
+            endpoint |= matches!(
+                operation,
+                EndpointOperation::Activate
+                    | EndpointOperation::Passivate
+                    | EndpointOperation::Invalidate
+            );
         }
+        _ => {}
     });
     let locals = &scope.body.locals;
-    (0..locals.len())
-        .filter(|local| !inside.contains(local))
-        .any(|local| changes_in(program, locals, value, local))
+    endpoint
+        || (0..locals.len())
+            .filter(|local| !inside.contains(local))
+            .any(|local| changes_in(program, locals, value, local))
 }
 
 /// True for `null`, written as itself.

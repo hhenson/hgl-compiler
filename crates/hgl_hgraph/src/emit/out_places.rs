@@ -118,10 +118,12 @@ pub(super) fn assignment(
     let Some(Part { view, enters }) = part(emitter, scope, place) else {
         return false;
     };
-    if super::windows::refuses_whole(emitter, value) {
+    let ty = child_type(emitter, scope, place);
+    if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
+        || super::windows::refuses_whole(emitter, value)
+    {
         return true;
     }
-    let ty = child_type(emitter, scope, place);
     let written = emitter.expression(scope, value);
     // EXPR-3: the value is evaluated before the place is written, so before
     // the place adds an entry or a position.

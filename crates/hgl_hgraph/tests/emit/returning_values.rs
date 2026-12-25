@@ -28,6 +28,69 @@ fn an_arm_that_returns_is_not_evaluated_before_a_read_that_may_fail() {
             "const fn g(x: i64) -> i64 => [1, 2][x]
 const fn f(x: i64, flag: bool) -> i64 => g(x) + (if flag { return 10 } else { 1 })",
         ),
+        (
+            "a time zone (LEX-12)",
+            "const fn f(flag: bool) -> tuple<timezone, i64> =>
+    (@[No/Zone], if flag { return (@[UTC], 1) } else { 2 })",
+        ),
+        (
+            "a time in a zone (LEX-12)",
+            "const fn f(flag: bool) -> tuple<zoned_time, i64> =>
+    (@09:30[No/Zone], if flag { return (@09:30[UTC], 1) } else { 2 })",
+        ),
+        (
+            "an offset and a zone (LEX-12)",
+            "const fn f(flag: bool, z: zoned_datetime) -> tuple<zoned_datetime, i64> =>
+    (@2026-09-03T09:30+05:00[Europe/London], if flag { return (z, 1) } else { 2 })",
+        ),
+        (
+            "a constant that names a zone (LEX-12, UNIT-13)",
+            "const ZONE: timezone = @[No/Zone]
+const fn f(flag: bool) -> tuple<timezone, i64> =>
+    (ZONE, if flag { return (@[UTC], 1) } else { 2 })",
+        ),
+        (
+            "the default of a field left out (TYPE-5)",
+            "const fn boom() -> i64 => [1][5]
+struct S { a: i64 = boom()
+    b: i64 }
+const fn f(flag: bool) -> i64 => S(b: 1).b + (if flag { return 10 } else { 2 })",
+        ),
+        (
+            "a set of `any` (TYPE-1)",
+            "const fn f(x: any, flag: bool) -> tuple<set<any>, i64> =>
+    ([x], if flag { return ([], 10) } else { 2 })",
+        ),
+        (
+            "a dictionary keyed by `any` (TYPE-1)",
+            "const fn f(x: any, flag: bool) -> tuple<dict<any, i64>, i64> =>
+    ([x: 1], if flag { return ([], 10) } else { 2 })",
+        ),
+        (
+            "an `==` the program declares (OPS-2)",
+            "struct P { n: i64 }
+impl const fn eq_(lhs: P, rhs: P) -> bool => [true][lhs.n]
+const fn f(b: P, flag: bool, a: P?) -> tuple<bool, i64> =>
+    (a == b, if flag { return (false, 10) } else { 2 })",
+        ),
+        (
+            "`is_active` before `passivate` (END-5)",
+            "fn f(a: i64, flag: bool) -> tuple<bool, i64> {
+    when { return (is_active(a), if flag { return (false, 10) } else { passivate(a)
+        1 }) }
+}",
+        ),
+        (
+            "`valid(out)` before a write of `out` (TIME-7)",
+            "fn f(x: i64, flag: bool) -> i64 {
+    inject out
+    when {
+        let seen = (valid(out), if flag { return 10 } else { out = 5
+            1 })
+        return seen[1]
+    }
+}",
+        ),
     ] {
         let emitted = emit(&[("m.hgl", &format!("module m\n{function}\n"))]);
         let reported = &emitted.reported;
@@ -36,11 +99,31 @@ const fn f(x: i64, flag: bool) -> i64 => g(x) + (if flag { return 10 } else { 1 
             "{name}: {reported:?}"
         );
     }
-    let written = "module m
-const fn f(flag: bool, x: i64?) -> i64 {
+    for (name, function) in [
+        (
+            "a binding a test has proved",
+            "const fn f(flag: bool, x: i64?) -> i64 {
     if x == null { return 0 }
     return x + (if flag { return 10 } else { 1 })
-}
-";
-    assert_eq!(emit(&[("m.hgl", written)]).reported, [""; 0]);
+}",
+        ),
+        (
+            "values that cannot fail",
+            "enum Side { buy, sell }
+const LIMIT: i64 = 3
+struct P { n: i64 }
+const fn f(flag: bool, p: P, x: i64?) -> tuple<date, Side, i64, i64, bool, list<i64>, i64> =>
+    (@2026-09-03, Side.buy, LIMIT, p.n, x == null && !flag, [1, 2],
+        if flag { return (@2026-09-04, Side.sell, 0, 0, false, [], 1) } else { 2 })",
+        ),
+        (
+            "a `const` parameter of a node",
+            "fn f(const by: i64, x: i64) -> i64 {
+    when { return by + (if x < 0 { return 0 } else { x }) }
+}",
+        ),
+    ] {
+        let emitted = emit(&[("m.hgl", &format!("module m\n{function}\n"))]);
+        assert_eq!(emitted.reported, [""; 0], "{name}");
+    }
 }
