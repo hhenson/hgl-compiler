@@ -11,19 +11,19 @@
 
 /// What a results file says of one test of the plan.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct Recorded {
+pub struct Recorded {
     /// True once a `start` line names it.
-    pub(super) started: bool,
+    pub started: bool,
     /// What the last line that names it with an outcome says, if one
     /// does.
-    pub(super) said: Option<Said>,
+    pub said: Option<Said>,
     /// The lines of its runs, each without the test's number.
-    pub(super) runs: Vec<String>,
+    pub runs: Vec<String>,
 }
 
 /// An outcome a results file gives a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Said {
+pub enum Said {
     /// `passed N`: it ran to its end.
     Passed,
     /// `failed N LINE TEXT`: it failed in the statement that starts at
@@ -43,7 +43,7 @@ pub(super) enum Said {
 /// `count` tests of its plan, in the plan's order. A line that names
 /// no test of the plan, or says nothing known, is passed over, and of
 /// the lines that name a test with an outcome the last one counts.
-pub(super) fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
+pub fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
     let mut read = vec![Recorded::default(); count];
     for line in recorded.split_inclusive('\n') {
         let whole = line.ends_with('\n');

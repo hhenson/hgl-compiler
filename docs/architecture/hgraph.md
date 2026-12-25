@@ -1032,7 +1032,7 @@ hashes a value it holds as configuration, a source's items, through
 An executable of a module's tests calls `hglrt::testing::main` from its
 own `main`: `EXECUTABLE RESULTS TEST...` runs the tests named, in order, and
 writes RESULTS (`start N`, `passed N`, `failed N LINE TEXT`, `unloaded N
-TEXT`), which the build driver reads (`crates/hgl_hgraph_driver/src/hgraph/results.rs`).
+TEXT`), which the build driver reads (`crates/hgl_driver/src/results.rs`).
 `LINE` is the line of the
 last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its

@@ -6,11 +6,12 @@ use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
+use hgl_driver::cases::{Action, TestCase};
 use hgl_runner::CaseKind;
 use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
-use super::plan::{Action, Program, TestCase};
+use super::plan::Program;
 use super::providers::{Files, Root};
 use crate::LimitArgs;
 use crate::replace::Replacements;

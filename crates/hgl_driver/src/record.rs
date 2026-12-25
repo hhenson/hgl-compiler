@@ -1,5 +1,5 @@
 //! The record of what each run of a test published, by which two targets are
-//! compared: the file `hgl test --target hgraph --record FILE` writes. Its
+//! compared: the file `hgl test --target TARGET --record FILE` writes. Its
 //! form is in `docs/architecture/runner.md`, "The record of a run".
 //!
 //! The runtime library's test host gives the lines of the runs in its
@@ -13,14 +13,16 @@ use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::plan::NativeTest;
-use super::results::{Recorded, Said};
+use crate::cases::NativeTest;
+use crate::results::{Recorded, Said};
 
 /// The file of a run of `hgl test`, empty until the outcomes are known: a
 /// command that ends before then leaves no earlier record to be taken for
 /// its own.
-pub(super) struct RecordFile {
+pub struct RecordFile {
     path: PathBuf,
+    /// The name of the target whose runs it has, its first line.
+    target: &'static str,
     file: File,
 }
 
@@ -38,7 +40,7 @@ enum Ended {
 
 /// What the record says of one test: by default, that it was not run.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct TestRecord {
+pub struct TestRecord {
     /// The lines of its runs, as the file has them.
     runs: Vec<String>,
     ended: Ended,
@@ -46,7 +48,7 @@ pub(super) struct TestRecord {
 
 impl TestRecord {
     /// The record of `test`, of which the host wrote `recorded`.
-    pub(super) fn of(recorded: &Recorded, test: &NativeTest) -> Self {
+    pub fn of(recorded: &Recorded, test: &NativeTest) -> Self {
         let line = |generated: &str| {
             let generated = generated.parse().ok()?;
             test.source_line(generated)
@@ -73,7 +75,7 @@ impl TestRecord {
     }
 
     /// The same runs, of a test ended at its time limit (TST-17).
-    pub(super) fn timed_out(self) -> Self {
+    pub fn timed_out(self) -> Self {
         Self {
             ended: Ended::Failed(0),
             ..self
@@ -82,11 +84,12 @@ impl TestRecord {
 }
 
 impl RecordFile {
-    /// Makes the file at `path`, or empties the one there.
-    pub(super) fn create(path: &Path) -> Result<Self, String> {
+    /// Makes the file at `path` for runs on `target`, or empties the one there.
+    pub fn create(path: &Path, target: &'static str) -> Result<Self, String> {
         match File::create(path) {
             Ok(file) => Ok(Self {
                 path: path.to_path_buf(),
+                target,
                 file,
             }),
             Err(error) => Err(unwritten(path, &error)),
@@ -94,9 +97,9 @@ impl RecordFile {
     }
 
     /// Writes `tests`, each with its full name, in their order.
-    pub(super) fn write(mut self, tests: &[(&str, TestRecord)]) -> Result<(), String> {
+    pub fn write(mut self, tests: &[(&str, TestRecord)]) -> Result<(), String> {
         self.file
-            .write_all(text(tests).as_bytes())
+            .write_all(text(self.target, tests).as_bytes())
             .map_err(|error| unwritten(&self.path, &error))
     }
 }
@@ -105,9 +108,9 @@ fn unwritten(path: &Path, error: &std::io::Error) -> String {
     format!("the record {} cannot be written: {error}", path.display())
 }
 
-/// The text of the record of `tests`.
-fn text(tests: &[(&str, TestRecord)]) -> String {
-    let mut text = format!("target {}\n", hgl_hgraph::TARGET);
+/// The text of the record of `tests` on `target`.
+fn text(target: &str, tests: &[(&str, TestRecord)]) -> String {
+    let mut text = format!("target {target}\n");
     for (name, test) in tests {
         // Writing to a `String` cannot fail.
         let _ = writeln!(text, "test {name}");
@@ -126,8 +129,8 @@ fn text(tests: &[(&str, TestRecord)]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::results::read_results;
     use super::*;
+    use crate::results::read_results;
 
     /// A test of two statements, written at lines 40 and 52 of the generated
     /// file.
@@ -161,7 +164,7 @@ mod tests {
             )
             .collect();
         assert_eq!(
-            text(&tests),
+            text("hgraph", &tests),
             "target hgraph\n\
              test m::a\neval 7\ncell 0 a\\nb  c\nended\neval 9\nbroke -\npassed\n\
              test m::b\nfailed 9\n\
@@ -178,13 +181,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("record.txt");
         std::fs::write(&path, "target hgraph\n").unwrap();
-        let file = RecordFile::create(&path).unwrap();
+        let file = RecordFile::create(&path, "hgraph").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
         file.write(&[("m::a", TestRecord::default())]).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "target hgraph\ntest m::a\nnot run\n"
         );
-        assert!(RecordFile::create(&directory.path().join("absent/record.txt")).is_err());
+        assert!(RecordFile::create(&directory.path().join("absent/record.txt"), "hgraph").is_err());
     }
 }

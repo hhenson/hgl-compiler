@@ -104,7 +104,7 @@ Without `--target`, `hgl test` calls `run` with none, and every test is
 `not run`. `hgl test --target hgraph` does not call `run`: the hgraph
 build driver calls `hgl_runner::prepare_all` for the checked cases and
 the surviving program, then writes, builds, launches and reports the
-tests itself (`crates/hgl_hgraph_driver/src/hgraph.rs`).
+tests itself (`crates/hgl_driver/src/launch.rs`).
 
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`
@@ -242,7 +242,7 @@ The test host writes the lines of the runs into its results file, between
 `start N` and the outcome, with the test's number after the first word and the
 line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
-(`crates/hgl_hgraph_driver/src/hgraph/record.rs`). A target that writes a test
+(`crates/hgl_driver/src/record.rs`). A target that writes a test
 host of its own may do otherwise: the file is what is compared.
 
 `hgl_build_tool compare-records LEFT RIGHT [--accepted FILE]` compares two:
