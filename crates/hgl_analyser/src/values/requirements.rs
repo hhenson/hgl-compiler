@@ -69,7 +69,7 @@ use super::call_terms::Wanted;
 use super::candidates::{AtInstance, Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
-use super::fit::{open, placed, whole};
+use super::fit::{is_or_inherits, open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
@@ -3818,6 +3818,7 @@ fn requires_holds(
             symbolic: &symbolic,
             program,
             packs: pack_types.bindings(),
+            types: &pack_types,
             given: &map,
             stated: place.stated,
             callable: &callable,
@@ -4174,6 +4175,7 @@ struct PackScope<'a> {
     program: &'a Program,
     /// What the call gives each type pack, and each other parameter.
     packs: &'a [(Location, &'a hir::TypePackArgument)],
+    types: &'a PackTypes<'a>,
     given: &'a [(Location, &'a Argument)],
     /// See [`Told::stated`].
     stated: &'a [crate::body::Site],
@@ -4196,17 +4198,36 @@ impl PackScope<'_> {
         }
     }
 
-    /// [`pack_keys::Reading::settles`] of the types written at two places.
+    /// GEN-7c: whether what is read of the types written at two places, that
+    /// `relation` holds of them or that it does not, is so in every instance
+    /// ([`pack_keys::Reading::one`], [`pack_keys::Reading::apart`]).
     fn settles(
         &self,
         (left, right): (&SourceUse, &SourceUse),
-        alike: bool,
+        relation: Relation,
+        held: bool,
         keys: &[ConstraintKey<'_>],
     ) -> bool {
         let written = |node: &SourceUse| Some(&self.program.written_of(node.owner, node.used)?.ty);
-        (written(left).zip(written(right)))
-            .is_none_or(|(left, right)| self.reading(keys).settles(left, right, alike))
+        let Some((left, right)) = written(left).zip(written(right)) else {
+            return true;
+        };
+        let reading = self.reading(keys);
+        if held {
+            reading.one(left, right)
+        } else {
+            reading.apart(self.types, (left, right), relation == Relation::Inherits)
+        }
     }
+}
+
+/// What is asked of two types of a condition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    /// `==`, or the membership of the one in a set that holds the other.
+    Same,
+    /// `is`: the one is the other, or inherits from it (GEN-3e).
+    Inherits,
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
@@ -4444,7 +4465,9 @@ fn holds_with_packs(
             // GEN-7c: two types of a pack passed on are read as one.
             let settled = |left: &SourceUse, right: &SourceUse, alike: Option<bool>| {
                 alike.filter(|alike| {
-                    scope.is_none_or(|scope| scope.settles((left, right), *alike, keys))
+                    scope.is_none_or(|scope| {
+                        scope.settles((left, right), Relation::Same, *alike, keys)
+                    })
                 })
             };
             // `K == i64` with `const K: Type`: "Two types are equal, by
@@ -4477,8 +4500,14 @@ fn holds_with_packs(
                 if ty == Type::Unknown || parent == Type::Unknown {
                     return None;
                 }
-                let held = stated::is_or_inherits_as_stated(of.program, &ty, &parent);
-                return settled(left, right, held);
+                let held = stated::is_or_inherits_as_stated(of.program, &ty, &parent)?;
+                // What the caller states of the type (GEN-7c) needs no more.
+                let by_types = held || is_or_inherits(of.program, &ty, &parent) == Some(false);
+                let settled = !by_types
+                    || scope.is_none_or(|scope| {
+                        scope.settles((left, right), Relation::Inherits, held, keys)
+                    });
+                return settled.then_some(held);
             }
             if let Some(held) = stated::stated_equality(node, of.program, &of_caller) {
                 return Some(held);

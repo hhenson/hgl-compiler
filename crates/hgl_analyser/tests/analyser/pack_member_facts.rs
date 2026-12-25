@@ -600,6 +600,136 @@ fn a_tuple_that_spreads_a_pack_passed_on_has_no_one_length() {
     let condition = "each k in arg_keys(Ts) { tuple<...Vs> != tuple<Ts[k], i64> }";
     let source = |generics| passed_on(condition, (generics, "x: tuple<...Us>", ""), "x, x");
     accepts(&source("...Us{1}"));
+    accepts(&source("...Us{0:1}"));
     rejects(&source("...Us{2}"), "constraint/requires.unmet");
     rejects(&source("...Us"), "constraint/requires.unmet");
+    // Two that hold one pack of the caller's have its length, whatever it is.
+    let packs = "each k in arg_keys(Ts) { tuple<...Ts> != tuple<...Vs> }";
+    let longer = "x: tuple<...Us>, y: tuple<...Us, i64>";
+    accepts(&passed_on(packs, ("...Us", longer, ""), "x, y"));
+    rejects(
+        &passed_on(packs, ("...Us", "x: tuple<...Us>", ""), "x, x"),
+        "constraint/requires.unmet",
+    );
+    // A pass over a pack is of one of its types, so it is not empty there.
+    let one_more = "tuple<i64, ...Ts> != tuple<i64>";
+    let own = ("...Us", "x: tuple<...Us>", "");
+    let within = format!("each T in types(Ts) {{ {one_more} }}");
+    accepts(&passed_on(&within, own, "x, x"));
+    let of_other = format!("each V in types(Vs) {{ {one_more} }}");
+    rejects(
+        &passed_on(&of_other, own, "x, (1, 2)"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, TYPE-9, TYPE-16: `atomic<T>` and `delta<T>` of a T that instances
+/// differ in can be that T, so neither is known to differ from an `i64`. Of a
+/// type that is no such payload it is.
+#[test]
+fn an_atomic_of_an_open_member_may_be_the_member() {
+    let shifted = |condition: &str| {
+        passed_on(
+            &format!("each k in arg_keys(Ts) {{ {condition} }}"),
+            ("...Us", "x: tuple<...Us>, y: tuple<i64, ...Us>", ""),
+            "x, y",
+        )
+    };
+    for condition in [
+        "atomic<Vs[k]> != i64",
+        "i64 != atomic<Vs[k]>",
+        "!(atomic<Vs[k]> == i64)",
+        "!(atomic<Vs[k]> in {str, i64})",
+        "atomic<Vs[k]?> != i64?",
+        "list<atomic<Vs[k]>> != list<i64>",
+        "delta<Vs[k]> != i64",
+        "delta<list<Vs[k]>> != delta<list<i64>>",
+    ] {
+        rejects(&shifted(condition), "constraint/requires.unmet");
+    }
+    for condition in [
+        "atomic<Vs[k]> != list<i64>",
+        "atomic<list<Vs[k]>> != i64",
+        "delta<list<Vs[k]>> != i64",
+    ] {
+        accepts(&shifted(condition));
+    }
+    let each = |condition: &str| {
+        let condition = format!("each T in types(Ts) {{ {condition} }}");
+        passed_on(&condition, ("...Us", "x: tuple<...Us>", ""), "x, x")
+    };
+    for condition in ["atomic<T> != i64", "delta<T> != i64"] {
+        rejects(&each(condition), "constraint/requires.unmet");
+    }
+    accepts(&each("atomic<T> != list<i64>"));
+    accepts(&each("tuple<T> != tuple<i64, i64>"));
+}
+
+/// GEN-7c, GEN-10d, GEN-3e: a tuple or a struct that spreads a pack passed on
+/// is no struct of another declaration, whatever the pack's length, and may be
+/// one of its own kind with as many types.
+#[test]
+fn a_spread_pack_passed_on_is_no_type_of_another_declaration() {
+    let source = |condition: &str, bounds: &str| {
+        format!(
+            "module m\nstruct Point {{ x: i64 }}\nstruct Row<...Rs> {{ r: tuple<...Rs> }}\n\
+             abstract struct Base<...Bs> {{ b: tuple<...Bs> }}\n\
+             struct Kid<...Ks>: Base<...Ks> {{ k: i64 }}\n\
+             const fn inner<...Ts>(x: tuple<...Ts>) -> i64\n    \
+             requires each T in types(Ts) {{ {condition} }} => 1\n\
+             const fn outer<...Us{bounds}>(x: tuple<...Us>) -> i64 => inner(x)\n"
+        )
+    };
+    for bounds in ["", "{1}", "{2}", "{0:2}"] {
+        for condition in [
+            "tuple<...Ts> != Point",
+            "!(tuple<...Ts> is Point)",
+            "!(tuple<...Ts> in {Point, i64})",
+            "Row<...Ts> != tuple<i64, i64>",
+            "Row<...Ts> != Point",
+            "!(Kid<...Ts> is Row<...Ts>)",
+            "list<tuple<...Ts>> != list<Point>",
+        ] {
+            accepts(&source(condition, bounds));
+        }
+    }
+    for bounds in ["", "{2}", "{0:2}"] {
+        for condition in [
+            "tuple<...Ts> != tuple<i64, i64>",
+            "Row<...Ts> != Row<i64, i64>",
+            "!(Row<...Ts> is Row<i64, i64>)",
+            "!(Kid<...Ts> is Base<i64, i64>)",
+        ] {
+            rejects(&source(condition, bounds), "constraint/requires.unmet");
+        }
+    }
+    accepts(&source("tuple<...list<Ts>> != tuple<i64, i64>", "{2}"));
+}
+
+/// GEN-7c, GEN-10d: a tuple that spreads a pack is one also where a name or
+/// another pack of the callee stands for it.
+#[test]
+fn a_spread_pack_is_read_through_the_name_it_is_given_for() {
+    let unmet = "constraint/requires.unmet";
+    let one = "x: tuple<...Us>";
+    let whole = "each V in types(Vs) { tuple<...Ts> != V }";
+    let outer = ("...Us{2}", one, "");
+    rejects(&passed_on(whole, outer, "x, ((1, 2),)"), unmet);
+    accepts(&passed_on(whole, outer, "x, ((1, 2, 3), 4)"));
+    let two = "x: tuple<...Us>, y: tuple<...Ws>";
+    let packs = "each T in types(Ts) { tuple<...Ts> != tuple<...Vs> }";
+    rejects(
+        &passed_on(packs, ("...Us{1}, ...Ws{1}", two, ""), "x, y"),
+        unmet,
+    );
+    let named = |bounds: &str| {
+        format!(
+            "module m\nconst fn inner<A, ...Ts>(a: A, x: tuple<...Ts>) -> i64\n    \
+             requires each T in types(Ts) {{ A != tuple<i64, i64> }} => 1\n\
+             const fn outer<...Us{bounds}>(x: tuple<...Us>) -> i64 => inner(x, (1, 2))\n"
+        )
+    };
+    rejects(&named("{2}"), unmet);
+    rejects(&named(""), unmet);
+    accepts(&named("{1}"));
 }
