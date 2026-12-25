@@ -969,14 +969,23 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|generic| generic.at == *at)?;
         let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
-        // A set can name another ordinary type parameter. Its alternatives
-        // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
+        // A set can name other ordinary parameters, alone or in a type
+        // written with them, `list<U>`. Its alternatives are supplied by
+        // those parameters' own finite domains (GEN-3, GEN-7).
+        let packs: Vec<_> = (self.env.signature.generics.iter())
+            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
+            .map(|parameter| parameter.at)
+            .collect();
+        let of_a_pack = |ty: &Type| {
+            mentions(ty, &packs)
+                || ty.any_part(
+                    &|part| matches!(part, Type::PackMember { .. } | Type::Expansion { .. }),
+                    &|_| false,
+                )
+        };
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
-            let ordinary = dependent_types
-                && within
-                && matches!(ty, Type::Parameter { at, .. }
-                if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
+            let ordinary = dependent_types && within && !of_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
