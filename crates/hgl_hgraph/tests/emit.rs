@@ -81,6 +81,8 @@ mod same_state;
 mod services;
 #[path = "emit/sources.rs"]
 mod sources;
+#[path = "emit/struct_names.rs"]
+mod struct_names;
 #[path = "emit/struct_templates.rs"]
 mod struct_templates;
 #[path = "emit/whole_forms.rs"]

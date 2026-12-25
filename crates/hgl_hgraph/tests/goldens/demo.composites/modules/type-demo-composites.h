@@ -1146,6 +1146,26 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>(); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Empty";
+    static constexpr ::std::array<::std::string_view, 0> fields{};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Empty>";
+    static constexpr ::std::array<::std::string_view, 0> fields{};
+    static constexpr bool delta = true;
+};
 template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<side_p_>>
 {
@@ -1673,6 +1693,26 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>(); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Stocked";
+    static constexpr ::std::array<::std::string_view, 4> fields{"items", "tags", "book", "kept"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Stocked>";
+    static constexpr ::std::array<::std::string_view, 4> fields{"items", "tags", "book", "kept"};
+    static constexpr bool delta = true;
+};
 template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
@@ -1772,6 +1812,26 @@ template <>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>(); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Filled";
+    static constexpr ::std::array<::std::string_view, 1> fields{"held"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Filled>";
+    static constexpr ::std::array<::std::string_view, 1> fields{"held"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Reading_hgl>
