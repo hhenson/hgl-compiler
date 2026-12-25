@@ -12,31 +12,52 @@
 
 use std::collections::HashSet;
 
-use hgl_diagnostics::Location;
-
+use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
-use crate::types::{Argument, Detail, NamedKind, StructType, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, StructType, Type,
+};
+
+/// How much stack is left when the search asks for more.
+const RED_ZONE: usize = 128 * 1024;
+/// How much it asks for.
+const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// A struct's declaration: its module and its place there.
 type Id = (usize, usize);
 
-/// True where `ty` is an ordinary value type (TYPE-12), and where only a
-/// generic argument says.
+/// True where `ty` is an ordinary value type (TYPE-12), where only a
+/// generic argument says, and where the structs of its fields never end or
+/// are too many to look at (GEN-13).
 pub(crate) fn is_ordinary(program: &Program, ty: &Type) -> bool {
     let mut search = Search {
         program,
-        looked: HashSet::new(),
+        found: HashSet::new(),
+        clear: Vec::new(),
+        looked: 0,
     };
     !search.finds(ty, true)
 }
 
-/// A search of a type for what makes it no ordinary value type. The first
-/// thing found ends it.
+/// A search of a type for what makes it no ordinary value type.
+///
+/// "An `atomic` that a struct's own declaration writes [...] leaves the
+/// struct one", and one in its argument does not, "where the parameter it
+/// is given for stands outside the argument of a `delta`". So an argument
+/// is judged first, and a stand-in takes its place in the fields: a window
+/// for one that is no ordinary value type, and an `i64` for one that is.
+/// An `atomic` in a field is then the declaration's own. With arguments so
+/// few, a struct that holds itself with other arguments ends too.
 struct Search<'a> {
     program: &'a Program,
-    /// The structs whose fields have been looked at, each once: a struct
-    /// may hold itself (TYPE-6).
-    looked: HashSet<Id>,
+    /// The structs, with their stand-ins, that are none.
+    found: HashSet<String>,
+    /// Those in which nothing has been found, in the order looked at: one
+    /// may hold itself (TYPE-6), and is not looked at inside itself.
+    clear: Vec<String>,
+    /// How many structs have been looked at, each counted once for each of
+    /// its arguments: a pack may grow at every step.
+    looked: usize,
 }
 
 impl Search<'_> {
@@ -68,129 +89,123 @@ impl Search<'_> {
         }
     }
 
-    /// [`Self::finds`], of the struct `id` with `arguments`. "An `atomic`
-    /// that a struct's own declaration writes [...] leaves the struct one",
-    /// and a window there does not. An argument counts "where the parameter
-    /// it is given for stands outside the argument of a `delta`".
+    /// [`Self::finds`], of the struct `id` with `arguments`.
     fn finds_in_struct(&mut self, id: Id, arguments: &[Argument], atomics: bool) -> bool {
         let Some(read) = structure(self.program, id) else {
             return false;
         };
-        if self.looked.insert(id)
-            && read
-                .members
-                .iter()
-                .any(|field| self.finds(&field.ty, false))
-        {
-            return true;
+        // The stand-in of each argument, and whether it is a pack of the
+        // declaration that writes the type, passed on: `Pair<...Ts>`.
+        let given: Vec<(Argument, bool)> = arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(ty) => {
+                    let passed_on = match ty {
+                        Type::Expansion { .. } => true,
+                        Type::Parameter { at, .. } => self.program.is_type_pack(*at),
+                        _ => false,
+                    };
+                    let found = self.judged(|search| search.finds(ty, atomics));
+                    (Argument::Type(stand_in(found)), passed_on)
+                }
+                other => (other.clone(), false),
+            })
+            .collect();
+        if !given.iter().any(|(_, passed_on)| *passed_on) {
+            let given: Vec<Argument> = given.into_iter().map(|(argument, _)| argument).collect();
+            return self.finds_in_fields(id, read, &given);
         }
-        arguments.iter().enumerate().any(|(index, argument)| {
-            // Where it stands is asked first: whatever `finds` finds then
-            // ends the search, so a struct in `looked` had nothing.
-            matches!(argument, Argument::Type(given)
-                if read.taker(index, arguments.len()).is_some_and(|taker| {
-                    stands_outside_delta(self.program, (id, taker.at))
-                }) && self.finds(given, atomics))
-        })
-    }
-}
-
-/// A struct and where one of its generic parameters is declared.
-type Asked = (Id, Location);
-
-/// True where a field of a struct has the struct's parameter outside the
-/// argument of a `delta`. "A parameter given to another struct [...] stands
-/// where that struct's own parameter stands", so the parameters of the
-/// structs its fields name are asked too. Structs may name each other: the
-/// rounds go on until one learns nothing.
-fn stands_outside_delta(program: &Program, asked: Asked) -> bool {
-    let mut standing = Standing {
-        program,
-        asked: vec![asked],
-        known: HashSet::new(),
-    };
-    loop {
-        let before = (standing.asked.len(), standing.known.len());
-        let mut next = 0;
-        while let Some(&(id, parameter)) = standing.asked.get(next) {
-            next += 1;
-            if !standing.known.contains(&(id, parameter))
-                && let Some(read) = structure(program, id)
-                && read
-                    .members
-                    .iter()
-                    .any(|field| standing.in_type(&field.ty, parameter))
-            {
-                standing.known.insert((id, parameter));
+        // How many types such a pack holds is not known here. The struct is
+        // no ordinary value type "whatever its generic arguments" where it
+        // is none for each count: past these, no count puts one of the
+        // arguments written after the pack where a smaller did not.
+        let packed = read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+        let mut counts = 0;
+        for count in 0..=read.generics.len() + given.len() {
+            let given: Vec<Argument> = given
+                .iter()
+                .flat_map(|(argument, passed_on)| {
+                    let times = if *passed_on { count } else { 1 };
+                    std::iter::repeat_n(argument.clone(), times)
+                })
+                .collect();
+            let fits = if packed {
+                given.len() + 1 >= read.generics.len()
+            } else {
+                given.len() == read.generics.len()
+            };
+            if fits {
+                counts += 1;
+                if !self.judged(|search| search.finds_in_fields(id, read, &given)) {
+                    return false;
+                }
             }
         }
-        if standing.known.contains(&asked) {
+        counts > 0
+    }
+
+    /// True where a field of the struct `read`, declared at `id`, is no
+    /// ordinary value type with the stand-ins `given` for its arguments:
+    /// one of its own or one "it has from its parents".
+    fn finds_in_fields(&mut self, id: Id, read: &StructType, given: &[Argument]) -> bool {
+        let Some(key) = bounded_instance_key(id, given, &[], &[]) else {
+            return false;
+        };
+        if self.found.contains(&key) {
             return true;
         }
-        if before == (standing.asked.len(), standing.known.len()) {
+        if self.clear.contains(&key) || self.looked >= crate::INSTANCES {
             return false;
         }
+        self.looked += given.len().max(1);
+        self.clear.push(key.clone());
+        // A field inherited through a pack has no type among the members,
+        // so each parent is looked at as the struct it is.
+        let members = self.program.specialized_members(read, given);
+        let parents = self.program.specialized_parents(read, given);
+        let found = members
+            .into_iter()
+            .chain(parents)
+            .flatten()
+            // A struct in a struct is looked at by this function calling
+            // itself; `stacker` gives the thread more stack where it runs low.
+            .any(|ty| stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.finds(&ty, false)));
+        if found {
+            self.found.insert(key);
+        }
+        found
+    }
+
+    /// What `search` answers, where the search goes on after a true one.
+    /// What was clear only while that answer was not known is forgotten.
+    fn judged(&mut self, search: impl FnOnce(&mut Self) -> bool) -> bool {
+        let before = self.clear.len();
+        let found = search(self);
+        if found {
+            self.clear.truncate(before);
+        }
+        found
     }
 }
 
-/// What is known of where parameters stand.
-struct Standing<'a> {
-    program: &'a Program,
-    /// Each parameter that the answer may need, once.
-    asked: Vec<Asked>,
-    /// Those found to stand outside the argument of a `delta`.
-    known: HashSet<Asked>,
-}
-
-impl Standing<'_> {
-    /// True where the parameter declared at `parameter` is known to stand
-    /// in `ty` outside the argument of a `delta`.
-    fn in_type(&mut self, ty: &Type, parameter: Location) -> bool {
-        match ty {
-            Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } => *at == parameter,
-            Type::Named {
-                module,
-                declaration,
-                arguments,
-                kind: NamedKind::Struct,
-                ..
-            } => {
-                let id = (*module, *declaration);
-                let Some(read) = structure(self.program, id) else {
-                    return false;
-                };
-                arguments.iter().enumerate().any(|(index, argument)| {
-                    let Argument::Type(given) = argument else {
-                        return false;
-                    };
-                    let Some(taker) = read.taker(index, arguments.len()) else {
-                        return false;
-                    };
-                    if !self.in_type(given, parameter) {
-                        return false;
-                    }
-                    let asked = (id, taker.at);
-                    if !self.asked.contains(&asked) {
-                        self.asked.push(asked);
-                    }
-                    self.known.contains(&asked)
-                })
-            }
-            Type::Tuple(elements) => elements.iter().any(|part| self.in_type(part, parameter)),
-            Type::List { element: part, .. }
-            | Type::Set(part)
-            | Type::Nullable(part)
-            | Type::Atomic(part)
-            | Type::RollingWindow { value: part, .. }
-            | Type::Expansion { pattern: part, .. } => self.in_type(part, parameter),
-            Type::Dict { key, value } => {
-                self.in_type(key, parameter) || self.in_type(value, parameter)
-            }
-            Type::Result { value, error } => {
-                self.in_type(value, parameter) || self.in_type(error, parameter)
-            }
-            _ => false,
-        }
+/// What stands for a generic argument in a struct's fields: a window where
+/// the argument is no ordinary value type. The `delta` of either is an
+/// ordinary value type (TYPE-16), as that of the argument is.
+fn stand_in(found: bool) -> Type {
+    let plain = Type::Scalar(Scalar::I64);
+    if !found {
+        return plain;
+    }
+    Type::RollingWindow {
+        value: Box::new(plain),
+        maximum: Constant {
+            text: "1".to_string(),
+            value: ConstantValue::Int(1),
+        },
+        minimum: None,
     }
 }
 
