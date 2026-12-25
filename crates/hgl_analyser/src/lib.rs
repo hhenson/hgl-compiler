@@ -567,6 +567,14 @@ pub mod codes {
     /// A function is called, or a struct applied, with generic
     /// arguments its `requires` does not hold for (GEN-3, GEN-16).
     pub const REQUIRES_UNMET: &str = "requires.unmet";
+    /// A type or a value that a membership lists and every call rejects
+    /// (GEN-16i).
+    pub const REQUIRES_EXCLUDED: &str = "requires.excluded";
+    /// A use whose options the requirement that states it does not name
+    /// (GEN-16i).
+    pub const REQUIRES_INCOMPLETE: &str = "requires.incomplete";
+    /// A requirement that states no use in the body (GEN-16i).
+    pub const REQUIRES_UNUSED: &str = "requires.unused";
     /// A test of a requirement that comes, with a negation on the way,
     /// to a candidate whose `requires` it is already testing with the
     /// same types (GEN-16). The catalogue's row is proposed.

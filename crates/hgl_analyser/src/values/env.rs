@@ -10,7 +10,7 @@ use super::dependent_packs::MemberFault;
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
-use crate::program::{Declaration, Module, Program};
+use crate::program::{Declaration, Module, Phase, Program};
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -100,6 +100,17 @@ impl<'a> Env<'a> {
     /// GEN-8: the explicit arguments of the application `key`.
     pub(super) fn call_at(&self, key: TermKey) -> Option<&'a CallArguments> {
         self.applications.get(&key).copied()
+    }
+
+    /// The phase of the declaration being read, `None` where a
+    /// stand-in body is read instead (a test's, an application's).
+    pub(super) fn declaration_phase(&self) -> Option<Phase> {
+        let position = self
+            .module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
+        self.module.phases.get(position).copied().flatten()
     }
 
     /// CTRL-16: a pack member fault held until its branch is read.

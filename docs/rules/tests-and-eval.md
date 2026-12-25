@@ -319,3 +319,9 @@ runner: done
 runner: done
 
 - A file-owned rejection case is declaration-owned, identified by its file and its `module` or `application` line. A `--test` selector still runs it, `--rejections-only` runs it and `--integration-only` leaves it out.
+
+## TST-22
+
+analyser: planned
+
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).

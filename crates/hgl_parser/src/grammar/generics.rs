@@ -299,7 +299,7 @@ impl Parser<'_> {
             });
             self.finish();
         } else if self.at(Ident) {
-            if matches!(self.nth(1), LParen | ColonColon) {
+            if matches!(self.nth(1), LParen | ColonColon) || self.constraint_options_ahead(1) {
                 self.constraint_call();
             } else {
                 // GEN-3: a bool generic value is itself a constraint term.
@@ -335,16 +335,77 @@ impl Parser<'_> {
         verdict == Verdict::Yes
     }
 
+    /// True when the token `n` ahead is a `{` that opens the options of a
+    /// constraint call: a `(` directly follows its `}` (GEN-16h, LEX-27).
+    /// Any other opens what follows the `requires`, as the body does in
+    /// `requires stable { return 1 }`.
+    fn constraint_options_ahead(&self, n: usize) -> bool {
+        if self.nth(n) != LBrace || self.nl_at(n) {
+            return false;
+        }
+        let mut depth = 0;
+        for offset in n.. {
+            match self.nth(offset) {
+                LBrace => depth += 1,
+                RBrace if depth == 1 => {
+                    return self.nth(offset + 1) == LParen && self.suffix_at(offset + 1);
+                }
+                RBrace => depth -= 1,
+                Eof => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// ```text
-    /// constraint_call = ( IDENTIFIER | qualified_name ),
-    ///     "(", [ constraint_operand, { ",", constraint_operand } ], ")", [ "->", type ] ;
+    /// constraint_options = "{", constraint_option, { ",", constraint_option }, [ "," ], "}" ;
+    /// constraint_option = member_name, ":", ( type | additive_expr ) ;
     /// ```
     ///
-    /// GEN-16: one form for every constraint call, with an optional result
-    /// arrow. The cursor is on the identifier.
+    /// GEN-16h: written as a call's braces are (EXPR-10), so the tree has
+    /// the same nodes. Each option is given a type or a constant. The
+    /// cursor is on the `{`.
+    fn constraint_options(&mut self) {
+        self.start(OperatorConfig);
+        self.bump();
+        // LEX-5: line breaks do not count inside a configuration.
+        self.nested(Context::PLAIN, |parser| {
+            if parser.at(RBrace) {
+                parser.expected("an option");
+            }
+            parser.list(RBrace, "an option", true, |parser| {
+                if !(parser.at_member_name() && parser.nth(1) == Colon) {
+                    return;
+                }
+                parser.start(ConfigArg);
+                parser.bump();
+                parser.bump();
+                if parser.at(LBrace) {
+                    // `constraint_set` is an operand, and no option's.
+                    parser.expected("a type or a value");
+                } else {
+                    parser.constraint_operand();
+                }
+                parser.finish();
+            });
+        });
+        self.finish();
+    }
+
+    /// ```text
+    /// constraint_call = ( IDENTIFIER | qualified_name ), [ constraint_options ],
+    ///     "(", [ constraint_argument, { ",", constraint_argument } ], ")", [ "->", type ] ;
+    /// ```
+    ///
+    /// GEN-16: one form for every constraint call, with optional options
+    /// and an optional result arrow. The cursor is on the identifier.
     fn constraint_call(&mut self) {
         self.start(ConstraintCall);
         self.name();
+        if self.constraint_options_ahead(0) {
+            self.constraint_options();
+        }
         // LEX-27: a constraint call is a call.
         if self.at(LParen) && self.suffix_at(0) {
             self.attached(Bracket::Call);

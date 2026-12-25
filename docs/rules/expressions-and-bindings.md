@@ -480,3 +480,9 @@ lowering: done
 hgraph: done
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
+
+## EXPR-34
+
+analyser: planned
+
+- `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
