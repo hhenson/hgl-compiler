@@ -247,6 +247,16 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
          const fn u() -> i64 => q(1)\n",
         NO_CANDIDATE,
     );
+    // One that turns on an option too leaves the literal an `i64` (GEN-5j).
+    refused(
+        "struct Row {\n    a: f64\n}\n\
+         operator q<T, const fast: bool = true>(x: T) -> i64\n    \
+         requires !(fast && (T == i64 || any F in field_types(Row) { F == str }))\n\
+         impl const fn q<T, const fast: bool = true>(x: T) -> i64 => 1\n\
+         impl const fn q<const fast: bool = true>(x: f64) -> i64 => 2\n\
+         const fn u() -> i64 => q(1)\n",
+        NO_CANDIDATE,
+    );
     let beside = |requires: &str| {
         format!(
             "operator marked<X>(x: X) -> bool\n\

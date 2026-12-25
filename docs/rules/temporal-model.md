@@ -108,7 +108,7 @@ analyser: partial
 - A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
-- A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1).
+- A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1). Where the entry has no shape yet, a read that begins with the guarded child's written path is left to the instance, and one of another named child rejects where it is declared (`payload.unguarded`, #806).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
@@ -147,8 +147,8 @@ hgraph: partial
 - Every input is passive in `stop`: `is_active` there is `false`, for an input
   active by its handler, one activated in evaluation and one passivated, on the
   SDK (#1794).
-- Left: an endpoint query on a captured input in an anonymous function written
-  in `stop`, `is_active` among them, is reported as not written (#397).
+- An endpoint query on a captured input in an anonymous function written in
+  `stop` is written; `is_active` is `false` there too (#397).
 
 ## TIME-6
 
@@ -163,8 +163,7 @@ hgraph: partial
 
 analyser: partial
 
-- Left: `invalidate` of a part of `out`, and `removed` in a struct's or a tuple's delta (#2024).
-- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run
+- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -177,10 +176,14 @@ hgraph: partial
 
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
-- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written.
+- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
+- Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
+  EXPR-3). An index or a key is evaluated before the value. A new key is added.
+  A position at or past the end of a list that grows extends it, as a delta that
+  sets the position does (TYPE-16). Left: a compound assignment to a part of `out`.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
   Whole-output invalidation notifies readers of supported collections. A source

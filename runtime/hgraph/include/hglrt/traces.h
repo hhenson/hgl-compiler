@@ -46,6 +46,12 @@ struct dict_delta;
 // by which a mismatch reads a struct's delta (`arrival_text`).
 template <class S>
 struct fields;
+namespace detail {
+/// Whether `property`, a delta of a value of `F`, sets a part of it, at any depth
+/// (structs.h).
+template <class F, class P>
+bool sets_part(const P& property);
+} // namespace detail
 } // namespace hglrt
 
 namespace hglrt::testing {
@@ -420,17 +426,10 @@ constexpr bool holds_window() {
         return holds_window<typename D::dict_type::mapped_type, typename D::member_delta>();
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return holds_window<typename D::payload_type, typename D::delta_type>();
-    } else if constexpr (hglrt::detail::is_tuple<V>::value && hglrt::detail::is_tuple<D>::value) {
-        // A tuple's delta holds an optional of each position's.
-        if constexpr (std::tuple_size_v<V> == std::tuple_size_v<D>) {
-            return []<std::size_t... I>(std::index_sequence<I...>) {
-                return (holds_window<std::tuple_element_t<I, V>,
-                                     typename std::tuple_element_t<I, D>::value_type>() ||
-                        ...);
-            }(std::make_index_sequence<std::tuple_size_v<V>>{});
-        } else {
-            return false;
-        }
+    } else if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return []<class... W, class... E>(std::type_identity<tuple_delta<std::tuple<W...>, E...>>) {
+            return (holds_window<W, E>() || ...);
+        }(std::type_identity<D>{});
     } else if constexpr (struct_delta<V, D>()) {
         // A struct's delta holds an optional of each field's.
         return []<std::size_t... I>(std::index_sequence<I...>) {
@@ -452,15 +451,6 @@ std::string position_name() {
         return hglrt::detail::member_name<V, D>();
     } else if constexpr (window_position<V, D>) {
         return "rolling_window<" + type_name<typename V::value_type>() + ", ...>";
-    } else if constexpr (hglrt::detail::is_tuple<V>::value) {
-        return []<std::size_t... I>(std::index_sequence<I...>) {
-            std::string parts;
-            ((parts += (I == 0 ? "" : ", ") +
-                       position_name<std::tuple_element_t<I, V>,
-                                     typename std::tuple_element_t<I, D>::value_type>()),
-             ...);
-            return "tuple<" + parts + ">";
-        }(std::make_index_sequence<std::tuple_size_v<V>>{});
     } else if constexpr (struct_delta<V, D>()) {
         // A struct is named by its own name, which holds no window's.
         return hglrt::detail::member_name<V, D>();
@@ -471,8 +461,8 @@ std::string position_name() {
     }
 }
 
-/// The name of a list's, a dictionary's or a nullable's delta `D` that
-/// holds a window position.
+/// The name of a list's, a dictionary's, a tuple's or a nullable's delta `D`
+/// that holds a window position.
 template <class V, class D>
 std::string arrival_name() {
     if constexpr (hglrt::detail::is_list_delta<D>::value) {
@@ -487,6 +477,12 @@ std::string arrival_name() {
         using M = typename D::dict_type;
         return "delta<dict<" + type_name<typename M::key_type>() + ", " +
                position_name<typename M::mapped_type, typename D::member_delta>() + ">>";
+    } else if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return []<class... W, class... E>(std::type_identity<tuple_delta<std::tuple<W...>, E...>>) {
+            std::string parts;
+            ((parts += (parts.empty() ? "" : ", ") + position_name<W, E>()), ...);
+            return "delta<tuple<" + parts + ">>";
+        }(std::type_identity<D>{});
     } else {
         static_assert(hglrt::detail::is_nullable_delta<D>::value);
         return "delta<" + position_name<typename D::payload_type, typename D::delta_type>() + "?>";
@@ -552,6 +548,9 @@ std::string arrival_text(const D& delta) {
                 }(),
                 ...);
         }(std::make_index_sequence<field_count<D>>{});
+        if (!delta.removed_.empty()) {
+            parts += (parts.empty() ? "" : ", ") + std::string{"removed: "} + text_of(delta.removed_);
+        }
         return type_name<D>() + "(" + parts + ")";
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return arrival_name<V, D>() + "(" +
@@ -561,17 +560,19 @@ std::string arrival_text(const D& delta) {
                ")";
     } else {
         // A tuple's: each position's delta, or null.
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        const std::string updated = [&]<std::size_t... I>(std::index_sequence<I...>) {
             std::string parts;
+            const auto& positions = delta.updated;
             ((parts += (I == 0 ? "" : ", ") +
-                       (std::get<I>(delta).has_value()
+                       (std::get<I>(positions).has_value()
                             ? arrival_text<std::tuple_element_t<I, V>,
-                                           typename std::tuple_element_t<I, D>::value_type>(
-                                  *std::get<I>(delta))
+                                           typename std::tuple_element_t<I, typename D::updated_type>::value_type>(
+                                  *std::get<I>(positions))
                             : std::string{"null"})),
              ...);
             return "(" + parts + ")";
         }(std::make_index_sequence<std::tuple_size_v<V>>{});
+        return hglrt::detail::tuple_delta_text(arrival_name<V, D>(), delta, updated);
     }
 }
 
@@ -702,6 +703,7 @@ template <class T>
 class Publisher {
   public:
     delta_t<T> operator()(const Cell<T>& cell) {
+        valid_ = valid_ || gives(cell);
         if constexpr (publishes_whole<T>) {
             return hglrt::detail::published_value<delta_t<T>>(cell);
         } else if (cell.index() == 0) {
@@ -716,7 +718,45 @@ class Publisher {
             return whole_publication<T>::delta(std::get<1>(cell).value);
         }
     }
+
+    /// Whether the cells so far leave it with a value.
+    [[nodiscard]] bool valid() const { return valid_; }
+    /// A part of a delta gave it one, of a T that publishes whole.
+    void given() { valid_ = true; }
+
+  private:
+    /// TIME-7: a nullable's delta that sets no part of its payload gives it none.
+    static bool gives([[maybe_unused]] const Cell<T>& cell) {
+        if constexpr (!publishes_whole<T> && hglrt::detail::is_optional<T>::value) {
+            if (const auto* change = std::get_if<0>(&cell); change != nullptr && change->value.has_value()) {
+                return hglrt::detail::sets_part<typename T::value_type>(*change->value);
+            }
+        }
+        return true;
+    }
+
+    bool valid_ = false;
 };
+
+/// Whether one of the parts that `writers` publish has a value.
+template <class Writers>
+bool any_valid(const Writers& writers) {
+    if constexpr (requires { writers.begin(); }) {
+        return std::ranges::any_of(writers, [](const auto& writer) { return writer.valid(); });
+    } else {
+        return std::apply([](const auto&... writer) { return (writer.valid() || ...); }, writers);
+    }
+}
+
+/// Clears `writer`, that of a part which a delta names in `removed` (TYPE-16). One
+/// with no value has none to lose and stays as it is, the size of a growing list
+/// that lost every value included (TYPE-16h.6), as at an endpoint.
+template <class W>
+void lose(W& writer) {
+    if (writer.valid()) {
+        writer = W{};
+    }
+}
 
 /// What a position of a list or a tuple publishes for its part of a cell
 /// written whole: the part itself where it publishes whole, and otherwise
@@ -724,7 +764,8 @@ class Publisher {
 template <class V>
 delta_t<V> whole_part(Publisher<V>& position, const V& value) {
     if constexpr (publishes_whole<V>) {
-        return position(value);
+        position.given();
+        return hglrt::detail::published_value<delta_t<V>>(value);
     } else {
         return position(Cell<V>{Whole<V>{value}});
     }
@@ -736,8 +777,8 @@ delta_t<V> whole_part(Publisher<V>& position, const V& value) {
 template <class V>
 void changed_part(Publisher<V>& position, const delta_t<V>& change) {
     if constexpr (publishes_whole<V>) {
-        static_cast<void>(position);
         static_cast<void>(change);
+        position.given();
     } else {
         static_cast<void>(position(Cell<V>{change}));
     }
@@ -758,6 +799,7 @@ class Publisher<list<V>> {
     explicit Publisher(std::size_t size) : positions_(size) {}
 
     list_delta<list<V>> operator()(const Cell<list<V>>& cell) {
+        given_ = true;
         if (cell.index() == 0) {
             const list_delta<list<V>>& delta = std::get<0>(cell);
             const std::size_t size = hglrt::detail::list_size_after(positions_.size(), delta);
@@ -792,8 +834,13 @@ class Publisher<list<V>> {
         return delta;
     }
 
+    /// A growing list is valid with no position, once it is given, and otherwise
+    /// where a position is.
+    [[nodiscard]] bool valid() const { return given_ && (positions_.empty() || any_valid(positions_)); }
+
   private:
     std::vector<Publisher<V>> positions_{};
+    bool given_ = false;
 };
 
 /// A fixed list's cells (TYPE-16): a delta as it is, and a whole list as
@@ -805,6 +852,7 @@ class Publisher<std::array<V, N>> {
     explicit Publisher(std::size_t) {}
 
     list_delta<std::array<V, N>> operator()(const Cell<std::array<V, N>>& cell) {
+        given_ = true;
         if (cell.index() == 0) {
             const list_delta<std::array<V, N>>& delta = std::get<0>(cell);
             for (const i64 position : delta.removed) {
@@ -828,38 +876,51 @@ class Publisher<std::array<V, N>> {
         return delta;
     }
 
+    [[nodiscard]] bool valid() const { return N == 0 ? given_ : any_valid(positions_); }
+
   private:
     std::array<Publisher<V>, N> positions_{};
+    bool given_ = false;
 };
 
-/// A tuple's cells (TYPE-16: "each position's delta, null where it did not
-/// change"): a delta as it is, and a whole tuple as each of its positions.
+/// A tuple's cells (TYPE-16c): a delta as it is, whose removed positions then
+/// have no value (`lose`), and a whole tuple as each of its positions.
 template <class... V>
 class Publisher<std::tuple<V...>> {
   public:
+    using D = delta_t<std::tuple<V...>>;
+
     Publisher() = default;
     explicit Publisher(std::size_t) {}
 
-    delta_t<std::tuple<V...>> operator()(const Cell<std::tuple<V...>>& cell) {
+    D operator()(const Cell<std::tuple<V...>>& cell) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             if (cell.index() == 0) {
-                const delta_t<std::tuple<V...>>& delta = std::get<0>(cell);
+                const D& delta = std::get<0>(cell);
                 (
                     [&] {
-                        if (std::get<I>(delta).has_value()) {
-                            changed_part(std::get<I>(positions_), *std::get<I>(delta));
+                        if (delta.removed.contains(static_cast<i64>(I))) {
+                            lose(std::get<I>(positions_));
+                        }
+                        if (std::get<I>(delta.updated).has_value()) {
+                            changed_part(std::get<I>(positions_), *std::get<I>(delta.updated));
                         }
                     }(),
                     ...);
                 return delta;
             }
             const std::tuple<V...>& whole = std::get<1>(cell).value;
-            return delta_t<std::tuple<V...>>{whole_part(std::get<I>(positions_), std::get<I>(whole))...};
+            return D{typename D::updated_type{whole_part(std::get<I>(positions_), std::get<I>(whole))...}};
         }(std::index_sequence_for<V...>{});
     }
 
+    [[nodiscard]] bool valid() const { return sizeof...(V) == 0 ? given_ : any_valid(positions_); }
+    /// `tuple<>` publishes whole.
+    void given() { given_ = true; }
+
   private:
     std::tuple<Publisher<V>...> positions_{};
+    bool given_ = false;
 };
 
 /// The delta that publishing `value` whole records, to a value that held
@@ -905,6 +966,7 @@ class Writer {
             return whole(cell);
         } else {
             if (cell.index() == 0) {
+                changed(std::get<0>(cell));
                 return std::get<0>(cell);
             }
             return whole(std::get<1>(cell).value);
@@ -913,6 +975,7 @@ class Writer {
 
     /// The delta that publishing `value` whole records here.
     D whole(const T& value) {
+        given_ = true;
         if constexpr (same) {
             return whole_part(publish_, value);
         } else if constexpr (held_window) {
@@ -947,10 +1010,19 @@ class Writer {
 
     /// Keeps what publishing `change` here leaves held.
     void changed(const D& change) {
+        given_ = true;
         if constexpr (same) {
             changed_part(publish_, change);
         } else {
             static_cast<void>(change);
+        }
+    }
+
+    [[nodiscard]] bool valid() const {
+        if constexpr (same) {
+            return publish_.valid();
+        } else {
+            return given_;
         }
     }
 
@@ -965,6 +1037,7 @@ class Writer {
                                         !hglrt::detail::is_list_delta<D>::value;
     // What T's `Publisher` keeps, where it gives D; nothing otherwise.
     std::conditional_t<same, Publisher<T>, std::monostate> publish_{};
+    bool given_ = false;
 };
 
 /// A growing list whose positions hold a window, at any depth: a whole
@@ -985,6 +1058,7 @@ class Writer<list<V>, list_delta<list<V>, DV>> {
     }
 
     D whole(const list<V>& value) {
+        given_ = true;
         D delta;
         for (std::size_t position = value.size(); position < positions_.size(); ++position) {
             delta.removed.insert(static_cast<i64>(position));
@@ -1001,6 +1075,7 @@ class Writer<list<V>, list_delta<list<V>, DV>> {
     }
 
     void changed(const D& change) {
+        given_ = true;
         const std::size_t size = hglrt::detail::list_size_after(positions_.size(), change);
         positions_.resize(size);
         for (const i64 position : change.removed) {
@@ -1015,8 +1090,11 @@ class Writer<list<V>, list_delta<list<V>, DV>> {
         }
     }
 
+    [[nodiscard]] bool valid() const { return given_ && (positions_.empty() || any_valid(positions_)); }
+
   private:
     std::vector<Writer<V, DV>> positions_{};
+    bool given_ = false;
 };
 
 /// A fixed list whose positions hold a window: a whole one gives each
@@ -1036,6 +1114,7 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
     }
 
     D whole(const std::array<V, N>& value) {
+        given_ = true;
         D delta;
         for (std::size_t position = 0; position < N; ++position) {
             delta.updated.emplace(static_cast<i64>(position), positions_[position].whole(value[position]));
@@ -1044,6 +1123,7 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
     }
 
     void changed(const D& change) {
+        given_ = true;
         for (const i64 position : change.removed) {
             if (position >= 0 && static_cast<std::size_t>(position) < N) {
                 positions_[static_cast<std::size_t>(position)] = Writer<V, DV>{};
@@ -1056,18 +1136,21 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
         }
     }
 
+    [[nodiscard]] bool valid() const { return N == 0 ? given_ : any_valid(positions_); }
+
   private:
     std::array<Writer<V, DV>, N> positions_{};
+    bool given_ = false;
 };
 
 /// A tuple one of whose positions holds a window: a whole one gives each
 /// position, as `Publisher<std::tuple<V...>>` does.
 template <class... V, class... DV>
     requires(sizeof...(V) == sizeof...(DV) &&
-             !std::is_same_v<std::tuple<std::optional<DV>...>, delta_t<std::tuple<V...>>>)
-class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
+             !std::is_same_v<tuple_delta<std::tuple<V...>, DV...>, delta_t<std::tuple<V...>>>)
+class Writer<std::tuple<V...>, tuple_delta<std::tuple<V...>, DV...>> {
   public:
-    using D = std::tuple<std::optional<DV>...>;
+    using D = tuple_delta<std::tuple<V...>, DV...>;
 
     D operator()(const Cell<std::tuple<V...>, D>& cell) {
         if (cell.index() == 0) {
@@ -1079,7 +1162,7 @@ class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
 
     D whole(const std::tuple<V...>& value) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return D{std::get<I>(positions_).whole(std::get<I>(value))...};
+            return D{typename D::updated_type{std::get<I>(positions_).whole(std::get<I>(value))...}};
         }(std::index_sequence_for<V...>{});
     }
 
@@ -1087,13 +1170,18 @@ class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
-                    if (std::get<I>(change).has_value()) {
-                        std::get<I>(positions_).changed(*std::get<I>(change));
+                    if (change.removed.contains(static_cast<i64>(I))) {
+                        lose(std::get<I>(positions_));
+                    }
+                    if (std::get<I>(change.updated).has_value()) {
+                        std::get<I>(positions_).changed(*std::get<I>(change.updated));
                     }
                 }(),
                 ...);
         }(std::index_sequence_for<V...>{});
     }
+
+    [[nodiscard]] bool valid() const { return any_valid(positions_); }
 
   private:
     std::tuple<Writer<V, DV>...> positions_{};
@@ -1117,6 +1205,7 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     }
 
     D whole(const dict<K, V>& value) {
+        given_ = true;
         D delta;
         for (const auto& [key, entry] : value) {
             delta.updated.insert_or_assign(key, entries_[key].whole(entry));
@@ -1133,6 +1222,7 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     }
 
     void changed(const D& change) {
+        given_ = true;
         for (const K& key : change.removed) {
             entries_.erase(key);
         }
@@ -1141,9 +1231,13 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
         }
     }
 
+    /// Any delta of a dictionary gives it a value, an empty one too (TIME-7).
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     /// What each key held publishes from, by key.
     dict<K, Writer<V, DV>> entries_{};
+    bool given_ = false;
 };
 } // namespace detail
 

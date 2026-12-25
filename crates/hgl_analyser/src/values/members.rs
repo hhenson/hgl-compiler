@@ -26,7 +26,7 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::results::proof_binding;
-use super::{Fact, Read, Typer};
+use super::{Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
@@ -681,17 +681,12 @@ impl<'a> Typer<'a> {
                     _ => self.endpoint_key(node),
                 };
                 // Check entry admission even when the shape is unfitted. A
-                // dominating child guard on that entry leaves the projection's
-                // admission to the instance, which can see the actual child.
+                // guard on a child of that entry decides the projection's
+                // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
-                    && self.reads_children()
-                    && super::children::following_projection(node).is_some()
-                    && self.flow.present().iter().any(|fact| {
-                        matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
-                            if *guarded == pack && key.as_ref() == Some(entry))
-                    });
+                    && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
@@ -774,6 +769,11 @@ impl<'a> Typer<'a> {
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
     /// specialization supplies the pack's actual keys and fitted types.
     fn pack_entry(&mut self, pack: usize, named: usize, index: Written<'_>) -> (ExprKind, Type) {
+        // EXPR-34, condition 5: whatever its key, the entry's type is a
+        // member of the pack where the declaration names its tests.
+        if self.modes.naming_tests() {
+            return self.pack_member(pack, index);
+        }
         let (wanted, key) = match self.pack_entry_key(index) {
             PackEntryKey::Known(wanted, key) => (wanted, key),
             PackEntryKey::Deferred => return self.deferred_pack_entry(pack),
@@ -930,6 +930,24 @@ impl<'a> Typer<'a> {
         let value = self.expression_use(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
             && self.is_fixed(&value, self.flow.unrolled_range_bindings())
+    }
+
+    /// The entry `index` of `pack`, of the type that the declaration gives it.
+    fn pack_member(&self, pack: usize, index: Written<'_>) -> (ExprKind, Type) {
+        let signature = self.env.signature;
+        let of = &signature.parameters[pack];
+        let Some(place) = type_pack(of, &signature.generics) else {
+            return self.deferred_pack_entry(pack);
+        };
+        let member = Type::PackMember {
+            pack: signature.generics[place].at,
+            name: signature.generics[place].name.clone(),
+            key: Constant {
+                text: index.text().trim().to_owned(),
+                value: ConstantValue::Unknown,
+            },
+        };
+        (ExprKind::DeferredPackRead, member)
     }
 
     /// The entry awaits either its concrete pack or its constant key.

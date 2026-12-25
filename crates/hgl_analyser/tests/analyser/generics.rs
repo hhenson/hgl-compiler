@@ -511,8 +511,7 @@ fn a_parameters_uses_agree_and_something_says_what_it_is() {
         "fn unused<T>(value: i64) {}\n",
         "struct Phantom<T> { width: i64 }\n",
         "const fn body_only<T>(value: i64) -> i64 {\n    let items: list<T> = []\n    return value\n}\n",
-        // A constraint may say what it is; that is for the pass that
-        // reads constraints.
+        // A constraint says what it is (#1369).
         "fn constrained<T>(value: i64) requires T in {i64, f64} {}\n",
     ));
     assert_eq!(
@@ -536,7 +535,7 @@ fn a_parameters_uses_agree_and_something_says_what_it_is() {
     assert_eq!(kinds(&checked, "both"), ["T:unsettled"]);
     assert_eq!(kinds(&checked, "unused"), ["T:unsettled"]);
     assert_eq!(kinds(&checked, "body_only"), ["T:unsettled"]);
-    assert_eq!(kinds(&checked, "constrained"), ["T:unsettled"]);
+    assert_eq!(kinds(&checked, "constrained"), ["T:type"]);
 }
 
 /// GEN-13: "an unresolved kind lacking a determining
