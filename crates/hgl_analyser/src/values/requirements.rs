@@ -240,7 +240,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let site = super::tables::branch_site(program, branch.owner, branch.used);
         let within = program.written_in_branch(site);
-        let (annotations, applications) = program.types_in_branch(site, &within);
+        let types = program.types_in_branch(site, &within);
         let given = self.env.instance().to_vec();
         let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
         // The sizes of a branch that the declaration reads are held with the
@@ -249,13 +249,10 @@ impl<'a> Typer<'a> {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        if sized
-            && !given.is_empty()
-            && !self.branch_types_stand(site.owner, &annotations, &applications, &within)
-        {
+        if sized && !given.is_empty() && !self.branch_types_stand(site.owner, &types, &within) {
             return;
         }
-        for (key, written) in annotations {
+        for (key, written) in types.annotations {
             if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
@@ -271,7 +268,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(report);
             }
         }
-        for (key, _) in applications {
+        for (key, _) in types.applications {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };

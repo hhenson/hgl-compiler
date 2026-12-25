@@ -11,7 +11,7 @@ use crate::body::terms::{Head, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
 use crate::program::{Binding, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
-use crate::types::{Argument, CallArguments, Type};
+use crate::types::{Argument, CallArguments, Type, WrittenType};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
@@ -53,6 +53,15 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
             module.resolve_annotation(slot, ty.clone());
         }
     }
+}
+
+/// GEN-7j, condition 2: what is written in one branch that a test of a type
+/// selects ([`Program::types_in_branch`]).
+pub(super) struct BranchTypes<'p> {
+    /// The types it writes, by term.
+    pub(super) annotations: Vec<(TermKey, &'p WrittenType)>,
+    /// The explicit generic arguments it gives, by application (GEN-8).
+    pub(super) applications: Vec<(TermKey, &'p CallArguments)>,
 }
 
 /// CTRL-16: faults held until the selected branch reads the type.
@@ -131,7 +140,7 @@ pub(super) fn lambda_sites<'a>(
     module: usize,
     lambda: super::Written<'_>,
 ) -> (
-    impl Iterator<Item = (TermKey, &'a crate::types::WrittenType)>,
+    impl Iterator<Item = (TermKey, &'a WrittenType)>,
     impl Iterator<Item = (TermKey, &'a CallArguments)>,
 ) {
     let sites = &program.instance_sites[module];
@@ -494,10 +503,7 @@ impl Program {
         &self,
         site: Site,
         judged: impl Fn(TermKey) -> bool,
-    ) -> (
-        Vec<(TermKey, &crate::types::WrittenType)>,
-        Vec<(TermKey, &CallArguments)>,
-    ) {
+    ) -> BranchTypes<'_> {
         let unit = super::required(self.module_of(site.owner));
         let annotations = self
             .lexical_slots(site, true)
@@ -511,7 +517,10 @@ impl Program {
             .map(|slot| (unit.application_keys[slot], unit.application(slot)))
             .filter(|&(key, _)| judged(key))
             .collect();
-        (annotations, applications)
+        BranchTypes {
+            annotations,
+            applications,
+        }
     }
 
     /// Whether a term is written in `branch`, a branch that a test of a type
@@ -568,7 +577,7 @@ impl Program {
         &self,
         owner: OwnerId,
         used: crate::body::Use,
-    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+    ) -> impl Iterator<Item = &WrittenType> {
         let unit = super::typer::required(self.module_of(owner));
         let branches = unjudged_branches(self, owner);
         self.lexical_slots(

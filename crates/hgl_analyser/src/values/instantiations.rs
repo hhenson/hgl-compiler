@@ -337,6 +337,9 @@ fn branch_keys(program: &Program, request: &InstantiationRequest, faults: &mut V
     let inputs = crate::InstanceInputs {
         type_packs: &request.type_packs,
         test_candidates: request.test_candidates,
+        // The branch is selected in a reading that knows its packs' entries: a
+        // request gives none.
+        pack_inputs: Some(&[]),
         ..crate::InstanceInputs::default()
     };
     let made = program.make_instance(
