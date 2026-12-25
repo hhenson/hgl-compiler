@@ -118,6 +118,231 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
     );
 }
 
+/// TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18, hgl-compiler#3061: `abstract_atomic`
+/// declines delta-less abstract structs (self-holding or `Type`-holding) with a
+/// clean target refusal instead of emitting uncompilable `Cell<S>{Whole<S>{...}}`,
+/// including for self-holding descendants, nested containers, and generic abstract
+/// structs, while keeping delta-capable inherited abstract structs working.
+#[test]
+fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit() {
+    let emit_runtime =
+        |source: &str| super::emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+
+    // Reproducer 1 (#3061): self-holding abstract struct `Node` + `Leaf : Node`.
+    let self_holding_node = emit_runtime(concat!(
+        "module probe.self_holding_abstract_atomic\n",
+        "abstract struct Node {\n",
+        "    id: i64\n",
+        "    next: Node? = null\n",
+        "}\n",
+        "struct Leaf : Node {\n",
+        "    tag: str\n",
+        "}\n",
+        "fn echo(n: atomic<Node>) -> atomic<Node> => n\n",
+        "test t {\n",
+        "    let leaf = Leaf(id: 1, tag: \"a\")\n",
+        "    assert eval echo(n: [leaf]) == [leaf]\n",
+        "}\n",
+    ));
+    assert!(
+        self_holding_node
+            .reported
+            .iter()
+            .any(|msg| msg.contains("temporal value of `atomic<Node>`")),
+        "expected refusal for `atomic<Node>`, got: {:?}",
+        self_holding_node.reported
+    );
+    assert!(
+        self_holding_node
+            .reported
+            .iter()
+            .any(|msg| msg.contains("a trace of `Node`")),
+        "expected refusal for trace of `Node`, got: {:?}",
+        self_holding_node.reported
+    );
+    assert!(self_holding_node.blocked("t").is_some());
+    assert!(
+        self_holding_node.output.files.iter().all(|file| !file
+            .text
+            .contains("Whole<::hgl::probe_hgl::self_holding_abstract_atomic_hgl::m_::Node_hgl>")),
+        "must not emit `Whole<Node>` without `delta_of<Node>`"
+    );
+
+    // Self-holding abstract struct with a self-holding concrete descendant
+    // (previously emitted 0 diagnostics and uncompilable `Cell<Chain>{Whole<Chain>{...}}`).
+    let self_holding_chain = emit_runtime(concat!(
+        "module probe.self_holding_chain\n",
+        "abstract struct Chain {\n",
+        "    id: i64\n",
+        "    next: Chain? = null\n",
+        "}\n",
+        "struct Ended : Chain {\n",
+        "    rest: Ended? = null\n",
+        "}\n",
+        "fn echo(n: atomic<Chain>) -> atomic<Chain> => n\n",
+        "test t {\n",
+        "    let item = Ended(id: 1)\n",
+        "    assert eval echo(n: [item]) == [item]\n",
+        "}\n",
+    ));
+    assert!(
+        self_holding_chain
+            .reported
+            .iter()
+            .any(|msg| msg.contains("temporal value of `atomic<Chain>`")),
+        "expected refusal for `atomic<Chain>`, got: {:?}",
+        self_holding_chain.reported
+    );
+    assert!(
+        self_holding_chain
+            .reported
+            .iter()
+            .any(|msg| msg.contains("a trace of `Chain`")),
+        "expected refusal for trace of `Chain`, got: {:?}",
+        self_holding_chain.reported
+    );
+    assert!(self_holding_chain.blocked("t").is_some());
+    assert!(
+        self_holding_chain.output.files.iter().all(|file| !file
+            .text
+            .contains("Whole<::hgl::probe_hgl::self_holding_chain_hgl::m_::Chain_hgl>")),
+        "must not emit `Whole<Chain>` without `delta_of<Chain>`"
+    );
+
+    // Reproducer 2 (#3061): `Type`-holding abstract struct `Typed` + `ConcreteTyped : Typed`.
+    let type_holding = emit_runtime(concat!(
+        "module probe.type_holding_abstract_atomic\n",
+        "abstract struct Typed {\n",
+        "    kind: Type\n",
+        "}\n",
+        "struct ConcreteTyped : Typed {\n",
+        "    id: i64\n",
+        "}\n",
+        "fn echo(t: atomic<Typed>) -> atomic<Typed> => t\n",
+        "test t {\n",
+        "    let item = ConcreteTyped(kind: type(1), id: 1)\n",
+        "    assert eval echo(t: [item]) == [item]\n",
+        "}\n",
+    ));
+    assert!(
+        type_holding
+            .reported
+            .iter()
+            .any(|msg| msg.contains("temporal value of `atomic<Typed>`")),
+        "expected refusal for `atomic<Typed>`, got: {:?}",
+        type_holding.reported
+    );
+    assert!(
+        type_holding
+            .reported
+            .iter()
+            .any(|msg| msg.contains("a trace of `Typed`")),
+        "expected refusal for trace of `Typed`, got: {:?}",
+        type_holding.reported
+    );
+    assert!(type_holding.blocked("t").is_some());
+    assert!(
+        type_holding.output.files.iter().all(|file| !file
+            .text
+            .contains("Whole<::hgl::probe_hgl::type_holding_abstract_atomic_hgl::m_::Typed_hgl>")),
+        "must not emit `Whole<Typed>` without `delta_of<Typed>`"
+    );
+
+    // Sub-hierarchy, indirect self-holding, nested containers, and generic
+    // delta-less abstract structs are all refused cleanly.
+    let nested_and_generic = emit_runtime(concat!(
+        "module m\n",
+        "struct Tree { next: Tree? = null }\n",
+        "abstract struct Chain {\n    id: i64\n    next: Chain? = null\n}\n",
+        "abstract struct SubChain : Chain { tag: str }\n",
+        "abstract struct Parent { child: Descendant? = null }\n",
+        "struct Descendant : Parent { tag: str }\n",
+        "abstract struct MutualA { b: MutualB? = null }\n",
+        "abstract struct MutualB { a: MutualA? = null }\n",
+        "abstract struct GenSelf<T> {\n    value: T\n    next: GenSelf<T>? = null\n}\n",
+        "abstract struct GenTyped<T> {\n    kind: Type\n    value: T\n}\n",
+        "abstract struct Box<T> { value: T }\n",
+        "struct Wrap { chain: Chain }\n",
+        "fn f_sub(s: atomic<SubChain>) -> atomic<SubChain> => s\n",
+        "fn f_descendant(p: atomic<Parent>) -> atomic<Parent> => p\n",
+        "fn f_mutual(a: atomic<MutualA>) -> atomic<MutualA> => a\n",
+        "fn f_list(xs: list<atomic<Chain>>) -> bool { when { return true } }\n",
+        "fn f_dict(xs: dict<str, atomic<Chain>>) -> bool { when { return true } }\n",
+        "fn f_opt(x: atomic<Chain?>) -> bool { when { return x == null } }\n",
+        "fn f_wrap(w: atomic<Wrap>) -> bool { when { return true } }\n",
+        "fn f_gen_self(g: atomic<GenSelf<i64>>) -> atomic<GenSelf<i64>> => g\n",
+        "fn f_gen_typed(g: atomic<GenTyped<i64>>) -> atomic<GenTyped<i64>> => g\n",
+        "fn f_box_type(b: atomic<Box<Type>>) -> atomic<Box<Type>> => b\n",
+        "fn f_box_chain(b: atomic<Box<Chain>>) -> atomic<Box<Chain>> => b\n",
+        "fn f_box_tree(b: atomic<Box<Tree>>) -> atomic<Box<Tree>> => b\n",
+    ));
+    for expected in [
+        "temporal value of `atomic<SubChain>`",
+        "temporal value of `atomic<Parent>`",
+        "temporal value of `atomic<MutualA>`",
+        "temporal value of `list<atomic<Chain>>`",
+        "temporal value of `dict<str, atomic<Chain>>`",
+        "temporal value of `atomic<Chain?>`",
+        "temporal value of `atomic<Wrap>`",
+        "temporal value of `atomic<GenSelf<i64>>`",
+        "temporal value of `atomic<GenTyped<i64>>`",
+        "temporal value of `atomic<Box<Type>>`",
+        "temporal value of `atomic<Box<Chain>>`",
+        "temporal value of `atomic<Box<Tree>>`",
+    ] {
+        assert!(
+            nested_and_generic
+                .reported
+                .iter()
+                .any(|msg| msg.contains(expected)),
+            "expected `{expected}` in {:?}",
+            nested_and_generic.reported
+        );
+    }
+
+    // Positive regression: delta-capable inherited abstract structs (including
+    // generic ones and a parent whose concrete child holds an optional parent)
+    // still emit cleanly with `delta_of<S>` and whole trace cells.
+    let positive = emit_runtime(concat!(
+        "module probe.delta_capable_abstract_atomic\n",
+        "abstract struct Base { id: i64 }\n",
+        "struct Child : Base {\n    next: Base? = null\n    tag: str\n}\n",
+        "abstract struct Box<T> { value: T }\n",
+        "struct ConcreteBox<T> : Box<T> { id: i64 }\n",
+        "fn echo_base(b: atomic<Base>) -> atomic<Base> => b\n",
+        "fn echo_box(b: atomic<Box<i64>>) -> atomic<Box<i64>> => b\n",
+        "test t {\n",
+        "    let c = Child(id: 1, tag: \"a\")\n",
+        "    let b = ConcreteBox<i64>(value: 7, id: 1)\n",
+        "    assert eval echo_base(b: [c]) == [c]\n",
+        "    assert eval echo_box(b: [b]) == [b]\n",
+        "}\n",
+    ));
+    assert_eq!(positive.reported, [] as [&str; 0]);
+    assert_eq!(positive.blocked("t"), None);
+    let combined: String = positive
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    let base = "::hgl::probe_hgl::delta_capable_abstract_atomic_hgl::m_::Base_hgl";
+    let boxed = "::hgl::probe_hgl::delta_capable_abstract_atomic_hgl::m_::Box_hgl";
+    for expected in [
+        format!("struct hglrt::delta_of<{base}>"),
+        format!("struct hglrt::delta_of<{boxed}<T_p_>>"),
+        format!("::hgraph::TS<{base}>"),
+        format!("::hgraph::TS<{boxed}<::hgraph::Int>>"),
+        format!("::hglrt::testing::Whole<{base}>"),
+        format!("::hglrt::testing::Whole<{boxed}<::hgraph::Int>>"),
+    ] {
+        assert!(
+            combined.contains(&expected),
+            "expected `{expected}` in\n{combined}"
+        );
+    }
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);
