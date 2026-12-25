@@ -4,6 +4,9 @@
 //! A node has one [`Timer`] at most, as a field of its struct. That is the
 //! truth of its wakes. The engine is given it around each body, and keeps a hint
 //! of where to look.
+//!
+//! The steps around a body are `#[inline]`: the record of a node knows which kind
+//! it has, so what is left there is a few instructions.
 
 use crate::alarm::Alarm;
 use crate::piece::{Fault, Place};
@@ -29,6 +32,7 @@ pub enum Timer<'n> {
 
 impl<'n> Timer<'n> {
     /// The first of its wakes, with the hint for it. All kinds have that.
+    #[inline]
     pub(crate) fn wakes(self) -> &'n mut Wakes {
         match self {
             Timer::Wakes(wakes) => wakes,
@@ -38,6 +42,7 @@ impl<'n> Timer<'n> {
     }
 
     /// Before the body: the wakes that are due become the delivered ones.
+    #[inline]
     pub(crate) fn before(self, now: Time) {
         match self {
             Timer::Scheduler(scheduler) => scheduler.before(now),
@@ -86,6 +91,7 @@ impl Wakes {
     /// A time that is not after the cycle is dropped, and what is pending stays
     /// (CAP-4). In `start` the time of the start is allowed, and wakes the node
     /// in the first cycle.
+    #[inline]
     pub fn at(&mut self, time: Time) {
         if self.takes(time) {
             self.pending = time;
@@ -93,6 +99,7 @@ impl Wakes {
     }
 
     /// Cancels the pending wake, if there is one. It makes no cycle (CRUN-4).
+    #[inline]
     pub fn clear(&mut self) {
         self.pending = NEVER;
     }
@@ -100,11 +107,13 @@ impl Wakes {
     /// Whether a wake is due in this evaluation, also where an input ticked in
     /// it. It stays so until the body ends, whatever the body asks for
     /// (CAP-4).
+    #[inline]
     pub fn delivered(&self) -> bool {
         self.hint == DELIVERED
     }
 
     /// Whether a wake can still come at `time`. One that cannot is dropped.
+    #[inline]
     pub(crate) fn takes(&self, time: Time) -> bool {
         time >= self.earliest
     }
@@ -121,18 +130,21 @@ impl Wakes {
     }
 
     /// Before `start`.
+    #[inline]
     pub(crate) fn starts(&mut self, now: Time) {
         self.earliest = now;
     }
 
     /// Before `stop`. What is pending can still be read. A panic may have left the
     /// mark of a delivery.
+    #[inline]
     pub(crate) fn stops(&mut self, now: Time) {
         self.unmark();
         self.earliest = now + 1;
     }
 
     /// Before the body: a wake that is due becomes the delivered one.
+    #[inline]
     pub(crate) fn before(&mut self, now: Time) {
         self.earliest = now + 1;
         if self.pending != NEVER && self.pending <= now {
@@ -144,6 +156,7 @@ impl Wakes {
 
     /// After the body, or after `start`. No wake lies before `earliest`. Gives the
     /// time at which a hint is needed, if there is none so early.
+    #[inline]
     pub(crate) fn after(&mut self, earliest: Time) -> Option<Time> {
         self.unmark();
         if self.pending < earliest || (self.hint != NEVER && self.hint <= self.pending) {
@@ -154,6 +167,7 @@ impl Wakes {
     }
 
     /// Takes the mark of a delivery away.
+    #[inline]
     fn unmark(&mut self) {
         if self.delivered() {
             self.hint = NEVER;
@@ -161,6 +175,7 @@ impl Wakes {
     }
 
     /// Compares a hint for `at` with the wake.
+    #[inline]
     pub(crate) fn find(&mut self, at: Time) -> Found {
         if self.hint != at {
             return Found::Nothing;

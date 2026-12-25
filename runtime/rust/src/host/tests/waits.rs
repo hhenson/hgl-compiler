@@ -23,7 +23,11 @@ const RUNS: (u64, i64) = if cfg!(miri) { (1, 15) } else { (5, 1500) };
 fn random(part: u64) {
     let (seeds, steps) = RUNS;
     let seeds = 100 + part * seeds..100 + (part + 1) * seeds;
-    seeds.for_each(|seed| with_waits(seed, || drop(random_waits(seed, steps))));
+    for seed in seeds {
+        with_waits(seed, || {
+            random_waits(seed, steps);
+        });
+    }
 }
 
 #[test]

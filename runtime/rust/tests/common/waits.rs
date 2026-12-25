@@ -928,8 +928,8 @@ fn tagged_wakes() {
 fn references() {
     // `a_timer_can_designate_an_ordinary_input`
     let cycles = [0, 1, 2, 4];
-    waits("_ 7 9 _ 9", &cycles, |w| designated::<ScheduledOnly>(w));
-    waits("_ 7 9 _ 9", &cycles, |w| designated::<AlarmOnly>(w));
+    waits("_ 7 9 _ 9", &cycles, designated::<ScheduledOnly>);
+    waits("_ 7 9 _ 9", &cycles, designated::<AlarmOnly>);
     // `the_first_bid_reference_takes_the_alarm_cycle` and
     // `the_first_ask_reference_leaves_the_alarm_due`
     let opening = |w: &mut Wiring, active_bid: bool| {

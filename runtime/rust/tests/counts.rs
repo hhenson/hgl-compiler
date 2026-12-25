@@ -633,7 +633,9 @@ fn an_alarm_and_an_unused_scheduler_allocate_nothing() {
 
     let (alarm, made) = counted(|| {
         let mut alarm = Alarm::new();
-        [5, 3, 9].map(|time| alarm.at(START + time));
+        for time in [5, 3, 9] {
+            alarm.at(START + time);
+        }
         alarm
     });
     assert_eq!((alarm.is_due(), made), (false, NOTHING));
@@ -730,10 +732,7 @@ fn a_million_tags_take_the_memory_of_ten() {
 /// its wakes.
 #[test]
 fn the_memory_of_a_timer_is_reported() {
-    let (alarm, scheduler) = (
-        size_of::<hgl_engine::Alarm>(),
-        size_of::<hgl_engine::Scheduler>(),
-    );
+    let (alarm, scheduler) = (size_of::<Alarm>(), size_of::<Scheduler>());
     println!("an `Alarm` has {alarm} bytes, a `Scheduler` {scheduler}");
     let members = if cfg!(miri) { 10 } else { 100_000 };
     let held = |wait| {

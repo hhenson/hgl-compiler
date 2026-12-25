@@ -165,6 +165,7 @@ impl Sched {
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
     /// caller then walks the instances. Panics if a cycle may not be then.
+    #[inline]
     pub fn begin(&mut self, held: &mut impl Instances, now: Time) {
         assert!(self.earliest <= now, "a cycle lies before the last one");
         assert!(
