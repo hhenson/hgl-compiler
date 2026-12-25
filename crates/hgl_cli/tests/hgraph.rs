@@ -147,6 +147,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/signal_inputs.rs"]
+mod signal_inputs;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]

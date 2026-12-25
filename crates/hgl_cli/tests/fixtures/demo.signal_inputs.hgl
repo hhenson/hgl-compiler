@@ -1,0 +1,99 @@
+module demo.signal_inputs
+
+# eval-run: compiler, 11 tests: how a call's argument and an eval's trace reach a `signal` input
+#
+# TYPE-12, UNIT-8 and TST-5: a signal takes any connection, a `null` for one
+# that may be left out is no argument, and an eval gives it a trace of ticks.
+
+fn on_tick(tick: signal) -> bool {
+    when modified(tick) { return true }
+}
+fn on_opt(tick: signal = null) -> bool {
+    when modified(tick) { return true }
+}
+fn gated(tick: signal, x: i64) -> i64 {
+    when modified(tick) { return x }
+}
+fn both(ticks: ...signal) -> tuple<bool, bool> {
+    when valid([]) { return (modified(ticks[0]), modified(ticks[1])) }
+}
+fn sample(x: i64, tick: signal?, y: bool?) -> tuple<bool, bool> {
+    when valid([]) { return (modified(tick), valid(y)) }
+}
+fn option{tick: signal?}(x: i64) -> bool {
+    when valid([]) { return modified(tick) }
+}
+fn serve<T>(x: T, tick: signal = null) -> bool {
+    when valid(x) { return modified(tick) }
+}
+operator watch(x: i64, tick: signal = null) -> bool
+impl fn watch(x: i64, tick: signal = null) -> bool {
+    when valid(x) { return modified(tick) }
+}
+fn count(tick: signal) -> i64 {
+    state n: i64 = 0
+    when modified(tick) {
+        n += 1
+        return n
+    }
+}
+fn apply<T>(f: fn(T) -> bool, x: T) -> bool => f(x)
+
+fn sample_null(x: i64, y: bool?) -> tuple<bool, bool> => sample(x, null, y)
+fn option_null(x: i64) -> bool => option{tick: null}(x)
+fn serve_null(x: i64) -> bool => serve(tick: null, x: x)
+fn watch_null(x: i64) -> bool => watch(x, null)
+fn opt_null() -> bool => on_opt(null)
+fn lifted(x: i64) -> bool => on_tick(x + 1)
+fn trade(side: bool, bid: i64, ask: i64) -> i64 => count(if side { bid } else { ask })
+
+test ticks {
+    assert eval on_tick(tick: [true, _, true]) == [true, _, true]
+    assert eval on_tick(tick: [0s: true, 2s: true]) == [0s: true, 2s: true]
+    assert eval on_opt(tick: [_, true]) == [_, true]
+}
+
+test no_tick {
+    assert eval on_tick(tick: []) == []
+    assert eval on_tick(tick: [_, _]) == []
+    assert eval gated(tick: [], x: [1, 2]) == []
+}
+
+# In the third cycle only the signal ticks.
+test beside_a_value { assert eval gated(tick: [_, true, true], x: [1, 2, _]) == [_, 2, 2] }
+
+test each_entry_of_a_pack {
+    assert eval both([true, _, true], [_, true, true]) == [(true, false), (false, true), (true, true)]
+}
+
+test a_generic_argument_that_is_a_signal {
+    assert eval apply(on_tick, x: [true, _, true]) == [true, _, true]
+    assert eval apply(x: [_, true], f: on_tick) == [_, true]
+}
+
+test a_null_in_an_eval {
+    assert eval on_opt(tick: null) == []
+    assert eval sample([1, _, 3], null, [_, null, _]) == [(false, false), (false, true), (false, true)]
+}
+
+test a_null_in_a_graph {
+    assert eval opt_null() == []
+    assert eval sample_null([1, _, 3], [_, null, _]) == [(false, false), (false, true), (false, true)]
+}
+
+test a_null_in_braces_a_generic_and_an_operator {
+    assert eval option_null([1, 2]) == [false, false]
+    assert eval serve_null([1, 2]) == [false, false]
+    assert eval watch_null([1, 2]) == [false, false]
+}
+
+test an_operators_result { assert eval lifted([1, _, 1]) == [true, _, true] }
+
+# The counter sees the ask held at the change of side.
+test a_branch_with_a_held_value {
+    assert eval trade([true, false, false, _, true], [7, _, 9], [8, _, _, 8]) == [1, 2, _, 3, 4]
+}
+
+test a_branch_with_no_value_yet {
+    assert eval trade([true, false, false, _, true], [7, _, 9], [_, _, _, 8]) == [1, _, _, 2, 3]
+}
