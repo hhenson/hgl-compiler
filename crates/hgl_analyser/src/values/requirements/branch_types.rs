@@ -234,25 +234,30 @@ impl InstanceBranches {
         Diagnostics::new()
     }
 
-    /// GEN-3: the types written in the selected branches, as the instance has
-    /// them, for the structs they apply.
+    /// GEN-3: adds to `discovered` each struct applied by a type written in a
+    /// selected branch of `made`, as the instance has it: the walk holds it to
+    /// its `requires`, and what its own fields apply to theirs, at any depth.
     pub(super) fn applied(
         &self,
         program: &Program,
-        map: &[(Location, &Argument)],
-        packs: &PackTypes<'_>,
-    ) -> Vec<(Location, Type)> {
-        let mut found = Vec::new();
+        made: &Made,
+        (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+        discovered: &mut Vec<Made>,
+    ) {
+        let unit = &program.modules[made.callee.0];
+        let test_only = unit.declarations[made.callee.1].test_only;
+        let scope = crate::TestCandidateScope::of(program, unit, test_only);
+        let scope = scope.or(made.test_candidates);
         for &branch in &self.selected {
             let within = program.written_in_branch(branch);
-            let written = program.types_in_branch(branch, &within);
-            let types = written.each();
-            found.extend(types.filter_map(|(at, ty)| {
-                let ty = packs.project(ty, map).ok()?;
-                followed(&ty).then_some((at, ty))
-            }));
+            for (at, ty) in program.types_in_branch(branch, &within).each() {
+                if let Ok(ty) = packs.project(ty, map)
+                    && followed(&ty)
+                {
+                    applied_in(&ty, at, scope, discovered);
+                }
+            }
         }
-        found
     }
 }
 

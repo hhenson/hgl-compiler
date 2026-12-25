@@ -4,6 +4,7 @@
 
 use super::branch_types::InstanceBranches;
 use super::*;
+use crate::body::TermKey;
 use crate::instance_set::called_or_referenced;
 use crate::values::{self, lifting};
 
@@ -535,35 +536,17 @@ pub(in crate::values) fn instances_hold(
             // one this instance selects is judged, after the rest of the body.
             let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs);
             let judged = |key| branches.leave_to_each_instance(program, key);
-            let mut delta_reports = Diagnostics::new();
-            crate::type_values::instance_deltas(
-                program,
-                made.callee,
-                &judged,
-                |ty| enclosing_packs.project(ty, &map).ok(),
-                &mut delta_reports,
-            );
-            if delta_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in delta_reports.as_slice() {
-                    emit_instance_report(report.clone(), &paths, diagnostics);
-                }
-                continue;
-            }
-            let type_reports =
-                written_type_reports(program, &made, |ty| enclosing_packs.project(ty, &map).ok());
-            if type_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in type_reports.as_slice() {
-                    emit_instance_report(report.clone(), &paths, diagnostics);
-                }
+            let type_reports = written_type_reports(program, &made, judged, |ty| {
+                enclosing_packs.project(ty, &map).ok()
+            });
+            if chain.rejects(program, &type_reports, diagnostics) {
                 continue;
             }
             let mut key_reports = Diagnostics::new();
             crate::key_types::instance_key_types(
                 program,
                 made.callee,
-                &judged,
+                judged,
                 |ty| enclosing_packs.project(ty, &map).ok(),
                 made.via.is_some(),
                 &mut key_reports,
@@ -584,13 +567,8 @@ pub(in crate::values) fn instances_hold(
                 continue;
             }
             let branch_reports = branches.reports(program, made.callee, &map, &enclosing_packs);
-            if branch_reports.has_errors() {
-                for report in branch_reports.as_slice() {
-                    // The reading of the instance's body may have told it.
-                    let mut paths = chain.paths(program, &root_calls);
-                    paths.retain(|path| !told_on(diagnostics, report, path));
-                    emit_instance_report(report.clone(), &paths, diagnostics);
-                }
+            // The reading of the instance's body may have told one.
+            if chain.rejects(program, &branch_reports, diagnostics) {
                 continue;
             }
             let recheck_endpoints = endpoint_reads.contains(&made.callee)
@@ -741,13 +719,12 @@ pub(in crate::values) fn instances_hold(
             let declared_uses = instance.is_none() || read_for_keys;
             let paths = || chain.paths(program, &root_calls);
             store_keys.in_instance(program, made.callee, (checked, declared_uses), &map, &paths);
-            // GEN-3: what the structs applied in a selected branch apply in
-            // their own fields.
-            let scope = crate::TestCandidateScope::of(program, unit, declaration.test_only);
-            let scope = scope.or(made.test_candidates);
-            for (at, ty) in branches.applied(program, &map, &enclosing_packs) {
-                applied_in(&ty, at, scope, &mut instance_calls);
-            }
+            branches.applied(
+                program,
+                &made,
+                (&map, &enclosing_packs),
+                &mut instance_calls,
+            );
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
             }
@@ -1243,6 +1220,25 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
+    /// Reports what rejects this instance at each supplying call that does not
+    /// tell it yet (GEN-7p, ERR-9). True where something does.
+    fn rejects(
+        &self,
+        program: &Program,
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        if reports.has_errors() {
+            let paths = self.paths(program, self.from);
+            for report in reports.as_slice() {
+                let untold = |path: &&Vec<_>| !told_on(diagnostics, report, path);
+                let untold: Vec<_> = paths.iter().filter(untold).cloned().collect();
+                emit_instance_report(report.clone(), &untold, diagnostics);
+            }
+        }
+        reports.has_errors()
+    }
+
     /// One path per supplying call, starting at the innermost instance.
     fn paths<'a>(
         &self,
@@ -1276,17 +1272,21 @@ impl InstanceChain<'_> {
     }
 }
 
-/// What is wrong with the types the body writes in the instance `made`:
-/// the sizes they have there (TYPE-10, TYPE-11), or else whether they are
-/// types there (GEN-7 I10, I11). `project` puts the instance's arguments
-/// in a type.
+/// What is wrong with the types the body writes in the instance `made`: the
+/// deltas (TYPE-16) of the terms that `judged` admits, or else the sizes they
+/// have there (TYPE-10, TYPE-11), or else whether they are types there (GEN-7
+/// I10, I11). `project` puts the instance's arguments in a type.
 fn written_type_reports(
     program: &Program,
     made: &Made,
+    judged: impl Fn(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
-    values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    crate::type_values::instance_deltas(program, made.callee, judged, &project, &mut reports);
+    if !reports.has_errors() {
+        values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    }
     if !reports.has_errors() {
         values::instance_types::instance_types(
             program,

@@ -136,6 +136,50 @@ const SIZE: i64 = default_size(1)
 # expect-error(type, "list.size")
 const DEFAULT_SIZE: i64 = default_size(ROUND)
 
+# GEN-7j: a test in a function written in the body, whose own branch is judged
+const fn once(f: const fn(i64) -> i64) -> i64 => f(0)
+
+const fn inner_key<T>() -> i64 {
+    return once(fn(n: i64) -> i64 {
+        if T is Shape { let s: set<T>? = null }
+        return n
+    })
+}
+
+const fn inner_held<T>() -> i64 {
+    return once(fn(n: i64) -> i64 {
+        if T is Shape { let w: Outer<T>? = null }
+        return n
+    })
+}
+
+const fn around<T>() -> i64 {
+    if T is Shape {
+        return once(fn(n: i64) -> i64 {
+            let s: set<T>? = null
+            return n
+        })
+    }
+    return 0
+}
+
+const fn default_inner<T>(x: T, n: i64 = inner_key<T>()) -> i64 => n
+
+const fn default_inner_held<T>(x: T, n: i64 = inner_held<T>()) -> i64 => n
+
+const fn default_around<T>(x: T, n: i64 = around<T>()) -> i64 => n
+
+const INNER: list<i64> = [default_inner(1.5), default_inner_held(ROUND), default_inner_held(1), default_around(1.5)]
+
+# expect-error(type, "key.unstable")
+const INNER_KEY: i64 = default_inner(ROUND)
+
+# expect-error(constraint, "requires.unmet")
+const INNER_HELD: i64 = default_inner_held(SQUARE)
+
+# expect-error(type, "key.unstable")
+const AROUND: i64 = default_around(ROUND)
+
 # TYPE-5: and in that of a field
 struct Kept<T> {
     v: T
@@ -193,3 +237,11 @@ instantiate with_callback<Round>
 
 # expect-error(type, "key.unstable")
 instantiate two<Round, _>
+
+instantiate inner_key<f64>
+
+# expect-error(type, "key.unstable")
+instantiate inner_key<Round>
+
+# expect-error(type, "key.unstable")
+instantiate around<Round>

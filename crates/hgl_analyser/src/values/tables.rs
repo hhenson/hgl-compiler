@@ -731,19 +731,35 @@ pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
 /// EXPR-34, CTRL-16: the conditionals written in `owner` whose condition holds a
 /// test of a type, in source order.
 pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
-    let body = program.body_tree.owner(owner);
-    walk::written(body, walk::roots(body))
-        .into_iter()
-        .filter(|node| body.origin(node.site).form == WrittenForm::If)
-        .map(|node| {
-            let used = Use {
-                term: node.term,
-                at: node.site,
-            };
-            program.operand_use(owner, used).retain()
-        })
-        .filter(|node| (node.guard()).is_some_and(|guard| tests_a_type(program, owner, guard.used)))
+    let conditional = |node: walk::Written| {
+        let used = Use {
+            term: node.term,
+            at: node.site,
+        };
+        program.operand_use(owner, used).retain()
+    };
+    conditionals_on(program, owner, tests_a_type)
+        .map(conditional)
         .collect()
+}
+
+/// The conditionals written in `owner` whose guard is one that `selects`
+/// admits, in source order.
+fn conditionals_on(
+    program: &Program,
+    owner: OwnerId,
+    selects: fn(&Program, OwnerId, Use) -> bool,
+) -> impl Iterator<Item = walk::Written> {
+    let body = program.body_tree.owner(owner);
+    let written = walk::written(body, walk::roots(body)).into_iter();
+    written.filter(move |node| {
+        let Term::Select { arms, .. } = body.term(node.term) else {
+            return false;
+        };
+        let test = arms.first().map(|arm| &arm.test);
+        body.origin(node.site).form == WrittenForm::If
+            && matches!(test, Some(Match::Boolean(test)) if selects(program, owner, *test))
+    })
 }
 
 /// The written branch sites of the conditionals in `owner` whose guard is one
@@ -757,12 +773,8 @@ fn branches_on(
     let body = store.owner(owner);
     let mut branches = Vec::new();
     let extras = walk::extras(body);
-    for node in walk::written(body, walk::roots(body)) {
-        if body.origin(node.site).form == WrittenForm::If
-            && let Term::Select { arms, .. } = body.term(node.term)
-            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-            && selects(program, owner, *test)
-        {
+    for node in conditionals_on(program, owner, selects) {
+        if let Term::Select { arms, .. } = body.term(node.term) {
             for used in arms.iter().map(|arm| arm.body).chain(
                 extras
                     .get(&node.site)
