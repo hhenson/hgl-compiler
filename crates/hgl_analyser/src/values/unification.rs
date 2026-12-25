@@ -448,7 +448,7 @@ pub(super) fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<
 }
 
 /// True for [`unsaid`]. No constant a source writes is `_`.
-fn is_unsaid(constant: &Constant) -> bool {
+pub(super) fn is_unsaid(constant: &Constant) -> bool {
     constant.text == "_" && matches!(constant.value, ConstantValue::Unknown)
 }
 

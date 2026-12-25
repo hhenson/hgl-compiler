@@ -1,0 +1,80 @@
+//! The ordinary values that a target can write without reading the typed
+//! tree: a literal, a literal with a minus, and a local. Part of lowering.
+//!
+//! ```text
+//! Operand, Ordinary --[simple]--> Simple --> (hgl_rust prints)
+//! ```
+//!
+//! The hgl-rust target reads no expression of the analyser's. Slice N3 of
+//! `docs/design/hgl-rust/PLAN.md` lowers every ordinary value to a `Value` of
+//! the node IR and takes this module away.
+
+use hgl_analyser::hir::{Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
+
+use crate::statement::Ordinary;
+use crate::wire::Operand;
+
+/// An ordinary value that is evaluated by naming it: it cannot fail, and it
+/// is the same wherever it is written (EXPR-2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Simple {
+    /// An `i64` literal, its minus included: the least `i64` too (LEX-7).
+    Int(i64),
+    /// An `f64` literal, its minus included. It is finite.
+    Float(f64),
+    /// `true` or `false`.
+    Bool(bool),
+    /// A local of the body the value stands in.
+    Local(LocalId),
+}
+
+impl Ordinary {
+    /// This value, where it is simple.
+    pub fn simple(&self) -> Option<Simple> {
+        match self.value.kind {
+            ExprKind::Local(local) if !self.value.widened => Some(Simple::Local(local)),
+            _ => literal(&self.value),
+        }
+    }
+}
+
+impl Operand {
+    /// This operand, where it is an ordinary value that is simple. `None`
+    /// for a connection, for the null of a parameter left out, and for a
+    /// default that is no literal: its locals are its own (UNIT-7).
+    pub fn simple(&self) -> Option<Simple> {
+        match self {
+            Operand::Value { value } => value.simple(),
+            Operand::Default { value, .. } => literal(&value.value),
+            _ => None,
+        }
+    }
+}
+
+/// `value` as a literal, with a minus or without. One that is taken as a `T?`
+/// (TYPE-14) or as an `f64` (EXPR-5) is none.
+fn literal(value: &Expr) -> Option<Simple> {
+    if value.widened {
+        return None;
+    }
+    match &value.kind {
+        ExprKind::Literal(Value::Int(value)) => Some(Simple::Int(*value)),
+        ExprKind::Literal(Value::Float(value)) if value.is_finite() => Some(Simple::Float(*value)),
+        ExprKind::Literal(Value::Bool(value)) => Some(Simple::Bool(*value)),
+        // A minus is a call of core's candidate for the literal's type
+        // (EXPR-13). An option in braces is an argument before the operand.
+        ExprKind::Call {
+            form: Form::Unary(UnaryOperator::Negate),
+            arguments,
+            ..
+        } => match arguments.as_slice() {
+            [operand] => match literal(&operand.value)? {
+                Simple::Int(value) => value.checked_neg().map(Simple::Int),
+                Simple::Float(value) => Some(Simple::Float(-value)),
+                Simple::Bool(_) | Simple::Local(_) => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}

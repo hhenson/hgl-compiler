@@ -53,6 +53,13 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 | natives | Value natives in `hgl_value_rules`; a library's own in `native/rust/<module>.rs` beside a generated `<module>.decl.rs`; natives with `unsafe` of their own are a crate without the `forbid` | [S] |
 | generated | One crate per HGL module, opt 0 in dev: pieces, value functions, wiring, descriptions. `#![forbid(unsafe_code)]`, which refuses `unsafe impl`: `Stored` is written by a `macro_rules!` of the engine that checks each field. No `static`, derive, proc macro or `format!` | [S] |
 
+**As built (R2.1, hgl-compiler#3097).**
+- A module's crate has its path as its name, `.` as `_` and `_` as `_1`: `a.b_c` is `a_b_1c`. A name that Rust, a carried crate or
+  another module has gets a `_` at its end, and so does an HGL name inside a crate that Rust or the generated code has a use for.
+- A call names its function with a path, `crate::f` or `::other_crate::f`, so no local hides it. The tests of a module are in its
+  `pub mod tests`, away from its functions. A connection with no name in HGL is `temp0`, `temp1` within its statement.
+- Rust compiles no call of a function that is not there: what reaches a form not written is left out with it, and a test says which.
+
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
 included; a change of C++ text is a pull request of its own. Test: C++ goldens, `compare-emit.sh`, a falling count of
@@ -134,6 +141,14 @@ root) or in a slab. A split at a node gives all below it, shared (`Lower`), and 
 slot to write and all others to read, and refuses to read that one; a `map` uses it for each member. `Table` is not built:
 `Dict<V>`, with keys of `i64`, stands in for it until slice 3, and a host asks it only for the keys touched now, or all, and
 by slot for the key, whether it is held, and what is new.
+
+**As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 16 bytes: nothing, candidate
+`at`, or an entry `(at, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
+reference. It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
+stamp and the link of any output. `Dict` has a generation a slot, 4 B: raised after an entry left, not where its key was removed and
+set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
+The maps by number (keys, times, wants) hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
+more wherever the compiler did not write it out in place.
 
 ## 6. Assembly at start [D 6]
 **Behaviour.** `const` values are fixed when the graph is built and may come from the launch (FN-1); equal calls are one
@@ -254,6 +269,20 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
   hears also of a key that comes or goes without a value.
 
+**As built (R1b.2, hgl-compiler#3040): a member wakes by one key.**
+- A dictionary that members read by key (`inner.outer_dict(d)`) makes the host due when it changes, and no member by itself. A
+  resolver in a member *wants* a key: a node of a member, a dictionary, a key. It asks in the run in which it
+  reads the dictionary, for a key that is there as for one that is not, so nothing happens in between.
+- The wants lie in the host, not in `Sched`: 24 B each, in a list by key and one by member. What a member wants goes when it
+  stops. A nested host wants of the host around it each key that its own members want, once.
+- The host's turn goes through the keys touched now or the keys wanted, whichever are fewer, and wakes for each one that has news.
+  `wake_wanting` (whoever wants this key) stands alone and needs no other step, so it can be called between two members (#3022).
+- A key that ticks runs as many resolvers as members select it: 1, 10 and 1,000 are counted, and none for another key.
+- **Limit, accepted:** a candidate from around that is no entry, as `bid` in `pick(flag, bid, ask)`, wakes that resolver in every member,
+  whichever they name.
+- A node with an active `ref` parameter given an ordinary connection is due at the start: that reference is there from the start
+  and never ticks (TIME-10). So a run with such a node has a cycle at its start time. A passive one wakes nothing (TIME-3).
+
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order
 between a `map`'s members is not promised and a runner may take them in parallel. A member starts in the cycle its key
@@ -340,6 +369,20 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - One resolver [S]: 6.4 ns a reader with 1,000 readers against 10.5 to 13.8 where each resolves; flat with depth; its
   state is needed by rule (END-4 at a move). It is no node and has no rank of its own, so it moves no order.
 - Through a feedback the value crosses, not the designation: the far reader ticks one step later (CSVC-5) [S].
+
+**As built (R1b.2, hgl-compiler#3040): references to scalars and to entries, in a graph and in the members of a `map`.**
+- A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<T>`: `dict`,
+  `at(key)`). `wiring.follow(w)` wires the one resolver of a `ref` result, and `wiring.select(d, key)` that of `d[key]`; both give
+  a plain `Wire<T>`. A member takes a dictionary with `inner.outer_dict(d)`, and what a reference outside leads to with `inner.outer_ref(w)`.
+- The value is always copied (`T: Copy`). Reading through, and the delta at a move, are later slices.
+- A resolver has its record and its place in the order as a node has, after the reference and all candidates. Its readers are in
+  one list: those of the value, of both, of the designation. A tick of the target wakes no follower of the designation.
+- An entry that leaves ends the designation: the readers lose the value (END-4). It is no write, so the followers of the
+  designation hear nothing until the next one, which then is a change (END-10).
+- A move between two designations of one endpoint is no change: `pick(flag, x, x)`.
+- A selected key without a value is named, and its reader is invalid; a key that is missing gives the empty designation (TIME-10, MAP-10).
+- Not built: structs, lists and dictionaries through a reference, paths of more than one step, `switch` and `if`, a member that
+  returns a reference, a reference in a `mesh`, and keys other than `i64`.
 
 ## 11. State, timers, windows, sources
 **Behaviour.** `state` keeps its value and has a first or restored one, `cache` its first at every start (TIME-6); a

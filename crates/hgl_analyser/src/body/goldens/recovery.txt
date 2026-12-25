@@ -1,6 +1,6 @@
-file 0 SourceFile@0..199/48 module demo.recovery ModuleDecl@0..20/2
-  items=[o0, o1, o2, o3] examples=[]
-  #0 SourceFile@0..199/48 order=0
+file 0 SourceFile@0..322/61 module demo.recovery ModuleDecl@0..20/2
+  items=[o0, o1, o2, o3, o4] examples=[]
+  #0 SourceFile@0..322/61 order=0
   #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="recovery"@12..20
   #3 Error@60..65/1 order=12 close=")"@60..61 operator="*"@62..63 literal="2"@64..65
@@ -98,9 +98,36 @@ n16 Gap Error@186..187/1 surviving=[]
   #21 Error@186..187/1 order=45 scope=#6 name="b"@186..187
   #22 Recovered@174..180/4 order=39 scope=#6 wrapped=#15 synthetic
   #23 Recovered@183..188/3 order=43 scope=#6 wrapped=#19 synthetic
-owner o3 demo.recovery.half function file=0 FnDecl@190..198/2 name="half"@193..197
+owner o3 demo.recovery.part_of function file=0 FnDecl@255..311/13 name="part_of"@264..271 modifier="const"@255..260
+  param[0] "xs"@272..274 type=n0
+  result=n2 body=n4
+n0 Apply type(List) ListType@276..285/2 open="<"@280..281 close=">"@284..285
+  generic -> n1
+n1 Ref builtin(i64) ScalarType@281..284/1
+n2 Apply type(List) ListType@290..299/2 open="<"@294..295 close=">"@298..299
+  generic -> n3
+n3 Ref builtin(i64) ScalarType@295..298/1
+n4 Region ArrowBody@300..311/5 arrow="=>"@300..302 steps=[] tail=n5
+n5 Gap Slice@303..311/4 open="["@305..306 qualifier="::"@307..309 close="]"@310..311 surviving=[n6, n7, n8]
+n6 Ref lexical(xs) Name@303..305/1
+n7 Atom integer("1") Integer@306..307/1
+n8 Atom integer("2") Integer@309..310/1
+  #0 FnDecl@255..311/13 order=46 scope=#0 modifier="const"@255..260 keyword="fn"@261..263 name="part_of"@264..271
+  #1 ParamList@271..286/4 order=47 scope=#0 open="("@271..272 close=")"@285..286
+  #2 Param@272..285/3 order=48 scope=#0 name="xs"@272..274 colon=":"@274..275
+  #3 ListType@276..285/2 order=49 scope=#0 keyword="list"@276..280 open="<"@280..281 close=">"@284..285
+  #4 ScalarType@281..284/1 order=50 scope=#0 keyword="i64"@281..284
+  #5 ReturnType@287..299/3 order=51 scope=#0 wrapped=#6 arrow="->"@287..289
+  #6 ListType@290..299/2 order=52 scope=#0 keyword="list"@290..294 open="<"@294..295 close=">"@298..299
+  #7 ScalarType@295..298/1 order=53 scope=#0 keyword="i64"@295..298
+  #8 ArrowBody@300..311/5 order=54 scope=#8 arrow="=>"@300..302
+  #9 Slice@303..311/4 order=55 scope=#8 open="["@305..306 qualifier="::"@307..309 close="]"@310..311
+  #10 Name@303..305/1 order=56 scope=#8 name="xs"@303..305
+  #11 Integer@306..307/1 order=57 scope=#8 literal="1"@306..307
+  #12 Integer@309..310/1 order=58 scope=#8 literal="2"@309..310
+owner o4 demo.recovery.half function file=0 FnDecl@313..321/2 name="half"@316..320
   body=n0
-n0 Gap Missing@198..198/0 surviving=[]
-  #0 FnDecl@190..198/2 order=46 scope=#0 keyword="fn"@190..192 name="half"@193..197
-  #1 ParamList@197..198/1 order=47 scope=#0 open="("@197..198
-  #2 Missing@198..198/0 order=46 scope=#0 synthetic
+n0 Gap Missing@321..321/0 surviving=[]
+  #0 FnDecl@313..321/2 order=59 scope=#0 keyword="fn"@313..315 name="half"@316..320
+  #1 ParamList@320..321/1 order=60 scope=#0 open="("@320..321
+  #2 Missing@321..321/0 order=59 scope=#0 synthetic

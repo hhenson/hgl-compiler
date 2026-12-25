@@ -26,12 +26,13 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::null_tests::proof_binding;
+use super::read_state::EntryKey;
 use super::{Read, Typer};
 use crate::constant::Fault;
-use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
+use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
 enum PackEntryKey {
@@ -71,6 +72,12 @@ pub(crate) fn has_dependent_index(
             } = shape
             {
                 dependent = size.value.names_one_of(&own) || index_uses_generic_value(index);
+            } else if matches!(shape, Type::Tuple(_)) {
+                // EXPR-7: a negative index on a tuple with a variable-length
+                // pack cannot fold to its concrete non-negative position until
+                // the instance supplies the pack's length.
+                dependent =
+                    matches!(index.kind, ExprKind::Literal(Value::Int(position)) if position < 0);
             } else {
                 dependent = matches!(shape, Type::Parameter { .. } | Type::PackMember { .. });
             }
@@ -782,9 +789,10 @@ impl<'a> Typer<'a> {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
                 // TIME-4, TIME-5) as a non-packed input.
+                // Before fitting, a position from the pack's end stays so.
                 let key = match &kind {
-                    ExprKind::PackEntry { key, .. } => Some(key.clone()),
-                    _ => self.endpoint_key(node),
+                    ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                    _ => self.entry_key(pack, node),
                 };
                 // Check entry admission even when the shape is unfitted. A
                 // guard on a child of that entry decides the projection's
@@ -904,6 +912,26 @@ impl<'a> Typer<'a> {
         let unread = (ExprKind::Unread, Type::Unknown);
         let Some(inputs) = &self.env.inputs.pack_inputs else {
             return self.deferred_pack_entry(pack);
+        };
+        // GEN-17a, condition 5, FN-19, condition 1: in a pack declared by
+        // position (`...T` or `...Ts`), a position below zero counts from the
+        // end; in a pack declared with braces (`...{...}`), a key stays a key.
+        let positional = self
+            .env
+            .signature
+            .parameters
+            .get(pack)
+            .is_some_and(|parameter| parameter.pack == Some(Pack::Positional));
+        let wanted = match (&wanted, &key.value) {
+            (None, ConstantValue::Int(position)) if positional && *position < 0 => {
+                let count = inputs
+                    .values
+                    .iter()
+                    .filter(|input| input.parameter == pack)
+                    .count();
+                crate::hir::resolve_index(*position, count).map(PackKey::Position)
+            }
+            _ => wanted,
         };
         let entry = wanted.as_ref().and_then(|key| {
             inputs
@@ -1068,6 +1096,7 @@ impl<'a> Typer<'a> {
                 text: index.text().trim().to_owned(),
                 value: ConstantValue::Unknown,
             },
+            by_position: false,
         };
         (ExprKind::DeferredPackRead, member)
     }

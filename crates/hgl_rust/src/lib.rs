@@ -6,17 +6,31 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **It writes nothing yet.** [`transpile`] says so for each module, and no
-//! test can be run. Slice R2 of the plan (`docs/design/hgl-rust/PLAN.md`) fills
-//! it. The form it will write is the hand-made program in
-//! `crates/hgl_rust_driver/tests/goldens/scalar`, on which the driver is
-//! tested until then.
+//! **What it writes** is slice R2.1 of the plan
+//! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
+//! its graphs, and its tests of bare `eval`s, over `i64`, `f64` and `bool`.
+//! Everything else is left out, each piece with what calls it, and reported
+//! where it stands. A node is such a piece still, so the tests that run are of
+//! graphs that wire no node. The form is that of the program in
+//! `crates/hgl_rust_driver/tests/goldens/scalar`, whose nodes are by hand.
+//!
+//! - `names`: the Rust names of crates, functions, tests and locals.
+//! - `graphs`: a graph's function, and the call an `eval` makes.
+//! - `program`: which pieces can be written, the crates and the `main`.
+//! - [`runtime`]: the sources that `hgl` carries.
+//!
+//! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
+mod graphs;
+mod names;
+mod program;
 pub mod runtime;
+#[cfg(test)]
+mod tests;
 
 use std::time::Duration;
 
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::CallableLimits;
 
@@ -59,8 +73,8 @@ pub struct Output {
     /// The sources: those of each crate, and the `main`. The driver adds the
     /// manifests and the carried crates.
     pub files: Vec<File>,
-    /// The generated crates: one for each module, and [`PROGRAM`] where a test
-    /// can be run.
+    /// The generated crates: one for each module of which something is
+    /// written, and [`PROGRAM`] where a test can be run.
     pub crates: Vec<Crate>,
     /// The named tests of the program, in the order of its modules and then as
     /// declared, those that cannot be run among them.
@@ -131,47 +145,9 @@ impl Test {
 
 /// Writes the lowered program as Rust.
 ///
-/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. For now
-/// every test is blocked, and each module but core's is reported to
-/// `diagnostics` as not written.
+/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
+/// form of a module but core's that is not written is reported to `diagnostics`
+/// where it stands, and blocks the tests that reach it.
 pub fn transpile(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
-    let program = lowered.program;
-    let core = program.core();
-    let mut output = Output::default();
-    for (index, module) in program.modules.iter().enumerate() {
-        let Some(at) = module.path_at() else {
-            continue;
-        };
-        let what = if module.application {
-            "application"
-        } else {
-            "module"
-        };
-        let unwritten = Diagnostic::error(
-            Category::Build,
-            Code::Local(codes::UNSUPPORTED),
-            at,
-            format!(
-                "the {TARGET} target does not write {what} `{}` yet",
-                module.path
-            ),
-        );
-        output.tests.extend(module.tests.iter().map(|test| {
-            Test {
-                module: module.path.clone(),
-                name: test.name.clone(),
-                integration: test.integration,
-                // A duration literal is never negative (LEX-7).
-                timeout: test
-                    .timeout
-                    .map(|micros| Duration::from_micros(micros.unsigned_abs())),
-                blocked: Some(unwritten.clone()),
-                statements: Vec::new(),
-            }
-        }));
-        if Some(index) != core {
-            diagnostics.emit(unwritten);
-        }
-    }
-    output
+    program::output(lowered, diagnostics)
 }

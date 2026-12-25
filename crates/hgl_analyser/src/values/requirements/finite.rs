@@ -4,7 +4,7 @@
 
 use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view, strip_null_where_resolved,
+    pack_view, solving::resolved_argument, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
@@ -330,7 +330,7 @@ impl TypeAlternative {
                 let named = own.iter().copied().filter(|at| mentions(ty, &[*at]));
                 Self::Written(ty.clone(), named.collect())
             }
-            _ => Self::Fixed(choice.clone()),
+            _ => Self::Fixed(resolved_argument(choice.clone())),
         }
     }
 
@@ -390,7 +390,10 @@ impl FiniteDomains {
         }
     }
 
+    /// Bounds `slot` by `choices`. A type is kept as it is read, so that a
+    /// trial supplies `bool` for `atomic<strip_null(bool?)>` (GEN-3d, TYPE-9).
     fn restrict(&mut self, slot: FiniteSlot, choices: Vec<Argument>) {
+        let choices = choices.into_iter().map(resolved_argument).collect();
         let index = self.insert(slot);
         FiniteDomain::intersect(&mut self.groups[index].choices, choices);
     }

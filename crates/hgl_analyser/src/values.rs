@@ -756,7 +756,7 @@ pub(crate) fn check(
         program,
         instance_calls,
         &source,
-        &mut store_keys,
+        Some(&mut store_keys),
         read,
         diagnostics,
     );
@@ -900,6 +900,16 @@ pub(crate) fn applied_bind(
         .bind_statement_for(Some(generics))?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
+}
+
+/// Checks `GEN-7` body obligations for the adaptor instantiations in `calls`
+/// (SVC-35, GEN-7).
+pub(crate) fn check_bind_instances(
+    program: &Program,
+    calls: &[&hir::Expr],
+    diagnostics: &mut Diagnostics,
+) {
+    requirements::check_bind_instances(program, calls, diagnostics);
 }
 
 /// Gives `read` the environment, the tables and the signature that

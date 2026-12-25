@@ -1,8 +1,15 @@
 #![forbid(unsafe_code)]
+#![allow(
+    dead_code,
+    non_snake_case,
+    unreachable_code,
+    unused_assignments,
+    unused_mut,
+    unused_variables
+)]
 //! Module `bench.scalar`. Written by the hgl compiler. Do not edit.
 
-use hgl_engine::{Cx, Failures, Fault, In, NodeDesc, Out, Piece, Place, Wire, Wiring, stored};
-use hgl_test_host::Running;
+use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Place, Wire, Wiring, stored};
 
 const FILE: &str = "scalar.hgl";
 
@@ -58,33 +65,41 @@ impl Piece for Step {
 
 fn chained(wiring: &mut Wiring, value: Wire<i64>, length: i64) -> Wire<i64> {
     let mut last = value;
-    for k in 0..length {
+    for k in 0_i64..length {
         last = wiring.node::<Step>(k, (last,));
     }
     last
 }
 
 pub fn chain(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
-    let tick = bench_common::ticks(wiring, n);
-    let chained = chained(wiring, tick, length);
-    bench_common::check(wiring, chained, tick, n)
+    let tick = ::bench_common::ticks(wiring, n);
+    let temp0 = crate::chained(wiring, tick, length);
+    ::bench_common::check(wiring, temp0, tick, n)
 }
 
 pub fn chain_out(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
-    let ticks = bench_common::ticks(wiring, n);
-    chained(wiring, ticks, length)
+    let temp0 = ::bench_common::ticks(wiring, n);
+    let made = crate::chained(wiring, temp0, length);
+    made
 }
 
-pub fn test_chain_10(test: &mut Running<'_>) -> Result<(), Failures> {
-    test.eval(at(24), |wiring| {
-        let result = chain(wiring, 1000, 10);
-        wiring.result(result);
-    })
-}
+pub mod tests {
+    use hgl_engine::Failures;
+    use hgl_test_host::Running;
 
-pub fn test_chain_out_10(test: &mut Running<'_>) -> Result<(), Failures> {
-    test.eval(at(25), |wiring| {
-        let result = chain_out(wiring, 1000, 10);
-        wiring.result(result);
-    })
+    pub fn chain_10(test: &mut Running<'_>) -> Result<(), Failures> {
+        test.eval(crate::at(24), |wiring| {
+            let temp0 = crate::chain(wiring, 1000, 10);
+            wiring.result(temp0);
+        })?;
+        Ok(())
+    }
+
+    pub fn chain_out_10(test: &mut Running<'_>) -> Result<(), Failures> {
+        test.eval(crate::at(25), |wiring| {
+            let temp0 = crate::chain_out(wiring, 1000, 10);
+            wiring.result(temp0);
+        })?;
+        Ok(())
+    }
 }

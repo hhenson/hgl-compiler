@@ -122,6 +122,8 @@ ast_nodes! {
     NativeAdaptorDecl,
     /// `bind{max_pending: 8} fix{depth: 2} at "venue.b"` (SVC-11)
     BindStmt,
+    /// `xs[a:b:c]` (EXPR-35)
+    SliceExpr,
 }
 
 // ---- Reading a node's parts ----
@@ -587,6 +589,47 @@ impl NativeAdaptorDecl {
     /// declaration, which has none (SVC-30, NATIVE-1).
     pub fn body(&self) -> Option<NativeContractBody> {
         child(&self.syntax)
+    }
+}
+
+impl SliceExpr {
+    /// What is sliced: `xs`.
+    pub fn base(&self) -> Option<SyntaxNode> {
+        self.part(0)
+    }
+
+    /// The begin, `a`; `None` where it is left out.
+    pub fn begin(&self) -> Option<SyntaxNode> {
+        self.part(1)
+    }
+
+    /// The end, `b`; `None` where it is left out, as `::` leaves it.
+    pub fn end(&self) -> Option<SyntaxNode> {
+        self.part(2)
+    }
+
+    /// The step, `c`; `None` where it is left out.
+    pub fn step(&self) -> Option<SyntaxNode> {
+        self.part(3)
+    }
+
+    /// The node in the `wanted`th part, from 0. The `[` and each colon end
+    /// a part, and a `::` ends two.
+    fn part(&self, wanted: usize) -> Option<SyntaxNode> {
+        let mut part = 0;
+        for element in self.syntax.children_with_tokens() {
+            match element.kind() {
+                SyntaxKind::LBracket | SyntaxKind::Colon => part += 1,
+                SyntaxKind::ColonColon => part += 2,
+                _ if part == wanted => {
+                    if let Some(node) = element.into_node() {
+                        return Some(node);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
 

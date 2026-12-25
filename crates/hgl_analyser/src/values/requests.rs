@@ -458,7 +458,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-5, GEN-6, GEN-8: literal-aware calls keep generic value options
     /// without turning a literal's preliminary type into a result request.
-    /// GEN-7 extends this to generic-dependent literals and instance rereads.
+    /// GEN-7 extends this to generic declaration bodies and instance rereads.
     /// Every candidate still checks every input.
     pub(super) fn argument_output_requested(
         &self,
@@ -472,38 +472,29 @@ impl<'a> Typer<'a> {
         // GEN-2: a typed argument still decides its generic. Only literal,
         // contextual and callback readings wait for the candidate; an
         // unrelated literal flag cannot erase another argument's type.
-        // GEN-7: a generic-dependent literal is fitted by each instance's
-        // candidate. Its preliminary type cannot request that result. The
-        // instance reread uses the same rule as the written-out call.
-        let own: Vec<_> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
-        let instance_literal = given.iter().any(|argument| literal_input(&argument.value))
-            && given.iter().any(|argument| mentions(argument.ty(), &own));
-        let requested = (own.is_empty() || !self.env.instance().is_empty() || instance_literal)
-            .then(|| {
-                let mut requested = found.clone();
-                let mut fixed = supplied.clone();
-                for argument in given {
-                    if argument.explicit.is_none()
-                        && (argument.by_place
-                            || argument.by_function
-                            || literal_input(&argument.value))
-                        && let Some(index) = argument.key.public_parameter(public)
-                    {
-                        fixed[index] = None;
-                    }
-                }
-                self.infer_operator_inputs(public, &mut requested, &fixed);
-                requested
-            });
-        let inputs = requested.map_or(OutputInputs::Inferred, OutputInputs::Value);
-        let mut request = self.request_output(operator, public, found, &supplied, said, inputs);
-        if !own.is_empty() {
+        // GEN-7: concrete and generic-dependent calls in a generic
+        // declaration body follow the same rule as non-generic bodies and
+        // instance rereads (#3065).
+        let mut requested = found.clone();
+        let mut fixed = supplied.clone();
+        for argument in given {
+            if argument.explicit.is_none()
+                && (argument.by_place || argument.by_function || literal_input(&argument.value))
+                && let Some(index) = argument.key.public_parameter(public)
+            {
+                fixed[index] = None;
+            }
+        }
+        self.infer_operator_inputs(public, &mut requested, &fixed);
+        let mut request = self.request_output(
+            operator,
+            public,
+            found,
+            &supplied,
+            said,
+            OutputInputs::Value(requested),
+        );
+        if !self.env.signature.generics.is_empty() {
             // UNIT-8: retain generic configuration-default metadata. GEN-7
             // changes the requested result here, not those defaults.
             request.call_generics = request.generics.clone();

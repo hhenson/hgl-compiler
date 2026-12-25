@@ -49,6 +49,11 @@
 //!   when `Ps` is a type pack. A required type, such as the second type
 //!   in `dict<K, Ps[arg]>`, uses [`SyntaxKind::PackMemberType`].
 //!
+//! In brackets, `xs[a::b]` is an element named through an import alias or
+//! a slice (EXPR-35). The parser decides, since an alias stands at the
+//! head of the same file. It does not see that a parameter or a local
+//! hides the alias, and reads `alias::name` there too.
+//!
 //! Rules about meaning are not checked here either: this stage accepts
 //! `fn f(a: ...T = 1)` because it has the form of a parameter, and the
 //! analyser rejects the default (FN-8).
@@ -63,6 +68,8 @@ mod input;
 mod kind;
 mod parser;
 mod tree;
+
+use std::collections::HashSet;
 
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::Token;
@@ -181,8 +188,24 @@ pub fn parse(
     limits: Limits,
     diagnostics: &mut Diagnostics,
 ) -> Parse {
+    let aliases = HashSet::new();
+    parse_among(sources, file, tokens, entry, limits, aliases, diagnostics)
+}
+
+/// As [`parse`], for source that stands inside a file whose import aliases
+/// are `aliases`: in brackets they tell `alias::name` from a slice
+/// (EXPR-35).
+fn parse_among(
+    sources: &SourceMap,
+    file: FileId,
+    tokens: &[Token],
+    entry: Entry,
+    limits: Limits,
+    aliases: HashSet<String>,
+    diagnostics: &mut Diagnostics,
+) -> Parse {
     let input = input::Input::new(sources.file(file), tokens);
-    let mut parser = parser::Parser::new(&input, file, limits.nesting);
+    let mut parser = parser::Parser::new(&input, file, limits.nesting, aliases);
     match entry {
         Entry::SourceFile => parser.source_file(),
         Entry::Declarations => parser.declarations(),

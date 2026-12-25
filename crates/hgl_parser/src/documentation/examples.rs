@@ -1,14 +1,17 @@
 //! SDOC-9: reads runnable code fences through the ordinary named-test
 //! grammar. Their syntax keeps the byte positions in the source comment.
 
+use std::collections::HashSet;
+
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lexer::{lex, literal::validate_literals};
 use hgl_source::{FileId, SourceFile, SourceMap, Span};
 use rowan::{GreenNode, GreenNodeBuilder, GreenToken, Language, NodeOrToken, WalkEvent};
 
+use crate::ast::{AstNode, UseDecl};
 use crate::documentation::{Comment, Example, attached};
 use crate::tree::HglLanguage;
-use crate::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode, codes, parse};
+use crate::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode, codes, parse_among};
 
 /// A runnable fence and the declaration whose comment owns it.
 #[derive(Debug, Clone)]
@@ -43,6 +46,12 @@ pub fn parse_examples(
     limits: Limits,
     diagnostics: &mut Diagnostics,
 ) -> Vec<RunnableExample> {
+    // EXPR-35: an example sees the import aliases of its file.
+    let aliases: HashSet<String> = root
+        .children()
+        .filter_map(UseDecl::cast)
+        .filter_map(|import| Some(import.alias()?.text().to_string()))
+        .collect();
     let mut read = Vec::new();
     for owner in root.descendants() {
         let Some(token) = attached(&owner) else {
@@ -55,9 +64,14 @@ pub fn parse_examples(
             if !example.runnable {
                 continue;
             }
-            let Some((start, test, comparisons)) =
-                read_test(sources.file(file), file, &example, limits, diagnostics)
-            else {
+            let Some((start, test, comparisons)) = read_test(
+                sources.file(file),
+                file,
+                &example,
+                limits,
+                aliases.clone(),
+                diagnostics,
+            ) else {
                 continue;
             };
             read.push(ReadExample {
@@ -147,6 +161,7 @@ fn read_test(
     file: FileId,
     example: &Example,
     limits: Limits,
+    aliases: HashSet<String>,
     diagnostics: &mut Diagnostics,
 ) -> Option<(usize, GreenNode, crate::Comparisons)> {
     let start = source
@@ -169,12 +184,13 @@ fn read_test(
     let mut reports = Diagnostics::new();
     let tokens = lex(&fragment, fragment_file, &mut reports);
     validate_literals(&fragment, fragment_file, &tokens, &mut reports);
-    let parsed = parse(
+    let parsed = parse_among(
         &fragment,
         fragment_file,
         &tokens,
         Entry::Declarations,
         limits,
+        aliases,
         &mut reports,
     );
     for mut report in reports.as_slice().iter().cloned() {

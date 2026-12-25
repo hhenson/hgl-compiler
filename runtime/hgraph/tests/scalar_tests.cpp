@@ -309,6 +309,26 @@ TEST_CASE("f64 arithmetic keeps IEEE special values (NUM-2)") {
     CHECK(std::isnan(hglrt::neg__f64(not_a_number)));
 }
 
+TEST_CASE("f64 square root is IEEE correctly rounded and never fails (NUM-14)") {
+    static_assert(noexcept(hglrt::sqrt_f64(2.0)));
+    CHECK(hglrt::sqrt_f64(2.0) == 1.4142135623730951);
+    CHECK(hglrt::sqrt_f64(0.25) == 0.5);
+    CHECK(hglrt::sqrt_f64(9007199254740992.0) == 94906265.62425156);
+    // Negative numbers, negative infinity and NaN give NaN with no failure.
+    CHECK(std::isnan(hglrt::sqrt_f64(-1.0)));
+    CHECK(std::isnan(hglrt::sqrt_f64(-infinity)));
+    CHECK(std::isnan(hglrt::sqrt_f64(not_a_number)));
+    // Zero preserves its sign bit: `sqrt(-0.0)` is `-0.0`.
+    const f64 neg_zero = hglrt::sqrt_f64(-0.0);
+    CHECK(neg_zero == 0.0);
+    CHECK(std::signbit(neg_zero));
+    const f64 pos_zero = hglrt::sqrt_f64(0.0);
+    CHECK(pos_zero == 0.0);
+    CHECK_FALSE(std::signbit(pos_zero));
+    // Positive infinity gives positive infinity.
+    CHECK(hglrt::sqrt_f64(infinity) == infinity);
+}
+
 TEST_CASE("plain numeric equality is exact (NUM-2, NUM-4, NUM-5)") {
     CHECK(hglrt::eq__i64_i64_f64_f64(3, 3));
     CHECK(hglrt::ne__i64_i64_f64_f64(3, 4));

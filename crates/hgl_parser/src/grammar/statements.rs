@@ -23,7 +23,13 @@ enum Place {
     Qualified,
     /// A qualified name with more than those take: no place.
     Unassignable,
+    /// A slice, or part of one, with the position of its first colon: no
+    /// place (EXPR-35, condition 7).
+    Slice(usize),
 }
+
+/// The note on an assignment to a slice (EXPR-35, condition 7).
+const SLICE_IS_NO_PLACE: &str = "a slice is read, and never assigned";
 
 impl Parser<'_> {
     // ---- Blocks ----
@@ -272,7 +278,7 @@ impl Parser<'_> {
         let context = Context {
             no_brace: true,
             comma_list: false,
-            ..self.context
+            ..self.context.within_slice_part()
         };
         self.nested(context, |parser| parser.expression());
     }
@@ -347,7 +353,8 @@ impl Parser<'_> {
         let assignment = self.choose(Choice::Assignment, |parser| {
             let errors = parser.errors;
             let assigns = match parser.place() {
-                Place::Local => is_assignment_operator(parser.current()),
+                // A slice is no place; the assignment is reported below.
+                Place::Local | Place::Slice(_) => is_assignment_operator(parser.current()),
                 // SVC-10 item 5, SVC-49 item 1: a qualified place takes
                 // `=` only.
                 Place::Qualified => parser.at(Eq),
@@ -362,11 +369,17 @@ impl Parser<'_> {
         });
         if assignment == Verdict::Yes {
             // `assignment = place, assignment_operator, expression ;`
-            self.start(AssignStmt);
-            self.place();
+            let mark = self.mark();
+            let mut kind = AssignStmt;
+            if let Place::Slice(colon) = self.place() {
+                // EXPR-35, condition 7: the grammar of `place` has no
+                // slice. No later stage judges the statement.
+                self.expected_behind(colon, "`]`", "EXPR-35", SLICE_IS_NO_PLACE);
+                kind = Error;
+            }
             self.bump();
             self.expression();
-            self.finish();
+            self.wrap(mark, kind);
         } else {
             self.expr_stmt();
         }
@@ -393,6 +406,8 @@ impl Parser<'_> {
     /// has no qualified place, so a qualified root takes at most one
     /// member and no index: `m::x[0]` and `m::x.y.z` are no place, and
     /// the statement is an expression.
+    ///
+    /// A slice is read here too, and is no place (EXPR-35).
     fn place(&mut self) -> Place {
         let mark = self.mark();
         let qualified = self.nth(1) == ColonColon && !self.nl_at(1);
@@ -401,13 +416,22 @@ impl Parser<'_> {
         self.finish();
         let mut members = 0;
         let mut indexed = false;
+        let mut slice = None;
         loop {
             match self.current() {
                 // LEX-27: as in an expression.
                 LBracket if self.suffix_at(0) => {
                     self.attached(Bracket::Index);
-                    self.index_suffix();
-                    self.wrap(mark, IndexExpr);
+                    let colon = self.index_suffix();
+                    self.wrap(
+                        mark,
+                        if colon.is_some() {
+                            SliceExpr
+                        } else {
+                            IndexExpr
+                        },
+                    );
+                    slice = slice.or(colon);
                     indexed = true;
                 }
                 Dot if !self.nl() => {
@@ -419,7 +443,7 @@ impl Parser<'_> {
             }
         }
         match qualified {
-            false => Place::Local,
+            false => slice.map_or(Place::Local, Place::Slice),
             true if members <= 1 && !indexed => Place::Qualified,
             true => Place::Unassignable,
         }

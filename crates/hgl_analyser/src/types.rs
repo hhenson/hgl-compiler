@@ -190,6 +190,12 @@ pub enum Type {
         name: String,
         /// The key, concrete or bound by a generic parameter or constraint.
         key: Constant,
+        /// True when selected by position from a tuple expansion
+        /// (`tuple<...Us>`), rather than by a written pack key (`Us[k]`).
+        /// A tuple position counts from either end of the pack's types even
+        /// when the pack also backs a named argument pack `args: ...{Us}`
+        /// (EXPR-7, GEN-10, GEN-17a).
+        by_position: bool,
     },
     /// `tuple<i64, str>`
     Tuple(Vec<Type>),
@@ -1280,6 +1286,10 @@ pub struct GenericParameter {
     pub stated_types: Option<Vec<Type>>,
     /// GEN-1: every occurrence in the signature is a result position.
     pub result_only: bool,
+    /// GEN-17a: true for a type pack whose entries can be keyed by name
+    /// (`...{As}` or a reflected `fn(...{Ps})`), where negative indices stay
+    /// keys instead of counting from the end.
+    pub keyed_by_name: bool,
 }
 
 /// What a generic parameter is declared as (GEN-13).

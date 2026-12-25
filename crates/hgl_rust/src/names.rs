@@ -1,0 +1,151 @@
+//! The Rust names of a program: of its crates, functions, tests and locals.
+//! Part of the hgl-rust transpiler.
+//!
+//! An HGL name (LEX-1) is a Rust one too, unless Rust or the generated code
+//! has a use for it: then it gets a `_` at its end ([`Names::give`]). Every
+//! name that stands in a generated file and comes from HGL goes through here.
+
+use std::collections::{HashMap, HashSet};
+
+use hgl_analyser::{DeclarationKind, Program, Role};
+
+use crate::{PROGRAM, runtime};
+
+/// Rust's reserved words, those kept for later among them (edition 2024). HGL
+/// reserves some too, and those never get here.
+const KEYWORDS: &[&str] = &[
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// What generated code names without a path: the constructors of Rust's
+/// prelude, which a `let` cannot bind, what it takes from the engine and the
+/// test host, and its own. Those that only nodes use (slice R2.4) are here
+/// already, so that a program's names stay as they are.
+const WRITTEN: &[&str] = &[
+    "Cx", "Err", "FILE", "Failures", "Fault", "In", "NodeDesc", "None", "Ok", "Out", "Piece",
+    "Place", "Running", "Some", "Wire", "Wiring", "at", "failed", "stored", "test", "tests",
+    "wiring",
+];
+
+/// The crates that every Rust program can name, and the one that `rustc`
+/// builds tests with.
+const RUST_CRATES: &[&str] = &["alloc", "core", "proc_macro", "std", "test"];
+
+/// The names given in one Rust scope.
+#[derive(Debug, Default)]
+pub(crate) struct Names {
+    taken: HashSet<String>,
+}
+
+impl Names {
+    /// A Rust name for the HGL name `name`, which no other call gave: the name
+    /// itself, or with a `_` more for each one that is taken.
+    pub(crate) fn give(&mut self, name: &str) -> String {
+        let mut name = name.to_string();
+        while kept(&name) || !self.taken.insert(name.clone()) {
+            name.push('_');
+        }
+        name
+    }
+}
+
+/// Whether Rust or the generated code has a use for `name`.
+fn kept(name: &str) -> bool {
+    let temporary = name.strip_prefix(TEMPORARY).is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    });
+    temporary || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
+}
+
+/// What the name of a temporary begins with. Its number follows.
+const TEMPORARY: &str = "temp";
+
+/// The name of the connection that step `number` of a statement makes.
+pub(crate) fn temporary(number: u32) -> String {
+    format!("{TEMPORARY}{number}")
+}
+
+/// The name of each local of a body, by its place there. Two locals with one
+/// HGL name are in blocks beside each other (UNIT-12), and share the Rust one.
+pub(crate) fn locals<'a>(written: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names = Names::default();
+    let mut given: HashMap<&str, String> = HashMap::new();
+    written
+        .map(|name| {
+            let rust = given.entry(name).or_insert_with(|| names.give(name));
+            rust.clone()
+        })
+        .collect()
+}
+
+/// The name of a type that is made for the HGL name `name`: `running_sum` as
+/// `RunningSum`.
+pub(crate) fn type_name(name: &str) -> String {
+    let words = name.split('_').filter(|word| !word.is_empty());
+    words
+        .flat_map(|word| {
+            let (first, rest) = word.split_at(1);
+            [first.to_ascii_uppercase(), rest.to_string()]
+        })
+        .collect()
+}
+
+/// The names that one crate has and another may use.
+#[derive(Debug)]
+pub(crate) struct ProgramNames {
+    /// The crate of each module.
+    pub(crate) crates: Vec<String>,
+    /// The function of each temporal function, by its module and its place
+    /// there. Empty for any other declaration.
+    pub(crate) functions: Vec<Vec<String>>,
+}
+
+impl ProgramNames {
+    pub(crate) fn of(program: &Program) -> Self {
+        let functions = program.modules.iter().map(|module| {
+            let mut names = Names::default();
+            // The helpers of a named test come last, and two tests may have
+            // one of the same name (TST-1).
+            let functions = module.declarations.iter().map(|declared| {
+                match declared.kind == DeclarationKind::Function(Role::Temporal) {
+                    true => names.give(&declared.name),
+                    false => String::new(),
+                }
+            });
+            functions.collect()
+        });
+        Self {
+            crates: crates(program.modules.iter().map(|module| module.path.as_str())),
+            functions: functions.collect(),
+        }
+    }
+}
+
+/// The crate of each module, by its path. `.` is written `_`, and `_` is
+/// written `_1`: no part of a path starts with a digit, so the path can be read
+/// back, and two paths are two names. No such name ends with `_`. One that is
+/// taken gets a `_` there, and so does one that differs from another in case
+/// alone, which is the same directory on some systems.
+pub(crate) fn crates<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken: HashSet<String> = KEYWORDS
+        .iter()
+        .chain(RUST_CRATES)
+        .copied()
+        .chain(runtime::CRATES.iter().map(|carried| carried.name))
+        .chain([PROGRAM])
+        .map(str::to_ascii_lowercase)
+        .collect();
+    paths
+        .map(|path| {
+            let mut name = path.replace('_', "_1").replace('.', "_");
+            while !taken.insert(name.to_ascii_lowercase()) {
+                name.push('_');
+            }
+            name
+        })
+        .collect()
+}

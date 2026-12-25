@@ -179,9 +179,10 @@ hgraph: done
 
 ## NUM-14
 
-hgraph: planned
+hgraph: partial
 
-- The runtime function for core's native `sqrt` (#2500). Core declares none yet (hgl_core#745).
+- Supplies `hglrt::sqrt_f64` (`runtime/hgraph/include/hglrt/scalar.h`, tested in `scalar_tests.cpp`) for core's native `sqrt(value: f64) -> f64`.
+- Left: end-to-end execution once core declares `sqrt` (hgl_core#745).
 
 ## OPS-1
 

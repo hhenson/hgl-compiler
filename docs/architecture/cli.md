@@ -48,8 +48,8 @@ ignoring case.
 ## The hgl-rust target
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
-values names it: its transpiler writes no module yet
-([the plan](../design/hgl-rust/PLAN.md), slice R2).
+values names it: its transpiler writes graphs and tests of bare `eval`s, and no
+node yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
 
 | Command | What it does |
 | --- | --- |
@@ -57,8 +57,8 @@ values names it: its transpiler writes no module yet
 | `emit --out DIR` | Writes all that `test` builds from, so that `cargo build --offline` works in `DIR` |
 | `build`, `run`, `prepare`, `test --debug-build` | Say that the target does not write this yet, with status 2, and write nothing |
 
-- **Workspace.** A generated crate for each module, one executable for the
-  program's tests, and the engine, the test host and `hgl_value_rules`, which
+- **Workspace.** A generated crate for each module of which something can be
+  written, one executable for the program's tests that can run, and the engine, the test host and `hgl_value_rules`, which
   `hgl` carries (`hgl_rust::runtime`). No other crate is needed, and nothing is
   fetched. The driver writes the manifests.
 - **Place.** `--keep DIR`, or a directory for the program's roots under

@@ -359,6 +359,9 @@ define_syntax_kinds! {
         CallExpr,
         /// `items[0]`
         IndexExpr,
+        /// `items[a:b:c]`: what is sliced, then a begin, an end and a step
+        /// about the colons, each of which may be left out (EXPR-35)
+        SliceExpr,
         /// `quote.bid`
         MemberExpr,
         /// `-a` or `!a`

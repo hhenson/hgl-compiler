@@ -34,6 +34,16 @@ pub struct Link<T> {
 }
 
 impl<T: Stored> Link<T> {
+    fn new(layout: Option<LayoutId>, at: u32, levels: u8, split: Option<u8>) -> Self {
+        Link {
+            layout,
+            at,
+            levels,
+            split,
+            of: PhantomData,
+        }
+    }
+
     /// How many hosts up it leads, 0 for an output of the reader's own graph.
     pub(crate) fn levels(self) -> u8 {
         self.levels
@@ -56,26 +66,23 @@ impl<V: Stored> Link<Dict<V>> {
     /// The entry of a member's key, for a reader in the member. The host finds
     /// the dictionary itself, so the link does not say where it lies.
     pub(crate) fn entry(self, split: u8) -> Link<V> {
-        Link {
-            layout: None,
-            at: 0,
-            levels: 1,
-            split: Some(split),
-            of: PhantomData,
-        }
+        Link::new(None, 0, 1, Some(split))
     }
 }
 
 impl<T: Stored, S: Stored> Off<Node<T, S>> {
     /// Where the node's output lies, for its readers.
     pub(crate) fn link(self) -> Link<T> {
-        Link {
-            layout: Some(self.layout),
-            // Inside the node, whose end was checked to be within 4 GiB.
-            at: self.at + offset_of!(Node<T, S>, out) as u32,
-            levels: 0,
-            split: None,
-            of: PhantomData,
-        }
+        // Inside the node, whose end was checked to be within 4 GiB.
+        let at = self.at + offset_of!(Node<T, S>, out) as u32;
+        Link::new(Some(self.layout), at, 0, None)
+    }
+}
+
+impl<T: Stored, U: Stored, S: Stored> Off<Node<T, Node<U, S>>> {
+    /// The same for the second output of a node that has two (`crate::refs`).
+    pub(crate) fn second(self) -> Link<U> {
+        let at = self.at + offset_of!(Node<T, Node<U, S>>, own.out) as u32;
+        Link::new(Some(self.layout), at, 0, None)
     }
 }
