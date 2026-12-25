@@ -56,6 +56,7 @@ analyser: partial
 lowering: partial
 
 - Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -64,7 +65,12 @@ hgraph: partial
   generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
-- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
+- Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
+  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
+  with hgraph as an atomic value and converting `atomic<Child>` connections with
+  `hglrt::atomic_parent` (#2778 part 1).
+- Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
+  structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -308,7 +314,11 @@ hgraph: partial
   struct connection whose field is a `TS<Optional<Order>>` child, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
-- Left: Reports abstract temporal structs, structs with unsupported generic value
+- Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
+  a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
+  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
+  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+- Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a
   bundled list's or window's element,

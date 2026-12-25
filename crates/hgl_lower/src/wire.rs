@@ -36,7 +36,7 @@ use crate::statement::{self, Ordinary};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
-use hgl_analyser::{Injectable, LocalKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -545,6 +545,35 @@ impl<'a, 'p> Builder<'a, 'p> {
         from
     }
 
+    /// True where `from` is a connection of `atomic<Child>` given where
+    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3, TYPE-9).
+    pub(super) fn widens_atomic_struct(from: &Type, expected: &Type) -> bool {
+        let (Type::Atomic(child), Type::Atomic(parent)) =
+            (from.omission_removed(), expected.omission_removed())
+        else {
+            return false;
+        };
+        matches!(
+            (&**child, &**parent),
+            (
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                },
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) if child != parent
+        )
+    }
+
+    /// True where `expr` evaluates to a connection in this graph.
+    fn is_connection_expr(&self, expr: &Expr) -> bool {
+        expr.is_connection()
+            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
+    }
+
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
@@ -568,15 +597,33 @@ impl<'a, 'p> Builder<'a, 'p> {
             }
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
+        // TYPE-3, TYPE-9: a connection of `atomic<Child>` given where
+        // `atomic<Parent>` is expected converts each whole publication.
+        if self.is_connection_expr(expr) && Self::widens_atomic_struct(&expr.ty, ty) {
+            let target = ty.omission_removed();
+            let of = self.port(expr);
+            if let Err(error) = &of
+                && SELECTION.contains(&error.reason)
+            {
+                return of;
+            }
+            return Ok(self.push(
+                expr.at,
+                Wired::View {
+                    of,
+                    ty: target.clone(),
+                },
+                target,
+                false,
+            ));
+        }
         self.connection_value(expr, ty)
     }
 
     /// [`Builder::connection`] of the value itself, with no widening.
     fn connection_value(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // CTRL-15: a child can take a loop key as a connection.
-        if expr.is_connection()
-            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
-        {
+        if self.is_connection_expr(expr) {
             return self.port(expr);
         }
         let value = self.ordinary(expr);

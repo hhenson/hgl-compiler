@@ -261,6 +261,26 @@ impl Builder<'_, '_> {
                     false,
                 ));
             }
+            // TYPE-3, TYPE-9: a held input of `atomic<Child>` (as in `map` or
+            // `capture`) given to an `atomic<Parent>` parameter converts each
+            // whole publication to the parent struct.
+            if given.is_some()
+                && !parameter.constant
+                && reading.is_none()
+                && Self::widens_atomic_struct(&value.ty, &parameter.ty)
+                && let Ok(of) = from
+            {
+                let target = parameter.ty.omission_removed();
+                from = Ok(self.push(
+                    value.at,
+                    Wired::View {
+                        of: Ok(of),
+                        ty: target.clone(),
+                    },
+                    target,
+                    false,
+                ));
+            }
             let changing = order.include(value);
             if changing && given.is_none() && from.is_ok() {
                 bind_expression(&mut self.bound, value);

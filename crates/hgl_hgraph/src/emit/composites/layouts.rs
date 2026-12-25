@@ -1407,10 +1407,17 @@ impl Emitter<'_> {
         let mut traits = String::new();
         if is_abstract {
             let field_types: Vec<&str> = members.iter().map(|(_, ty, _)| ty.as_str()).collect();
+            let getters: Vec<String> = members
+                .iter()
+                .map(|(member, _, _)| format!("&{qualified}::{member}"))
+                .collect();
             traits.push_str(&format!(
-                "{specialized}struct {}::abstract_fields<{qualified}>\n{{\n{INDENT}using types = ::std::tuple<{}>;\n}};\n",
+                "{specialized}struct {}::abstract_fields<{qualified}>\n{{\n\
+                 {INDENT}using types = ::std::tuple<{}>;\n\
+                 {INDENT}static constexpr auto members = ::std::tuple{{{}}};\n}};\n",
                 runtime::NAMESPACE,
-                field_types.join(", ")
+                field_types.join(", "),
+                getters.join(", ")
             ));
         } else {
             traits.push_str(&members_of(&qualified));
@@ -1423,19 +1430,50 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`). TYPE-6: a struct that holds itself has no bundle,
-        // but is still named (`type_named`), so that the library writes
-        // a value of it, and its nullable form is `recursive`
-        // (`nullable_of`, which `result_or_null` of ERR-15 goes through).
-        if has_delta {
-            traits.push_str(&self.bundle_traits(
+        // (`structs`). An abstract struct has no nominal bundle of its own,
+        // but `type_named` lets hgraph register it as an atomic value and
+        // lets traces name it (TYPE-3, TYPE-9). TYPE-6: a struct that holds
+        // itself has no bundle, but is still named (`type_named`), so that
+        // the library writes a value of it, and its nullable form is
+        // `recursive` (`nullable_of`, which `result_or_null` of ERR-15 goes
+        // through).
+        if is_abstract {
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                has_delta.then_some(delta.as_str()),
+                &specialized,
+                &parameters[..read.generics.len()],
+            ));
+            if self_holding {
+                traits.push_str(&format!(
+                    "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
+                    ns = runtime::NAMESPACE,
+                ));
+            }
+        } else if has_delta {
+            let bundle = self.bundle_traits(
                 index,
                 &qualified,
                 &delta,
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
-            ));
+            );
+            if !bundle.is_empty() {
+                traits.push_str(&bundle);
+            } else if read.members.is_empty() && !parents.is_empty() {
+                // TYPE-3, TST-4: an empty concrete descendant of an abstract
+                // struct has no nominal bundle, but naming it lets trace
+                // mismatches identify expected and observed values.
+                traits.push_str(&self.type_named_traits(
+                    index,
+                    &qualified,
+                    Some(delta.as_str()),
+                    &specialized,
+                    &parameters[..read.generics.len()],
+                ));
+            }
         } else if self_holding {
             traits.push_str(&self.type_named_traits(
                 index,
@@ -1544,7 +1582,7 @@ fn abstract_class(
          {INDENT}template <class S_>\n{INDENT}{INDENT}requires ::{ns}::inherits<S_, {name}>\n\
          {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n{INDENT}}}\n\n\
          {read}\
-         {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_->equal_(*rhs_.held_); }}\n\n\
+         {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }}\n\n\
          {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"
     )
 }

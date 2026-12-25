@@ -607,3 +607,70 @@ fn a_constant_given_to_a_nullable_atomic_is_an_atomic_constant() {
     });
     assert!(matches!(constant, Some(Type::Atomic(_))), "{constant:?}");
 }
+
+/// TYPE-3, TYPE-9, hgl-compiler#2778: a connection of `atomic<Round>` given
+/// where `atomic<Shape>` is expected emits a `Wired::View` converting each
+/// whole publication, in calls, returns, locals, branches and held inputs.
+#[test]
+fn atomic_child_connection_widens_to_abstract_parent() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         abstract struct Shape { name: str }\n\
+         struct Round : Shape { radius: f64 }\n\
+         fn names(shape: atomic<Shape>) -> str { when { return shape.name } }\n\
+         fn direct(r: atomic<Round>) -> str => names(r)\n\
+         fn returned(r: atomic<Round>) -> atomic<Shape> => r\n\
+         fn held(r: atomic<Round>) -> str => names(r)\n",
+    )]);
+    let run = steps(&program, "direct");
+    let widened = run.iter().any(|step| {
+        matches!(
+            step,
+            Step::Wire(Wire {
+                what: Wired::View {
+                    ty: Type::Atomic(inner),
+                    ..
+                },
+                ..
+            }) if matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        )
+    });
+    assert!(widened, "direct expected atomic parent view: {run:#?}");
+    let returned_at = At::new(&program, "returned", 0);
+    let returned_wire = last(&returned_at, 0);
+    assert!(
+        matches!(
+            returned_wire.what,
+            Wired::View {
+                of: Ok(Operand::Local { local }),
+                ty: Type::Atomic(ref inner),
+            } if local == returned_at.local("r")
+                && matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        ),
+        "returned expected atomic parent view: {returned_wire:#?}"
+    );
+    let at = At::new(&program, "held", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[0],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            run.steps.first(),
+            Some(Step::Wire(Wire {
+                what: Wired::View {
+                    of: Ok(Operand::Input { index: 0 }),
+                    ty: Type::Atomic(inner),
+                },
+                ..
+            })) if matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        ),
+        "{run:#?}"
+    );
+}
