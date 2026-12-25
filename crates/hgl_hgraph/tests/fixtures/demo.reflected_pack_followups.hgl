@@ -202,3 +202,17 @@ test anonymous_takes_the_candidates_kind {
 test anonymous_leaves_the_kind_to_the_call {
     assert kinds(fn(x: i64) => x, 1) == 2
 }
+
+# GEN-7, FN-19: an entry given on to another pack has its type in the instance.
+const fn entry<...Bs>(b: ...{Bs}) -> i64 => b["n"]
+const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
+const fn given<...As>(args: ...{As}) -> i64 => entry(n: args["n"])
+const fn lowered<...As>(args: ...{As}) -> i64 {
+    let one = args["n"] - 1
+    return first(one)
+}
+
+test an_entry_is_given_to_another_pack {
+    assert given(n: 3) == 3
+    assert lowered(n: 3) == 2
+}
