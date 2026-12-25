@@ -55,6 +55,9 @@ const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
 
+fn beats(beat: signal) -> i64 {
+    when { return 1 }
+}
 # ERR-8, agreed after the pinned specification: no new part after a failure.
 fn ended(value: i64) -> i64 {
     # expect-error(name, "argument.unknown")
