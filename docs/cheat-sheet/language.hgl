@@ -1,0 +1,116 @@
+module sheet.language
+
+use sheet.tests::{beats}
+use sheet.nodes as nodes
+
+# An operator, its laws, a candidate for each type, and one made in advance.
+operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
+impl const fn combined(a: i64, b: i64) -> i64 => a + b
+impl const fn combined(a: str, b: str) -> str => a + b
+
+const fn same<T>(value: T) -> T => value
+instantiate same<i64>
+
+const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
+    requires associative(f) && T in {i64, f64} => f(b, a)
+
+const fn counted(values: ...i64) -> i64 {
+    var number = 0
+    for value in values { number += 1 }
+    return number
+}
+const fn shown<...As{1:*}>(values: ...As) -> str
+    requires each arg in arg_keys(As) { As[arg] in {i64, str} } => format("{}", values[0])
+
+test operators_and_packs {
+    assert combined(1, 2) == 3 && combined("a", "b") == "ab"
+    assert regrouped(combined, 1, 2) == 3
+    assert same(3) == 3
+    assert counted(1, 2, 3) == 3
+    assert shown("a", 1) == "a"
+}
+
+fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)
+
+test another_module {
+    assert eval cost(price: [2], lots: [3]) == [6]
+    assert eval beats() == [1s: 1, 2s: 2]
+}
+
+# The parameters of `f` that a call gives, all but the one named by `skip`.
+const fn given<R, ...Ps, ...As, const skip: str = "at">(f: const fn(...{Ps}) -> R, args: ...{As for f without skip}) -> str {
+    var names = ""
+    for arg in arg_keys(As) { names += arg }
+    return names
+}
+const fn moved(size: i64, at: i64) -> i64 => size + at
+
+@suppress_warning("name.hides_declaration")
+const fn quiet(size: i64) -> i64 {
+    let moved = size
+    return moved
+}
+
+# What the tests of the module share: in no program.
+test {
+    const fn tested(size: i64) -> i64 => moved(size, 1)
+}
+
+test helpers {
+    assert given(moved, 3) == "size"
+    assert quiet(3) == 3
+    assert tested(3) == 4
+}
+
+const fn halvings(size: i64) -> i64 {
+    var left = size
+    var number = 0
+    while left > 1 {
+        left = left // 2
+        number += 1
+    }
+    return number
+}
+
+const mask: i64 = 0xFF
+const million: i64 = 1_000_000
+const poem: str = """
+    one
+    two
+    """
+
+const opens: zoned_time = @08:00[Europe/London]
+
+test value_code {
+    assert halvings(8) == 3
+    assert mask == 255 && million == 1000000
+    assert poem == "one\ntwo"
+    assert "\u{e9}" == "é"
+    let kind: Type = type(42)
+    assert kind == type(7) && format("{}", kind) == "i64"
+    let boxed: any = 3
+    let other: any = "3"
+    assert boxed != other
+    assert (2 <=> 3) == CmpResult.less
+    assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
+    assert abs(-3) == 3
+    assert 6.0 /{zero: ZeroPolicy.fail} 2.0 == 3.0
+    assert opens == @08:00[Europe/London]
+    assert format("{*}", Marked<i64>(value: 5, ticked: true)) == "*5"
+    assert make_set_(1, 2) == {1, 2} && make_dict_(("a", 1)) == {"a": 1}
+}
+
+const fn less_one(size: i64, by: i64) -> i64 => size - by
+fn lowered(sizes: dict<str, i64>, by: dict<str, i64>) -> dict<str, i64> => map(sub_, sizes, by)
+
+test an_operator_by_name {
+    assert eval lowered(sizes: [["a": 5]], by: [["a": 2]]) == [["a": 3]]
+}
+
+const day: date = @2026-07-24
+test calendars {
+    assert business_day(Weekdays(), day)
+    assert roll(Rolling.following, Weekdays(), @2026-07-25) == @2026-07-27
+    assert day_of_week(day) == DayOfWeek.friday
+    assert never < earliest_start && latest_end < forever
+}
