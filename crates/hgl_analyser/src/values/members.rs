@@ -26,7 +26,7 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::results::proof_binding;
-use super::{Fact, Read, Typer};
+use super::{Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
@@ -672,17 +672,12 @@ impl<'a> Typer<'a> {
                     _ => self.endpoint_key(node),
                 };
                 // Check entry admission even when the shape is unfitted. A
-                // dominating child guard on that entry leaves the projection's
-                // admission to the instance, which can see the actual child.
+                // guard on a child of that entry decides the projection's
+                // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
-                    && self.reads_children()
-                    && super::children::following_projection(node).is_some()
-                    && self.flow.present().iter().any(|fact| {
-                        matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
-                            if *guarded == pack && key.as_ref() == Some(entry))
-                    });
+                    && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
