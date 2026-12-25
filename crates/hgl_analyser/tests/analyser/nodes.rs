@@ -642,7 +642,7 @@ fn a_selector_under_a_configured_operator_sets_nothing() {
 }
 
 /// TIME-8 forbids capability captures even under an operator
-/// configuration the typing pass leaves unread.
+/// configuration that is itself rejected.
 #[test]
 fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
     let checked = module(concat!(
@@ -660,6 +660,8 @@ fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
         [
             // FN-17: a function is no result.
             "m.hgl:6:30 type/function.value FN-17",
+            // EXPR-10: core's `and_` declares no option.
+            "m.hgl:6:46 name/argument.unknown EXPR-10",
             "m.hgl:6:54 injectable/capability.as_value TIME-8",
         ]
     );

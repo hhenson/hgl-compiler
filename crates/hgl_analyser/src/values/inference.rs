@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
-use super::fit::{not_null, open, placed, whole};
+use super::fit::{display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
@@ -2712,6 +2712,35 @@ impl<'a> Typer<'a> {
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
         let slot = &place.slot;
+        if self.results.diagnostics.len() == reported
+            && resized_list(
+                pattern,
+                &argument.value.ty,
+                places.generics,
+                &placing.learned.by_argument,
+                &placing.learned.found,
+            )
+        {
+            let (actual, decided) = (
+                display_sized_type(&argument.value.ty),
+                display_sized_type(&slot.ty),
+            );
+            self.results.diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    argument.value.at,
+                    format!(
+                        "this is `{actual}`, and the parameter `{}` is `{decided}`",
+                        slot.name
+                    ),
+                    "GEN-2b",
+                )
+                .with_note(
+                    "an earlier argument decided this type, and it takes no list of another size",
+                ),
+            );
+        }
         if places.settled && forwarded.is_none() {
             let decided = (
                 &placing.pack_types,
@@ -4042,6 +4071,25 @@ pub(super) fn widening_input<'t>(
         }
         _ => bare_parameter(pattern, generics).map(|generic| (generic, actual)),
     }
+}
+
+/// GEN-2b, condition 3: true where an argument decided the parameter at
+/// `pattern` as a list of no fixed size and `actual` gives it one of a
+/// fixed size. "A parameter an argument decided as a list takes no list of
+/// another size", though a declared `list<V>` takes a list of any
+/// (TYPE-10). The other way round is no fit already.
+pub(super) fn resized_list(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    by_argument: &[bool],
+    found: &[Option<Argument>],
+) -> bool {
+    widening_input(pattern, actual, generics).is_some_and(|(generic, actual)| {
+        by_argument[generic]
+            && matches!(&found[generic], Some(Argument::Type(decided))
+                if fixed_list_for_unsized(decided, actual))
+    })
 }
 
 /// GEN-2b, GEN-2e: true where the argument at `pattern` is read early only

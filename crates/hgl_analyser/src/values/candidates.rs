@@ -5005,6 +5005,12 @@ fn candidate_bindings(
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
+    // OPS-2: `==` and `!=` compare "two lists of one element type ...
+    // whatever the size of each". Core's `eq_<L, R>` takes such a pair once
+    // core declares `compare_` of lists (OPS-14); until then its `eq_<T>`
+    // and `ne_<T>` keep the pairs they take.
+    let sizes_compare = Some(module) == typer.env.program.core()
+        && matches!(declaration.name.as_str(), "eq_" | "ne_");
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
@@ -5097,6 +5103,20 @@ fn candidate_bindings(
             {
                 found[generic] = Some(Argument::Type(actual.clone()));
                 continue;
+            }
+            // GEN-2b, conditions 3 and 5: an argument of another size than the
+            // one that decided the parameter is not admitted.
+            if !given.by_place
+                && !sizes_compare
+                && super::inference::resized_list(
+                    &parameter.ty,
+                    actual,
+                    generics,
+                    &by_argument,
+                    &found,
+                )
+            {
+                return None;
             }
             if super::inference::has_tuple_equation(&parameter.ty, generics) {
                 tuple_inputs.push((&parameter.ty, actual));
