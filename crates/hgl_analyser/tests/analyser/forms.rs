@@ -1537,6 +1537,8 @@ fn an_assignment_to_a_slice_is_reported_once() {
 }
 
 /// GEN-14, EXPR-35: a slice of a run that reads two ways is one slice.
+/// The body tree has one reading left by then, and it can be the
+/// comparison, as in `compared`.
 #[test]
 fn a_slice_of_an_undecided_run_is_reported_once() {
     let checked = module(concat!(
