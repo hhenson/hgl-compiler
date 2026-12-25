@@ -497,5 +497,10 @@ fn a_required_candidate_is_given_a_place_in_each_instance() {
         "const fn text() -> i64 => filled(\"a\")\n",
         "const fn numbers() -> i64 => filled([1])\n",
     ));
-    assert_eq!(checked.summary(), [""]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:30 name/binding.immutable FN-15"],
+        "{}",
+        checked.report
+    );
 }

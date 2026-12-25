@@ -92,6 +92,13 @@ fn candidates(program: &Program, operator: OperatorRef) -> Vec<(usize, usize, &S
     found
 }
 
+/// Whether a candidate of `operator` marks a parameter `var` (FN-15).
+pub(super) fn takes_place(program: &Program, operator: OperatorRef) -> bool {
+    candidates(program, operator)
+        .iter()
+        .any(|(_, _, signature)| signature.parameters.iter().any(|parameter| parameter.var))
+}
+
 /// The options written in the braces of the constraint call `call`, each
 /// with its name.
 pub(super) fn written_options(call: &SourceUse) -> Vec<(TokenSite, SourceUse)> {

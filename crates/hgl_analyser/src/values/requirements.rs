@@ -2573,8 +2573,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-7b, conditions 5 and 7: a use that gives an option, one that only
     /// requirements with options state, and one that several state with
-    /// different results are none of this. [`Typer::stated_use`] says what
-    /// those come to, and each instance selects their candidate.
+    /// different results are none of this, and nor is one of an operator of
+    /// which a candidate takes a place. [`Typer::stated_use`] says what those
+    /// come to, and each instance selects their candidate.
     pub(super) fn required(
         &mut self,
         operator: OperatorRef,
@@ -2595,7 +2596,10 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut stating = self.stating(operator, given, (requested, expected), written);
-        if stating.is_empty() {
+        // GEN-16g, condition 3: where the candidate that an instance selects
+        // takes a place, what the body gives it is one (FN-15). A `var` mark
+        // is the candidate's, so the instance tells.
+        if stating.is_empty() || options::takes_place(self.env.program, operator) {
             return None;
         }
         let options = self
