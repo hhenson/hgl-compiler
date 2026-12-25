@@ -15,7 +15,7 @@
 use hgl_analyser::{Argument, DeclarationKind, Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
-use super::channels::{Converters, LIBRARY, Way, applied};
+use super::channels::{Converters, Way, applied};
 use super::names::{self, identifier};
 use super::provider::{crosses, declared_type};
 use super::reasons;
@@ -185,7 +185,7 @@ impl Emitter<'_> {
             prototypes.push_str(&format!("{head};\n"));
             bodies.push_str(&format!(
                 "{head}\n{{\n{}{INDENT}return {given};\n}}\n",
-                self.crossings(&made)
+                crossings(&made)
             ));
         }
         if !prototypes.is_empty() {
@@ -240,7 +240,7 @@ impl Emitter<'_> {
             return;
         };
         let call = format!("{provided}({})", arguments.join(", "));
-        let mut body = self.crossings(&made);
+        let mut body = crossings(&made);
         if is_native_value(program, ty) {
             // NATIVE-7: so no function of a provider is given an empty value.
             let why = names::string(&format!(
@@ -270,13 +270,10 @@ impl Emitter<'_> {
         self.piece.declaration = format!("{comment}{head};\n");
         self.piece.text = format!("{comment}{head}\n{{\n{body}}}\n");
     }
+}
 
-    /// The lines that declare the functions of `made`, whose unit includes the
-    /// library's header of what they call.
-    fn crossings(&mut self, made: &Converters) -> String {
-        let lines = made.declared.iter().map(|line| format!("{INDENT}{line}\n"));
-        let lines: String = lines.collect();
-        self.piece.channels |= lines.contains(LIBRARY);
-        lines
-    }
+/// The lines that declare the functions of `made`.
+fn crossings(made: &Converters) -> String {
+    let lines = made.declared.iter().map(|line| format!("{INDENT}{line}\n"));
+    lines.collect()
 }

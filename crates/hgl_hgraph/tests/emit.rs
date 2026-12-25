@@ -49,6 +49,8 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/made.rs"]
+mod made;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
@@ -2053,7 +2055,8 @@ fn a_window_not_written_yet_is_reported() {
 /// handlers run inside `::hglrt::WindowArrival::run`, and each write holds
 /// its value. A write then `invalidate(out)` (END-4: "publish then
 /// invalidate leaves the endpoint invalid") discards the write.
-/// Metadata and delta observations use the held arrival (TIME-7).
+/// `valid(out)` asks the held arrival (TIME-7), and `last_modified(out)` is
+/// what it was before the evaluation (TIME-9).
 #[test]
 fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
     let emitted = emit_with(
@@ -2082,9 +2085,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    inject out\n",
                 "    when {\n",
                 "        out = reading\n",
-                "        let staged: result<i64, error> = delta_value(out)\n",
-                "        if valid(out) && modified(out) && last_modified(out) != null && is_ok(staged) {\n",
-                "            out = delta_value(out) + 1\n",
+                "        if valid(out) && last_modified(out) == null {\n",
+                "            out = reading + 1\n",
                 "        }\n",
                 "    }\n",
                 "}\n",
@@ -2107,18 +2109,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    when valid(out, reading) { out = reading + 10 }\n",
                 "}\n",
                 "\n",
-                "fn followed(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when { out = reading }\n",
-                "    when modified(out) { out = reading + 10 }\n",
-                "}\n",
-                "\n",
                 "test selected_by_its_validity {\n",
                 "    assert eval selected(reading: [1]) == [11]\n",
-                "}\n",
-                "\n",
-                "test selected_by_its_publication {\n",
-                "    assert eval followed(reading: [1]) == [11]\n",
                 "}\n",
             ),
         )],
@@ -2144,29 +2136,22 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
         "{unit}"
     );
     assert_eq!(emitted.blocked("written_then_read"), None);
-    for native in [
-        "fn_valid",
-        "fn_modified",
-        "fn_last_modified",
-        "fn_delta_value",
-        "fn_delta_value_checked",
-    ] {
-        let read = format!("::hglrt::{native}(arrival_)");
-        assert!(unit.contains(&read), "{read} in\n{unit}");
-    }
+    assert!(unit.contains("::hglrt::fn_valid(arrival_)"), "{unit}");
+    // TIME-9: read before the handlers run, so that no write moves it.
+    let before = "const auto last_modified_ = ::hglrt::fn_last_modified(out_);\n";
+    assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
+    assert!(
+        unit.find(before)
+            < unit.find("arrival_.hold(::hglrt::checked_value(reading_hgl));\n                if"),
+        "{unit}"
+    );
     assert!(!unit.contains("arrival_.observe()"), "{unit}");
     // A handler's header that names the window result, whose guard is
     // tested where the evaluation may hold a write of it.
     assert_eq!(
         emitted.blocked("selected_by_its_validity").as_deref(),
         Some(
-            "m.hgl:45:5 the hgraph target does not write a handler that selects on a node's own window result yet"
-        )
-    );
-    assert_eq!(
-        emitted.blocked("selected_by_its_publication").as_deref(),
-        Some(
-            "m.hgl:51:5 the hgraph target does not write a handler that selects on a node's own window result yet"
+            "m.hgl:44:5 the hgraph target does not write a handler that selects on a node's own window result yet"
         )
     );
 }

@@ -289,11 +289,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TIME-4: a guard passed on every path holds where the paths meet (#2291)",
     ),
     (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.own_tick",
-        "TIME-9, FN-16: reject output tick reads and give lifecycle diagnostics precedence",
-    ),
-    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",

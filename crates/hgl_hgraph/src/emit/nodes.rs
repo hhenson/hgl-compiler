@@ -59,6 +59,9 @@ pub(super) const OUT: &str = "out_";
 /// The mark of an evaluation that has invalidated `out` (TIME-7, END-4), in a
 /// node whose handlers can both invalidate it and write it.
 const INVALIDATED: &str = "invalidated_";
+/// `last_modified(out)` as an evaluation begins, in a node whose handlers read
+/// it: its own writes do not move it (TIME-9).
+const LAST_MODIFIED: &str = "last_modified_";
 /// The bundle keeping a projected node's declared endpoint and its
 /// externally visible connection (ERR-15).
 pub(super) const RESULT_OUT: &str = "result_out_";
@@ -273,8 +276,11 @@ impl ResultForms {
         }
         let whole = emitter.temporal_schema_of(result)?;
         let success_schema = emitter.temporal_schema_of(value);
-        let nullable =
-            (!matches!(**value, Type::Nullable(_))).then(|| Type::Nullable(value.clone()));
+        // ERR-15: "A success's value, a null included; null for a failure".
+        let nullable = Some(match value.as_ref() {
+            Type::Nullable(_) => (**value).clone(),
+            _ => Type::Nullable(value.clone()),
+        });
         let nullable_schema = nullable
             .as_ref()
             .and_then(|ty| emitter.temporal_schema_of(ty));
@@ -1185,6 +1191,13 @@ impl Emitter<'_> {
                 runtime::NAMESPACE
             ));
         }
+        if reads_last_modified(&context.roles, &running) {
+            written.push_str(&format!(
+                "{indent}// TIME-9: the node's own writes do not move it.\n\
+                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
+                runtime::NAMESPACE
+            ));
+        }
         let mut handlers = String::new();
         for (handler, at) in running.iter().zip(&places) {
             if !self.handler(
@@ -1997,6 +2010,13 @@ impl Emitter<'_> {
         }
     }
 
+    /// `last_modified(out)` of the endpoint `local`, where it is the node's own
+    /// in a handler: what it was as the evaluation began (TIME-9).
+    pub(super) fn own_last_modified(&self, local: usize) -> Option<String> {
+        (self.kind() == Some(Kind::Hook(Hook::When)) && self.role(local) == Role::Out)
+            .then(|| LAST_MODIFIED.to_string())
+    }
+
     /// Invalidate the declared output and the field exposed to the
     /// consumer, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
@@ -2419,6 +2439,31 @@ fn lends_out(
         };
         taken && root.is_some_and(is_out)
     })
+}
+
+/// True where a condition or the body of one of the handlers `running`, whose
+/// locals have `roles`, reads `last_modified(out)` (TIME-9).
+fn reads_last_modified(roles: &[Role], running: &[Handler<'_>]) -> bool {
+    let mut found = false;
+    let mut look = |node: Node<'_>| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } = &value.kind
+        {
+            found |= inputs
+                .iter()
+                .any(|&local| roles.get(local) == Some(&Role::Out));
+        }
+    };
+    for handler in running {
+        walk_statement_nodes(handler.body, &mut look);
+        for condition in &handler.conditions {
+            condition.walk_nodes(&mut look);
+        }
+    }
+    found
 }
 
 /// True where the handlers `running`, whose locals have `roles`, can both

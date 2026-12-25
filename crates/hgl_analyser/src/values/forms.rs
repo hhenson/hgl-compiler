@@ -140,7 +140,12 @@ impl<'a> Typer<'a> {
                     result: Box::new(value),
                     reader: false,
                 };
-                (kind, Type::Nullable(success))
+                // TYPE-14: a nullable of a nullable is that nullable.
+                let ty = match *success {
+                    Type::Nullable(_) => *success,
+                    _ => Type::Nullable(success),
+                };
+                (kind, ty)
             }
             (Taken::Read, Type::Nullable(payload)) => {
                 let raise = context.map_or_else(|| self.raise_here(), |context| context.raise);

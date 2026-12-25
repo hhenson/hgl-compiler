@@ -844,18 +844,6 @@ impl<'a> Typer<'a> {
         self.input_payload_read(local, at, needs_all_valid, None);
     }
 
-    /// Reports a use of the node's output where TIME-7 has none: "`out`
-    /// is read in a `when` and in `stop`, and written only in a `when`:
-    /// `start` neither reads nor writes it".
-    pub(super) fn out_lifecycle(&mut self, at: Location, message: String) {
-        self.results.diagnostics.emit(
-            error(Category::Phase, codes::OUT_LIFECYCLE, at, message, "TIME-7").with_note(
-                "a node that publishes when the graph starts schedules itself in `start` and \
-                 writes in its first scheduled evaluation",
-            ),
-        );
-    }
-
     /// A value a node publishes to its result: by a `return` in a
     /// hook, an assignment to `out`, or a source's `yield`.
     ///
@@ -1104,13 +1092,6 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         }
-    }
-
-    /// True when `local` is an endpoint whose value is not read: a `ref`
-    /// parameter, or `out` of a `ref` result. FN-16, proposed:
-    /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
-    pub(super) fn designates(&self, local: LocalId) -> bool {
-        self.is_reference(local) || (Some(local) == self.flow.out() && self.env.signature.reference)
     }
 }
 

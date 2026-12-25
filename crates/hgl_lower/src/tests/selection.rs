@@ -701,9 +701,9 @@ fn temporal(open: bool, choice: i64) -> i64 {
 /// FN-9, CTRL-2: wiring-time work an arm composes defers the arm until it
 /// is selected where it may fail: a null read (ERR-12), a raised result
 /// (ERR-15), an enum made from a number (TYPE-7), a literal naming a zone,
-/// whose catalog membership the provider checks (LEX-12), and a non-empty
-/// set or dictionary with `any` keys (TYPE-1, `key.unstable`). The
-/// infallible forms leave the arm precompiled.
+/// whose catalog membership the provider checks (LEX-12), a property that a
+/// provider's function gives (NATIVE-6), and a non-empty set or dictionary
+/// with `any` keys (TYPE-1, `key.unstable`). The infallible forms leave the arm precompiled.
 #[test]
 fn fallible_ordinary_work_in_an_arm_defers_it() {
     let program = program(&[(
@@ -717,6 +717,11 @@ fn dated(value: i64, const day: date) -> i64 { when { return value } }
 fn held(value: i64, const keys: set<any>) -> i64 { when { return value } }
 fn keyed(value: i64, const keys: dict<any, i64>) -> i64 { when { return value } }
 fn plain_set(value: i64, const keys: set<i64>) -> i64 { when { return value } }
+native type Wire { number: i64 }
+fn property(open: bool, n: i64, const one: Wire) -> i64 {
+    if open { return scaled(n, one.number) }
+    return n
+}
 fn null_read(open: bool, n: i64, const opt: i64? = null) -> i64 {
     if open { return scaled(n, opt) }
     return n
@@ -760,6 +765,7 @@ fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
 "#,
     )]);
     for (name, deferred) in [
+        ("property", true),
         ("null_read", true),
         ("raised", true),
         ("enum_from", true),
