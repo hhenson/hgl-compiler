@@ -86,8 +86,8 @@ struct impl_
     {
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
@@ -200,8 +200,8 @@ struct impl_
     {
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
@@ -413,8 +413,8 @@ struct impl_
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
         ::hglrt::DroppedWakes dropped_wakes_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
@@ -520,8 +520,8 @@ struct impl_
     {
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
@@ -660,8 +660,8 @@ struct impl_
     {
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
@@ -732,8 +732,8 @@ struct impl_
         ::hgraph::Bool asked_hgl{};
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
@@ -811,8 +811,8 @@ struct impl_
     {
         // The cycle the node started in (CTRL-2).
         ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
