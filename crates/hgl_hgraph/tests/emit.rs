@@ -39,8 +39,6 @@ mod atomic_arguments;
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
 mod atomic_fields;
-#[path = "emit/bytes_in_blocks.rs"]
-mod bytes_in_blocks;
 #[path = "emit/checked_calls.rs"]
 mod checked_calls;
 #[path = "emit/composite_entries.rs"]

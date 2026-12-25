@@ -5,6 +5,9 @@
 //! later compiler compares them byte for byte: a change to one of these
 //! texts is a new `provider::FORMAT`, never an edit of the test alone.
 
+// Declared here, not in `emit.rs`, which is at its length limit.
+mod bytes_in_blocks;
+
 use hgl_diagnostics::Diagnostics;
 use hgl_hgraph::provider::{
     Committed, FORMAT, Provider, ProviderFiles, marked, no_provider, providers,

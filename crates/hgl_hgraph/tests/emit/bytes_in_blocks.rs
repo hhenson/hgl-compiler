@@ -4,8 +4,9 @@
 //! The pinned core has no `+` of two `bytes` yet (hgl_core#821). These tests
 //! read core with that one line put into it.
 
-use super::{read_program, transpile_for};
 use hgl_diagnostics::render;
+
+use crate::{read_program, transpile_for};
 
 /// Core's line for `str`, and the one for `bytes` that is to follow it.
 const TEXT_ADD: &str = "native impl const fn add_(lhs: str, rhs: str) -> str\n";
@@ -37,7 +38,7 @@ fn written(source: &str) -> String {
     let before = diagnostics.len();
     let lowered = hgl_lower::lower(
         &program,
-        super::CALLABLE_LIMITS,
+        crate::CALLABLE_LIMITS,
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
