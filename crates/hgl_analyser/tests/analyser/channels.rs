@@ -364,6 +364,142 @@ adaptor bad serves batches<rolling_window<i64, 2>> { #! local:type/channel.type 
     );
 }
 
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: a type-pack expansion outside
+/// a struct admits 0 elements when its pack has minimum cardinality 0, and
+/// rejects at declaration only when its lower bound forces at least one
+/// non-ordinary element; concrete instantiations still test the expanded type.
+#[test]
+fn pack_expansions_outside_a_struct_respect_pack_cardinalities() {
+    channels(
+        r#"struct Box<T> { value: T }
+channel maybe_empty<...Ts>(send: tuple<...tuple<Ts, atomic<Pair>>>?)
+channel maybe_zero<...Ts{0}>(send: tuple<...tuple<Ts, atomic<Pair>>>?)
+channel maybe_window<...Ts>(send: tuple<...tuple<Ts, rolling_window<i64, 2>>>)
+channel maybe_window_result<...Ts>() -> tuple<...tuple<Ts, rolling_window<i64, 2>>>
+channel maybe_nested<...Us{1:*}, ...Ts>(send: tuple<...tuple<Us, ...tuple<Ts, atomic<Pair>>>>?)
+channel maybe_boxed_tuple<...Ts>(send: Box<tuple<...tuple<Ts, atomic<Pair>>>>?)
+channel non_empty_tuple<...Ts{1:*}>(send: tuple<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel exact_two_tuple<...Ts{2}>(send: tuple<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel non_empty_window<...Ts{1:*}>(send: tuple<...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel exact_two_window_result<...Ts{2}>() -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel nested_non_empty<...Us{1:*}, ...Ts{1:*}>(send: tuple<...tuple<Us, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+adaptor empty_ok serves maybe_empty { }
+adaptor empty_bad serves maybe_empty<i64> { } #! local:type/channel.type SVC-41
+adaptor window_ok serves maybe_window { }
+adaptor window_bad serves maybe_window<i64> { } #! local:type/channel.type SVC-41
+adaptor window_res_ok serves maybe_window_result { maybe_window_result = quiet<tuple<>>(1) }
+adaptor window_res_bad serves maybe_window_result<i64> { #! local:type/channel.type SVC-41
+    maybe_window_result = quiet<tuple<tuple<i64, rolling_window<i64, 2>>>>(1)
+}
+adaptor call_ok serves heard {
+    heard = quiet<i64>(1)
+    maybe_empty(quiet<tuple<>>(1))
+    maybe_window(quiet<tuple<>>(1))
+}
+adaptor call_empty_bad serves heard {
+    heard = quiet<i64>(1)
+    maybe_empty<i64>(quiet<tuple<tuple<i64, atomic<Pair>>>>(1)) #! local:type/channel.type SVC-41
+}
+adaptor call_window_bad serves heard {
+    heard = quiet<i64>(1)
+    maybe_window<i64>(quiet<tuple<tuple<i64, rolling_window<i64, 2>>>>(1)) #! local:type/channel.type SVC-41
+}
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: forwarded packs in a struct
+/// respect both the caller pack's lower bound and the struct pack's lower bound.
+#[test]
+fn forwarded_packs_in_a_struct_respect_caller_and_struct_cardinalities() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct NonEmpty<...Us{1:*}> { all: tuple<...Us> }
+struct AtLeastFive<...Us{5:*}> { all: tuple<...Us> }
+struct TimedPack<...Us{1:*}> { all: delta<tuple<...Us>> }
+channel whole_maybe<...Ts>(send: Whole<...tuple<Ts, atomic<Pair>>>?)
+channel whole_non_empty<...Ts{1:*}>(send: Whole<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel whole_exact_two<...Ts{2}>(send: Whole<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_non_empty<...Ts>(send: NonEmpty<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_at_least_five<...Ts>(send: AtLeastFive<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_non_empty_padded<...Ts>(send: NonEmpty<i64, ...tuple<Ts, atomic<Pair>>>?)
+channel struct_non_empty_win<...Ts>(send: NonEmpty<...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel struct_whole_win<...Ts>(send: Whole<...tuple<Ts, rolling_window<i64, 2>>>)
+channel struct_timed_non_empty<...Ts{1:*}>(send: TimedPack<...tuple<Ts, atomic<Pair>>>?)
+adaptor whole_ok serves whole_maybe { }
+adaptor whole_bad serves whole_maybe<i64> { } #! local:type/channel.type SVC-41
+adaptor padded_ok serves struct_non_empty_padded { }
+adaptor padded_bad serves struct_non_empty_padded<i64> { } #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: independent forwarded packs may
+/// take unequal lengths to fit fixed-arity and bounded-pack structs, while
+/// repeated occurrences of the same pack share one length.
+#[test]
+fn unequal_multi_pack_lengths_are_judged_for_fixed_and_packed_structs() {
+    channels(
+        r#"struct Pair2<A, B> { a: A
+ b: B }
+struct First<A, B> { first: A
+ second: delta<B> }
+struct AllThree<A, B, C> { a: A
+ b: B
+ c: C }
+struct FirstTwoDelta<A, B, C> { a: delta<A>
+ b: delta<B>
+ c: C }
+struct Bounded<...Us{3:5}> { all: tuple<...Us> }
+struct Split<A, ...Us, B> { a: delta<A>
+ u: tuple<...Us>
+ b: delta<B> }
+channel odd_sum<...As{1:2}, ...Bs{1:2}>(send: AllThree<...tuple<As, atomic<Pair>>, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_mixed_bad<...As{1:2}, ...Bs{1:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_forced<...As{0:2}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_zero_fits<...As{0:3}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel odd_sum_delta_ok<...As{1:2}, ...Bs{1:2}>(send: FirstTwoDelta<...tuple<As, atomic<Pair>>, ...Bs>?)
+channel odd_sum_delta_bad<...As{1:2}, ...Bs{1:2}>(send: FirstTwoDelta<...Bs, ...tuple<As, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_win_bad<...As{0:2}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel odd_sum_win_ok<...As{0:3}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, rolling_window<i64, 2>>>)
+channel bounded_bad<...As{0:2}, ...Bs{0:2}>(send: Bounded<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bounded_ok<...As{0:3}, ...Bs{0:2}>(send: Bounded<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel split_empty_middle_ok<...Ts>(send: Split<...tuple<Ts, atomic<Pair>>>?)
+channel split_forced_middle_bad<...Ts{3:*}>(send: Split<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel same_pack_first_bad<...Ts>(send: First<...tuple<Ts, atomic<Pair>>, ...Ts>?) #! local:type/channel.type SVC-41
+channel same_pack_second_ok<...Ts>(send: First<...Ts, ...tuple<Ts, atomic<Pair>>>?)
+channel coupled_bad<...Ts>(send: Pair2<tuple<...tuple<Ts, atomic<Pair>>>, ...Ts>?) #! local:type/channel.type SVC-41
+channel coupled_win_bad<...Ts>(send: Pair2<tuple<...tuple<Ts, rolling_window<i64, 2>>>, ...Ts>) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: large pack bounds, indexed
+/// struct packs (`Us[k]`), inherited non-empty packs, and parity constraints
+/// from repeated packs stay exact without exponential blowup.
+#[test]
+fn large_indexed_and_parity_pack_bounds_are_judged() {
+    channels(
+        r#"const ZERO: i64 = 0
+const ONE: i64 = 1
+struct TenToFifteen<...Us{10:15}> { all: tuple<...Us> }
+struct Huge<...Us{10000:*}> { all: tuple<...Us> }
+struct IndexedOpen<...Us{2:*}> { first: Us[ZERO]
+ second: delta<Us[ONE]> }
+struct OddExact<...Us{3}> { all: tuple<...Us> }
+abstract struct BaseNonEmpty<...Us{1:*}> { all: tuple<...Us> }
+struct ChildNonEmpty<...Us{1:*}>: BaseNonEmpty<...Us> { n: i64 }
+channel ten_fits<...As{0:10}, ...Bs{0:10}>(send: TenToFifteen<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel ten_forced<...As{0:9}, ...Bs{0:10}>(send: TenToFifteen<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel huge_bad<...Ts{10000:*}>(send: Huge<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel idx_bad<...As{1:*}, ...Bs>(send: IndexedOpen<...tuple<As, atomic<Pair>>, ...Bs>?) #! local:type/channel.type SVC-41
+channel idx_ok<...As, ...Bs>(send: IndexedOpen<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel parity_forced<...As, ...Bs>(send: OddExact<...As, ...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel child_bad<...Ts>(send: ChildNonEmpty<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
 // ---- Where a channel is called ----
 
 /// SVC-13 item 1: "A channel is called only in an adaptor's body, and in

@@ -20,7 +20,7 @@ use crate::body::terms::{Head, Hook, Primitive};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, Use};
 use crate::forms::native_hooks;
-use crate::ordinary::is_ordinary;
+use crate::ordinary::{is_ordinary, written_with};
 use crate::program::{Binding, Declaration, InterfaceKind, Module, Program, Served};
 use crate::services::{Shape, kind_of, reported, sent, signature_of};
 use crate::types::{Signature, Type};
@@ -137,13 +137,12 @@ impl Carried {
     /// is no ordinary value type (TYPE-14)". `None` where it does, and
     /// where only a generic argument says.
     fn fault(self, program: &Program, ty: &Type) -> Option<&'static str> {
-        let written_with = |part: &dyn Fn(&Type) -> bool| {
-            ty.any_part_within(part, &|_| false, &|part| !matches!(part, Type::Delta(_)))
-        };
-        if written_with(&|part| matches!(part, Type::RollingWindow { .. })) {
+        if written_with(program, ty, &|part| {
+            matches!(part, Type::RollingWindow { .. })
+        }) {
             return Some("a `rolling_window` is published one value at a time, and is not sent");
         }
-        if written_with(&|part| matches!(part, Type::Signal)) {
+        if written_with(program, ty, &|part| matches!(part, Type::Signal)) {
             return Some("a `signal` holds nothing to send");
         }
         match ty {
