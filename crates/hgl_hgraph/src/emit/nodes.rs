@@ -276,8 +276,11 @@ impl ResultForms {
         }
         let whole = emitter.temporal_schema_of(result)?;
         let success_schema = emitter.temporal_schema_of(value);
-        let nullable =
-            (!matches!(**value, Type::Nullable(_))).then(|| Type::Nullable(value.clone()));
+        // ERR-15: "A success's value, a null included; null for a failure".
+        let nullable = Some(match value.as_ref() {
+            Type::Nullable(_) => (**value).clone(),
+            _ => Type::Nullable(value.clone()),
+        });
         let nullable_schema = nullable
             .as_ref()
             .and_then(|ty| emitter.temporal_schema_of(ty));
