@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
+        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_for_trial(
@@ -232,6 +232,7 @@ impl<'a> Typer<'a> {
             TrialFacts {
                 laws,
                 options,
+                stated,
                 supplied_packs: true,
                 ..TrialFacts::default()
             },

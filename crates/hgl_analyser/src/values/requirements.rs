@@ -626,6 +626,16 @@ impl<'a> Typer<'a> {
                     let before = self.results.diagnostics.len();
                     self.check_stated_requirements(at, callee, (generics, &[]), &condition, laws);
                     self.results.drop_diagnostics(before);
+                } else if self.solver.past_requiring() == past_requiring {
+                    // One no report of its own would leave to the instances
+                    // of the declaration is rejected here too (#1740).
+                    let why = (laws, unvalued, misdeclared);
+                    if self
+                        .undecided(at, callee, generics, &condition, why)
+                        .is_some()
+                    {
+                        self.record_rejected(at, callee, generics, &[]);
+                    }
                 }
             }
             return true;
@@ -684,39 +694,52 @@ impl<'a> Typer<'a> {
             {
                 self.report_past_requiring(past_requiring, at);
             }
-            // GEN-18b: a law the body does not state is not known in it,
-            // also where the call names no generic parameter of its own.
-            None if law_unknown(laws) => {
-                self.reject(
-                    untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN),
-                    callee,
-                    generics,
-                    &[],
-                );
-            }
-            None if unvalued.is_some() && !passes_on(generics, &own) => {
-                self.reject(
-                    untold(program, callee, at, &condition),
-                    callee,
-                    generics,
-                    &[],
-                );
-            }
-            None if judgeable(program, callee, generics)
-                && self.solver.misdeclared() == misdeclared
-                && !rejected_where_written(self.results.diagnostics, &condition) =>
-            {
-                self.reject(
-                    unjudged(program, callee, at, &condition),
-                    callee,
-                    generics,
-                    &[],
-                );
+            None => {
+                let why = (laws, unvalued, misdeclared);
+                if let Some(report) = self.undecided(at, callee, generics, &condition, why) {
+                    self.reject(report, callee, generics, &[]);
+                }
             }
             Some(true) => self.leave_provisional(provisional, &condition, at),
-            _ => {}
         }
         true
+    }
+
+    /// The rejection of the call or application of `callee` given
+    /// `generics` whose `requires`, `condition`, is not told, for a reason
+    /// no instance of the declaration being read can settle: a law it does
+    /// not state, a constant this compiler does not work out, or a
+    /// condition it cannot judge with every argument known. `None` where
+    /// the condition is left to the instances, or rejected where it is
+    /// written. `misdeclared` is the count of misdeclared candidates met
+    /// before the condition was tested.
+    fn undecided(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        condition: &SourceUse,
+        (laws, unvalued, misdeclared): (&[LawAnswer], Option<Unvalued>, u32),
+    ) -> Option<Diagnostic> {
+        let program = self.env.program;
+        // GEN-18b: a law the body does not state is not known in it,
+        // also where the call names no generic parameter of its own.
+        if law_unknown(laws) {
+            return Some(untold_with_reason(
+                program,
+                callee,
+                at,
+                condition,
+                LAW_UNKNOWN,
+            ));
+        }
+        if unvalued.is_some() && !passes_on(generics, &self.env.generic_locations()) {
+            return Some(untold(program, callee, at, condition));
+        }
+        (judgeable(program, callee, generics)
+            && self.solver.misdeclared() == misdeclared
+            && !rejected_where_written(self.results.diagnostics, condition))
+        .then(|| unjudged(program, callee, at, condition))
     }
 
     /// GEN-7b, GEN-7e: a call at `at` whose `requires`, `condition`, holds
@@ -2500,20 +2523,25 @@ impl<'a> Typer<'a> {
             if !supplied {
                 continue;
             }
+            // What the call gives: what its arrow states, or where it
+            // states none what the operator's defaults make its result, or
+            // what the operator declares for the types supplied.
+            let result = requirement
+                .result
+                .or(asks)
+                .or_else(|| declared_result(public, &requirement.operands));
             // GEN-5: "Match candidates against the requested output
             // before inputs". Of two requirements supplied alike, the
-            // one whose arrow gives what the call's place expects is
-            // the call: under `convert(T) -> i64 && convert(T) -> f64`
+            // one that gives what the call's place expects is the
+            // call: under `convert(T) -> i64 && convert(T) -> f64`
             // a place that expects an `f64` takes the second.
-            let gives = match (wanted, requirement.result.as_ref().or(asks.as_ref())) {
+            let gives = match (wanted, result.as_ref()) {
                 (Some(wanted), Some(result)) => self.admits(wanted, result),
                 _ => true,
             };
-            // What the call gives: what its arrow states, or where it
-            // states none what the operator's defaults make its result.
             let required = Required {
                 index: requirement.index,
-                result: requirement.result.or(asks),
+                result,
                 operands: requirement.operands,
                 places: places.clone(),
             };
@@ -2526,6 +2554,74 @@ impl<'a> Typer<'a> {
         }
         first
     }
+}
+
+/// GEN-6d, GEN-16: the result that every candidate which meets a
+/// requirement supplied with the types `operands` gives, as the operator
+/// declares it: the `Point` of `as_point<T>(value: T) -> Point`, and the
+/// `T` of `first<V>(items: list<V>) -> V` under `requires first(list<T>)`.
+///
+/// `None` where candidates may differ, and each instance tells (GEN-7g):
+///
+/// - A declared `R?` or `result<R, error>`, for which one may give an R.
+/// - One that names a generic no operand decides, or decides only where
+///   the operand may be widened (GEN-16c): under `requires listed(T)` a
+///   `listed<V>(value: V) -> list<V>` may have a candidate that takes a
+///   `T?`, or a struct that `T` inherits from, and gives a list of those.
+fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
+    let result = public.result.as_ref()?;
+    if matches!(result, Type::Nullable(_) | Type::Result { .. }) {
+        return None;
+    }
+    if let Some(result) = determined_public_result(public) {
+        return Some(result);
+    }
+    // What stands within one of these is not widened.
+    let exact: Vec<(&Type, &Type)> = public
+        .parameters
+        .iter()
+        .zip(requirement_inputs(public, operands))
+        .filter_map(|(parameter, operand)| Some((&parameter.ty, operand?)))
+        .filter(|(pattern, _)| {
+            matches!(
+                pattern,
+                Type::List { .. }
+                    | Type::Set(_)
+                    | Type::Dict { .. }
+                    | Type::Tuple(_)
+                    | Type::Named { .. }
+            )
+        })
+        .collect();
+    let mut found = vec![None; public.generics.len()];
+    for (pattern, operand) in &exact {
+        super::unification::infer(pattern, operand, &public.generics, &mut found);
+    }
+    let decided: Vec<(Location, &Argument)> = public
+        .generics
+        .iter()
+        .zip(&found)
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+        .collect();
+    // A size or a pack, and a type nothing above decides, is left open.
+    let open: Vec<Location> = public
+        .generics
+        .iter()
+        .zip(&found)
+        .filter(|(generic, argument)| {
+            !matches!(argument, Some(Argument::Type(_)))
+                || matches!(generic.kind, GenericKind::Pack { .. })
+        })
+        .map(|(generic, _)| generic.at)
+        .collect();
+    let agrees = exact.iter().all(|(pattern, operand)| {
+        same_type(&substitute_within(pattern, &decided), operand) == Some(true)
+    });
+    if !agrees || mentions(result, &open) {
+        return None;
+    }
+    let given = substitute_within(result, &decided);
+    whole(&given).then_some(given)
 }
 
 /// The public result fixed independently of the operator's generics. An open
@@ -3227,6 +3323,9 @@ pub(super) struct Condition<'c> {
     /// The value an option has at the call: what the call gives it, or
     /// its default. `None` when it is no constant this pass reads.
     pub(super) value_of: &'c dyn Fn(&str) -> Option<ConstantValue>,
+    /// GEN-7b: the parts of the condition that the declaration around the
+    /// call states too, which hold for every generic argument it admits.
+    pub(super) stated: &'c [crate::body::Site],
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
@@ -3722,6 +3821,7 @@ fn requires_holds(
         condition,
         &Condition {
             program,
+            stated: &[],
             value_of: &value_of,
             constant: &constant,
             equal: &equal,
@@ -4195,7 +4295,9 @@ fn holds_with_packs(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
-    if scope.is_some_and(|scope| scope.stated.contains(&node.site())) {
+    if of.stated.contains(&node.site())
+        || scope.is_some_and(|scope| scope.stated.contains(&node.site()))
+    {
         return Some(true);
     }
     match node.predicate() {

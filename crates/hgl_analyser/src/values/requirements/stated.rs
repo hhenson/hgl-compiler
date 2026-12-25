@@ -116,7 +116,7 @@ impl Typer<'_> {
     /// The parts of `condition`, the `requires` of `callee`, that the body's
     /// own `requires` states as a conjunct, with `generics` in place.
     /// GEN-7c: each holds for everything the body admits.
-    pub(super) fn stated_parts(
+    pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
         generics: &[Argument],
@@ -289,8 +289,8 @@ impl Typer<'_> {
     }
 
     /// Whether two operands are one constant. A value the body passes on is
-    /// the body's where both declare one type for it, so that no conversion
-    /// comes between them (EXPR-5).
+    /// the body's where both declare one type for it, or the callee none, so
+    /// that no conversion comes between them (EXPR-5).
     fn same_value(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> Option<bool> {
         if let Some(at) = self.value_name(callee) {
             let slot = given.parameters.iter().position(|slot| slot.at == at)?;
@@ -303,7 +303,8 @@ impl Typer<'_> {
                 return None;
             };
             let ty = substitute_within(ty, &given.map());
-            let one = ty == Type::Unknown && *own_ty == Type::Unknown
+            // A bare `N` of the callee has the type of the value it is given.
+            let one = ty == Type::Unknown
                 || whole(&ty) && whole(own_ty) && same_type(&ty, own_ty) == Some(true);
             return Some(one && self.value_name(own) == Some(passed));
         }
