@@ -658,7 +658,8 @@ impl<'a> Typer<'a> {
             let (kind, ty) = self.pack_entry(pack, named, index);
             let at = node.at();
             let input = self.is_temporal_input(pack);
-            let child = self.reads_children() && self.continues_chain(node, &ty);
+            let child = self.reads_children()
+                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
@@ -678,7 +679,7 @@ impl<'a> Typer<'a> {
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
                     && self.reads_children()
-                    && super::children::following_projection(node).is_some()
+                    && self.following_read(node).is_some()
                     && self.flow.present().iter().any(|fact| {
                         matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
                             if *guarded == pack && key.as_ref() == Some(entry))

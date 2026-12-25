@@ -101,6 +101,8 @@ mod list_whole_selection;
 mod loops_counted_when_built;
 #[path = "hgraph/made_of_connections.rs"]
 mod made_of_connections;
+#[path = "hgraph/member_calls.rs"]
+mod member_calls;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
 #[path = "hgraph/net_dictionary.rs"]

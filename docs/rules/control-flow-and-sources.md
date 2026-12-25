@@ -312,6 +312,9 @@ analyser: partial
 - In the generic body, a condition on the field names selects its branch
   in each instance (CTRL-16), and `getattr_(other, name)` reads the same
   field of another value (GEN-19).
+- In a hook a one-name loop over a struct input or a child of one reads none
+  of its payload, so it needs no guard. Each field the body reads needs its
+  own, and a two-name loop needs `all_valid` of what it runs over (TIME-1).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
@@ -320,6 +323,8 @@ hgraph: partial
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
 - An ordinary struct iterable is held once. Each field pass has its own
   bindings and reads from that held value.
+- A one-name loop in a hook holds the endpoint of a child, and holds
+  nothing of an input.
 
 ## CTRL-13
 

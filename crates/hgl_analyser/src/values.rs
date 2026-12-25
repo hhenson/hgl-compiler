@@ -151,6 +151,7 @@ mod lifting;
 // The members of an interface that a function in an adaptor's body reads (SVC-9, FN-17).
 mod member_captures;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
+mod member_calls;
 mod members;
 mod operands;
 // The entries of a pack that a call passes on, read one by one (FN-19).

@@ -4,21 +4,15 @@
 //! itself is read as [`super::members`] reads `x.name`.
 
 use super::Written;
-use crate::body::{
-    TokenSite,
-    terms::{CoreName, Role},
-};
+use crate::body::TokenSite;
 
 use super::Typer;
 use super::fit::field_value_type;
+use super::member_calls::MemberName;
 use super::members::has_members;
 use crate::declared::agree;
 use crate::hir::{Expr, ExprKind, ValueCategory};
-use crate::program::DeclarationKind;
-
-use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
-};
+use crate::types::{Argument, CallArguments, Type};
 
 impl<'a> Typer<'a> {
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
@@ -114,35 +108,6 @@ impl<'a> Typer<'a> {
         Some((ExprKind::Unread, ty))
     }
 
-    /// Core's `getattr_` among what a callee names, by its signature.
-    fn member_operator(&self, (module, declarations): (usize, &[usize])) -> Option<&'a Signature> {
-        let program = self.env.program;
-        if Some(module) != program.core() {
-            return None;
-        }
-        let declaration = declarations.iter().copied().find(|&declaration| {
-            let declared = &program.modules[module].declarations[declaration];
-            declared.kind == DeclarationKind::Operator
-                && declared.name == CoreName::GetAttr.identity()
-        })?;
-        match program.modules[module].details.get(declaration) {
-            Some(Detail::Callable(public)) => Some(public),
-            _ => None,
-        }
-    }
-
-    /// GEN-19b: the member a `str` constant names. `None` for a name that
-    /// is no constant.
-    fn member_name(&self, name: Written<'_>) -> Option<MemberName> {
-        match self.read_value(name, Some(&Type::Scalar(Scalar::Str))) {
-            Ok(ConstantValue::Str(field)) => Some(MemberName::Field(field)),
-            Ok(value) if value.names_one_of(&self.env.generic_locations()) => {
-                Some(MemberName::Instance)
-            }
-            _ => None,
-        }
-    }
-
     /// GEN-8, EXPR-5: `value` as the type a written generic argument says,
     /// fitted as an argument or a result of that type is. `read` is the
     /// type the member read itself takes or gives, which may be written too.
@@ -196,81 +161,6 @@ impl<'a> Typer<'a> {
                     })
             })
     }
-
-    /// True when `ty` is a struct with the member `name`, or one whose
-    /// member only an instance names.
-    fn struct_member(&self, ty: &Type, name: &MemberName) -> bool {
-        let Type::Named {
-            module,
-            declaration,
-            kind: NamedKind::Struct,
-            ..
-        } = ty
-        else {
-            return false;
-        };
-        let Some(Detail::Struct(read)) =
-            self.env.program.modules[*module].details.get(*declaration)
-        else {
-            return false;
-        };
-        match name {
-            MemberName::Field(name) => read.members.iter().any(|member| member.name == *name),
-            MemberName::Instance => true,
-        }
-    }
-
-    /// The value and the name a `getattr_` call gives, by position or by
-    /// the operator's parameter names (EXPR-2). `None` for any other
-    /// shape, which the operator's own reading reports.
-    fn member_read_operands(
-        &self,
-        call: Written<'a>,
-        public: &Signature,
-    ) -> Option<(Written<'a>, Written<'a>)> {
-        if call
-            .inputs()
-            .iter()
-            .any(|input| matches!(input.role, Role::Spread | Role::Configuration(_)))
-        {
-            return None;
-        }
-        let entries: Vec<_> = self.supplied(call).collect();
-        if entries.len() != 2 {
-            return None;
-        }
-        let mut slots: [Option<Written<'a>>; 2] = [None, None];
-        for (position, (label, value)) in entries.into_iter().enumerate() {
-            let slot = match label {
-                None => position,
-                Some(label) => position_of(public, label)?,
-            };
-            if slots.get(slot)?.is_some() {
-                return None;
-            }
-            slots[slot] = Some(value);
-        }
-        let [Some(value), Some(name)] = slots else {
-            return None;
-        };
-        Some((value, name))
-    }
-}
-
-/// The member a constant name reads (GEN-19b).
-enum MemberName {
-    /// The member's name.
-    Field(String),
-    /// GEN-8c: a generic value parameter gives it, in each instance.
-    Instance,
-}
-
-/// The place of the public parameter a named argument gives.
-fn position_of(public: &Signature, label: &TokenSite) -> Option<usize> {
-    public
-        .parameters
-        .iter()
-        .position(|parameter| parameter.name == label.text.as_ref())
 }
 
 /// True when the language reads a member of a value of `ty` itself: a
