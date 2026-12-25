@@ -248,3 +248,36 @@ const fn branch_bare(f: const fn(i64, i64) -> i64, a: i64) -> str => branch(f, a
 const fn branch_relayed<T>(f: const fn(T, T) -> T, a: T) -> str => branch(f, a)
 # expect-error(type, "generic.unresolved")
 const fn law_of_bare<T>(f: const fn(T, T) -> T, a: T) -> bool => law_of(f, a)
+
+# GEN-18b, GEN-7b: a law the body does not state of its own function neither
+# holds nor fails there. The candidate that asks it, or its absence, is not
+# admitted, whatever function an instance is given.
+operator by_law<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn by_law<T>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn by_law(f: const fn(i64, i64) -> i64, a: i64) -> str requires associative(f) => "law"
+
+operator by_no_law<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn by_no_law<T>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn by_no_law(f: const fn(i64, i64) -> i64, a: i64) -> str requires !associative(f) => "no law"
+
+operator law_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64
+impl const fn law_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => 1
+impl const fn law_tie<B>(f: const fn(i64, i64) -> i64, a: i64, b: B) -> i64 requires associative(f) => 2
+impl const fn law_tie<A>(f: const fn(i64, i64) -> i64, a: A, b: i64) -> i64 => 3
+
+const fn gives_on<T>(f: const fn(T, T) -> T, a: T) -> str => by_law(f, a)
+const fn gives_on_twice<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => gives_on(f, a)
+const fn gives_on_stated<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => by_law(f, a)
+const fn gives_on_plain(f: const fn(i64, i64) -> i64, a: i64) -> str => by_law(f, a)
+const fn gives_on_no_law<T>(f: const fn(T, T) -> T, a: T) -> str => by_no_law(f, a)
+const fn gives_on_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => law_tie(f, a, b)
+
+/** GEN-7b, GEN-18b: the function an instance is given brings no law to it. */
+test an_instance_selects_by_the_laws_its_body_states {
+    assert by_law(add_, 1) == "law" && by_no_law(difference, 1) == "no law"
+    assert gives_on(add_, 1) == "any" && gives_on_twice(add_, 1) == "any"
+    assert gives_on_stated(add_, 1) == "law"
+    assert gives_on_plain(add_, 1) == "any"
+    assert gives_on_no_law(difference, 1) == "any"
+    assert gives_on_tie(add_, 1, 1) == 3
+}
