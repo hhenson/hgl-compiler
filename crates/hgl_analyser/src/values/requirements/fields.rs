@@ -95,7 +95,7 @@ pub(in crate::values) fn tests_its_body(
         let Some(source) = pack.element_source(ty).0 else {
             return Some(true);
         };
-        match super::type_pack_bounds(program, source) {
+        match super::pack_lengths(program, source) {
             Some((minimum, _)) if minimum > 0 => return Some(true),
             Some((_, Some(0))) => {}
             _ => possible = true,

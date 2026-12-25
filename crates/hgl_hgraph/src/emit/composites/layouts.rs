@@ -1570,26 +1570,29 @@ impl Emitter<'_> {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
-                &delta,
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
             );
-            if !bundle.is_empty() {
-                traits.push_str(&bundle);
-            } else if read.members.is_empty() && !parents.is_empty() {
-                // TYPE-3, TST-4: an empty concrete descendant of an abstract
-                // struct has no nominal bundle, but naming it lets trace
-                // mismatches identify expected and observed values.
-                traits.push_str(&self.type_named_traits(
-                    index,
-                    &qualified,
-                    Some(delta.as_str()),
-                    &specialized,
-                    &parameters[..read.generics.len()],
-                ));
+            // hgraph describes an atomic tuple position by position, so a
+            // struct with no bundle is registered by its name there, as a
+            // list is (values.h).
+            if bundle.is_empty() {
+                traits.push_str(&named_scalar(&specialized, &qualified));
             }
+            traits.push_str(&bundle);
+            // TYPE-3, TYPE-9, TST-4: named with a bundle or without one, by
+            // which an atomic collection of it is registered and a trace's
+            // mismatch says what it holds.
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                Some(&delta),
+                &specialized,
+                &parameters[..read.generics.len()],
+            ));
         } else if self_holding {
+            traits.push_str(&named_scalar(&specialized, &qualified));
             traits.push_str(&self.type_named_traits(
                 index,
                 &qualified,
@@ -1606,6 +1609,17 @@ impl Emitter<'_> {
         self.piece.is_type = true;
         self.piece.layout = Some(Box::new(layout));
     }
+}
+
+/// TYPE-9: the scalar hgraph holds the struct `qualified` as where it has no
+/// nominal bundle of it: an atomic of the whole struct, under its HGL name.
+fn named_scalar(specialized: &str, qualified: &str) -> String {
+    format!(
+        "{specialized}struct hgraph::scalar_descriptor<{qualified}>\n{{\n\
+         {INDENT}static constexpr bool is_concrete() noexcept {{ return true; }}\n\
+         {INDENT}static const ::hgraph::ValueTypeMetaData* value_meta() {{ return ::{}::detail::named_scalar_meta<{qualified}>(); }}\n}};\n",
+        runtime::NAMESPACE
+    )
 }
 
 /// The member of a struct's delta that names the fields that lost their value

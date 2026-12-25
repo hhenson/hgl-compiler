@@ -157,6 +157,8 @@ mod members;
 mod operands;
 // The entries of a pack that a call passes on, read one by one (FN-19).
 mod pack_entries;
+// How many types a type pack has in the body of its declaration (GEN-10).
+mod pack_lengths;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // The call an operator gives once its candidate is known (GEN-5, GEN-7).

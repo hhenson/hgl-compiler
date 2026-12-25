@@ -1,0 +1,9 @@
+application sheet.backtest
+
+use sheet.tests::{beats}
+
+inject run_config{length: 3s}
+inject global_state
+put(global_state, "limit", 3)
+
+eval beats()

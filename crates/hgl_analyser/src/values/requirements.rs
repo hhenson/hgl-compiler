@@ -15,6 +15,7 @@ mod identity;
 pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
+mod listed_keys;
 mod of_callee;
 mod omitted;
 mod options;
@@ -89,6 +90,8 @@ use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
+pub(super) use super::operands::{pack_view, view_operands};
+use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::Scope;
@@ -116,25 +119,6 @@ impl SourceUse {
             self.predicate(),
             Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership | Predicate::Is)
         )
-    }
-
-    /// GEN-10: a universal or existential test, distinct from a pack loop.
-    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
-        match self.term() {
-            Term::Iterate {
-                collect: mode @ (CollectionMode::All | CollectionMode::Any),
-                ..
-            } => Some(*mode),
-            _ => None,
-        }
-    }
-
-    /// GEN-10: the name bound on each pass of a quantifier.
-    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
-        let Term::Iterate { binders, .. } = self.term() else {
-            return None;
-        };
-        binders.first()?.name.as_ref()
     }
 
     /// FN-7, GEN-16: types written directly on parameters or operands. GEN-17
@@ -1206,7 +1190,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let mut combinations = self.admitted_trials(&domains, &memberships);
-        let mut stated = self.stated_parts(callee, generics, condition);
+        let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
         stated.extend(
@@ -1519,7 +1503,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Positive equality and membership constrain a GEN-17 member's
-    /// type. An `each` over the same pack's keys constrains every member.
+    /// type. An `each` over the same pack's keys or types constrains every
+    /// member (GEN-10).
     fn stated_pack_members(&self) -> Vec<StatedPackMember> {
         if !self
             .env
@@ -1555,7 +1540,8 @@ impl<'a> Typer<'a> {
             ) else {
                 continue;
             };
-            if view.bare_name() != Some("arg_keys") {
+            let of_types = view.bare_name() == Some("types");
+            if self.binding(&view).is_some() {
                 continue;
             }
             let Some(Binding::Local { at, .. }) = self.binding(&name) else {
@@ -1574,6 +1560,16 @@ impl<'a> Typer<'a> {
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
             for relation in relations {
+                // GEN-10: the name bound over `types(Ts)` is each member's type.
+                if of_types {
+                    let types = self.stated_element_bound(&relation, bound);
+                    members.extend(types.map(|types| StatedPackMember {
+                        pack: pack.at,
+                        key: StatedPackKey::Every(bound),
+                        types,
+                    }));
+                    continue;
+                }
                 let Some(mut member) = self.stated_member_bound(&relation) else {
                     continue;
                 };
@@ -1613,6 +1609,39 @@ impl<'a> Typer<'a> {
             key: StatedPackKey::One(key.clone()),
             types: StatedMemberTypes::Equal(given.clone()),
         })
+    }
+
+    /// The types one GEN-3 relation states for the name that a quantifier
+    /// over `types(Ts)` binds at `bound`: `T == i64`, `T in {i64, str}`.
+    fn stated_element_bound(
+        &self,
+        relation: &SourceUse,
+        bound: Location,
+    ) -> Option<StatedMemberTypes> {
+        let (left, right) = relation.predicate_pair()?;
+        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+        let element = |node: &SourceUse| matches!(written(node), Some(Type::Parameter { at, .. }) if *at == bound);
+        // A type that names a member, of this pack or another, reads neither.
+        let readable = |node: &SourceUse| {
+            written(node)
+                .filter(|ty| whole(ty) && !mentions(ty, &[bound]))
+                .filter(|ty| {
+                    !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                })
+                .cloned()
+        };
+        match relation.predicate()? {
+            Predicate::Equal if element(&left) => readable(&right).map(StatedMemberTypes::Equal),
+            Predicate::Equal if element(&right) => readable(&left).map(StatedMemberTypes::Equal),
+            Predicate::Membership if element(&left) && right.constraint_set() => {
+                let types: Vec<_> = right
+                    .parts()
+                    .map(|ty| readable(&ty))
+                    .collect::<Option<_>>()?;
+                (!types.is_empty()).then_some(StatedMemberTypes::Alternatives(types))
+            }
+            _ => None,
+        }
     }
 
     /// Ordinary parameters that supply a reflected member's stated type
@@ -2242,6 +2271,87 @@ impl<'a> Typer<'a> {
         found
     }
 
+    /// GEN-7, GEN-10: the named operator requirements that the enclosing
+    /// declaration states of a member of its own packs that `types` name, by
+    /// an `each` over the pack's types or keys. Of a member the pack may not
+    /// have it states nothing. No position among the declaration's
+    /// requirements answers one: each instance does (GEN-7e).
+    fn member_requirements(&self, types: &[&Type]) -> Vec<Requirement> {
+        let program = self.env.program;
+        let members = RefCell::new(Vec::new());
+        for ty in types {
+            ty.any_part(
+                &|part| {
+                    let mut members = members.borrow_mut();
+                    if let Type::PackMember { pack, key, .. } = part
+                        && guaranteed_member(program, *pack, key)
+                        && !members.contains(part)
+                    {
+                        members.push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+        }
+        let members = members.into_inner();
+        let Some(condition) = (!members.is_empty())
+            .then(|| self.env.declaration.written_condition(program))
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        let mut quantifiers = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|node| node.quantifier() == Some(CollectionMode::All),
+            &mut quantifiers,
+        );
+        let mut found = Vec::new();
+        for each in quantifiers {
+            let (Some((view, name)), Some(body), Some(bound)) = (
+                each.iteration_domain().and_then(pack_view),
+                each.iteration_body(),
+                each.quantifier_name(),
+            ) else {
+                continue;
+            };
+            let Some(Binding::Local { at: over, .. }) = self.binding(&name) else {
+                continue;
+            };
+            if self.binding(&view).is_some() {
+                continue;
+            }
+            for member in &members {
+                let Type::PackMember { pack, key, .. } = member else {
+                    continue;
+                };
+                if pack != over {
+                    continue;
+                }
+                let one = if view.bare_name() == Some("types") {
+                    Argument::Type(member.clone())
+                } else {
+                    Argument::Constant(key.clone())
+                };
+                let binding = [(Location::new(self.env.file, bound.span), one)];
+                let stated = self.stated_guarantees(&body, &binding);
+                found.extend(
+                    stated
+                        .into_iter()
+                        .map(|(operator, operands, result, asking)| Requirement {
+                            index: usize::MAX,
+                            operator,
+                            operands,
+                            result,
+                            asking,
+                        }),
+                );
+            }
+        }
+        found
+    }
+
     /// GEN-7, GEN-16: whether the enclosing declaration states that
     /// `operator` does not take these types: `!(add_(T, T) -> T)` alone
     /// in its `requires`, or joined to the rest by `&&`.
@@ -2273,24 +2383,33 @@ impl<'a> Typer<'a> {
     /// quantifier's name. `None` for one that names no operator, or is
     /// supplied with what is no type.
     fn requirement_of(&self, call: &SourceUse, binding: &[(Location, Argument)]) -> Option<Tested> {
-        let program = self.env.program;
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        let type_at = |node: &SourceUse| -> Option<Type> {
+        self.requirement_read(call, &|node| {
             let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
             Some(strip_null_where_resolved(substitute_within(ty, &map)))
-        };
+        })
+    }
+
+    /// The same of a constraint call written in any declaration, with the
+    /// types written in it as `type_at` reads them.
+    fn requirement_read(
+        &self,
+        call: &SourceUse,
+        type_at: &dyn Fn(&SourceUse) -> Option<Type>,
+    ) -> Option<Tested> {
+        let program = self.env.program;
         let (module, declarations) = self.named_declarations(call)?;
         let declaration = declarations.iter().copied().find(|&declaration| {
             program.modules[module].declarations[declaration].kind == DeclarationKind::Operator
         })?;
         let mut operands = Vec::new();
         for part in call.requirement_operands() {
-            if !part.source_type() {
+            if !part.source_type() && !part.index_operand() {
                 return None;
             }
             operands.push(type_at(&part)?);
@@ -3407,7 +3526,7 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
         return false;
     };
     u64::try_from(position).ok().is_some_and(|position| {
-        type_pack_bounds(program, pack).is_some_and(|(minimum, _)| position < minimum)
+        pack_lengths(program, pack).is_some_and(|(minimum, _)| position < minimum)
     })
 }
 
@@ -4076,6 +4195,12 @@ fn requires_holds(
                 pack_types.project(&read.ty, &map).ok()
             })
     };
+    // GEN-7c: a few forms are read by every instance. Any other condition is
+    // read below, all of it.
+    let packs = (pack_types.bindings(), &pack as &_);
+    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs) {
+        return held;
+    }
     holds_with_packs(
         condition,
         &Condition {
@@ -5023,35 +5148,6 @@ fn each_holds(
         }
     }
     held
-}
-
-/// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
-pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
-    let (view, pack) = view_operands(source)?;
-    (matches!(view.bare_name(), Some("types" | "arg_keys")) && !pack.qualified())
-        .then_some((view, pack))
-}
-
-/// GEN-10: a single named operand of a pack or field view.
-fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
-    let source = source.ungrouped();
-    let view = source.callee()?;
-    // A recovery gap in either list can have a positional role. Count
-    // only inputs in the argument list's written preorder range.
-    let list = source.store.origin(source.list_site()?);
-    let range = list.source_order..list.source_order.saturating_add(list.written_node_count);
-    let arity = source
-        .view()
-        .inputs()
-        .iter()
-        .filter(|input| range.contains(&source.body().origin(input.at).source_order))
-        .take(2)
-        .count();
-    if !view.is_name() || view.qualified() || arity != 1 {
-        return None;
-    }
-    let subject = source.view().arguments().next()?.1.ungrouped().retain();
-    subject.is_name().then_some((view, subject))
 }
 
 #[cfg(test)]

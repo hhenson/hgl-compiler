@@ -464,6 +464,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_engine"
+version = "2026.12.14"
+
+[[package]]
 name = "hgl_fetch"
 version = "2026.12.14"
 dependencies = [

@@ -1,9 +1,10 @@
-# The workspace: one crate per compiler stage, plus shared support crates.
+# The workspace: one crate per compiler stage, plus shared support crates,
+# and the engine that generated Rust programs run on (runtime/rust).
 # docs/architecture.md describes how they fit together.
 
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "runtime/rust"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]

@@ -126,9 +126,12 @@ SH
 cat > "$HGL_AI_BUILD_DIR/keep-doc-test" <<'SH'
 #!/bin/sh
 # The runner that rustdoc starts a compiled documentation test with, from its crate. It
-# keeps the program for the tester and does not run it.
+# keeps the program for the tester and does not run it. Its name has the crate's directory,
+# with `@` for each `/`.
 set -eu
-cp "$1" "$HGL_PACK_DOC_TESTS/$(basename "$PWD")-doc-$$"
+crate=$(pwd -P)
+crate=$(printf %s "${crate#"$HGL_PACK_SOURCE/"}" | tr / @)
+cp "$1" "$HGL_PACK_DOC_TESTS/$crate-doc-$$"
 SH
 
 cat > "$HGL_AI_BUILD_DIR/pack-tests" <<'PY'
@@ -196,11 +199,10 @@ subprocess.run(
     check=True,
 )
 for kept in sorted(os.listdir(doc_tests)):
-    crate, packed = kept.split("-")[0], f"target/debug/tests/{kept}"
+    crate, packed = kept.rsplit("-doc-", 1)[0].replace("@", "/"), f"target/debug/tests/{kept}"
     files[packed] = f"{doc_tests}/{kept}"
-    programs.append(
-        {"crate": f"crates/{crate}", "kind": "doc", "label": f"Doc-tests {crate}", "program": packed}
-    )
+    label = f"Doc-tests {os.path.basename(crate)}"
+    programs.append({"crate": crate, "kind": "doc", "label": label, "program": packed})
 
 # In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
 programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
@@ -475,7 +477,7 @@ name = "runtime-sanitize"
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -535,7 +537,7 @@ name = "macos-runtime-sanitize"
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
