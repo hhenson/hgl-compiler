@@ -16,9 +16,10 @@ use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
 use super::call_terms::Wanted;
+use super::call_terms::options_of;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
-use super::operators::{bare_result_parameter, has_generic_configuration_default, options_of};
+use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::requests::from_place;
 use super::{BOOL, Typer};
 use crate::hir::{
@@ -1050,8 +1051,8 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        let candidates = self.value_candidates(operator);
-        let options = options_of(public, &candidates);
+        let declaring = self.requirement_candidates(operator, true);
+        let options = options_of(public, &declaring);
         self.index_instance_locals();
         configuration
             .iter()
@@ -1060,6 +1061,7 @@ impl<'a> Typer<'a> {
                 let key = options.name_key(&entry.name, true);
                 Some(match &entry.value {
                     Some(value) => Given {
+                        constant: None,
                         key,
                         by_place: typed_by_place(&node),
                         by_function: false,
@@ -1232,13 +1234,13 @@ impl<'a> Typer<'a> {
         if self.admits(left, right) || self.admits(right, left) {
             return true;
         }
-        let payload = |ty: &Type| match ty {
-            Type::Nullable(inner) => inner.as_ref().clone(),
-            other => other.clone(),
-        };
         for (node, other) in [(left_node, right), (right_node, left)] {
+            let beside = match other {
+                Type::Tuple(_) => Some(other.clone()),
+                _ => tuple_beside(other),
+            };
             if written_tuple(node)
-                && let tuple @ Type::Tuple(_) = payload(other)
+                && let Some(tuple) = beside
             {
                 return self.reads_as(node, &tuple);
             }
@@ -1302,6 +1304,12 @@ impl<'a> Typer<'a> {
             (true, false) => right,
             (false, true) => left,
             _ => return false,
+        };
+        // EXPR-34: a struct that is proved says nothing of null. The read
+        // inside says whether a test has refined a `T?`.
+        let operand = match &operand.kind {
+            ExprKind::ProvedStruct(read) => read,
+            _ => operand,
         };
         let refined = matches!(
             operand.kind,
@@ -1372,13 +1380,12 @@ impl<'a> Typer<'a> {
             if super::operands::takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
-            } else if let Some(Type::Nullable(payload)) = other
-                && matches!(**payload, Type::Tuple(_))
-                && operand.by_place
-                && whole(payload)
-                && !open(payload)
-                && this.takes_shape(operand.source(), payload)
-                && this.reads_as(operand.source(), payload)
+            } else if operand.by_place
+                && let Some(payload) = other.and_then(tuple_beside)
+                && whole(&payload)
+                && !open(&payload)
+                && this.takes_shape(operand.source(), &payload)
+                && this.reads_as(operand.source(), &payload)
             {
                 // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
                 // is expected", and `==` compares two values of one
@@ -1386,8 +1393,13 @@ impl<'a> Typer<'a> {
                 // tuple that takes its shape and reads as it is read as it, so its
                 // entries are fitted to the positions (a `null` among
                 // them included). A sequence written out beside a `T?`
-                // is #1756.
-                this.read_source(operand.source(), Some(payload))
+                // is #1756. Beside a tuple's delta it is read as the
+                // delta's `updated`, which that takes (TYPE-16d).
+                let value = this.read_source(operand.source(), Some(&payload));
+                match other {
+                    Some(Type::Nullable(whole)) => super::fit::as_tuple_delta(value, whole),
+                    _ => value,
+                }
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(operand.source(), Some(&Type::Unknown))
             } else {
@@ -1437,6 +1449,10 @@ impl<'a> Typer<'a> {
         if !written_tuple(&node) {
             return false;
         }
+        // TYPE-16d: a tuple's delta takes the shape of its `updated`.
+        if let Some(payload) = super::fit::delta_payload(ty) {
+            return self.takes_shape(&node, &payload);
+        }
         let Type::Tuple(positions) = ty else {
             return false;
         };
@@ -1478,6 +1494,7 @@ impl<'a> Typer<'a> {
             self.take_back(mark, true);
         }
         Given {
+            constant: None,
             key: Key::Position(position),
             by_place,
             by_function: false,
@@ -1565,8 +1582,8 @@ impl<'a> Typer<'a> {
         else {
             return (Vec::new(), true);
         };
-        let candidates = self.value_candidates(operator);
-        let options = options_of(public, &candidates);
+        let declaring = self.requirement_candidates(operator, true);
+        let options = options_of(public, &declaring);
         let reported = self.results.diagnostics.len();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
@@ -1778,10 +1795,16 @@ impl<'a> Typer<'a> {
                     } else {
                         ty
                     };
+                    self.note_selected((operator, public), &given, &selected, &ty);
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
-                Settled::Provisional => untold = false,
+                Settled::Provisional => {
+                    untold = false;
+                    if let Some(ty) = selected[0].result().cloned() {
+                        self.note_selected((operator, public), &given, &selected, &ty);
+                    }
+                }
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")
@@ -2014,6 +2037,23 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
         other.clone()
     } else {
         Type::Unknown
+    }
+}
+
+/// The tuple that one written out beside an operand of type `other` is read
+/// as (TYPE-14): the payload of a `T?` of a tuple, and of a `T?` of a tuple's
+/// delta that delta's `updated` (TYPE-16d).
+fn tuple_beside(other: &Type) -> Option<Type> {
+    let Type::Nullable(payload) = other else {
+        return None;
+    };
+    match payload.as_ref() {
+        tuple @ Type::Tuple(_) => Some(tuple.clone()),
+        Type::Delta(of) => match of.as_ref() {
+            Type::Tuple(positions) => Some(Type::updated_positions(positions)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -443,8 +443,8 @@ fn a_generic_parameter_is_named_where_its_kind_fits() {
     let checked = module(concat!(
         "struct Row<...Ts> { width: i64 }\n",
         "struct Grid<const N: i64, const M: i64> { cells: list<f64, N> }\n",
-        "fn types<T>(value: T, items: list<T>) -> T {}\n",
-        "fn packs<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<...Ts> {}\n",
+        "fn types<T>(value: T, items: list<T>) -> T => value\n",
+        "fn packs<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<...Ts> { when {} }\n",
         "fn values<const N: i64, const M: i64>(grid: Grid<N, M>, flat: list<f64, N * M>) {}\n",
         // UNIT-10: a name nothing binds is reported, and its type is
         // not known.
@@ -784,9 +784,9 @@ fn constant_configuration_is_an_ordinary_value_type() {
 #[test]
 fn signal_is_the_whole_type_of_an_input() {
     let checked = module(concat!(
-        "fn good(tick: signal, value: f64) -> f64 {}\n",
+        "fn good(tick: signal, value: f64) -> f64 => value\n",
         "native fn pulse(tick: signal)\n",
-        "fn output() -> signal {}\n",
+        "fn output() -> signal { when {} }\n",
         "struct Field { tick: signal }\n",
         "fn nested(a: list<signal>, b: list<list<signal>>, c: tuple<i64, signal>, d: dict<str, signal>) {}\n",
         // FN-8: each argument a positional pack captures is an input.
@@ -830,7 +830,7 @@ fn a_nullable_type_is_an_ordinary_value_or_null() {
         "fn inputs(a: f64?, b: signal?, c: rolling_window<f64, 5>?, d: atomic<i64>?, e: list<rolling_window<f64, 5>>?) {}\n",
         // Not in a result, a local's annotation, a part of another
         // type, a value function's parameter or a `const` one.
-        "fn output() -> signal? {}\n",
+        "fn output() -> signal? { when {} }\n",
         "fn body() {\n    let window: rolling_window<f64, 5>? = make()\n}\n",
         "fn parts(a: list<signal?>, b: dict<str, rolling_window<f64, 5>?>) {}\n",
         "const fn values(a: rolling_window<f64, 5>?) -> i64 => 1\n",
@@ -1244,10 +1244,10 @@ fn a_minus_before_two_to_the_sixty_third_is_the_least_integer() {
 fn any_parameter_but_a_pack_may_have_a_default() {
     let checked = module(concat!(
         "const fn value(first: f64, second: f64 = 2.0) -> f64 => first\n",
-        "fn configured(first: f64, const second: f64 = 2.0) -> f64 {}\n",
+        "fn configured(first: f64, const second: f64 = 2.0) -> f64 => first\n",
         "native const fn native_value(first: f64 = 1.0) -> f64\n",
         // UNIT-8, TYPE-11: the constant publishes one arrival.
-        "fn temporal(first: f64, second: f64 = 2.0, window: rolling_window<f64, 5> = 1.0) -> f64 {}\n",
+        "fn temporal(first: f64, second: f64 = 2.0, window: rolling_window<f64, 5> = 1.0) -> f64 => first\n",
         "native fn native_temporal(first: f64 = 1.0) -> f64\n",
         "native fn completed(first: f64) -> f64\n",
         "native fn completed(first: f64 = 1.0) -> f64 { when; }\n",

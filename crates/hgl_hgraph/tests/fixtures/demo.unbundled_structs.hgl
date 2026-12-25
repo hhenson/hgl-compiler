@@ -20,7 +20,7 @@ struct Packed<const N: i64, ...Ts> {
     cells: tuple<...Ts>
     sizes: list<i64, N>
 }
-# TYPE-3, TYPE-6: an abstract struct has no name, and is an ordinary value.
+# TYPE-3, TYPE-6: an abstract struct is registered by the library.
 abstract struct Chain { next: Chain? = null }
 struct Ended: Chain { rest: Ended? = null }
 const fn ended(chain: Chain) -> bool => chain.next == null

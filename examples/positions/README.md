@@ -407,6 +407,21 @@ test configured_fees_are_charged_per_lot {
 }
 ```
 
+To show what is left after each of the next sales, loop over a range. The
+number of sales is a `const` parameter, fixed when the graph is built, so
+the result is a `list<i64>` with one live balance per sale and no fixed size
+([EXPR-16][expressions], [EXPR-17][expressions]).
+
+```hgl
+/** The balance after each of the first `steps` sales of one lot. */
+export fn sale_ladder(balance: i64, const steps: i64) -> list<i64> =>
+    [for sold in 1..<(steps + 1): balance - sold]
+
+test each_sale_leaves_one_lot_fewer {
+    assert eval sale_ladder(balance: [100, 50], steps: 3) == [[99, 98, 97], [49, 48, 47]]
+}
+```
+
 To find the first trade that leaves the position short, carry the balance
 across both passes. A negative balance returns immediately. If both trades
 leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
@@ -576,6 +591,7 @@ passed   executable  examples.positions::each_side_of_the_market_keeps_its_own_t
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::configured_fees_are_charged_per_lot
+passed   executable  examples.positions::each_sale_leaves_one_lot_fewer
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_flat_position_has_no_exposure
 passed   executable  examples.positions::a_snapshot_arrives_whole
@@ -583,7 +599,7 @@ passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 17 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

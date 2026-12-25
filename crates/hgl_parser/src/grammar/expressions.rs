@@ -20,13 +20,14 @@ const COMPARISON: u8 = 4;
 /// a token that is not one.
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
-/// multiplicative. EXPR-11 puts `<=>` with the comparisons.
+/// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
+/// `is`, whose right side is a type.
 pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
         EqEq | BangEq => 3,
-        Lt | LtEq | Gt | GtEq | Spaceship => COMPARISON,
+        Lt | LtEq | Gt | GtEq | Spaceship | KwIs => COMPARISON,
         Plus | Minus => ADDITIVE,
         Star | Slash | SlashSlash | Percent => 6,
         _ => return None,
@@ -82,6 +83,10 @@ impl Parser<'_> {
     /// ```text
     /// or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
     /// ...
+    /// comparison_expr = additive_expr,
+    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" ), [ operator_configuration ], additive_expr
+    ///     | "is", type } ;
+    /// ...
     /// multiplicative_expr = unary_expr,
     ///     { ( "*" | "/" | "//" | "%" ), [ operator_configuration ], unary_expr } ;
     /// ```
@@ -120,7 +125,10 @@ impl Parser<'_> {
             };
             // GEN-14: inside generic arguments `>` closes the list.
             // GEN-17 membership is a comparison expression of its own.
+            // EXPR-34: `x is Round + 1` is no sum. The grammar has only
+            // another comparison, or a looser operator, after the type.
             if tier < lowest
+                || tier > COMPARISON && self.type_test_end == Some(self.position)
                 || membership && tier >= COMPARISON
                 || (operator == Gt && self.context.no_gt)
             {
@@ -138,6 +146,14 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             self.bump();
+            // EXPR-34: `"is", type`. "The test is the language's own": it
+            // takes no option.
+            if operator == KwIs {
+                self.type_();
+                self.type_test_end = Some(self.position);
+                self.wrap(mark, IsExpr);
+                continue;
+            }
             self.operator_config();
             let operand = self.position;
             if self.binary_expr(tier + 1) {
@@ -1168,6 +1184,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
+        let mut start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1187,14 +1204,18 @@ impl Parser<'_> {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
                 }
+                parser.header_read(&mut start);
                 parser.body_block();
+                parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
                 if !parser.at(KwElse) || parser.nl() {
                     break;
                 }
                 parser.bump();
                 if !(parser.at(KwIf) && !parser.cut()) {
+                    parser.header_read(&mut start);
                     parser.body_block();
+                    parser.block_read(&mut start);
                     break;
                 }
             }
@@ -1202,6 +1223,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
+        self.drop_misread_header(&start, false);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is

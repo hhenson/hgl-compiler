@@ -10,10 +10,7 @@ use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
-use crate::program::{
-    Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Program, Role,
-};
-use crate::program_tables::InstanceTagTest;
+use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
 use crate::values::SourceUse;
@@ -28,7 +25,9 @@ mod literals;
 mod report;
 mod sequence_readings;
 mod success;
+mod tag_tests;
 pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
 mod unselected;
 use super::nullable_ties::CandidateTrial;
@@ -287,6 +286,7 @@ impl<'a> BoundCandidate<'_, 'a> {
         };
         let partial: Condition = Condition {
             program,
+            stated: &[],
             value_of: &|_| None,
             constant: &|_, _| None,
             equal: &|_, _, _| None,
@@ -326,6 +326,30 @@ struct TakenCandidate<'a> {
     callbacks: Vec<(usize, hir::TypePackArgument)>,
     inferred_inputs: Option<Box<InferredInputs>>,
     ambiguous_literal: Option<AmbiguousLiteral>,
+}
+
+impl TakenCandidate<'_> {
+    /// Put the members of the reflected packs in the parameters and the
+    /// result of `signature`, the declared one, that name them.
+    fn project_members(&mut self, signature: &Signature) {
+        let types = PackTypes::new(&signature.generics, &self.type_packs);
+        let own = signature.generics.iter().map(|generic| generic.at);
+        let map: Vec<_> = own.zip(&self.generics).collect();
+        let project = |ty: &Type| types.project(ty, &map).unwrap_or(Type::Unknown);
+        let names_member =
+            |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
+        let resolved = self.signature.to_mut();
+        for (parameter, original) in resolved.parameters.iter_mut().zip(&signature.parameters) {
+            if names_member(&original.ty) {
+                parameter.ty = project(&original.ty);
+            }
+        }
+        if let Some(result) = &signature.result
+            && names_member(result)
+        {
+            resolved.result = Some(project(result));
+        }
+    }
 }
 
 /// A reading of a candidate's arguments still to try.
@@ -534,7 +558,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        (frame, refused): (Option<AdmissionFrame>, &Refused),
+        (frame, refused, template_role): (Option<AdmissionFrame>, &Refused, Option<Role>),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -544,6 +568,7 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 refused: Some(refused),
                 requirement_probe: true,
+                template_role,
                 frame,
                 ..AdmissionOptions::default()
             },
@@ -1387,32 +1412,18 @@ impl<'a> Typer<'a> {
             &taken.generics,
             &mut taken.type_packs,
             (given, &tried.bound),
-            reading.widening,
+            (reading.widening, reading.group),
         );
         if fitted.misfit {
             return None;
         }
         taken.ambiguous_literal = fitted.ambiguous;
-        let types = PackTypes::new(&signature.generics, &taken.type_packs);
-        let map: Vec<_> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(&taken.generics)
-            .collect();
-        let project = |ty: &Type| types.project(ty, &map).unwrap_or(Type::Unknown);
-        let names_member =
-            |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
-        let resolved = taken.signature.to_mut();
-        for (parameter, original) in resolved.parameters.iter_mut().zip(&signature.parameters) {
-            if names_member(&original.ty) {
-                parameter.ty = project(&original.ty);
+        taken.project_members(signature);
+        if !fitted.unread_by_type.is_empty() && !self.call_counts_by_type(reading, tried, taken) {
+            for (slot, entry, ty) in fitted.unread_by_type {
+                taken.type_packs[slot].types[entry] = ty;
             }
-        }
-        if let Some(result) = &signature.result
-            && names_member(result)
-        {
-            resolved.result = Some(project(result));
+            taken.project_members(signature);
         }
         Some(())
     }
@@ -1781,7 +1792,7 @@ impl<'a> Typer<'a> {
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
-                &[],
+                (&[], &[]),
                 &[],
             )
             .and_then(|(_, holds, _)| holds);
@@ -1924,7 +1935,8 @@ impl<'a> Typer<'a> {
             let expected = (!names_parameter(declared)).then_some(declared);
             let Some(node) = &argument.node else { continue };
             let value = self
-                .given_constant(node, expected)
+                .option_constant(argument, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),
@@ -1977,13 +1989,19 @@ impl<'a> Typer<'a> {
     /// unknown keeps its own reading. Each reading judged spends the
     /// construct's allowance; where that is spent it is reported (local
     /// `reading.limit`) and the literals keep their own readings.
+    ///
+    /// Where the `requires` rules out every reading, the candidate can
+    /// still settle what an integer literal is, if it reads each sequence
+    /// as the candidates of `group` do (GEN-5i, condition 1). The literals
+    /// then take such a reading, found by their types alone. Where neither
+    /// that nor its contrary is shown, they keep their own readings.
     fn fit_pack_literals(
         &mut self,
         (module, declaration, candidate, signature): (usize, usize, &Declaration, &Signature),
         generics: &[Argument],
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
-        widening: bool,
+        (widening, group): (bool, CandidateGroup<'_, 'a>),
     ) -> PackLiteralFit {
         let literal = |argument: &Given| {
             argument.explicit.is_none()
@@ -2068,21 +2086,25 @@ impl<'a> Typer<'a> {
             given,
             own_readings: &own_readings,
             widening,
+            by_type: None,
         };
         // An unread literal has no type: a set that names it is unknown.
         for literal in &literals {
             type_packs[literal.slot].types[literal.entry] = Type::Unknown;
         }
-        let mut found = Found::default();
-        let mut unread: Vec<usize> = (0..literals.len()).collect();
-        let mut reading = own_readings.clone();
-        self.search_pack_literals(
-            &search,
-            type_packs,
-            (&mut unread, &mut reading),
-            false,
-            &mut found,
-        );
+        let mut found = self.read_pack_literals(&search, type_packs, HashMap::new());
+        let excluded = !found.spent && found.readings.is_empty() && found.condition_failed;
+        let by_type = excluded && group.requires_reading();
+        if by_type {
+            let search = PackLiteralSearch {
+                by_type: Some(group),
+                ..search
+            };
+            found = self.read_pack_literals(&search, type_packs, found.fits);
+        }
+        let misfit = !found.spent
+            && found.readings.is_empty()
+            && if by_type { !found.unproven } else { !excluded };
         let chosen = match found.readings.first() {
             Some(first) if !found.spent => first,
             _ => &own_readings,
@@ -2108,10 +2130,40 @@ impl<'a> Typer<'a> {
                 }),
             _ => None,
         };
+        let mut unread_by_type = Vec::new();
+        if by_type && !found.spent && !found.readings.is_empty() {
+            let own = literals.iter().zip(own_readings);
+            unread_by_type.extend(own.map(|(literal, ty)| (literal.slot, literal.entry, ty)));
+        }
         PackLiteralFit {
             ambiguous,
-            misfit: !found.spent && found.readings.is_empty() && !found.condition_failed,
+            misfit,
+            unread_by_type,
         }
+    }
+
+    /// Search the literals' readings from the start, all of them unread.
+    /// `fits` is what an earlier search of the same literals tried.
+    fn read_pack_literals(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &mut [hir::TypePackArgument],
+        fits: HashMap<(usize, String), bool>,
+    ) -> Found {
+        let mut found = Found {
+            fits,
+            ..Found::default()
+        };
+        let mut unread: Vec<usize> = (0..search.literals.len()).collect();
+        let mut reading = search.own_readings.to_vec();
+        self.search_pack_literals(
+            search,
+            type_packs,
+            (&mut unread, &mut reading),
+            false,
+            &mut found,
+        );
+        found
     }
 
     /// One step of [`Typer::fit_pack_literals`]. A literal no set
@@ -2130,7 +2182,7 @@ impl<'a> Typer<'a> {
         branched: bool,
         found: &mut Found,
     ) {
-        if found.readings.len() > 1 || found.spent {
+        if search.ended(found) {
             return;
         }
         // Members read in another order can reach a partial reading the
@@ -2144,9 +2196,11 @@ impl<'a> Typer<'a> {
             return;
         }
         if unread.is_empty() {
-            if (!branched || self.reading_holds(search, type_packs, found))
-                && !found.readings.contains(reading)
-            {
+            let holds = match search.by_type {
+                Some(group) => self.counts_by_type(search, group, type_packs, reading, found),
+                None => !branched || self.reading_holds(search, type_packs, found),
+            };
+            if holds && !found.readings.contains(reading) {
                 found.readings.push(reading.clone());
             }
             return;
@@ -2207,7 +2261,7 @@ impl<'a> Typer<'a> {
                     branched || branching,
                     found,
                 );
-                if found.readings.len() > 1 || found.spent {
+                if search.ended(found) {
                     break;
                 }
             }
@@ -2215,7 +2269,7 @@ impl<'a> Typer<'a> {
             if let Some(at) = at {
                 unread.insert(at, index);
             }
-            if found.readings.len() > 1 || found.spent {
+            if search.ended(found) {
                 break;
             }
         }
@@ -2233,6 +2287,9 @@ impl<'a> Typer<'a> {
         if !self.may_reread() {
             found.spent = true;
             return false;
+        }
+        if search.by_type.is_some() {
+            return self.search_told(search, type_packs) != literals::TypeCondition::Fails;
         }
         let holds = self
             .requires_told_with_laws(
@@ -2339,6 +2396,9 @@ impl<'a> Typer<'a> {
                 fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
         }
+        if let Some(group) = search.by_type {
+            fitting.retain(|ty| group.may_read_alike(self.env.program, argument, ty));
+        }
         if stated.iter().any(|(_, waits)| *waits) {
             LiteralTypes::Waiting(fitting)
         } else {
@@ -2398,7 +2458,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.modes.graph() || self.modes.value_code()) && selected.len() > 1 {
+        let mixed = self.modes.graph() || self.modes.value_code() || template_role.is_some();
+        if mixed && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
                     self.modes.graph(),
@@ -2754,6 +2815,9 @@ impl<'a> Typer<'a> {
             let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
+        // GEN-7b: what the body states of its own parameters, `N != 0`,
+        // holds of a candidate that asks the same of them (#778).
+        let stated = self.stated_parts((module, declaration), generics, &condition);
         let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
@@ -2762,9 +2826,14 @@ impl<'a> Typer<'a> {
             }
             let mut typer = typer.borrow_mut();
             let file = node.at().file;
-            let (operator, operands, result) =
-                super::requirements::read_requirement(typer.env.program, node, &supplied)?;
-            typer.callable(operator, (file, operands), result.as_ref(), node)
+            let (operator, operands, result, asking) = super::requirements::read_requirement(
+                &typer,
+                (module, declaration),
+                node,
+                &supplied,
+                &map,
+            )?;
+            typer.callable((operator, &asking), (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2809,7 +2878,7 @@ impl<'a> Typer<'a> {
             if let Some(position) = argument {
                 return typer
                     .borrow()
-                    .given_constant(given[position].node.as_ref()?, Some(ty))
+                    .option_constant(&given[position], Some(ty))?
                     .ok();
             }
             // A default and the file it is written in: the candidate's,
@@ -2905,7 +2974,7 @@ impl<'a> Typer<'a> {
                 .requires_told_with_options(
                     (module, declaration),
                     (generics, type_packs),
-                    &laws,
+                    (&laws, &stated),
                     &options,
                 )
                 .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
@@ -2914,6 +2983,7 @@ impl<'a> Typer<'a> {
         let unvalued = std::cell::Cell::new(None);
         let condition_of: Condition = Condition {
             program,
+            stated: &stated,
             value_of: &value_of,
             constant: &constant,
             equal: &|left, right, keys| {
@@ -2984,10 +3054,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|&place| place == Place::Parameter(index));
             let value = match argument {
-                Some(position) => trial.given[position]
-                    .node
-                    .as_ref()
-                    .and_then(|node| self.given_constant(node, Some(ty)).ok()),
+                Some(position) => self
+                    .option_constant(&trial.given[position], Some(ty))
+                    .and_then(Result::ok),
                 None => {
                     let public = trial
                         .public
@@ -3816,96 +3885,6 @@ pub(super) enum AtInstance<'a> {
     Untold,
 }
 
-/// ERR-3 checks the selected result without choosing its candidate.
-/// Retain tag tests of calls and of directly initialized `let` bindings.
-pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
-    if selections.is_empty() {
-        return;
-    }
-    let mut selections: HashMap<_, _> = selections.iter_mut().map(|call| (call.at, call)).collect();
-    let mut initializers = vec![None; body.locals.len()];
-    let mut counts = vec![(0, 0); body.locals.len()];
-    let count_captures = |callee: &Callee, counts: &mut [(usize, usize)]| {
-        if let Callee::Anonymous(function) = callee {
-            for &local in &function.captures {
-                counts[local].0 += 1;
-            }
-        }
-    };
-    hir::walk_statement_nodes(&body.statements, &mut |node| match node {
-        hir::Node::Statement(hir::Stmt::Declare {
-            local,
-            value: Some(value),
-        }) if body.locals[*local].kind == LocalKind::Let => {
-            initializers[*local] = selected_call_at(value);
-        }
-        hir::Node::Expression(Expr {
-            kind: ExprKind::TagTest { success, value },
-            ..
-        }) => {
-            let (initializer, local) = match value.kind {
-                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                    counts[local].1 += 1;
-                    (initializers[local], Some(local))
-                }
-                _ => (selected_call_at(value), None),
-            };
-            if let Some(at) = initializer
-                && let Some(call) = selections.get_mut(&at)
-                && call.place.is_none()
-                && call.tag_test.is_none()
-            {
-                call.tag_test = Some(InstanceTagTest {
-                    success: *success,
-                    at: value.at,
-                    local,
-                    keeps_result_type: false,
-                });
-            }
-        }
-        hir::Node::Expression(Expr {
-            kind:
-                ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::DeferredPresent(local),
-            ..
-        }) => counts[*local].0 += 1,
-        hir::Node::Expression(Expr {
-            kind: ExprKind::Call { callee, .. },
-            ..
-        }) => {
-            count_captures(callee, &mut counts);
-        }
-        hir::Node::Expression(Expr {
-            kind: ExprKind::StaticCallable(callee),
-            ..
-        }) => {
-            count_captures(callee, &mut counts);
-        }
-        _ => {}
-    });
-    for test in selections
-        .values_mut()
-        .filter_map(|call| call.tag_test.as_mut())
-    {
-        // A value used elsewhere must still fit the type under which
-        // those other expressions were checked (GEN-7).
-        test.keeps_result_type = test.local.is_some_and(|local| {
-            let (reads, tag_reads) = counts[local];
-            reads != tag_reads
-        });
-    }
-}
-
-fn selected_call_at(value: &Expr) -> Option<Location> {
-    matches!(
-        value.kind,
-        ExprKind::Call {
-            callee: Callee::Unread | Callee::DeferredValue,
-            ..
-        }
-    )
-    .then_some(value.at)
-}
-
 /// `signature`, a generic declaration's, as one instance of it reads its
 /// body: what `map` gives each generic parameter put in place in its
 /// parameters, its result, and the type of each generic value
@@ -3946,6 +3925,9 @@ struct PackLiteralFit {
     ambiguous: Option<AmbiguousLiteral>,
     /// A literal fits no admitted type at this precision.
     misfit: bool,
+    /// Where the literals are read by type (GEN-5i): the pack, the entry and
+    /// the type each has where the whole call does not show that this counts.
+    unread_by_type: Vec<(usize, usize, Type)>,
 }
 
 /// EXPR-9, GEN-3: a literal a candidate admits as two types. The
@@ -3989,6 +3971,19 @@ struct PackLiteralSearch<'s> {
     own_readings: &'s [Type],
     /// Whether this pass admits integer literals where an f64 is expected.
     widening: bool,
+    /// Set where the literals are read by their types alone, the `requires`
+    /// having ruled out every reading: the group whose reading of each
+    /// sequence they take (GEN-5i).
+    by_type: Option<CandidateGroup<'s, 's>>,
+}
+
+impl PackLiteralSearch<'_> {
+    /// Whether nothing further is read: the allowance is spent, or there
+    /// are readings enough, two to show an ambiguity and one by type.
+    fn ended(&self, found: &Found) -> bool {
+        let enough = if self.by_type.is_some() { 1 } else { 2 };
+        found.spent || found.readings.len() >= enough
+    }
 }
 
 /// The known types each set that holds of a literal's key states for
@@ -4110,6 +4105,8 @@ struct Found {
     spent: bool,
     /// A possible reading was ruled out by another requirement, not by its type.
     condition_failed: bool,
+    /// By type, a reading was neither shown to count at R3 nor shown not to.
+    unproven: bool,
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,
@@ -4966,7 +4963,8 @@ fn candidate_bindings(
             };
             let Some(node) = &given.node else { continue };
             let value = typer
-                .given_constant(node, expected)
+                .option_constant(given, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),

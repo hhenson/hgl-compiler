@@ -21,6 +21,7 @@ use super::dependent_packs::PackTypes;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
+use super::requirement_solver::Asking;
 use super::slots::{Slot, Takes};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
@@ -259,6 +260,9 @@ impl<'a> Typer<'a> {
         }
         let requirements = if type_packs.is_empty() {
             self.answers(module, declaration, &generics)
+        } else if tested && self.results.diagnostics.len() == reported {
+            // GEN-10, GEN-16: beside a type pack, once its types are settled.
+            self.scalar_answers((module, declaration), &generics, &type_packs)
         } else {
             Vec::new()
         };
@@ -314,7 +318,7 @@ impl<'a> Typer<'a> {
                 return read;
             }
             self.results.drop_diagnostics(reported);
-            if !self.states_callback(node, operator, template)
+            if !self.states_callback(node, name, operator, (template, inputs))
                 && !self.listed_types_select(node, name, operator, (template, inputs))
             {
                 self.results.drop_diagnostics(reported);
@@ -329,20 +333,41 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-16: whether the body's `requires` states the call that a
-    /// function of the type `template` makes of `operator`.
+    /// function of the type `template` makes of `operator`. One that names
+    /// an option states it too, and is warned of where nothing else in the
+    /// `requires` makes the use known (GEN-16i, condition 2).
     fn states_callback(
         &mut self,
         node: &SourceUse,
+        name: &TokenSite,
         operator: OperatorRef,
-        template: &FunctionType,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> bool {
         let operands = template
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
             .collect();
+        // GEN-7b, condition 5: whatever options the requirement names.
+        let types: Vec<&Type> = template
+            .ordinary_parameters()
+            .map(|input| input.ty())
+            .collect();
+        if template.value {
+            let at = Location::new(self.env.file, name.span);
+            let (states, incomplete) =
+                self.states_function((operator, at), &types, template.result.as_ref());
+            if let Some(incomplete) = incomplete
+                && !self.listed_types_select(node, name, operator, (template, inputs))
+            {
+                self.warn_incomplete(at, operator, &incomplete);
+            }
+            if states {
+                return true;
+            }
+        }
         template.value
             && self.callable(
-                operator,
+                (operator, &Asking::default()),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
@@ -671,7 +696,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|parameter| parameter.pack == Some(Pack::Named))
         {
-            let options = super::operators::options_of(public, &candidates);
+            let options = super::call_terms::options_of(public, &candidates);
             for argument in &given {
                 if let Key::Name(unknown) = &argument.key
                     && argument.key.public_parameter(public).is_none()
@@ -1190,18 +1215,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The phase of the declaration being read, `None` where a
-    /// stand-in body is read instead (a test's, an application's).
-    fn declaration_phase(&self) -> Option<Phase> {
-        let position = self
-            .env
-            .module
-            .declarations
-            .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
-        self.env.module.phases[position]
-    }
-
     /// FN-9: "A value function injects none", and FN-17 gives an
     /// anonymous function its kind from the function type it is given
     /// to: where a `const fn` is expected its body is value code. A
@@ -1258,8 +1271,8 @@ impl<'a> Typer<'a> {
         // graph's phase. A node's and a value function's callbacks
         // the phase pass has already judged.
         if template.value
-            && (self.modes.graph() || self.declaration_phase() == Some(Phase::Graph))
-            && self.declaration_phase() != Some(Phase::Node)
+            && (self.modes.graph() || self.env.declaration_phase() == Some(Phase::Graph))
+            && self.env.declaration_phase() != Some(Phase::Node)
             && !matches!(
                 self.env.declaration.kind,
                 DeclarationKind::Function(Role::Value)

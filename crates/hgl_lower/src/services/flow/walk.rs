@@ -430,7 +430,9 @@ impl<'a> Flows<'a> {
                 ];
                 self.choose(path, arms)
             }
-            ExprKind::PresentChild(inner) => self.expression(inner, path),
+            ExprKind::PresentChild(inner) | ExprKind::ProvedStruct(inner) => {
+                self.expression(inner, path)
+            }
             ExprKind::Eval { call, .. } => self.expression(call, path),
             // GEN-7: only a body that no graph composes holds one.
             ExprKind::DeferredMember { base, .. } => {
@@ -463,6 +465,7 @@ impl<'a> Flows<'a> {
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }

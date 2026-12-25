@@ -175,6 +175,23 @@ pub struct Obligation {
     pub need: Need,
 }
 
+/// GEN-16i: what the reading of a body where it is declared says of the
+/// named operator requirements its declaration states.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequirementUses {
+    /// The requirements that state a use, whatever options either names, by
+    /// their positions among those of the declaration.
+    pub(crate) stated: std::collections::HashSet<usize>,
+    /// The uses of an operator of which it is known which requirements state
+    /// them, or that none does: by the operator and where the first operand
+    /// is written, or the operator's name where it is given as a function.
+    pub(crate) judged: std::collections::HashSet<((usize, usize), Location)>,
+    /// The requirement that states the call of another operator, by the
+    /// position of the one that call's candidate asks for (GEN-7b,
+    /// condition 6). The first such call stands.
+    pub(crate) asked: std::collections::HashMap<usize, String>,
+}
+
 /// The uses each declaration's admission deferred to its instances, by
 /// where the declaration is written ([`Program::defer_to_instances`](crate::Program::defer_to_instances)).
 #[derive(Debug, Clone, Default)]
@@ -545,6 +562,9 @@ pub(crate) struct Given {
     pub(crate) key: Key,
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
+    /// GEN-16h: the constant a requirement gives this option, read already
+    /// where the requirement is written.
+    pub(crate) constant: Option<Box<crate::types::Constant>>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,
@@ -635,15 +655,10 @@ pub(crate) struct SourceUse {
     pub(crate) used: Use,
 }
 
-/// A graph that may need a continuation check after selection, from
-/// the declaration's FN-7 and CTRL-14 return flow.
+/// A graph whose tail returns if all these switches cover their enums
+/// or both values of a `bool`, which an instance settles (FN-7, CTRL-6).
 #[derive(Debug, Clone)]
-pub(crate) enum GraphReturnCheck {
-    /// A path reaches the end of the body.
-    Fallthrough,
-    /// The tail returns if all these switches cover their enums.
-    TailSwitches(Vec<Location>),
-}
+pub(crate) struct GraphReturnCheck(pub(crate) Vec<Location>);
 
 /// Why a call's compile-time inputs could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

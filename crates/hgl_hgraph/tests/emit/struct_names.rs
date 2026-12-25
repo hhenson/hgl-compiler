@@ -75,7 +75,8 @@ fn a_struct_without_a_bundle_is_named() {
 }
 
 /// TYPE-9, TYPE-6: a struct that holds itself is a scalar of hgraph's too.
-/// An abstract struct has neither a name nor a scalar (#2778).
+/// The library registers an abstract struct, by its name (#2778), so none
+/// is written for one.
 #[test]
 fn a_self_holding_struct_is_a_scalar_and_an_abstract_one_is_not() {
     let types = types(
@@ -92,27 +93,26 @@ fn a_self_holding_struct_is_a_scalar_and_an_abstract_one_is_not() {
         "{types}"
     );
     assert_eq!(types.matches("scalar_descriptor<").count(), 1, "{types}");
-    assert!(!types.contains("type_named<::hgl::m_hgl::m_::Base_hgl>"));
+    assert!(types.contains("type_named<::hgl::m_hgl::m_::Base_hgl>"));
 }
 
-/// TYPE-6, TYPE-3: an abstract struct that holds itself has no name either,
-/// so it is no scalar, which would ask for one. The struct that inherits
-/// from it is named.
+/// TYPE-6, TYPE-3: nor for an abstract struct that holds itself. It is named,
+/// as the struct that inherits from it is.
 #[test]
-fn a_self_holding_abstract_struct_is_no_scalar() {
+fn a_self_holding_abstract_struct_has_no_scalar_written() {
     let types = types(
         "module m\n\
          abstract struct Chain { next: Chain? = null }\n\
          struct Ended: Chain { rest: Ended? = null }\n",
     );
-    for unwritten in ["scalar_descriptor", "type_named"] {
-        let of = format!("{unwritten}<::hgl::m_hgl::m_::Chain_hgl>");
-        assert!(!types.contains(&of), "{of}:\n{types}");
-    }
     assert!(
-        types.contains("type_named<::hgl::m_hgl::m_::Ended_hgl>"),
+        !types.contains("scalar_descriptor<::hgl::m_hgl::m_::Chain_hgl>"),
         "{types}"
     );
+    for named in ["Chain", "Ended"] {
+        let of = format!("struct hglrt::type_named<::hgl::m_hgl::m_::{named}_hgl>");
+        assert_eq!(types.matches(&of).count(), 1, "{of}:\n{types}");
+    }
 }
 
 /// TYPE-9: a struct with a bundle is named once, as before, and has its

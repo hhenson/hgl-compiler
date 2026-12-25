@@ -7,7 +7,7 @@
 
 use super::arguments::applies;
 use super::held::holds_trace;
-use super::held::ordinary_place;
+use super::held::{atomic_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
@@ -40,7 +40,7 @@ use super::references::RefRead;
 use super::slots::{Slot, Takes};
 use super::unification::{tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
-use crate::declared::{bind_result, names_parameter};
+use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
@@ -292,6 +292,7 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
         Fact::Present(local) | Fact::Valid(local) | Fact::Success(local) | Fact::Failure(local) => {
             Some(local)
         }
+        Fact::Struct(local, _) => Some(local),
         Fact::AllValid(_)
         | Fact::ChildValid(_)
         | Fact::DeferredChildGuard { .. }
@@ -1758,6 +1759,8 @@ impl<'a> Typer<'a> {
             patterns: patterns.iter().collect(),
             generics,
             settled: !computed && !expected.is_some_and(open),
+            awaited: (signature.result.as_ref())
+                .filter(|_| !computed && expected.is_some_and(open)),
             aside: &value_names,
             values: &values,
             written_pack: written_pack
@@ -1989,7 +1992,7 @@ impl<'a> Typer<'a> {
                     self.inference_input(pattern, &actual, generics, &found, result_fallback);
                 if unsized_at_sized_pattern(pattern, actual) {
                     let shown_actual = display_sized_type(actual);
-                    let expected = crate::declared::substitute_within(pattern, &resolved_map);
+                    let expected = substitute_within(pattern, &resolved_map);
                     let shown_expected = display_sized_type(&expected);
                     self.results.diagnostics.emit(
                         error(
@@ -2069,9 +2072,9 @@ impl<'a> Typer<'a> {
             );
         }
 
-        if listed && judged {
-            self.check_value_type_arguments(
-                name.text.as_ref(),
+        if judged {
+            self.check_ordinary_type_arguments(
+                (name.text.as_ref(), listed),
                 Location::new(self.env.file, name.span),
                 signature,
                 found.iter().map(Option::as_ref),
@@ -2130,10 +2133,17 @@ impl<'a> Typer<'a> {
                 };
             }
         }
-        // Named operator requirements over pack members still need to
-        // be resolved with the quantifier's binding (GEN-10, GEN-16).
+        // GEN-10, GEN-16: beside a type pack, once its types are settled
+        // and nothing was reported of the call (ERR-9).
         let requirements = if first_pack.is_none() {
             self.answers(module, declaration, &resolved)
+        } else if judged
+            && self.results.diagnostics.len() == reported
+            && unresolved.is_empty()
+            && type_packs.iter().all(|pack| !pack.infer_from_arguments)
+            && !defer_pack_members
+        {
+            self.scalar_answers((module, declaration), &resolved, &type_packs)
         } else {
             Vec::new()
         };
@@ -2171,8 +2181,9 @@ impl<'a> Typer<'a> {
             self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs), &given);
         }
         // ERR-9: a rejection already reported here must not be diagnosed
-        // again by the graph when its pack settles.
-        if pack_pending
+        // again, by the graph when its pack settles or by the instance of
+        // a callback and the inputs a pack keeps for it.
+        if (pack_pending || !type_packs.is_empty())
             && (faulty
                 || self.results.diagnostics.as_slice()[reported..]
                     .iter()
@@ -2224,34 +2235,50 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// FN-1 and TYPE-12: an ordinary position of a value function
-    /// cannot contain a window. A native endpoint's payload is exempt.
-    fn check_value_type_arguments<'g>(
+    /// GEN-1a, FN-1 and TYPE-12: a type that stands in an ordinary position
+    /// of a function is an ordinary value type, which a window and an
+    /// `atomic` are not. All of a value function's positions are ordinary,
+    /// but a native endpoint's payload, and those of a `const fn` that any
+    /// function takes. A change is asked what TYPE-16 asks (`delta<T>`).
+    fn check_ordinary_type_arguments<'g>(
         &mut self,
-        name: &str,
+        (name, value): (&str, bool),
         at: Location,
         signature: &Signature,
         arguments: impl Iterator<Item = Option<&'g Argument>>,
     ) {
-        let ordinary = |at: Location| {
-            signature
-                .result
-                .as_ref()
-                .is_some_and(|result| mentions(result, &[at]))
-                || signature.parameters.iter().any(|parameter| {
-                    !matches!(parameter.ty, Type::Endpoint(_)) && mentions(&parameter.ty, &[at])
+        // The types that stand in the signature's ordinary positions.
+        let positions: Vec<&Type> = if value {
+            (signature.result.iter())
+                .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
+                .filter(|ty| !matches!(ty, Type::Endpoint(_)))
+                .collect()
+        } else {
+            (signature.parameters.iter())
+                .filter_map(|parameter| match &parameter.ty {
+                    Type::Function(function) if function.value => Some(function.types()),
+                    _ => None,
                 })
+                .flatten()
+                .collect()
         };
         for (generic, found) in signature.generics.iter().zip(arguments) {
             let Some(Argument::Type(ty)) = found else {
                 continue;
             };
-            if !ordinary(generic.at) {
-                continue;
-            }
-            if !ty.any_part(&|part| matches!(part, Type::RollingWindow { .. }), &|_| {
-                false
-            }) {
+            let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
+            let unfit = positions
+                .iter()
+                .filter(|position| mentions(position, &[generic.at]))
+                .any(|position| {
+                    let given = Argument::Type(ty.clone());
+                    ty.any_part(&window, &|_| false)
+                        || atomic_in_ordinary(
+                            self.env.program,
+                            &substitute_within(position, &[(generic.at, &given)]),
+                        )
+                });
+            if !unfit {
                 continue;
             }
             self.results.diagnostics.emit(
@@ -2260,15 +2287,21 @@ impl<'a> Typer<'a> {
                     codes::TYPE_NOT_ORDINARY,
                     at,
                     format!(
-                        "`{ty}` is not an ordinary value type, and the `{}` of the value \
-                         function `{}` stands for it here",
-                        generic.name, name
+                        "`{ty}` is not an ordinary value type, and the `{}` of the {}`{name}` \
+                         stands for it here",
+                        generic.name,
+                        if value {
+                            "value function "
+                        } else {
+                            "`const fn` given to "
+                        },
                     ),
                     "FN-1",
                 )
                 .with_note(
                     "a value function's parameters and result are ordinary values; a window \
-                     given to one is the `list<V>` it holds (TYPE-11)",
+                     given to one is the `list<V>` it holds (TYPE-11), and an `atomic<V>` its V \
+                     (FN-6)",
                 ),
             );
         }
@@ -2549,14 +2582,12 @@ impl<'a> Typer<'a> {
             .collect();
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
         let before = self.results.diagnostics.len();
-        if listed {
-            self.check_value_type_arguments(
-                &declared.name,
-                call.at,
-                signature,
-                resolved.iter().map(Some),
-            );
-        }
+        self.check_ordinary_type_arguments(
+            (&declared.name, listed),
+            call.at,
+            signature,
+            resolved.iter().map(Some),
+        );
         if !sources.is_empty() {
             self.index_instance_locals();
         }
@@ -2678,6 +2709,7 @@ impl<'a> Typer<'a> {
             );
         } else if self.results.diagnostics.len() == before && !*defer_pack_members {
             // GEN-10: so with a type pack, once the graph settles it.
+            *requirements = self.scalar_answers(callee, &resolved, &packs);
             self.check_pack_call_parts(
                 call.at,
                 callee,
@@ -3972,6 +4004,7 @@ impl<'a> Typer<'a> {
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
                     settled,
+                    awaited: None,
                     aside: &[],
                     values: &[],
                     written_pack: None,

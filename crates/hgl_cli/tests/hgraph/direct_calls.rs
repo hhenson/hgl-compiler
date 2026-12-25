@@ -13,14 +13,15 @@ const MIXED: &str = "struct Mixed {\n    a: tuple<i64, i64>\n    b: str\n    c: 
 /// a field loop of one, in such a lambda with no loop, with a written
 /// input type, in a generic function (GEN-2), nested, and capturing a
 /// parameter (FN-14). The analyser accepted each; the target said
-/// "does not write this call yet". A graph's direct call is not closed
-/// and stays declined, `build/target.unsupported` (FN-7's "Left").
+/// "does not write this call yet". A graph's direct call is written where a
+/// connection reaches it (#1587); one given ordinary values alone is not
+/// closed and stays declined, `build/target.unsupported` (FN-7's "Left").
 #[test]
 fn a_direct_anonymous_call_in_value_code_is_written() {
     let root = scratch("direct-anonymous-calls");
     let fixed = "const fn fixed(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n";
     let declined = "error[build/target.unsupported]: \
-                    the hgraph target does not write this call of connections yet";
+                    the hgraph target does not write this call yet";
     for (name, declarations, refused) in [
         (
             "issue",
@@ -114,6 +115,11 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
         (
             "graph",
             "export fn probe(x: i64) -> i64 => (fn(b) => b + 1)(x)\n".to_string(),
+            None,
+        ),
+        (
+            "graph_ordinary",
+            "export fn probe() -> i64 => (fn(b) => b + 1)(7)\n".to_string(),
             Some(declined),
         ),
     ] {

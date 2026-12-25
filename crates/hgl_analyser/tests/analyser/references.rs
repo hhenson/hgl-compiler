@@ -585,6 +585,7 @@ fn a_signal_selected_from_a_pack_has_no_payload() {
         checked.summary(),
         [
             "m.hgl:2:43 type/type.not_ordinary TYPE-12",
+            "m.hgl:3:48 warning/statement.no_effect ERR-10",
             "m.hgl:4:26 type/type.not_ordinary TYPE-12",
             "m.hgl:7:13 phase/input.lifecycle TIME-5",
         ],
@@ -596,7 +597,7 @@ fn a_signal_selected_from_a_pack_has_no_payload() {
         "`ticks[0]` is a `signal`, which has no payload to read"
     );
     assert_eq!(
-        checked.findings[1].message,
+        checked.findings[2].message,
         "`items[0]` is a `signal`, which has no payload to read"
     );
 }

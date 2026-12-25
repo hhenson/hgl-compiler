@@ -143,3 +143,99 @@ fn a_collection_of_a_struct_that_holds_itself_is_written() {
         ]
     );
 }
+
+/// #2800: nested generic lists with atomic arguments share their
+/// `template_keeps` results across delta probes and nested walks instead of
+/// doubling the work per level. Depth 40 (and a 2-way diamond of depth 40)
+/// would take > 2^40 checks before the fix and would not finish.
+#[test]
+fn nested_generic_lists_with_atomic_arguments_emit_without_exponential_work() {
+    let mut source = String::from(
+        "module demo.nested\n\
+         struct Q { x: i64 }\n\
+         struct S0<T> { value: T }\n",
+    );
+    let depth = 40;
+    for level in 1..=depth {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct S{level}<T> {{\n\
+             \x20   value: T\n\
+             \x20   items: list<S{prev}<atomic<Q>>>\n\
+             \x20   more: list<S{prev}<atomic<Q>>>\n\
+             }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "struct Root {{\n\
+         \x20   top: S{depth}<atomic<Q>>\n\
+         }}\n"
+    ));
+    let emitted = emit_with(&[("demo.nested.hgl", source.as_str())], &|_| true);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let of = "::hgl::demo_hgl::nested_hgl::m_::";
+    let expected = format!("{of}S{depth}_hgl<{of}Q_hgl>");
+    assert!(written.contains(&expected), "no `{expected}` in\n{written}");
+}
+
+/// #2800: a mutual cycle through generic struct fields that fails on another
+/// branch terminates and does not cache the tentative cycle member as kept.
+#[test]
+fn cyclic_generic_structs_do_not_cache_tentative_cycle_members() {
+    let mutual_cycle = concat!(
+        "module demo.mutual\n",
+        "struct A<T> {\n",
+        "    b: B<T>?\n",
+        "    c: C<T>?\n",
+        "}\n",
+        "struct B<T> {\n",
+        "    a: A<T>?\n",
+        "}\n",
+        "struct C<T> {\n",
+        "    bad: T?\n",
+        "}\n",
+        "const fn first(x: A<i64?>) -> i64 => 1\n",
+        "const fn second(x: B<i64?>) -> i64 => 1\n",
+    );
+    let emitted = emit_with(&[("demo.mutual.hgl", mutual_cycle)], &|_| true);
+    assert_eq!(
+        emitted.reported,
+        [
+            "demo.mutual.hgl:12:16 the hgraph target does not write the type `A<i64?>` yet",
+            "demo.mutual.hgl:13:17 the hgraph target does not write the type `B<i64?>` yet",
+        ]
+    );
+}
+
+/// #2800: a valid TYPE-6 cycle with two nullable fields per level reuses
+/// tentative cycle successes instead of repeating the walk 2^36 times.
+#[test]
+fn valid_deep_type_6_cycle_emits_without_exponential_work() {
+    let depth = 36;
+    let mut source = format!(
+        "module demo.cycle_diamond\n\
+         struct S0<T> {{\n\
+         \x20   value: T\n\
+         \x20   back: S{depth}<T>?\n\
+         }}\n"
+    );
+    for level in 1..=depth {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct S{level}<T> {{\n\
+             \x20   a: S{prev}<T>?\n\
+             \x20   b: S{prev}<T>?\n\
+             }}\n"
+        ));
+    }
+    source.push_str(&format!("const fn top(x: S{depth}<i64>) -> i64 => 1\n"));
+    let emitted = emit_with(&[("demo.cycle_diamond.hgl", source.as_str())], &|_| true);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}

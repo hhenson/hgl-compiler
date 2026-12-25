@@ -200,18 +200,161 @@ channel structured(send: Pair) -> list<Pair>
     );
 }
 
+/// SVC-41, TYPE-12: a T of the parameter's `T?` is no ordinary value type
+/// where an `atomic` is at any depth of it, the argument of a `delta`
+/// aside. One that a struct's own declaration writes leaves the struct an
+/// ordinary value type; one given as its generic argument does not, but
+/// where the parameter stands inside a `delta`.
+#[test]
+fn a_nullable_parameter_has_no_atomic_at_any_depth() {
+    channels(
+        r#"struct Holder { pair: atomic<Pair> }
+struct Box<T> { value: T }
+struct Outer<T> { inner: Box<T> }
+struct Timed<T> { value: delta<T> }
+struct Within<T> { inner: Box<Timed<T>> }
+struct Child<T>: Parent<T> { count: i64 }
+abstract struct Parent<T> { value: T }
+struct Chain<T> { value: delta<T>
+ next: Chain<T>? }
+struct Recent { prices: rolling_window<i64, 2> }
+channel listed(send: list<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel keyed(send: dict<str, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel tupled(send: tuple<i64, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel deep(send: list<dict<str, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel boxed(send: Box<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested(send: Outer<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel inherited(send: Child<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel recent(send: Recent?) #! local:type/channel.type SVC-41
+channel boxed_recent(send: Box<Recent>?) #! local:type/channel.type SVC-41
+channel plain(send: list<atomic<Pair>>)
+channel whole(send: list<Pair>?)
+channel held(send: Holder?)
+channel boxed_pair(send: Box<Pair>?)
+channel timed(send: Timed<atomic<Pair>>?)
+channel within(send: Within<atomic<Pair>>?)
+channel chained(send: Chain<atomic<Pair>>?)
+channel recent_whole(send: Timed<Recent>?)
+channel deltas(send: delta<list<atomic<Pair>>>?)
+"#,
+    );
+}
+
+/// TYPE-12, GEN-10, GEN-17: each argument that a pack takes stands where
+/// the field has it, and not where another of the pack does.
+#[test]
+fn a_nullable_parameter_is_judged_by_each_argument_of_a_pack() {
+    channels(
+        r#"const ZERO: i64 = 0
+const ONE: i64 = 1
+struct First<A, B> { first: A
+ second: delta<B> }
+struct Second<A, B> { first: delta<A>
+ second: B }
+struct Wrap<...Ts{2}> { split: First<...Ts> }
+struct Wrap2<...Ts{2}> { split: Second<...Ts> }
+struct Pad<...Ts{0}, U> { split: Second<...Ts, U, i64> }
+struct Pad2<...Ts{0}, U> { split: First<...Ts, U, i64> }
+struct Pad3<...Ts{0}, U> { split: Second<i64, ...Ts, U> }
+struct Indexed<...Ts{2}> { first: Ts[ZERO]
+ second: delta<Ts[ONE]> }
+struct Whole<...Ts> { all: tuple<...Ts> }
+channel wrap(send: Wrap<i64, atomic<Pair>>?)
+channel pad(send: Pad<atomic<Pair>>?)
+channel indexed(send: Indexed<i64, atomic<Pair>>?)
+channel whole(send: Whole<i64, Pair>?)
+channel wrap_first(send: Wrap<atomic<Pair>, i64>?) #! local:type/channel.type SVC-41
+channel wrap2(send: Wrap2<i64, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel pad2(send: Pad2<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel pad3(send: Pad3<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel indexed_first(send: Indexed<atomic<Pair>, i64>?) #! local:type/channel.type SVC-41
+channel whole_held(send: Whole<i64, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel given<...Ts>(send: Whole<...Ts>?)
+channel given_first<...Ts{2}>(send: First<...Ts>?)
+channel given_held<...Ts>(send: Whole<atomic<Pair>, ...Ts>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// TYPE-12: a struct is judged by the fields "it has from its parents"
+/// too, those that a type pack gives among them.
+#[test]
+fn a_nullable_parameter_is_judged_by_its_inherited_fields() {
+    channels(
+        r#"abstract struct Many<...Ts> { t: tuple<...Ts> }
+abstract struct Later<...Ts> { t: delta<tuple<...Ts>> }
+abstract struct Both<A, B> { a: A
+ b: delta<B> }
+struct Fwd<...Ts>: Many<...Ts> { n: i64 }
+struct FwdLater<...Ts>: Later<...Ts> { n: i64 }
+struct Fwd2<...Us{2}>: Both<...Us> { n: i64 }
+struct Bad: Many<rolling_window<i64, 2>> { n: i64 }
+struct Own: Many<atomic<Pair>> { n: i64 }
+channel fwd(send: Fwd<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel fwd2(send: Fwd2<atomic<Pair>, i64>?) #! local:type/channel.type SVC-41
+channel bad(send: Bad?) #! local:type/channel.type SVC-41
+channel fwd_plain(send: Fwd<Pair>?)
+channel fwd_later(send: FwdLater<atomic<Pair>>?)
+channel fwd2_later(send: Fwd2<i64, atomic<Pair>>?)
+channel own(send: Own?)
+"#,
+    );
+}
+
+/// TYPE-6: a struct may hold itself, with other arguments too. What is
+/// found inside one argument is found again beside it.
+#[test]
+fn a_nullable_parameter_of_a_struct_that_holds_itself_is_judged() {
+    channels(
+        r#"struct Recent { prices: rolling_window<i64, 2> }
+struct Turn<A, B> { a: delta<A>
+ b: B
+ next: Turn<B, A>? }
+struct Kept<A, B> { a: delta<A>
+ b: B
+ next: Kept<A, B>? }
+struct Skip<A, B> { a: delta<A>
+ b: B }
+channel turned(send: Turn<atomic<Pair>, i64>?) #! local:type/channel.type SVC-41
+channel kept(send: Kept<atomic<Pair>, i64>?)
+channel beside(send: tuple<Skip<Recent, i64>, Recent>?) #! local:type/channel.type SVC-41
+channel skipped(send: tuple<Skip<Recent, i64>, i64>?)
+"#,
+    );
+}
+
+/// GEN-13: a struct whose fields name ever more of itself is looked at so
+/// far and no further.
+#[test]
+fn a_nullable_parameter_of_a_struct_that_never_ends_is_judged() {
+    channels(
+        r#"struct Grow<...Ts> { all: delta<tuple<...Ts>>
+ next: Grow<...Ts, i64>? }
+struct Held<...Ts> { all: tuple<...Ts>
+ next: Held<...Ts, i64>? }
+channel grown(send: Grow<atomic<Pair>>?)
+channel grown_held(send: Held<atomic<Pair>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
 /// SVC-41: "Each instantiation is tested, wherever a call, a `serves` or a
 /// `bind` gives its arguments".
 #[test]
 fn each_instantiation_of_a_channel_is_tested() {
     channels(
-        r#"adaptor calls serves heard {
+        r#"channel maybe<T>(send: T?)
+adaptor calls serves heard {
     heard = quiet<i64>(1)
-    let bad = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
+    let windows = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
 }
 adaptor called serves heard {
     heard = quiet<i64>(1)
     let good = batches<i64>()
+}
+adaptor sends serves heard {
+    heard = quiet<i64>(1)
+    maybe(quiet<list<atomic<Pair>>>(1)) #! local:type/channel.type SVC-41
 }
 adaptor stub serves batches<i64> { batches = quiet<dict<str, i64>>(1) }
 adaptor bad serves batches<rolling_window<i64, 2>> { #! local:type/channel.type SVC-41
@@ -604,11 +747,11 @@ adaptor alias serves heard {
     heard = market::wire(7)
 }
 adaptor qualified serves heard {
-    let wire = 1
+    let wire = 1 #! warning/name.hides_declaration UNIT-12
     heard = market::wire(7)
 }
 adaptor uncalled serves heard {
-    let wire = 1
+    let wire = 1 #! warning/name.hides_declaration UNIT-12
     heard = wire
 }
 "#,

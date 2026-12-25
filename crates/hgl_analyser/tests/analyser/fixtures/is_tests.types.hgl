@@ -1,0 +1,96 @@
+module is_tests.types
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Fixed<const N: i64> { value: i64 }
+
+struct Held<T> requires T is Shape { v: T }
+
+const LIMIT: i64 = 3
+
+const fn size_of<T>(x: T) -> f64 {
+    if T is Round { return 1.0 }
+    if T is Square { return 2.0 }
+    return 0.0
+}
+
+const fn title<T>(x: T) -> str requires T is Shape => "t"
+
+const fn shown<T>(x: T) -> str {
+    if T is Shape { return title(x) }
+    return ""
+}
+
+const fn either<T>(x: T) -> str {
+    if T is Round || T is Square { return title(x) } else { return "none" }
+}
+
+const fn round_title<T>(x: T) -> str requires T is Round => "r"
+
+const fn round_shown<T>(x: T) -> str {
+    if T is Shape { return round_title(x) }
+    return ""
+}
+
+const fn fixed(x: i64) -> str {
+    if Round is Shape { return "yes" } else { return x }
+}
+
+const fn fixed_in<T>(x: T) -> str {
+    if Round is Flat { return 1 }
+    return "no"
+}
+
+const fn negated<T>(x: T) -> str {
+    if !(T is Shape) && LIMIT == 3 { return "no" }
+    return "yes"
+}
+
+const fn held<T>(x: T) -> i64 {
+    if T is Shape {
+        let h: Held<T> = Held<T>(v: x)
+        return 1
+    }
+    return 0
+}
+
+const fn widened<T>(x: T) -> str {
+    if T is Shape {
+        let shape: Shape = x
+        return shape.name
+    }
+    return ""
+}
+
+const fn sized_three<const N: i64>(x: i64) -> str {
+    if Fixed<3> is Fixed<N> { return "three" } else { return x }
+}
+
+const fn told<T>(x: T) -> bool => T is Shape
+
+const fn member<const k: str, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[k]) -> str requires k in arg_keys(Ps) {
+    if Ps[k] is Shape { return title(x) }
+    return ""
+}
+
+test all {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", sides: 4, side: 3.0)
+    let shape: Shape = round
+    assert [size_of(round), size_of(square), size_of(shape), size_of(7)] == [1.0, 2.0, 0.0, 0.0]
+    assert [shown(round), shown(shape), shown(7)] == ["t", "t", ""]
+    assert [either(round), either(shape), either(7)] == ["t", "none", "none"]
+    assert [round_shown(round), round_shown(7)] == ["r", ""]
+    assert [fixed(1), fixed_in(1), fixed_in(round)] == ["yes", "no", "no"]
+    assert [negated(1), negated(round)] == ["no", "yes"]
+    assert [held(round), held(7)] == [1, 0]
+    assert [widened(square), widened(7)] == ["square", ""]
+    assert sized_three<3>(1) == "three"
+    assert [told(round), told(7)] == [true, false]
+}

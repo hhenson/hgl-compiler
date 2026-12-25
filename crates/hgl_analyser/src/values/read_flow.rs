@@ -36,10 +36,6 @@ pub(super) struct Flow {
     /// many locals there were where the nearest such `if` began: a
     /// `var` before that is declared outside it (CTRL-14).
     temporal: Option<usize>,
-    /// True once a `return` with a value stands in a branch selected at
-    /// runtime: the graph's result is then the continuation's where the
-    /// branch is not selected, so every path returns (CTRL-14).
-    must_return: bool,
     /// For a switch or a conditional whose tail would return on every
     /// path, the switches whose enum coverage must still be proved
     /// (CTRL-6, CTRL-14).
@@ -74,9 +70,12 @@ pub(super) struct Flow {
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
     captures: HashMap<LocalId, CapturedOutput>,
-    /// True once `start` has used the node's scheduler or alarm, which
-    /// may then wake it (TIME-3).
+    /// True once `start`, or a handler an input's wake runs, has used the
+    /// node's scheduler or alarm, which may then wake it (TIME-3).
     driven: bool,
+    /// True while such a handler is read: its header subscribes to an
+    /// input and has no `scheduled()` alone or as a top-level conjunct.
+    input_woken: bool,
     /// Where the node writes `modified([])`, which subscribes to no
     /// input: the node's scheduler or alarm is what wakes the handler
     /// (TIME-3). The hooks may be written in any order, so each is
@@ -161,12 +160,6 @@ impl Flow {
         self.temporal
     }
 
-    /// Whether a `return` with a value stands in a branch selected at runtime
-    /// (CTRL-14).
-    pub(super) fn must_return(&self) -> bool {
-        self.must_return
-    }
-
     /// The switches each tail's return waits for (CTRL-6, CTRL-14).
     pub(super) fn returning_tails(&self) -> &HashMap<Location, Vec<Location>> {
         &self.returning_tails
@@ -212,7 +205,8 @@ impl Flow {
         &self.captures
     }
 
-    /// Whether `start` has used the node's scheduler or alarm (TIME-3).
+    /// Whether `start`, or a handler an input's wake runs, has used the
+    /// node's scheduler or alarm (TIME-3).
     pub(super) fn driven(&self) -> bool {
         self.driven
     }
@@ -384,6 +378,27 @@ impl Flow {
         self.present.truncate(frame);
     }
 
+    /// What the path has proved of values since `frame`, for the place where
+    /// it goes on or meets another: which struct a binding is (EXPR-34) and
+    /// that it is not null (ERR-12). A `valid` guard holds for its own
+    /// block only (TIME-4).
+    pub(super) fn proved_since(&self, frame: usize) -> Vec<Fact> {
+        self.present[frame..]
+            .iter()
+            .filter(|fact| matches!(fact, Fact::Struct(..) | Fact::Present(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// Cuts the facts back to `frame`, where a block ends that is always
+    /// run, and keeps what it proved of values: what follows is reached
+    /// through it alone.
+    pub(super) fn end_block(&mut self, frame: usize) {
+        let proved = self.proved_since(frame);
+        self.cut_facts(frame);
+        self.prove(proved);
+    }
+
     /// Reads on with the facts of another place, and gives those known
     /// here, for the caller to put back.
     pub(super) fn replace_facts(&mut self, facts: Vec<Fact>) -> Vec<Fact> {
@@ -463,7 +478,6 @@ impl Flow {
     /// Enters an anonymous function: a `return` is its own (CTRL-5).
     pub(super) fn enter_function(&mut self) {
         self.temporal = None;
-        self.must_return = false;
         self.returned = false;
         self.unsure = false;
     }
@@ -560,12 +574,6 @@ impl Flow {
         self.returned = true;
     }
 
-    /// A `return` with a value stands in a branch selected at runtime
-    /// (CTRL-14).
-    pub(super) fn record_runtime_return(&mut self) {
-        self.must_return = true;
-    }
-
     /// A statement was not read, and may return.
     pub(super) fn record_unread(&mut self) {
         self.unsure = true;
@@ -585,9 +593,21 @@ impl Flow {
         self.out = Some(local);
     }
 
-    /// `start` uses the node's scheduler or alarm (TIME-3).
+    /// `start`, or a handler an input's wake runs, uses the node's
+    /// scheduler or alarm (TIME-3).
     pub(super) fn record_driven(&mut self) {
         self.driven = true;
+    }
+
+    /// Whether the handler being read is one an input's wake runs with no
+    /// wake of the scheduler or alarm due (TIME-3).
+    pub(super) fn input_woken(&self) -> bool {
+        self.input_woken
+    }
+
+    /// Notes whether the handler now read is one an input's wake runs.
+    pub(super) fn set_input_woken(&mut self, woken: bool) {
+        self.input_woken = woken;
     }
 
     /// The node writes `modified([])` at `selector`; one is kept once
@@ -608,12 +628,22 @@ impl Flow {
     /// ERR-12: the type visible at this read and whether the path proves
     /// presence. A generic graph can have that proof before it knows the type.
     pub(super) fn local_read_type(&self, local: LocalId) -> (&Type, bool) {
-        let present = self.present.contains(&Fact::Present(local));
+        // EXPR-34: "A null is no S".
+        let present =
+            self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
         let ty = match &self.locals[local].ty {
             Type::Nullable(inner) if present => inner.as_ref(),
             ty => ty,
         };
         (ty, present)
+    }
+
+    /// EXPR-34: the struct that tests have proved `local` holds here.
+    pub(super) fn proved_struct(&self, local: LocalId) -> Option<&Type> {
+        self.present.iter().rev().find_map(|fact| match fact {
+            Fact::Struct(proved, ty) if *proved == local => Some(ty),
+            _ => None,
+        })
     }
 
     /// Restores the snapshot, optionally retaining assignment and return
@@ -637,7 +667,6 @@ impl Flow {
         self.aliases = read.aliases;
         self.returned = read.returned;
         self.unsure = read.unsure;
-        self.must_return = read.must_return;
         self.returning_tails = read.returning_tails;
     }
 
