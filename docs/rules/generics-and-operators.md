@@ -35,6 +35,7 @@ analyser: partial
 - A default whose evaluation fails with what the call gives rejects the call, `generic.argument_constant`, only where its value is required: by a `requires` or a type the call is fitted to that reads it, or because the candidate that takes it is selected. A candidate that loses without its default being read does not reject the call. A side of `&&` or `||` that is skipped reads nothing, and one that an enclosing parameter decides is judged in each instance (EXPR-6). A default constructed as an enum member that the enum lacks fails too (TYPE-7), and one whose type the call decides is judged in that type (EXPR-5). An operator's own default is held to the same, and one a candidate inherits may name a parameter only the operator declares. A candidate whose default fails is no callback and meets no requirement (FN-17, GEN-16). An equality of the candidate's `requires` comes before a default that fails (GEN-2d, GEN-6g, GEN-8c, ERR-9). Left: a call does not bind from an equality of the operator's own `requires` ([#2435](https://github.com/hhenson/hgl-compiler/issues/2435))
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
+- A parameter an argument decided takes no list of another size, in either order: `type.mismatch` in a function's call, no candidate in an operator's (GEN-2b, #1622). Core's own `eq_` and `ne_` compare the two until core has a list's `compare_` (OPS-14). Tests: `operator_symbols`.
 - A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
@@ -119,6 +120,7 @@ analyser: partial
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
+- A candidate that takes brackets as the list their entries make outranks one that re-reads them as the fixed-size list another argument decided (GEN-5g conditions 9 and 10, #1622). Tests: `operator_symbols`.
 - When list and set candidates admit the same inline sequence, or list and dictionary candidates the same pairs, select among the list candidates. Nothing orders a set and a dictionary, which empty brackets can both be (GEN-5g, #1315). A fixed list takes the literal's written extent. A parameter of type `any` expects no collection, so brackets that make a list are read as one there too (#2387). A failed extent or requirement can leave only the set reading. After ERR-15 chooses the fewest result payload reads, compare all ambiguous literal positions together. Crossed surviving readings and a tie within one reading are ambiguous. Within the selected reading, parameter and result type matches settle numeric literal precision before conditions, including when an exact match fails its condition. A candidate its condition alone excludes counts there only where it can read each sequence as the selected ones do, the literals a dependent pack captures included (GEN-5i, #2912).
 
 - In a value function, a call of an operator, by name or by the symbol that stands for it, selects among its value candidates: the requested output first, then the inputs; an integer literal selects as an `i64` before it is widened, which the candidates' types settle before their conditions, and candidates that tie in which literals they widen give way to the one that widens every one; no candidate and a tie rejected
@@ -375,7 +377,7 @@ analyser: partial
 - A named constant or generic value parameter supplied to a type slot reports `generic.argument_kind` in a written named type, constructor, call or `instantiate` request (#1393). The first operand of built-in `list` is a written type and keeps the UNIT-10 name check.
 - After a pack argument whose length is a range, the next argument reports `generic.argument_kind` if every permitted length puts it in a slot of the other kind. If some length fits, the application is left for the pass that resolves the pack (GEN-10).
 - Checks the generic arguments of an `instantiate` request against the target callable (or pair) parameter kinds, arity, pack bounds, and dependent value-parameter types (#1018).
-- Left: a parameter or local binding name written as a generic type argument in a call or constructor is not yet rejected with `generic.argument_kind` (#1622).
+- The name of a parameter or a local where every place is a type's is `generic.argument_kind` alone, in a call and a constructor (GEN-14a, #1622). Tests: `operator_symbols`.
 
 ## GEN-15
 
@@ -475,6 +477,7 @@ analyser: done
 analyser: partial
 
 - `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; one with no such requirement keeps the operator's candidates, those a requirement states. Tested in `value_code.rs` and core's `tests/conformance/runtime/struct_iteration.hgl`; `examples.generic_stats` uses it.
+- `getitem_(x, k)` of a list, a dictionary or a tuple, or of the `T?` or the `result` of one, is the read `x[k]` whatever candidate a program declares (GEN-19d, GEN-19e, #1622). Tests: `operator_symbols`.
 - A `bytes` has the one member `is_contiguous`; any other is `member.unknown` (condition 6, TYPE-24, #2824).
 - Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
 
@@ -597,7 +600,8 @@ analyser: done
 analyser: partial
 
 - The proposed `type/list.index` points to the out-of-range constant in a fixed-list bracket read or assignment (EXPR-7, GEN-21).
-- Left: explicit calls of the indexing operators and their options.
+- A read by name, `getitem_(xs, 2)`, rejects as `xs[2]` does (GEN-19d).
+- Left: `setitem_` by name, and the options of both.
 
 ## GEN-34
 
@@ -619,13 +623,12 @@ analyser: planned
 
 ## GEN-37
 
-analyser: partial
+analyser: done
 
-- Rejects a `getattr_` or `setattr_` candidate outside core declared for a `bytes`, or its `T?` or `result`, with `impl.member` at the parameter's type (TYPE-24, #2824). Tests: `bytes_members`.
-- Left: one declared for a struct, `error`, a native type, a date or clock type, or their `T?`/`result` (#1620).
+- Rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, a native type, a date or clock type, a `bytes` (TYPE-24, #2824), or their `T?` or `result`, with `impl.member` (#1582, #1620). Tests: `operator_symbols`, `bytes_members`.
 
 ## GEN-38
 
-analyser: planned
+analyser: done
 
-- Proposed: rejects a `getitem_` or `setitem_` candidate outside core declared for a list, dictionary, tuple, or their `T?`/`result` with `impl.index` (#1610, #1620).
+- Rejects a `getitem_` or `setitem_` candidate outside core declared for a list, a dictionary, a tuple, or their `T?` or `result`, with `impl.index` (#1610, #1620). Tests: `operator_symbols`.

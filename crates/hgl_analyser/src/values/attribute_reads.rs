@@ -1,7 +1,9 @@
 //! `getattr_(x, name)` written with a constant name: the member read
 //! `x.name` (GEN-19), the name of a field loop's pass among those
-//! constants (CTRL-15). Part of the typing pass ([`super`]); the member
-//! itself is read as [`super::members`] reads `x.name`.
+//! constants (CTRL-15). And `getitem_(x, k)` of a list, a dictionary or a
+//! tuple: the index read `x[k]` (GEN-19d, GEN-19e). Part of the typing
+//! pass ([`super`]); the member or the element itself is read as
+//! [`super::members`] reads `x.name` or `x[k]`.
 
 use super::Written;
 use crate::body::{
@@ -10,8 +12,8 @@ use crate::body::{
 };
 
 use super::Typer;
-use super::members::has_members;
-use crate::hir::ExprKind;
+use super::forms::index_collection;
+use crate::hir::{self, DeferredOperator, Expr, ExprKind};
 use crate::program::DeclarationKind;
 
 use crate::types::{ConstantValue, Detail, Scalar, Signature, Type};
@@ -31,37 +33,20 @@ impl<'a> Typer<'a> {
         call: Written<'a>,
         (module, declarations): (usize, &[usize]),
     ) -> Option<(ExprKind, Type)> {
-        let program = self.env.program;
-        if Some(module) != program.core() {
-            return None;
-        }
-        let declaration = declarations.iter().copied().find(|&declaration| {
-            let declared = &program.modules[module].declarations[declaration];
-            declared.kind == DeclarationKind::Operator
-                && declared.name == CoreName::GetAttr.identity()
-        })?;
-        let Some(Detail::Callable(public)) = program.modules[module].details.get(declaration)
-        else {
-            return None;
-        };
-        let (value, name) = self.member_read_operands(call, public)?;
+        let (value, name) =
+            self.projection_operands(call, CoreName::GetAttr, (module, declarations))?;
         let at = name.at();
         if let Ok(ConstantValue::Str(field)) =
             self.read_value(name, Some(&Type::Scalar(Scalar::Str)))
         {
             // The value is read once to learn its type. The read is
             // taken back when the language has no member of it to read.
-            let mark = self.mark();
-            let base = self.projection_base(value);
-            if language_member(&base.ty) {
+            let read = |typer: &Self, ty: &Type| language_member(ty) || typer.generic_struct(ty);
+            if let Some(base) = self.projected(value, read) {
+                // GEN-7: of a generic struct each instance reads the body
+                // again, where the member is the field of its own struct.
                 return Some(self.member_of(base, &field, at, Some((call.owner, call.used))));
             }
-            if self.generic_struct(&base.ty) {
-                // GEN-7: each instance reads the body again, where the
-                // member is the field of its own struct.
-                return Some(self.member_of(base, &field, at, Some((call.owner, call.used))));
-            }
-            self.take_back(mark, false);
             return None;
         }
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
@@ -82,6 +67,84 @@ impl<'a> Typer<'a> {
         Some((ExprKind::Unread, ty))
     }
 
+    /// GEN-19d condition 1, GEN-19e condition 5: `getitem_(x, k)` of a list,
+    /// a dictionary or a tuple, or of the `T?` or the `result` of one, "binds
+    /// as `x[k]` does", whatever candidates are declared. `None` leaves the
+    /// call to the operator's candidates (GEN-5): a container of another
+    /// type, and one whose type is known only later
+    /// ([`Typer::settled_index_read`]).
+    pub(super) fn written_index_read(
+        &mut self,
+        call: Written<'a>,
+        named: (usize, &[usize]),
+    ) -> Option<(ExprKind, Type)> {
+        let (container, key) = self.projection_operands(call, CoreName::GetItem, named)?;
+        let base = self.projected(container, |_, ty| indexes(ty))?;
+        Some(self.projected_index(base, key, None))
+    }
+
+    /// The value a projection reads from, read once to learn its type.
+    /// `None`, with the read taken back, where the language has no
+    /// projection of that type, as `reads` says.
+    fn projected(
+        &mut self,
+        value: Written<'a>,
+        reads: impl FnOnce(&Self, &Type) -> bool,
+    ) -> Option<Expr> {
+        let mark = self.mark();
+        let base = self.projection_base(value);
+        if reads(self, &base.ty) {
+            return Some(base);
+        }
+        self.take_back(mark, false);
+        None
+    }
+
+    /// [`Typer::written_index_read`] of a call `deferred` in a graph, whose
+    /// arguments, `arguments`, gained their types in its instance (GEN-7).
+    ///
+    /// A key that takes its type from its place, `.buy` or `[]`, is read here
+    /// as what the container's key is (EXPR-5, EXPR-9). Any other has been
+    /// read, and is not read twice.
+    pub(super) fn settled_index_read(
+        &mut self,
+        deferred: &DeferredOperator,
+        call: Written<'_>,
+        arguments: &[hir::Argument],
+    ) -> Option<(ExprKind, Type)> {
+        let operator = deferred.identity;
+        let named = [operator.declaration];
+        let (container, key) =
+            self.projection_operands(call, CoreName::GetItem, (operator.module, &named))?;
+        let read = |node: Written<'_>| {
+            let at = node.at();
+            arguments
+                .iter()
+                .zip(&deferred.contextual)
+                .find(|(given, _)| given.value.at == at)
+        };
+        let base = read(container)?.0.value.clone();
+        if !indexes(&base.ty) {
+            return None;
+        }
+        let (given, contextual) = read(key)?;
+        let value = (!contextual).then(|| given.value.clone());
+        if value.is_none() {
+            self.index_instance_locals();
+        }
+        Some(self.projected_index(base, key, value))
+    }
+
+    /// `base[key]`, `value` the key where it has been read.
+    fn projected_index(
+        &mut self,
+        base: Expr,
+        key: Written<'_>,
+        value: Option<Expr>,
+    ) -> (ExprKind, Type) {
+        self.index_of(base, key, value)
+    }
+
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
     /// struct, of either kind. `getattr_(p, "x")` and `p.x` of one are
     /// read in each instance. A parameter with no such requirement keeps
@@ -95,14 +158,28 @@ impl<'a> Typer<'a> {
             ) == Some(true)
     }
 
-    /// The value and the name a `getattr_` call gives, by position or by
-    /// the operator's parameter names (EXPR-2). `None` for any other
-    /// shape, which the operator's own reading reports.
-    fn member_read_operands(
+    /// The value and the name or the key that a call of core's `identity`
+    /// gives, by position or by the operator's parameter names (EXPR-2).
+    /// `None` for a call of anything else, and for any other shape, which
+    /// the operator's own reading reports.
+    fn projection_operands<'b>(
         &self,
-        call: Written<'a>,
-        public: &Signature,
-    ) -> Option<(Written<'a>, Written<'a>)> {
+        call: Written<'b>,
+        identity: CoreName,
+        (module, declarations): (usize, &[usize]),
+    ) -> Option<(Written<'b>, Written<'b>)> {
+        let program = self.env.program;
+        if Some(module) != program.core() {
+            return None;
+        }
+        let declaration = declarations.iter().copied().find(|&declaration| {
+            let declared = &program.modules[module].declarations[declaration];
+            declared.kind == DeclarationKind::Operator && declared.name == identity.identity()
+        })?;
+        let Some(Detail::Callable(public)) = program.modules[module].details.get(declaration)
+        else {
+            return None;
+        };
         if call
             .inputs()
             .iter()
@@ -114,7 +191,7 @@ impl<'a> Typer<'a> {
         if entries.len() != 2 {
             return None;
         }
-        let mut slots: [Option<Written<'a>>; 2] = [None, None];
+        let mut slots: [Option<Written<'b>>; 2] = [None, None];
         for (position, (label, value)) in entries.into_iter().enumerate() {
             let slot = match label {
                 None => position,
@@ -140,12 +217,24 @@ fn position_of(public: &Signature, label: &TokenSite) -> Option<usize> {
         .position(|parameter| parameter.name == label.text.as_ref())
 }
 
+/// True when brackets of a value of `ty` are the language's own: of a list,
+/// a dictionary or a tuple, through a `T?` or a result (GEN-19e) and of an
+/// `atomic<S>` (GEN-19d: "structural or atomic").
+fn indexes(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Result { value: inner, .. } => {
+            indexes(inner)
+        }
+        ty => index_collection(ty),
+    }
+}
+
 /// True when the language reads a member of a value of `ty` itself: a
 /// struct's field among them, through a `T?` or a result (ERR-12,
 /// ERR-15) and of an `atomic<S>` (TYPE-9).
 fn language_member(ty: &Type) -> bool {
     match ty {
         Type::Nullable(inner) | Type::Atomic(inner) => language_member(inner),
-        ty => has_members(ty),
+        ty => super::members::has_members(ty),
     }
 }

@@ -6891,6 +6891,30 @@ fn operator_configuration_runs_on_the_sdk() {
     );
 }
 
+/// EXPR-10, EXPR-13, GEN-5g, GEN-19d, GEN-19e and OPS-2: a configured
+/// Boolean symbol in a graph, an index read by name, a written list beside
+/// a `T?` and one beside a decided list size reach the target (#2669).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn operator_symbols_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("operator_symbols");
+    let file = write(
+        &root,
+        "demo.operator_symbols.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.operator_symbols.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// EXPR-14, FN-6 and NUM-11: the selected declaration determines
 /// which options are lifted inputs and which bind at graph construction.
 #[test]

@@ -51,10 +51,8 @@ impl<'a> Typer<'a> {
             CoreName::Unary(UnaryOperator::Not) => {
                 let operator = UnaryOperator::Not;
                 let identity = self.symbol_operator(operator.identity(), at);
-                // Configuration of `!` is for the pass that reads it through
-                // core's `not_`.
-                if config.is_some() {
-                    return (ExprKind::Unread, Type::Unknown);
+                if let Some(config) = config {
+                    return self.configured_not(identity, at, config, operand);
                 }
                 if self.modes.graph()
                     && let Some(identity) = identity
@@ -67,8 +65,16 @@ impl<'a> Typer<'a> {
                         vec![operand],
                     );
                 }
-                let operand = self.read_source(&operand, Some(&BOOL));
+                let source = operand;
+                let operand = self.read_source(&source, Some(&BOOL));
                 let operand = self.fit(operand, &BOOL, "the operand of `!`");
+                if operand.ty == BOOL
+                    && let Some(identity) = identity
+                    && let Some(selected) =
+                        self.scalar_selection(Form::Unary(operator), identity, at, vec![source])
+                {
+                    return selected;
+                }
                 let kind = ExprKind::Unary {
                     operator: UnaryOperator::Not,
                     operand: Box::new(operand),
@@ -109,8 +115,8 @@ impl<'a> Typer<'a> {
                 };
                 let value = self.read_source(&operand, None);
                 self.negation(
+                    (operator, at),
                     identity,
-                    at,
                     Given::read(0, operand.clone(), value),
                     (given, faulty, config.is_some()),
                     expected,
@@ -120,22 +126,26 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Select unary minus after reading its operand and any configuration.
+    /// Select unary minus, or a configured `!`, after reading its operand
+    /// and any configuration.
     fn negation(
         &mut self,
+        (operator, at): (UnaryOperator, Location),
         identity: Option<OperatorRef>,
-        at: Location,
         only: Given,
         (mut given, faulty, configured): (Vec<Given>, bool, bool),
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let operator = UnaryOperator::Negate;
+        let (rule, unjudged) = match operator {
+            UnaryOperator::Not => ("OPS-5", BOOL),
+            UnaryOperator::Negate => ("OPS-1", Type::Unknown),
+        };
         let symbol = Symbol {
             form: Form::Unary(operator),
             text: operator.symbol(),
             at,
-            rule: "OPS-1",
-            unjudged: Type::Unknown,
+            rule,
+            unjudged,
             place: expected.filter(|place| !open(place)).cloned(),
         };
         // GEN-7: `-value` under `requires neg_(T) -> T`.
@@ -162,6 +172,7 @@ impl<'a> Typer<'a> {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
                 ExprKind::DeferredNegation {
+                    operator,
                     identity,
                     at,
                     expected: symbol.place.map(Box::new),
@@ -169,7 +180,7 @@ impl<'a> Typer<'a> {
                     configuration: self.deferred_configuration(given),
                     operand: Box::new(only.value),
                 },
-                Type::Unknown,
+                symbol.unjudged,
             );
         }
         // A nullable operand is an operand as another is: no candidate
@@ -204,12 +215,12 @@ impl<'a> Typer<'a> {
         // A chain, `a + b + c`, nests to the left as deep as it is long
         // (the parser's tree depth, not its nesting). It is read from
         // its innermost link outward, in a loop, so that its length
-        // costs no stack. A link that is not read, `&&` or `||` with
-        // configuration, is not read inside either.
+        // costs no stack. In a graph a link or a chain of `&&` or `||`
+        // reads its own operands ([`Typer::graph_logic`]).
         let mut links = vec![node.clone()];
         loop {
             let last = links.last().expect("never empty");
-            if unread_link(last) || self.modes.graph() && logical_operator(last).is_some() {
+            if self.modes.graph() && logical_operator(last).is_some() && !configured_link(last) {
                 break;
             }
             match last.operand(Operand::Left) {
@@ -247,9 +258,10 @@ impl<'a> Typer<'a> {
     /// `read` is the left operand, when it is the link inside this one
     /// and has been read.
     ///
-    /// Boolean connectives short-circuit in value code. Composition
-    /// reads their operands as dependencies (EXPR-6). The other symbols
-    /// use [`Typer::symbol`].
+    /// Boolean connectives short-circuit in value code, where the
+    /// outermost link of a chain selects the candidate of the whole
+    /// (EXPR-20). Composition reads their operands as dependencies
+    /// (EXPR-6). The other symbols use [`Typer::symbol`].
     fn binary_link(
         &mut self,
         node: &SourceUse,
@@ -268,31 +280,7 @@ impl<'a> Typer<'a> {
         let operator_at = Location::new(self.env.file, span);
         self.symbol_tokens.insert(node.at(), operator_at);
         if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
-            // Configuration of these is for the pass that reads them
-            // through core's `and_` and `or_`.
-            if config.is_some() {
-                return (ExprKind::Unread, Type::Unknown);
-            }
-            if self.modes.graph() {
-                let operands = logical_operands(node, operator);
-                let identity = logical_call(operator, operands.len());
-                if let Some(identity) = self.symbol_operator(identity, operator_at) {
-                    return self.graph_logic(
-                        Form::Binary(operator),
-                        identity,
-                        operator_at,
-                        node,
-                        operands,
-                    );
-                }
-            } else if let Some(identity) = logical_identity(node, operator) {
-                let _ = self.symbol_operator(identity, operator_at);
-            }
-            let left = match read.take() {
-                Some(left) => left,
-                None => self.read_source(&left, Some(&BOOL)),
-            };
-            return (self.scalar_logic(operator, left, &right).kind, BOOL);
+            return self.logic_link(node, (operator, operator_at), (read, left, right));
         }
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
@@ -385,6 +373,46 @@ impl<'a> Typer<'a> {
             (entries, faulty, config.is_some()),
             place,
         )
+    }
+
+    /// `left && right` or `left || right`, `read` its left operand where it
+    /// has been read: configured, in composition, or short-circuited in
+    /// value code (EXPR-6, EXPR-10, EXPR-20).
+    fn logic_link(
+        &mut self,
+        node: &SourceUse,
+        (operator, at): (BinaryOperator, Location),
+        (read, left, right): (Option<Expr>, SourceUse, SourceUse),
+    ) -> (ExprKind, Type) {
+        if node.configured() {
+            let identity = self.symbol_operator(operator.identity(), at);
+            return self.configured_logic((operator, at), identity, node, (read, left, right));
+        }
+        let mut identity = None;
+        if self.modes.graph() {
+            let operands = logical_operands(node, operator);
+            let identity = logical_call(operator, operands.len());
+            if let Some(identity) = self.symbol_operator(identity, at) {
+                return self.graph_logic(Form::Binary(operator), identity, at, node, operands);
+            }
+        } else if let Some(name) = logical_identity(node, operator) {
+            identity = self.symbol_operator(name, at);
+        }
+        let left = match read {
+            Some(left) => left,
+            None => self.read_source(&left, Some(&BOOL)),
+        };
+        let value = self.scalar_logic(operator, left, &right);
+        if let Some(identity) = identity {
+            let operands = logical_operands(node, operator);
+            if links_bools(&value, operator, operands.len())
+                && let Some(selected) =
+                    self.scalar_selection(Form::Binary(operator), identity, at, operands)
+            {
+                return selected;
+            }
+        }
+        (value.kind, BOOL)
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
@@ -488,9 +516,22 @@ impl<'a> Typer<'a> {
     fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SourceUse) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
+        let right = self.guarded_operand(operator, &left, right, &what);
+        scalar_link(operator, left, right)
+    }
+
+    /// EXPR-6: the right operand of a connective that evaluates it only
+    /// where `left` does not decide, read with what holds there.
+    fn guarded_operand(
+        &mut self,
+        operator: BinaryOperator,
+        left: &Expr,
+        right: &SourceUse,
+        what: &str,
+    ) -> Expr {
         let before = self.flow.assigned().to_vec();
         let before_returned = self.flow.returned();
-        let (when_true, when_false) = self.null_tests(&left);
+        let (when_true, when_false) = self.null_tests(left);
         let frame = self.flow.present().len();
         self.flow.prove(if operator == BinaryOperator::And {
             when_true
@@ -500,8 +541,232 @@ impl<'a> Typer<'a> {
         let right = self.read_source(right, Some(&BOOL));
         self.flow.cut_facts(frame);
         self.flow.join_skipped(&before, before_returned);
-        let right = self.fit(right, &BOOL, &what);
-        scalar_link(operator, left, right)
+        self.fit(right, &BOOL, what)
+    }
+
+    /// EXPR-20, GEN-5: the candidate an unconfigured `&&`, `||`, `!` or a
+    /// chain in value code selects for its `operands`, each a bool.
+    ///
+    /// `None` where it is core's, as in every program that declares no
+    /// other: the form then short-circuits as it is written (EXPR-6). A
+    /// tie is reported, and the form stands, so that what it guards is not
+    /// reported too (ERR-9). The operands are not read again: only their
+    /// types select.
+    fn scalar_selection(
+        &mut self,
+        form: Form,
+        identity: OperatorRef,
+        at: Location,
+        operands: Vec<SourceUse>,
+    ) -> Option<(ExprKind, Type)> {
+        let core = self.env.program.core();
+        // TIME-3: the forms of a `when` header are the language's own.
+        if self.modes.header()
+            || self
+                .value_candidates(identity)
+                .iter()
+                .all(|(module, ..)| Some(*module) == core)
+        {
+            return None;
+        }
+        let given = operands
+            .into_iter()
+            .enumerate()
+            .map(|(position, node)| {
+                let value = Expr {
+                    at: node.at(),
+                    ty: BOOL,
+                    kind: ExprKind::Unread,
+                    category: ValueCategory::Value,
+                    widened: false,
+                };
+                Given::read(position, node, value)
+            })
+            .collect();
+        let mark = self.mark();
+        let (kind, _) = self.call_symbol(boolean_symbol(form, at), identity, given);
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            return None;
+        }
+        self.take_back(mark, false);
+        // Nothing says yet what a candidate of the program gives where the
+        // left operand decides, so the form is left unread for it.
+        matches!(
+            kind,
+            ExprKind::Call {
+                callee: Callee::Candidate { module, .. },
+                ..
+            } if Some(module) != core
+        )
+        .then_some((ExprKind::Unread, BOOL))
+    }
+
+    /// EXPR-10, EXPR-13: `left &&{option: value} right`: the left operand,
+    /// the configuration's entries and then the right operand. `read` is the
+    /// left operand where it has been read.
+    fn configured_logic(
+        &mut self,
+        (operator, at): (BinaryOperator, Location),
+        identity: Option<OperatorRef>,
+        config: &SourceUse,
+        (read, left, right): (Option<Expr>, SourceUse, SourceUse),
+    ) -> (ExprKind, Type) {
+        // Configuration of an operator the program does not have.
+        let Some(identity) = identity else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.report_site(
+            identity,
+            config.at(),
+            at,
+            crate::selections::Form::Binary,
+            Some(&BOOL),
+        );
+        let what = format!("an operand of `{}`", operator.symbol());
+        let reported = self.results.diagnostics.len();
+        let first = match read {
+            Some(first) => first,
+            None => self.read_source(&left, Some(&BOOL)),
+        };
+        let first = self.fit(first, &BOOL, &what);
+        let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
+        let second = if self.modes.graph() {
+            self.configured_operand(operator, &first, &right, &what)
+        } else {
+            self.guarded_operand(operator, &first, &right, &what)
+        };
+        let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
+        let faulty = faulty || self.results.diagnostics.len() != reported;
+        self.configured_call(
+            Form::Binary(operator),
+            (identity, at),
+            (given, entries, faulty),
+        )
+    }
+
+    /// The right operand of a configured connective in a graph. EXPR-6:
+    /// only a link of two values skips it, so `left` guards it only where
+    /// both are values. The call of a link with a connection evaluates
+    /// both. As in [`Typer::graph_logic`], a probe learns the category,
+    /// and a tree of links is read again once, not once for each level.
+    /// The guarded reading must be a value too, or it is taken back.
+    fn configured_operand(
+        &mut self,
+        operator: BinaryOperator,
+        left: &Expr,
+        right: &SourceUse,
+        what: &str,
+    ) -> Expr {
+        let probing = self.modes.probing_logic();
+        if !probing && self.category(left) == ValueCategory::Value {
+            let mark = self.mark();
+            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
+                typer.read_source(right, Some(&BOOL))
+            });
+            let guarded = self.category(&probe) == ValueCategory::Value;
+            if !self.may_reread() {
+                return self.fit(probe, &BOOL, what);
+            }
+            self.take_back(mark, false);
+            if guarded {
+                let mark = self.mark();
+                let second = self.guarded_operand(operator, left, right, what);
+                // GEN-5: a narrowed operand may select another candidate,
+                // one that gives a connection. The link then evaluates both
+                // operands, so the guard's reading does not stand. With the
+                // allowance spent the construct is rejected already.
+                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
+                    return second;
+                }
+                self.take_back(mark, false);
+            }
+        }
+        let second = self.read_source(right, Some(&BOOL));
+        self.fit(second, &BOOL, what)
+    }
+
+    /// EXPR-13: `!{option: value} operand`, the configuration first.
+    fn configured_not(
+        &mut self,
+        identity: Option<OperatorRef>,
+        at: Location,
+        config: &SourceUse,
+        operand: SourceUse,
+    ) -> (ExprKind, Type) {
+        // Configuration of an operator the program does not have.
+        let Some(identity) = identity else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.report_site(
+            identity,
+            config.at(),
+            at,
+            crate::selections::Form::Unary,
+            Some(&BOOL),
+        );
+        let operator = UnaryOperator::Not;
+        let reported = self.results.diagnostics.len();
+        let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
+        let value = self.read_source(&operand, Some(&BOOL));
+        let value = self.fit(value, &BOOL, "the operand of `!`");
+        let faulty = faulty || self.results.diagnostics.len() != reported;
+        self.configured_call(
+            Form::Unary(operator),
+            (identity, at),
+            (vec![Given::read(0, operand, value)], entries, faulty),
+        )
+    }
+
+    /// The call of `identity` that a configured Boolean symbol is, its
+    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20).
+    ///
+    /// Among connections it is the call by name with the same options. A
+    /// link of values short-circuits (EXPR-6), and only a candidate a
+    /// program declares has an option to configure: nothing says yet what
+    /// that one gives where the left operand decides, so once it is
+    /// selected the form is left unread, which no target writes.
+    fn configured_call(
+        &mut self,
+        form: Form,
+        (identity, at): (OperatorRef, Location),
+        (mut operands, entries, faulty): (Vec<Given>, Vec<Given>, bool),
+    ) -> (ExprKind, Type) {
+        let values = !self.modes.graph()
+            || operands
+                .iter()
+                .all(|given| self.category(&given.value) == ValueCategory::Value);
+        let reported = self.results.diagnostics.len();
+        let (kind, ty) = match form {
+            Form::Unary(operator) => self.negation(
+                (operator, at),
+                Some(identity),
+                operands.remove(0),
+                (entries, faulty, true),
+                Some(&BOOL),
+            ),
+            Form::Binary(operator) => {
+                let right = operands.remove(1);
+                self.symbol(
+                    (operator, at),
+                    Some(identity),
+                    (operands.remove(0), right),
+                    (entries, faulty, true),
+                    Some(&BOOL),
+                )
+            }
+            Form::Named => unreachable!("a Boolean symbol has an operator token"),
+        };
+        let selected = matches!(
+            kind,
+            ExprKind::Call {
+                callee: Callee::Candidate { .. },
+                ..
+            }
+        );
+        if values && selected && !faulty && self.results.diagnostics.len() == reported {
+            return (ExprKind::Unread, BOOL);
+        }
+        (kind, ty)
     }
 
     /// EXPR-6 and OPS-5: a graph gives every operand to the selected
@@ -552,12 +817,20 @@ impl<'a> Typer<'a> {
             if let Form::Binary(operator) = form
                 && scalar
             {
-                let mut nodes = given.into_iter().map(Given::into_source);
-                let first = nodes.next().expect("a Boolean connective has operands");
-                let first = self.read_source(&first, Some(&BOOL));
-                let value = nodes.fold(first, |left, right| {
-                    self.scalar_logic(operator, left, &right)
+                let nodes = given.into_iter().map(Given::into_source);
+                let sources: Vec<_> = nodes.collect();
+                let (first, rest) = sources
+                    .split_first()
+                    .expect("a Boolean connective has operands");
+                let first = self.read_source(first, Some(&BOOL));
+                let value = rest.iter().fold(first, |left, right| {
+                    self.scalar_logic(operator, left, right)
                 });
+                if links_bools(&value, operator, sources.len())
+                    && let Some(selected) = self.scalar_selection(form, identity, at, sources)
+                {
+                    return selected;
+                }
                 return (value.kind, BOOL);
             }
             // A temporal outer form still reads scalar subtrees with their
@@ -697,15 +970,9 @@ impl<'a> Typer<'a> {
         at: Location,
         given: Vec<Given>,
     ) -> (ExprKind, Type) {
-        let (text, what) = match form {
-            Form::Binary(operator) => (
-                operator.symbol(),
-                format!("an operand of `{}`", operator.symbol()),
-            ),
-            Form::Unary(operator) => (
-                operator.symbol(),
-                format!("the operand of `{}`", operator.symbol()),
-            ),
+        let what = match form {
+            Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
+            Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
             Form::Named => unreachable!("a Boolean symbol has an operator token"),
         };
         let reported = self.results.diagnostics.len();
@@ -725,6 +992,12 @@ impl<'a> Typer<'a> {
             .iter()
             .all(|given| self.category(&given.value) == ValueCategory::Value)
         {
+            let sources = given.iter().map(|given| given.source().clone()).collect();
+            if given.iter().all(|given| given.value.ty == BOOL)
+                && let Some(selected) = self.scalar_selection(form, identity, at, sources)
+            {
+                return selected;
+            }
             let mut operands = given.into_iter().map(|given| given.value);
             let first = operands.next().expect("a Boolean symbol has operands");
             let kind = match form {
@@ -741,15 +1014,7 @@ impl<'a> Typer<'a> {
             };
             return (kind, BOOL);
         }
-        let symbol = Symbol {
-            form,
-            text,
-            at,
-            rule: "OPS-5",
-            unjudged: BOOL,
-            place: Some(BOOL),
-        };
-        self.call_symbol(symbol, identity, given)
+        self.call_symbol(boolean_symbol(form, at), identity, given)
     }
 
     /// A symbol between two operands, as the call of the operator it
@@ -787,18 +1052,26 @@ impl<'a> Typer<'a> {
             operator,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
         );
+        let logic = matches!(operator, Op::And | Op::Or);
         let symbol = Symbol {
             form: Form::Binary(operator),
             text: operator.symbol(),
             at,
             rule: if comparison || matches!(operator, Op::Compare) {
                 "OPS-2"
+            } else if logic {
+                "OPS-5"
             } else {
                 "OPS-1"
             },
             // What the symbol gives when no candidate is selected: a
-            // comparison is a bool whichever candidate it is.
-            unjudged: if comparison { BOOL } else { Type::Unknown },
+            // comparison is a bool whichever candidate it is, and so is a
+            // Boolean form.
+            unjudged: if comparison || logic {
+                BOOL
+            } else {
+                Type::Unknown
+            },
             place: place.filter(|place| !open(place)).cloned(),
         };
         // A nullable operand of `==` or `!=` is a test of presence, or a
@@ -971,6 +1244,7 @@ impl<'a> Typer<'a> {
     pub(super) fn settle_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
         match kind {
             ExprKind::DeferredNegation {
+                operator,
                 identity,
                 at,
                 expected,
@@ -978,11 +1252,21 @@ impl<'a> Typer<'a> {
                 configuration,
                 operand,
             } if whole(&operand.ty) => {
-                let only = Given::read(0, self.symbol_operand(*operand_at)?, (**operand).clone());
+                let mut only =
+                    Given::read(0, self.symbol_operand(*operand_at)?, (**operand).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
+                if *operator == UnaryOperator::Not {
+                    only.value = self.fit(only.value, &BOOL, "the operand of `!`");
+                    let given = (vec![only], entries, false);
+                    return Some(self.configured_call(
+                        Form::Unary(*operator),
+                        (*identity, *at),
+                        given,
+                    ));
+                }
                 Some(self.negation(
+                    (*operator, *at),
                     Some(*identity),
-                    *at,
                     only,
                     (entries, false, !configuration.is_empty()),
                     expected.as_deref(),
@@ -998,9 +1282,21 @@ impl<'a> Typer<'a> {
                 left,
                 right,
             } if whole(&left.ty) && whole(&right.ty) => {
-                let left = Given::read(0, self.symbol_operand(operands[0])?, (**left).clone());
-                let right = Given::read(1, self.symbol_operand(operands[1])?, (**right).clone());
+                let mut left = Given::read(0, self.symbol_operand(operands[0])?, (**left).clone());
+                let mut right =
+                    Given::read(1, self.symbol_operand(operands[1])?, (**right).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
+                if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
+                    let what = format!("an operand of `{}`", operator.symbol());
+                    left.value = self.fit(left.value, &BOOL, &what);
+                    right.value = self.fit(right.value, &BOOL, &what);
+                    let given = (vec![left, right], entries, false);
+                    return Some(self.configured_call(
+                        Form::Binary(*operator),
+                        (*identity, *at),
+                        given,
+                    ));
+                }
                 Some(self.symbol(
                     (*operator, *at),
                     Some(*identity),
@@ -1381,20 +1677,23 @@ impl<'a> Typer<'a> {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place
-                && let Some(payload) = other.and_then(tuple_beside)
+                && let Some(payload) =
+                    other.and_then(|other| written_beside(operand.source(), other))
                 && whole(&payload)
                 && !open(&payload)
-                && this.takes_shape(operand.source(), &payload)
+                && (!matches!(payload, Type::Tuple(_))
+                    || this.takes_shape(operand.source(), &payload))
                 && this.reads_as(operand.source(), &payload)
             {
-                // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
-                // is expected", and `==` compares two values of one
+                // TYPE-14, EXPR-5, EXPR-8, EXPR-9: "A `T` is a value where
+                // a `T?` is expected", and `==` compares two values of one
                 // type (OPS-2): a tuple written out beside a `T?` of a
                 // tuple that takes its shape and reads as it is read as it, so its
                 // entries are fitted to the positions (a `null` among
-                // them included). A sequence written out beside a `T?`
-                // is #1756. Beside a tuple's delta it is read as the
-                // delta's `updated`, which that takes (TYPE-16d).
+                // them included). So is a list, a set or a dictionary
+                // written out beside a `T?` of its kind: `xs == []`.
+                // Beside a tuple's delta a tuple is read as the delta's
+                // `updated`, which that takes (TYPE-16d).
                 let value = this.read_source(operand.source(), Some(&payload));
                 match other {
                     Some(Type::Nullable(whole)) => super::fit::as_tuple_delta(value, whole),
@@ -1442,8 +1741,8 @@ impl<'a> Typer<'a> {
     /// or a `list<i64, 1>` position. One that does not fit leaves the
     /// tuple read as written, with its own rejection: `(null, 3, 4)`
     /// beside a two-position payload, or `([null], 4)` beside a
-    /// dictionary position (TYPE-14, EXPR-8, EXPR-9). Only a tuple's
-    /// positions are fitted so; a top-level sequence is #1756.
+    /// dictionary position (TYPE-14, EXPR-8, EXPR-9). A sequence that is
+    /// no tuple's entry is `written_collection`'s.
     fn takes_shape(&mut self, node: &SourceUse, ty: &Type) -> bool {
         let node = node.ungrouped();
         if !written_tuple(&node) {
@@ -2005,9 +2304,46 @@ fn never_null(ty: &Type) -> bool {
     }
 }
 
-/// True for a link of a chain of binary operators that is not read:
-/// `&&` or `||` with configuration.
-fn unread_link(node: &SourceUse) -> bool {
+/// An unconfigured `&&`, `||` or `!`, or a chain, as the call it is
+/// (EXPR-20, OPS-5).
+fn boolean_symbol(form: Form, at: Location) -> Symbol {
+    let text = match form {
+        Form::Binary(operator) => operator.symbol(),
+        Form::Unary(operator) => operator.symbol(),
+        Form::Named => unreachable!("a Boolean symbol has an operator token"),
+    };
+    Symbol {
+        form,
+        text,
+        at,
+        rule: "OPS-5",
+        unjudged: BOOL,
+        place: Some(BOOL),
+    }
+}
+
+/// True where `value`, `operands` operands that [`scalar_link`] joined by
+/// `operator`, holds only bools: one that is not has been reported, and
+/// nothing is selected for it (ERR-9).
+fn links_bools(value: &Expr, operator: BinaryOperator, operands: usize) -> bool {
+    let mut link = value;
+    for _ in 1..operands {
+        match &link.kind {
+            ExprKind::Binary {
+                operator: joined,
+                left,
+                right,
+                ..
+            } if *joined == operator && right.ty == BOOL => link = left,
+            _ => return false,
+        }
+    }
+    link.ty == BOOL
+}
+
+/// True for `&&` or `||` with configuration, which is a call of its own
+/// two operands and no link of the chain it stands in.
+fn configured_link(node: &SourceUse) -> bool {
     node.configured() && logical_operator(node).is_some()
 }
 
@@ -2057,6 +2393,18 @@ fn tuple_beside(other: &Type) -> Option<Type> {
     }
 }
 
+/// What `node`, written out beside an operand of type `other`, is read as:
+/// a tuple as [`tuple_beside`] says, and a list, a set or a dictionary as
+/// the payload of a `T?` of its kind (TYPE-14, EXPR-9).
+fn written_beside(node: &SourceUse, other: &Type) -> Option<Type> {
+    tuple_beside(other).or_else(|| match other {
+        Type::Nullable(payload) if written_collection(node, payload) => {
+            Some(payload.as_ref().clone())
+        }
+        _ => None,
+    })
+}
+
 /// The type an operand of `ty` beside one of `other` has once it is in
 /// the form [`Typer::operand_form`] gives it, beside no `null`, with
 /// nothing read: a result's T beside an operand that is no result
@@ -2066,6 +2414,16 @@ fn operand_type(ty: &Type, other: &Type) -> Type {
         return ty.clone();
     }
     super::forms::received_type(ty, |_| false).clone()
+}
+
+/// EXPR-9: true for a sequence or braces written out beside a value of a
+/// list, a set or a dictionary, which can say what it holds.
+fn written_collection(node: &SourceUse, ty: &Type) -> bool {
+    matches!(ty, Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+        && matches!(
+            node.ungrouped().view().aggregate(),
+            Some(kind) if !matches!(kind, Aggregate::Product)
+        )
 }
 
 /// True when an expression is the literal `null`, in parentheses or not.
@@ -2078,19 +2436,25 @@ fn is_implied_member(node: &SourceUse) -> bool {
     node.ungrouped().implied()
 }
 
-/// Check the visibility of the Boolean identity once at the outer link
+/// The Boolean identity, told once at the outer link
 /// of an unparenthesized chain (the generics chapter). A grouped link
 /// has a parenthesis node between it and the surrounding operator.
 fn logical_identity(node: &SourceUse, operator: BinaryOperator) -> Option<&'static str> {
-    let same_link = |part: SourceUse| logical_operator(&part) == Some(operator);
-    if node.parent().is_some_and(|parent| {
-        logical_operator(&parent) == Some(operator) && parent.parts().any(|part| part == *node)
-    }) {
+    let same_link =
+        |part: &SourceUse| logical_operator(part) == Some(operator) && !configured_link(part);
+    if node
+        .parent()
+        .is_some_and(|parent| same_link(&parent) && parent.parts().any(|part| part == *node))
+    {
         return None;
     }
     Some(logical_call(
         operator,
-        if node.parts().any(same_link) { 3 } else { 2 },
+        if node.parts().any(|part| same_link(&part)) {
+            3
+        } else {
+            2
+        },
     ))
 }
 
@@ -2104,7 +2468,7 @@ fn logical_operands(node: &SourceUse, operator: BinaryOperator) -> Vec<SourceUse
     let mut pending = vec![node.clone()];
     let mut operands = Vec::new();
     while let Some(node) = pending.pop() {
-        if logical_operator(&node) == Some(operator) && !unread_link(&node) {
+        if logical_operator(&node) == Some(operator) && !configured_link(&node) {
             pending.extend(node.parts().collect::<Vec<_>>().into_iter().rev());
         } else {
             operands.push(node);
