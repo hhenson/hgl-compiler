@@ -1184,6 +1184,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
+        let mut start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1203,14 +1204,18 @@ impl Parser<'_> {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
                 }
+                parser.header_read(&mut start);
                 parser.body_block();
+                parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
                 if !parser.at(KwElse) || parser.nl() {
                     break;
                 }
                 parser.bump();
                 if !(parser.at(KwIf) && !parser.cut()) {
+                    parser.header_read(&mut start);
                     parser.body_block();
+                    parser.block_read(&mut start);
                     break;
                 }
             }
@@ -1218,6 +1223,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
+        self.drop_misread_header(&start, false);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is

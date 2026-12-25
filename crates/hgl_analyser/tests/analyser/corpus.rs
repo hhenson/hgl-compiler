@@ -648,22 +648,16 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 );
             }
         }
-        // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
-        if module == "examples.selectors" {
-            let later = declaration_lines(first_text, "later");
-            let warning_line = checked
-                .findings
+        // UNIT-12: this example's local `keys` hides the prelude's, and the
+        // specification has no annotation for a warning (hgl_spec#369).
+        if module == "examples.type_text" {
+            let hiding = split_lines(first_text)
                 .iter()
-                .find_map(|finding| {
-                    if finding.code != "warning/node.no_activation" {
-                        return None;
-                    }
-                    let line_num: usize = finding.at.rsplit(':').nth(1)?.parse().ok()?;
-                    later.contains(&line_num).then_some(line_num)
-                })
-                .expect("examples.selectors later should warn node.no_activation (#1583)");
+                .position(|line| line.contains("let keys: set<Type>"))
+                .expect("`examples.type_text` still has the local `keys`");
             expected.push(format!(
-                "{first_file}:{warning_line} warning/node.no_activation"
+                "{first_file}:{} warning/name.hides_declaration",
+                hiding + 1
             ));
         }
         expected.sort();

@@ -578,6 +578,9 @@ pub struct Module {
     pub(crate) hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
     /// Binder site for each resolved reference to a local that hides a callable (UNIT-12).
     pub(crate) hidden_callable_sites: HashMap<TermKey, Site>,
+    /// Each `let`, `var`, `state`, `cache` and `inject` that hides a name
+    /// from outside its body, in the order resolution met them (UNIT-12).
+    pub(crate) hidden_declarations: Vec<HiddenDeclaration>,
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
@@ -824,6 +827,23 @@ pub struct Import {
     /// The position of that module in [`Program::modules`]; `None` when
     /// no file names it.
     pub module: Option<usize>,
+}
+
+/// A local that takes the name of a module declaration, of a `use` of its
+/// file or of a prelude declaration, as resolution bound it (UNIT-12).
+#[derive(Debug, Clone)]
+pub(crate) struct HiddenDeclaration {
+    /// The function, test or statement the local is bound in.
+    pub(crate) owner: OwnerId,
+    /// The name both have.
+    pub(crate) name: Box<str>,
+    /// Where the local is bound.
+    pub(crate) at: Location,
+    /// Where the other is declared, or the `use` that binds it.
+    pub(crate) hidden: Location,
+    /// True where the other is a function or an operator. A local of a
+    /// function type then has `name.hides_function` as its one warning.
+    pub(crate) callable: bool,
 }
 
 /// The two forms of `use` (UNIT-2).
