@@ -779,7 +779,7 @@ fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
         return false;
     };
-    let declared = &scope.body.locals[local].ty;
+    let declared = scope.body.locals[local].ty.omission_removed();
     emitter.role(local) == Role::Input
         && !matches!(declared, Type::Atomic(_))
         && matches!(

@@ -776,7 +776,9 @@ pub(super) fn declared_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> 
     }
     match &value.kind {
         ExprKind::BoundChild(local) => match &locals[*local].ty {
-            Type::Endpoint(declared) => Some(declared.as_ref().clone()),
+            // TYPE-14: a `?` that says the input may be left out is no part of
+            // the endpoint's type.
+            Type::Endpoint(declared) => Some(declared.omission_removed().clone()),
             _ => None,
         },
         ExprKind::Field { base, member } => emitter

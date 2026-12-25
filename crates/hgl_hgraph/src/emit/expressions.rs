@@ -61,6 +61,9 @@ impl Emitter<'_> {
         if let Some(local) = value.local_read()
             && let Some(written) = self.reader_value(scope, local, value.is_narrowed(), value.at)
         {
+            // TIME-1, ERR-12: the consumer's read of its input, which may fail.
+            scope.read = true;
+            scope.acted = true;
             return written;
         }
         if let Some(written) = self.form_expression(scope, value) {
@@ -73,7 +76,16 @@ impl Emitter<'_> {
             scope.read = true;
         }
         match &value.kind {
-            ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
+            ExprKind::Literal(literal) => {
+                // LEX-12: an offset left out is found where it is evaluated,
+                // which may warn (ERR-10).
+                if let Value::Temporal(temporal) = literal
+                    && temporal.leaves_out_offset()
+                {
+                    scope.acted = true;
+                }
+                self.literal(literal, &value.ty, value.at)
+            }
             ExprKind::Local(local) => scope.local(*local),
             // ERR-12: a binding a test has proved is not null is read as
             // its payload, which the optional it holds gives.
@@ -471,9 +483,11 @@ impl Emitter<'_> {
             }
             // ERR-5, ERR-12 and ERR-15: the HIR records the form
             // and where a failure goes. Read it at this expression:
-            // conditional and earlier effects retain their order.
+            // conditional and earlier effects retain their order. Each may
+            // fail here, so nothing after it is evaluated ahead (EXPR-2).
             ExprKind::Raised { result, raise } => {
                 let result = self.expression(scope, result);
+                scope.acted = true;
                 self.result_value(*raise, &result, value.at)
             }
             ExprKind::OrNull { result, .. } => {
@@ -486,10 +500,12 @@ impl Emitter<'_> {
                 ..
             } => {
                 let operand = self.expression(scope, operand);
+                scope.acted = true;
                 self.nullable_payload(*raise, &operand, &value.ty, value.at)
             }
             ExprKind::PresentChild(read) => {
                 let operand = self.expression(scope, read);
+                scope.acted = true;
                 self.nullable_payload(Raise::Execution, &operand, &value.ty, value.at)
             }
             // An eval is the Tests family's (`forms`), which answers

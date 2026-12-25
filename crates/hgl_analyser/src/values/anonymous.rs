@@ -688,7 +688,8 @@ fn read_as_endpoints(body: &mut Body, endpoints: &HashSet<LocalId>, stopping: bo
             operation,
             inputs: Some(inputs),
         } = &expression.kind
-            && inputs.iter().any(|input| endpoints.contains(input))
+            && !inputs.is_empty()
+            && inputs.iter().all(|input| endpoints.contains(input))
         {
             *expression = if stopping && *operation == EndpointOperation::IsActive {
                 // TIME-5: "Every input is passive in `stop`".

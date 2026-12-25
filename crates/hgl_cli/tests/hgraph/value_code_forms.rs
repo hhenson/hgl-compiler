@@ -18,12 +18,13 @@ fn runs(name: &str, source: &str, count: usize) {
     let file = write(&root, &format!("demo.{name}.hgl"), source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
     assert!(
         stdout.ends_with(&format!(
             "executable cases: {count} passed, 0 failed, 0 not run\n"
         )),
-        "{stdout}{}",
-        text(&output.stderr)
+        "{stdout}{stderr}"
     );
 }
 
@@ -34,7 +35,7 @@ fn values_with_an_arm_that_returns_run_on_the_sdk() {
     runs(
         "returning_values",
         include_str!("../fixtures/demo.returning_values.hgl"),
-        4,
+        5,
     );
 }
 
@@ -71,7 +72,7 @@ fn optional_windows_and_atomics_run_on_the_sdk() {
     runs(
         "left_out_inputs",
         include_str!("../fixtures/demo.left_out_inputs.hgl"),
-        15,
+        17,
     );
 }
 
@@ -92,10 +93,11 @@ fn lifted_patterns_run_on_the_sdk() {
     let kept_at = argument(&kept);
     let output = hgl_in(&[&arguments[..], &[&kept_at]].concat(), &[], &[]);
     let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
     assert!(
         stdout.contains("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}{}",
-        text(&output.stderr)
+        "{stdout}{stderr}"
     );
     let results = root.join("results");
     for (case, expected) in [

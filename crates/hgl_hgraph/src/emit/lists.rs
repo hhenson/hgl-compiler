@@ -492,7 +492,7 @@ impl Emitter<'_> {
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
-                    scope.body.locals[*local].ty,
+                    scope.body.locals[*local].ty.omission_removed(),
                     Type::RollingWindow { .. } | Type::Atomic(_)
                 )
         });

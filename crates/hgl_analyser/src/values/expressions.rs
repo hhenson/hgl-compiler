@@ -1116,9 +1116,11 @@ impl<'a> Typer<'a> {
             Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
             ty => ty,
         };
+        // TYPE-14: a `?` that says an input may be left out is no nullable,
+        // so a test of `atomic<V?>?` proves nothing of that `?`.
         let refinable = |local: LocalId| {
             immutable(local)
-                && (matches!(payload(local), Type::Nullable(_))
+                && (matches!(payload(local).omission_removed(), Type::Nullable(_))
                     || matches!(payload(local), Type::Unknown) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary

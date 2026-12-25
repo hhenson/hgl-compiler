@@ -1,5 +1,5 @@
 module demo.returning_values
-# eval-run: compiler, 4 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
+# eval-run: compiler, 5 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
 
 # CTRL-10, CTRL-5: `return` in an arm leaves the function, and another arm gives the value.
 const fn returned_branch(open: bool) -> i64 {
@@ -107,3 +107,24 @@ test all {
     assert text(0) == "late!"
 }
 test hooks { assert eval hook([1, -1, 3]) == [2, 0, 6] }
+
+# EXPR-2: what stands before the arm that returns cannot fail, as a read that a
+# test has proved, and what stands after it is not evaluated where it returns.
+const fn present(flag: bool, x: i64?) -> i64 {
+    if x == null { return 0 }
+    return x + (if flag { return 10 } else { 1 })
+}
+const fn payload(flag: bool, r: result<i64, error>) -> i64 {
+    if is_err(r) { return 0 }
+    return r.value + (if flag { return 10 } else { 1 })
+}
+const fn before(flag: bool, x: i64?) -> i64 => (if flag { return 10 } else { 1 }) + x
+test in_order {
+    assert present(true, 1) == 10
+    assert present(false, 1) == 2
+    assert present(true) == 0
+    assert payload(false, ok(4)) == 5
+    assert before(true) == 10
+    assert before(false, 3) == 4
+    assert raises("value.null") { before(false) }
+}

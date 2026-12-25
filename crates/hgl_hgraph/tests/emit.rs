@@ -65,6 +65,8 @@ mod private_natives;
 mod providers;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/returning_values.rs"]
+mod returning_values;
 #[path = "emit/same_state.rs"]
 mod same_state;
 #[path = "emit/services.rs"]
