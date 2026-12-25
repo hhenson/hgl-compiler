@@ -667,7 +667,7 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             };
-            let settled = !expected.is_some_and(open);
+            let settled = !expected.is_some_and(|ty| self.place_settles_late(ty));
             return self.construct(name, list, module, declaration, given, settled);
         }
         // TYPE-7: "A call of the enum's name constructs a member."
@@ -1757,7 +1757,7 @@ impl<'a> Typer<'a> {
             slots: &slots,
             patterns: patterns.iter().collect(),
             generics,
-            settled: !computed && !expected.is_some_and(open),
+            settled: !computed && !expected.is_some_and(|ty| self.place_settles_late(ty)),
             aside: &value_names,
             values: &values,
             written_pack: written_pack
@@ -1784,8 +1784,14 @@ impl<'a> Typer<'a> {
             type_packs: reflected,
             value_prefixes,
             rejected_dependent,
-            reopened: _,
+            reopened,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        // GEN-2, GEN-7: the graph instance decides these.
+        for (generic, found) in generics.iter().zip(&mut found) {
+            if reopened.contains(&generic.at) {
+                *found = None;
+            }
+        }
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
@@ -2019,7 +2025,7 @@ impl<'a> Typer<'a> {
         // parameter the result does not name is never resolved that
         // way, so it is reported here: the `N` of
         // `tag<const N: i64>(x: i64) -> i64` in `same(tag(1), 2)`.
-        let place_unknown = expected.is_some_and(open);
+        let place_unknown = expected.is_some_and(|ty| self.place_settles_late(ty));
         let unresolved: Vec<&str> = generics
             .iter()
             .zip(&found)
@@ -2222,6 +2228,13 @@ impl<'a> Typer<'a> {
             return (kind, Type::Unknown);
         }
         (kind, ty)
+    }
+
+    /// GEN-7: whether the type `place` that a call is given to may yet say
+    /// more: none of it is known, or in a generic graph a part of it is not.
+    fn place_settles_late(&self, place: &Type) -> bool {
+        open(place)
+            || self.modes.graph() && !self.env.signature.generics.is_empty() && !whole(place)
     }
 
     /// FN-1 and TYPE-12: an ordinary position of a value function
@@ -2910,10 +2923,13 @@ impl<'a> Typer<'a> {
                     (offered, judged)
                 };
                 // EXPR-9: where the entries of a list fit the first one,
-                // its type is that of the list.
+                // its type is that of the list, if nothing else gives one.
                 let offered = match offer(Some(&Type::Unknown)).0 {
                     open if !whole(&open) => match offer(None) {
-                        (alone, false) if whole(&alone) => alone,
+                        (alone, false) if whole(&alone) => {
+                            source.last = true;
+                            alone
+                        }
                         _ => open,
                     },
                     offered => offered,
@@ -2991,7 +3007,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2, TYPE-5: a struct so built can have another type than `slot` has
-    /// there, which is reported. One that takes a type from its place is read in it instead.
+    /// there, which is reported, as can one whose place is a bare parameter. One
+    /// that takes a type from its place is read in it instead.
     fn report_own_constructor(
         &mut self,
         argument: &mut hir::Argument,
@@ -3002,7 +3019,13 @@ impl<'a> Typer<'a> {
         let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
             return false;
         };
-        if !self.builds_another(pattern, (&slot.ty, offer), given)
+        // GEN-2: one given to a bare `T` that is a struct is read for what it
+        // would widen `T` to, and keeps that reading.
+        let kept = super::unification::bare_parameter(pattern, given.0).is_some()
+            && matches!((&slot.ty, offer), (Type::Named { .. }, Type::Named { .. }))
+            && !super::candidates::typed_by_place(node)
+            && !self.admits(&slot.ty, offer);
+        if !(kept || self.builds_another(pattern, (&slot.ty, offer), given))
             || has_ordered_block(node)
             || super::inference::contains_contextual_leaf(self.env.program, node)
         {
@@ -3242,6 +3265,8 @@ impl<'a> Typer<'a> {
         let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
         let mut evidence = Vec::new();
         let mut inputs: Vec<(Type, Type, &[usize])> = Vec::new();
+        // GEN-2, EXPR-9: these decide only what the others leave open.
+        let mut last = Vec::new();
         for (slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
@@ -3251,7 +3276,12 @@ impl<'a> Typer<'a> {
                 match &source.offers {
                     None => return false,
                     Some(ty) if whole(ty) => {
-                        inputs.push((parameter.ty.clone(), ty.clone(), partial))
+                        let input = (parameter.ty.clone(), ty.clone(), partial);
+                        if source.last {
+                            last.push(input);
+                        } else {
+                            inputs.push(input);
+                        }
                     }
                     // Its parts can still say what the whole does not.
                     Some(_) => {
@@ -3277,6 +3307,7 @@ impl<'a> Typer<'a> {
                 inputs.push((parameter.ty.clone(), ty, &[]));
             }
         }
+        inputs.append(&mut last);
         for (pattern, actual, partial) in &inputs {
             let actual = actual.clone();
             let widenable = widenable_parameter(pattern, &signature.generics)

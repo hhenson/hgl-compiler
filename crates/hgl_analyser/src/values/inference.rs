@@ -11,7 +11,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::typed_by_place;
+use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::fit::{not_null, open, placed, whole};
 use super::forms::Taken;
@@ -29,7 +29,7 @@ use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, UnaryOperator, ValueCategory};
-use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
+use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
@@ -2157,7 +2157,7 @@ impl<'a> Typer<'a> {
         if let Some(generic) = widenable {
             let at = generics[generic].at;
             let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
-            let replayed = takes == Takes::Fields && unsettled && !fixed;
+            let replayed = unsettled && !fixed;
             if let Some((_, actual)) = widening_input(pattern, actual, generics)
                 && self.widen_or_reopen(&mut learned.found[generic], actual, replayed)
             {
@@ -2401,7 +2401,21 @@ impl<'a> Typer<'a> {
             .filter(|(pattern, _)| !mentions(pattern, &deferred))
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
+        // GEN-2, GEN-12: so may an earlier argument that settles late decide a
+        // type that such a tuple names beside its pack.
+        let held: Vec<_> = (0..generics.len())
+            .filter(|&index| {
+                let at = generics[index].at;
+                matches!(generics[index].kind, GenericKind::Type)
+                    && learned.found[index].is_none()
+                    && learned.late.contains(&at)
+                    && !given.source_contexts.iter().any(|ty| mentions(ty, &[at]))
+            })
+            .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
+        for index in held {
+            learned.found[index] = None;
+        }
         let captures =
             tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);
         let captures_width: Vec<(Location, usize)> = captures
@@ -2708,6 +2722,11 @@ impl<'a> Typer<'a> {
             traced,
             pack_typed: written_type.is_some(),
             placeless,
+            provisional: facts.is_some()
+                && placing.generic_body
+                && placing.takes == Takes::Parameters
+                && node.callee().is_some()
+                && reads_by_place(self.env.program, node),
         };
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
@@ -2731,11 +2750,21 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             let read = (position, &argument.value);
+            // GEN-2, EXPR-5: one that has a type already says what it is,
+            // and the place that an earlier argument settles can change it.
+            let offers = (facts.is_some()
+                && placing.takes == Takes::Parameters
+                && reads_by_place(self.env.program, node))
+            .then(|| {
+                self.inferred_from(slot.listed, &argument.value, placing.takes)
+                    .clone()
+            })
+            .filter(whole);
             placed.contextual.extend(self.keep_contextual(
                 node,
                 (pattern, places.generics),
                 read,
-                facts,
+                (facts, offers),
             ));
         }
         argument
@@ -2880,6 +2909,7 @@ impl<'a> Typer<'a> {
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
+                                || placing.generic_body && reads_by_place(program, node)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
@@ -2944,6 +2974,7 @@ impl<'a> Typer<'a> {
             traced,
             pack_typed,
             placeless,
+            provisional,
         } = *place;
         let (places, takes) = (placing.places, placing.takes);
         let Assigned {
@@ -2984,13 +3015,18 @@ impl<'a> Typer<'a> {
             {
                 given(value)
             }
+            value @ Some(_) if mentions(places.patterns[index], &placing.learned.reopened) => {
+                let place = (position, index);
+                self.reopened_field(place, (node, value), (slot, takes), contextual)
+            }
             Some(value) => given(self.fit_prepared_argument(value, slot, traced, takes)),
             None if traced && !pack_typed && slot.type_pack.is_some() => {
                 self.infer_trace_pack_argument(index, node, slot)
             }
             None if mentions(places.patterns[index], &placing.learned.reopened) => {
-                self.reopened_field((position, index), node, slot, contextual)
+                self.reopened_field((position, index), (node, None), (slot, takes), contextual)
             }
+            None if provisional => given(self.read_in_part(node, slot, takes)),
             None => self.argument(Some(index), node, Some((slot, traced)), takes),
         }
     }
@@ -3048,25 +3084,55 @@ impl<'a> Typer<'a> {
         replayed && self.may_widen(decided)
     }
 
-    /// GEN-1c, GEN-7: reads the field `node`, whose `slot` names a struct that
-    /// a later field can still widen. It is read as that struct, which a keyed
-    /// literal takes its fields from (TYPE-5). One that is another struct is
-    /// read alone, for the wider one may take both. The graph instance reads
-    /// it again in the place it then has. A block with statements is not read
+    /// GEN-2, EXPR-5: reads the call `node` where `slot` is known in part. The
+    /// part that has yet to settle can be what its own argument needs, so one
+    /// that does not fit is read alone, and judged in the settled place.
+    fn read_in_part(&mut self, node: &SourceUse, slot: &Slot, takes: Takes) -> Expr {
+        let reported = self.results.diagnostics.len();
+        let mark = self.mark();
+        let value = self.argument(None, node, Some((slot, false)), takes).value;
+        if self.results.diagnostics.len() == reported || !self.may_reread() {
+            return value;
+        }
+        self.take_back(mark, false);
+        self.read_source(node, Some(&Type::Unknown))
+    }
+
+    /// GEN-1c, GEN-7: reads the field or argument `node`, whose `slot` names a
+    /// struct that a later one can still widen. It is read as that struct,
+    /// which a keyed literal takes its fields from (TYPE-5). One that is
+    /// another struct is read alone, for the wider one may take both. The
+    /// graph instance reads it again in the place it then has. A block with statements is not read
     /// again, for they would run twice (CTRL-10): the instance fits the value
-    /// it has to that place.
+    /// it has to that place. `kept` is the reading of it already made.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
-        node: &SourceUse,
-        slot: &Slot,
+        (node, kept): (&SourceUse, Option<Expr>),
+        (slot, takes): (&Slot, Takes),
         contextual: &mut Vec<hir::ContextualArgument>,
     ) -> hir::Argument {
         let facts = self.argument_facts();
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
-        let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
-        if self.results.diagnostics.len() != reported
+        let settled = kept.is_some();
+        let mut argument = match kept {
+            Some(value) => hir::Argument {
+                parameter: Some(index),
+                pack: None,
+                value: if whole(&value.ty)
+                    && self.may_widen(&value.ty)
+                    && !self.admits(&slot.ty, &value.ty)
+                {
+                    value
+                } else {
+                    self.fit_prepared_argument(value, slot, false, takes)
+                },
+            },
+            None => self.argument(Some(index), node, Some((slot, false)), takes),
+        };
+        if !settled
+            && self.results.diagnostics.len() != reported
             && !node.ungrouped().view().keyed()
             && self.may_reread()
         {
@@ -3075,7 +3141,7 @@ impl<'a> Typer<'a> {
             argument.value = self.read_source(node, None);
             if self.results.diagnostics.len() != reported || !self.may_widen(&argument.value.ty) {
                 self.take_back(mark, false);
-                argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+                argument = self.argument(Some(index), node, Some((slot, false)), takes);
             }
         }
         if !has_ordered_block(node)
@@ -3089,6 +3155,7 @@ impl<'a> Typer<'a> {
                 facts,
                 partial: Vec::new(),
                 offers: Some(argument.value.ty.clone()),
+                last: false,
             });
         }
         argument
@@ -3266,17 +3333,19 @@ pub(super) fn infer_complete(
 impl Typer<'_> {
     /// EXPR-9, GEN-2b: keeps the argument `node`, read as `value`, for its
     /// graph instance to read again, where `facts` says that it waits for its
-    /// place and it still lacks a type or can never decide a pack.
+    /// place and it still lacks a type or can never decide a pack. One that
+    /// `offers` a type of its own is kept for the place alone.
     fn keep_contextual(
         &mut self,
         node: &SourceUse,
         (pattern, generics): (&Type, &[GenericParameter]),
         (position, value): (usize, &Expr),
-        facts: Option<Vec<hir::ArgumentFact>>,
+        (facts, offers): (Option<Vec<hir::ArgumentFact>>, Option<Type>),
     ) -> Option<hir::ContextualArgument> {
         let facts = facts?;
         let partial = partial_packs(node, pattern, generics);
-        if whole(&value.ty) && partial.is_empty() {
+        let settled = whole(&value.ty) && partial.is_empty();
+        if settled && offers.is_none() {
             return None;
         }
         self.retain_read(super::Read::Contextual, node.at(), node.view());
@@ -3285,7 +3354,8 @@ impl Typer<'_> {
             at: node.at(),
             facts,
             partial,
-            offers: None,
+            offers: offers.filter(|_| settled),
+            last: false,
         })
     }
 }
@@ -3447,6 +3517,41 @@ fn pack_bindings(
             return reachable;
         }
     }
+}
+
+/// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
+/// though it has one alone: the entries of an aggregate take theirs from it,
+/// and a generic value function or struct its arguments through the result.
+fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    if node.view().aggregate().is_some() {
+        return true;
+    }
+    // CTRL-10: a block and an `if` pass their place to their values.
+    let mut values = [node.tail().filter(|_| node.block())]
+        .into_iter()
+        .chain([true, false].map(|yes| node.branch(yes).filter(|_| node.conditional())))
+        .flatten()
+        .peekable();
+    if values.peek().is_some() {
+        return values.any(|value| {
+            is_integer_written(&value.ungrouped()) || reads_by_place(program, &value)
+        });
+    }
+    node.callee().is_some_and(|callee| {
+        matches!(program.binding_of(callee.owner, callee.used),
+        Some(Binding::Declarations { module, declarations }) if declarations.iter().all(|index| {
+            match &program.modules[*module].details[*index] {
+                Detail::Callable(signature) => {
+                    !signature.generics.is_empty()
+                        && program.modules[*module].declarations[*index].kind.role()
+                            == Some(Role::Value)
+                }
+                Detail::Struct(structure) => !structure.generics.is_empty(),
+                _ => false,
+            }
+        }))
+    })
 }
 
 /// Whether an argument has no complete type without its expected place.
@@ -3665,7 +3770,8 @@ struct Learned<'s> {
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
-    /// GEN-1c: the parameters a field can still widen in the instance.
+    /// GEN-1c, GEN-2: the parameters a field or an argument can still widen in
+    /// the instance.
     reopened: Vec<Location>,
     /// GEN-2b, GEN-7: packs a graph value that has yet to settle can
     /// still decide. One left open by settled inputs alone stays open.
@@ -3804,6 +3910,8 @@ struct ArgumentPlace<'r> {
     pack_typed: bool,
     /// True when nothing is expected of the argument.
     placeless: bool,
+    /// True for a generic call whose place the instance can still complete.
+    provisional: bool,
 }
 
 /// The arguments in their places, as [`Inferred`] gives them on.

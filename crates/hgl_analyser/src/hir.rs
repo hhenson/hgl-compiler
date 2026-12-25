@@ -1622,6 +1622,10 @@ pub struct ContextualArgument {
     /// The type it has with nothing expected of it, once its graph values
     /// settle: what it says of the callee's generic parameters (GEN-2).
     pub offers: Option<Type>,
+    /// True where it says so only of what no other argument decides: a list
+    /// whose entries differ, though they fit the first, has no type where one
+    /// may yet be expected of it (EXPR-9).
+    pub last: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
