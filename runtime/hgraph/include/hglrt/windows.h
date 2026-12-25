@@ -327,40 +327,6 @@ bool fn_valid(const WindowArrival<E>& arrival) {
     return arrival.pending().has_value() || fn_valid(arrival.published());
 }
 
-/// END-2 and TIME-7: a pending arrival is a modification this cycle.
-template <window_view E>
-bool fn_modified(const WindowArrival<E>& arrival) {
-    return arrival.pending().has_value() || fn_modified(arrival.published());
-}
-
-/// END-3 and END-9: a held arrival is the window's delta.
-template <window_view E>
-window_value_t<E> fn_delta_value(const WindowArrival<E>& arrival,
-                                 std::source_location where = std::source_location::current()) {
-    if (const auto& pending = arrival.pending(); pending) {
-        return *pending;
-    }
-    return fn_delta_value(arrival.published(), where);
-}
-
-/// END-3 and ERR-14: the same delta in its result form.
-template <window_view E>
-result<window_value_t<E>> fn_delta_value_checked(const WindowArrival<E>& arrival) {
-    if (const auto& pending = arrival.pending(); pending) {
-        return *pending;
-    }
-    return fn_delta_value_checked(arrival.published());
-}
-
-/// END-6 and TIME-7: a pending arrival was made in this evaluation.
-template <window_view E>
-std::optional<datetime> fn_last_modified(const WindowArrival<E>& arrival) {
-    if (arrival.pending()) {
-        return arrival.published().evaluation_time();
-    }
-    return fn_last_modified(arrival.published());
-}
-
 /// A read of a window's value in a hook or for a lifted helper (TYPE-11,
 /// END-9): "a `list<V>` of the values held, oldest first. Before the window
 /// is all valid that read fails with `value.unset_read`". hgraph reads the

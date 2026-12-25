@@ -1359,6 +1359,11 @@ impl<'a> Typer<'a> {
         }) {
             return call;
         }
+        // TIME-9: "`removed_value` of a window that is `out` or a place in it
+        // rejects with" the other reads of the node's own tick.
+        if removes(self.env.program, (module, declaration)) && self.removes_own(list) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         // The call an `eval` stands for is this one, and not one among
         // its arguments.
         let evaluating = self.modes.take_eval();
