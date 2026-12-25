@@ -32,13 +32,13 @@ use super::fit::{
 use super::held::{held_type, ordinary_place};
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
-use super::requirements::Naming;
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LocalId, UnaryOperator, Value,
     ValueCategory,
 };
+use crate::program::Naming;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
@@ -538,7 +538,7 @@ impl<'a> Typer<'a> {
         let of = self.project_pack_pass_type(&of, asked.at());
         let program = self.env.program;
         let held = &tested_type(program, &value.ty);
-        let naming = self.test_naming(node.at(), (&tested, held), (&asked, &of));
+        let naming = self.test_naming(node.at(), held, &of);
         if !whole(held) || !whole(&of) {
             return (ExprKind::Unread, boolean);
         }

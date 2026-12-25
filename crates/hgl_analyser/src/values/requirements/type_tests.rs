@@ -1,21 +1,22 @@
 //! `T is S` as a condition (EXPR-34, CTRL-16): which conditions hold a test of
 //! a type, the two types it compares in this reading, what the condition
-//! comes to, and how a test of a type or a value names a generic parameter. `control` selects the branch by it, and `expressions` gives a test
-//! its value. The relation is the one that a `requires` asks (GEN-3e).
+//! comes to, and how a test of a value names a generic parameter. `control`
+//! selects the branch by it, and `expressions` gives a test its value. The
+//! relation is the one that a `requires` asks (GEN-3e).
 
 use crate::body::Term;
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{Binder, CoreName, Head, Operand, Predicate};
-use crate::body::{Use, walk};
+use crate::body::origin::TokenSite;
+use crate::body::terms::{CoreName, Head, Operand, Predicate};
 use crate::constant::Fault;
-use crate::program::Binding;
+use crate::program::{LocalKind, Naming};
 use crate::type_facts::mentions_any;
-use crate::types::{Argument, ConstantValue, Detail, Scalar, Type};
-use crate::values::fit::is_or_inherits;
+use crate::types::{Argument, ConstantValue, Scalar, Type};
+use crate::values::fit::{is_or_inherits, whole};
+use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
-use std::collections::HashSet;
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -180,18 +181,6 @@ impl Typer<'_> {
     }
 }
 
-/// How a type that a test names, or that its value has, names a generic
-/// parameter where it is declared (EXPR-34, conditions 3 and 5).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::values) enum Naming {
-    /// It names none: each reading judges the test alike.
-    Nothing,
-    /// It names one, or what gives the type is its instance's to select.
-    Within,
-    /// The value's type is a type parameter.
-    Itself,
-}
-
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {
@@ -205,169 +194,91 @@ impl Naming {
 
 impl Typer<'_> {
     /// EXPR-34, conditions 3 and 5: what the declaration says of the test at
-    /// `at`, of a value and an S, each given with the type it has in this
-    /// reading. An instance's types name no parameter: it takes what the
-    /// declaration's own reading has recorded. Where that has left the branch
-    /// to its instances (GEN-7j) the types are looked up as they are written.
-    pub(in crate::values) fn test_naming(
-        &self,
-        at: Location,
-        (tested, held): (&SourceUse, &Type),
-        (asked, of): (&SourceUse, &Type),
-    ) -> Naming {
+    /// `at`, of a value of the type `held` and the S `of`, the types they have
+    /// in this reading. An instance's types name no parameter: it takes what
+    /// the declaration's own reading has recorded, by a trial in a branch that
+    /// is left to the instances ([`Typer::name_tests`]).
+    pub(in crate::values) fn test_naming(&self, at: Location, held: &Type, of: &Type) -> Naming {
         let program = self.env.program;
-        let (tested, asked) = if self.env.instance().is_empty() {
-            let tested = Naming::of(held);
-            program.declare_test(at, tested == Naming::Itself);
-            (tested, Naming::of(of))
-        } else if let Some(of_parameter) = program.declared_test(at) {
-            return if of_parameter {
-                Naming::Itself
-            } else {
-                Naming::Within
-            };
-        } else {
-            let asked = program.written_of(asked.owner, asked.used);
-            (
-                self.value_naming(tested, &mut HashSet::new()),
-                asked.map_or(Naming::Within, |written| Naming::of(&written.ty)),
-            )
-        };
-        match (tested, asked) {
+        if !self.env.instance().is_empty() {
+            // One that the declaration could not type rejects nothing.
+            return program.declared_test(at).unwrap_or(Naming::Within);
+        }
+        let naming = match (Naming::of(held), Naming::of(of)) {
             (Naming::Itself, _) => Naming::Itself,
             (Naming::Nothing, Naming::Nothing) => Naming::Nothing,
             _ => Naming::Within,
-        }
-    }
-
-    /// [`Naming`] of the type that the value written at `node` has in its
-    /// declaration. `seen` holds the bindings already looked at.
-    fn value_naming(&self, node: &SourceUse, seen: &mut HashSet<Location>) -> Naming {
-        if let Some(ty) = self.declared_type(node, seen) {
-            return Naming::of(&ty);
-        }
-        let named = node.operations().any(|part| match part.term() {
-            // What an operator or a call gives, an instance selects (GEN-7).
-            Term::Apply { head, .. } => !matches!(head, Head::Primitive(_)),
-            Term::Ref(_) => match self.env.program.binding_of(part.owner, part.used) {
-                Some(Binding::Local { at, .. }) => {
-                    seen.insert(*at) && self.binding_naming(&part, *at, seen) != Naming::Nothing
-                }
-                _ => false,
-            },
-            _ => false,
-        });
-        if named {
-            Naming::Within
-        } else {
-            Naming::Nothing
-        }
-    }
-
-    /// [`Typer::value_naming`] of the binding declared at `at`.
-    fn binding_naming(
-        &self,
-        used: &SourceUse,
-        at: Location,
-        seen: &mut HashSet<Location>,
-    ) -> Naming {
-        if let Some(ty) = self.binding_type(used, at, seen) {
-            return Naming::of(&ty);
-        }
-        match self.binding_source(used, at) {
-            Some((source, _)) => self.value_naming(&source, seen),
-            None => Naming::Within,
-        }
-    }
-
-    /// The type of `node` as its declaration writes it, where `node` is a name
-    /// and a written type says it.
-    fn declared_type(&self, node: &SourceUse, seen: &mut HashSet<Location>) -> Option<Type> {
-        let node = node.ungrouped();
-        if !node.is_name() {
-            return None;
-        }
-        match self.env.program.binding_of(node.owner, node.used)? {
-            Binding::Local { at, .. } => self.binding_type(&node, *at, seen),
-            Binding::Declarations { .. } => None,
-        }
-    }
-
-    /// The type of the binding declared at `at`: a parameter's, one written for
-    /// a local, that of the name it is initialized with, or an element's of a
-    /// list or set that a loop visits.
-    fn binding_type(
-        &self,
-        used: &SourceUse,
-        at: Location,
-        seen: &mut HashSet<Location>,
-    ) -> Option<Type> {
-        let module = self.env.module;
-        let own = (module.declarations.iter().zip(&module.details))
-            .find(|(declaration, _)| std::ptr::eq(*declaration, self.env.declaration));
-        if let Some((_, Detail::Callable(signature))) = own
-            && let Some(parameter) = signature.parameters.iter().find(|own| own.at == at)
-        {
-            return Some(parameter.ty.clone());
-        }
-        let (source, given) = self.binding_source(used, at)?;
-        match given {
-            Says::Type => {
-                let written = self.env.program.written_of(source.owner, source.used)?;
-                Some(written.ty.clone())
-            }
-            Says::Value => self.declared_type(&source, seen),
-            Says::Element => match self.declared_type(&source, seen)?.omission_removed() {
-                Type::List { element, .. } | Type::Set(element) => Some((**element).clone()),
-                _ => None,
-            },
-            Says::Part => None,
-        }
-    }
-
-    /// What says the type of the local declared at `at` in the body of `used`.
-    fn binding_source(&self, used: &SourceUse, at: Location) -> Option<(SourceUse, Says)> {
-        let declares = |binder: &Binder| {
-            let name = binder.name.as_ref();
-            name.is_some_and(|name| Location::new(self.env.file, name.span) == at)
         };
-        let body = used.body();
-        (walk::written(body, walk::roots(body)).into_iter()).find_map(|part| {
-            let part = used.to(Use {
-                term: part.term,
-                at: part.site,
-            });
-            match part.term() {
-                Term::Bind { binder } if declares(binder) => match binder.annotation {
-                    Some(written) => Some((part.child(written)?, Says::Type)),
-                    None => Some((part.child(binder.default?)?, Says::Value)),
-                },
-                Term::Iterate {
-                    domain, binders, ..
-                } if binders.iter().any(declares) => {
-                    let given = if binders.len() == 1 {
-                        Says::Element
-                    } else {
-                        Says::Part
-                    };
-                    Some((part.child(*domain)?, given))
-                }
-                _ => None,
-            }
-        })
+        if !self.modes.naming_tests() {
+            // The declaration judges it here, and an instance not again.
+            program.declare_test(at, naming.max(Naming::Within));
+        } else if whole(held) && whole(of) {
+            program.declare_test(at, naming);
+        }
+        naming
     }
-}
 
-/// How what [`Typer::binding_source`] finds says a local's type.
-enum Says {
-    /// It is the type, as written.
-    Type,
-    /// It is a value of the type.
-    Value,
-    /// It is what a loop visits with one name.
-    Element,
-    /// It is what a loop visits with two.
-    Part,
+    /// EXPR-34, conditions 3 and 5: reads each of `parts`, which is left to the
+    /// instances (GEN-7, GEN-7j), for what the types of the tests `x is S` in
+    /// it name in the declaration. An instance judges what the part does:
+    /// nothing else of this reading is kept.
+    pub(in crate::values) fn name_tests(
+        &mut self,
+        parts: impl IntoIterator<Item = SourceUse>,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        if !self.env.instance().is_empty() {
+            return;
+        }
+        for part in parts {
+            let tests_value = |inner: SourceUse| {
+                inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
+            };
+            if !part.operations().any(tests_value) {
+                continue;
+            }
+            let program = self.env.program;
+            let mark = self.mark();
+            let reports = self.results.diagnostics.len();
+            let rejected = program.rejected_instances.borrow().len();
+            let allowance = (self.rereads, self.spent);
+            self.with_position(Modes::NAMING_TESTS, true, |typer| read(typer, &part));
+            self.take_back(mark, false);
+            // The allowance that it spent is not the program's (EXPR-5).
+            (self.rereads, self.spent) = allowance;
+            self.results.drop_diagnostics(reports);
+            program.rejected_instances.borrow_mut().truncate(rejected);
+        }
+    }
+
+    /// [`Typer::name_tests`] of a whole body whose declaration takes a type
+    /// pack: what its ordinary reading has of an entry says no type (FN-19).
+    pub(in crate::values) fn name_pack_tests(
+        &mut self,
+        body: &SourceUse,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        let signature = self.env.signature;
+        let packs = (signature.parameters.iter())
+            .any(|parameter| parameter.type_pack(&signature.generics).is_some());
+        self.name_tests(packs.then(|| body.clone()), read);
+    }
+
+    /// [`Typer::name_tests`] of the passes over the keys of a type pack,
+    /// which only an instance has (GEN-17): `body` is read once, with `key`
+    /// as the name it binds.
+    pub(in crate::values) fn name_pass_tests(
+        &mut self,
+        key: &TokenSite,
+        body: Option<SourceUse>,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        let at = Location::new(self.env.file, key.span);
+        self.name_tests(body, |typer, body| {
+            typer.declare(&key.text, at, LocalKind::Iteration, Type::Unknown, true);
+            read(typer, body);
+        });
+    }
 }
 
 /// What a condition that is a constant expression comes to (CTRL-16).

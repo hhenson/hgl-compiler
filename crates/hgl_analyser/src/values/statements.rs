@@ -189,6 +189,9 @@ impl<'a> Typer<'a> {
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
+        self.name_pack_tests(&body, |typer, body| {
+            typer.check_body(body, result.as_ref(), at, &name);
+        });
         let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: self.flow.take_locals(),

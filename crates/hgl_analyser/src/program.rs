@@ -194,16 +194,29 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
-    /// The tests `x is S` that a declaration itself reads, each with whether
-    /// the type of `x` is a type parameter there. An instance, which reads
-    /// both types with its own arguments, rejects none of these and proves
-    /// nothing by such a one (EXPR-34, conditions 3 and 5).
-    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, bool>>,
+    /// How the types of each test `x is S` name a generic parameter where it
+    /// is declared, for its instances, which read both types with their own
+    /// arguments (EXPR-34, conditions 3 and 5).
+    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
     pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+}
+
+/// How the types of a test `x is S` name a generic parameter where it is
+/// declared (EXPR-34, conditions 3 and 5), in the order of what is left to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Naming {
+    /// Neither names one, and an instance judges the test: the declaration
+    /// has left the branch that holds it to its instances (GEN-7j).
+    Nothing,
+    /// One of them does, or the declaration has judged the test: no instance
+    /// rejects it.
+    Within,
+    /// The value's type is a type parameter: the test proves nothing either.
+    Itself,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as
@@ -309,15 +322,17 @@ impl Program {
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
 
-    /// Records the test at `at` as read in its declaration
-    /// ([`Program::declared_tests`]).
-    pub(crate) fn declare_test(&self, at: Location, of_parameter: bool) {
-        *self.declared_tests.borrow_mut().entry(at).or_default() |= of_parameter;
+    /// Records how the test at `at` names a generic parameter where it is
+    /// declared ([`Program::declared_tests`]): of two readings, the one that
+    /// says less of the test.
+    pub(crate) fn declare_test(&self, at: Location, naming: Naming) {
+        let mut tests = self.declared_tests.borrow_mut();
+        let declared = tests.entry(at).or_insert(naming);
+        *declared = naming.max(*declared);
     }
 
-    /// Whether the test at `at` was of a type parameter where its declaration
-    /// read it, and `None` where that has left it to its instances.
-    pub(crate) fn declared_test(&self, at: Location) -> Option<bool> {
+    /// What [`Program::declare_test`] recorded of the test at `at`.
+    pub(crate) fn declared_test(&self, at: Location) -> Option<Naming> {
         self.declared_tests.borrow().get(&at).copied()
     }
 

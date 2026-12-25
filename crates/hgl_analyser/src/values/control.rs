@@ -442,21 +442,31 @@ impl<'a> Typer<'a> {
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
                     let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(kind, branches, expected, value_use, node);
+                    return self.instance_branches(
+                        kind,
+                        branches,
+                        (expected, value_use, fit),
+                        node,
+                    );
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
                 let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(kind, branches, expected, value_use, node);
+                return self.instance_branches(kind, branches, (expected, value_use, fit), node);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             let branches = (&then, otherwise.as_ref());
-            return self.instance_branches(ExprKind::Unread, branches, expected, value_use, node);
+            return self.instance_branches(
+                ExprKind::Unread,
+                branches,
+                (expected, value_use, fit),
+                node,
+            );
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
             // checked in the pass's lexical scope before it is folded: the
@@ -972,6 +982,9 @@ impl<'a> Typer<'a> {
         }
         // GEN-7: the passes exist only where the pack is known.
         let Some(pack) = self.iterable_pack(iterable) else {
+            self.name_pass_tests(name, node.iteration_body(), |typer, body| {
+                typer.loop_body(Some(body));
+            });
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1095,17 +1108,20 @@ impl<'a> Typer<'a> {
     }
 
     /// An `if` whose branch only an instance selects: neither branch is
-    /// read here, and a `var` either assigns is taken as assigned, for
-    /// the instance to check again with the branch it selects (CTRL-11,
-    /// CTRL-16).
+    /// judged here ([`Typer::name_tests`] reads them for their tests alone),
+    /// and a `var` either assigns is taken as assigned, for the instance to
+    /// check again with the branch it selects (CTRL-11, CTRL-16).
     fn instance_branches(
         &mut self,
         kind: ExprKind,
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
-        expected: Option<&Type>,
-        value_use: ValueUse,
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
     ) -> (Expr, Outcome, Use) {
+        let branches = [Some(then), otherwise].into_iter().flatten().cloned();
+        self.name_tests(branches, |typer, branch| {
+            typer.flow_with_fit(branch, expected, value_use, fit);
+        });
         self.flow.record_unread();
         for assignment in then
             .operations()

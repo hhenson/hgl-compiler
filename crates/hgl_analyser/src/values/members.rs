@@ -765,6 +765,11 @@ impl<'a> Typer<'a> {
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
     /// specialization supplies the pack's actual keys and fitted types.
     fn pack_entry(&mut self, pack: usize, named: usize, index: Written<'_>) -> (ExprKind, Type) {
+        // EXPR-34, condition 5: whatever its key, the entry's type is a
+        // member of the pack where the declaration names its tests.
+        if self.modes.naming_tests() {
+            return self.pack_member(pack, index);
+        }
         let (wanted, key) = match self.pack_entry_key(index) {
             PackEntryKey::Known(wanted, key) => (wanted, key),
             PackEntryKey::Deferred => return self.deferred_pack_entry(pack),
@@ -921,6 +926,24 @@ impl<'a> Typer<'a> {
         let value = self.expression_use(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
             && self.is_fixed(&value, self.flow.unrolled_range_bindings())
+    }
+
+    /// The entry `index` of `pack`, of the type that the declaration gives it.
+    fn pack_member(&self, pack: usize, index: Written<'_>) -> (ExprKind, Type) {
+        let signature = self.env.signature;
+        let of = &signature.parameters[pack];
+        let Some(place) = type_pack(of, &signature.generics) else {
+            return self.deferred_pack_entry(pack);
+        };
+        let member = Type::PackMember {
+            pack: signature.generics[place].at,
+            name: signature.generics[place].name.clone(),
+            key: Constant {
+                text: index.text().trim().to_owned(),
+                value: ConstantValue::Unknown,
+            },
+        };
+        (ExprKind::DeferredPackRead, member)
     }
 
     /// The entry awaits either its concrete pack or its constant key.
