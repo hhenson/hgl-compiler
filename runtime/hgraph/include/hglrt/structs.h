@@ -921,7 +921,13 @@ struct AtomicField {
 
     static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
         const S value = checked_value(whole);
-        detail::publish_part(out, value.*std::get<I>(detail::members_of<S>), std::source_location::current());
+        if constexpr (abstract_value<S>) {
+            detail::publish_part(out, std::invoke(std::get<I>(abstract_fields<S>::members), value),
+                                 std::source_location::current());
+        } else {
+            detail::publish_part(out, value.*std::get<I>(detail::members_of<S>),
+                                 std::source_location::current());
+        }
     }
 };
 
@@ -930,6 +936,36 @@ struct AtomicField {
 template <std::size_t I, class Field, class S>
 hgraph::Port<Field> atomic_field(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<S>>& whole) {
     return hgraph::wire<AtomicField<S, I, Field>>(wiring, whole);
+}
+
+/// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and
+/// invalidation, END-4) to `atomic<Parent>` where `Child` inherits from the
+/// abstract struct `Parent`.
+template <class Child, class Parent>
+struct AtomicParent {
+    static constexpr auto name = "hgl.atomic_parent";
+
+    static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
+                     hgraph::Out<hgraph::TS<Parent>> out) {
+        if (fn_valid(input)) {
+            out.set(Parent(checked_value(input)));
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// TYPE-3, TYPE-9: a connection of `atomic<Child>` converted to one of
+/// `atomic<Parent>`.
+template <class ParentSchema, class Child>
+hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
+                                         const hgraph::Port<hgraph::TS<Child>>& child) {
+    using Parent = schema_value_t<ParentSchema>;
+    if constexpr (std::is_same_v<Child, Parent>) {
+        return child;
+    } else {
+        return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
+    }
 }
 
 /// The node of `whole_parts`: publishes each whole value it is given through
@@ -1143,6 +1179,82 @@ class StructWriter {
 template <class T>
     requires requires { hgraph::native_bundle<T>::members; }
 class Publisher<T> : public StructWriter<T, delta_t<T>> {};
+
+/// An abstract struct's cells (TYPE-3, TST-5): reads each declared field
+/// through `abstract_fields<T>::members` when a whole trace cell or an
+/// `atomic<T>` recording (`as_struct_recording`) produces `delta<T>`.
+template <class T, class D>
+class AbstractStructWriter {
+    static constexpr std::size_t count =
+        std::tuple_size_v<std::remove_cvref_t<decltype(abstract_fields<T>::members)>>;
+
+    template <std::size_t I>
+    using member_t = std::tuple_element_t<I, typename abstract_fields<T>::types>;
+
+    template <std::size_t I>
+    using property_t = typename std::remove_cvref_t<decltype(std::declval<D&>().*
+                                                             std::get<I>(hglrt::detail::members_of<D>))>::value_type;
+
+    template <std::size_t I>
+    static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
+
+    template <class Indices>
+    struct parts_for;
+    template <std::size_t... I>
+    struct parts_for<std::index_sequence<I...>> {
+        using type =
+            std::tuple<std::conditional_t<whole_property<I>, std::monostate, Writer<member_t<I>, property_t<I>>>...>;
+    };
+
+  public:
+    D operator()(const Cell<T, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole([[maybe_unused]] const T& value) {
+        D change{};
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    const auto& field = std::invoke(std::get<I>(abstract_fields<T>::members), value);
+                    if constexpr (whole_property<I>) {
+                        change.*std::get<I>(hglrt::detail::members_of<D>) = field;
+                    } else {
+                        change.*std::get<I>(hglrt::detail::members_of<D>) = std::get<I>(parts_).whole(field);
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<count>{});
+        return change;
+    }
+
+    void changed([[maybe_unused]] const D& change) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    if constexpr (!whole_property<I>) {
+                        if (const auto& property = change.*std::get<I>(hglrt::detail::members_of<D>);
+                            property.has_value()) {
+                            std::get<I>(parts_).changed(*property);
+                        }
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<count>{});
+    }
+
+  private:
+    [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
+};
+
+/// An abstract struct's cells, with the struct's own delta (TYPE-3, TST-5).
+template <abstract_value T>
+    requires requires { abstract_fields<T>::members; }
+class Publisher<T> : public AbstractStructWriter<T, delta_t<T>> {};
 
 /// The cells of a generic struct applied to an atomic, whose delta is the
 /// application's (TYPE-3, TYPE-16).

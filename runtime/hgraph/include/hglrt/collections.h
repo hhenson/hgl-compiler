@@ -353,6 +353,8 @@ struct held_value {
     [[nodiscard]] virtual bool holds_f64_() const = 0;
     /// True when the concrete struct held contains an `any` holding an `f64` (TYPE-1).
     [[nodiscard]] virtual bool holds_unstable_any_() const = 0;
+    /// The held concrete struct as the language writes it (TYPE-3, TST-4).
+    [[nodiscard]] virtual std::string text_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -378,6 +380,15 @@ struct held_as : Interface {
     }
     [[nodiscard]] bool holds_f64_() const final { return detail::value_holds_f64(held_); }
     [[nodiscard]] bool holds_unstable_any_() const final { return detail::has_unstable_any(held_); }
+    [[nodiscard]] std::string text_() const final {
+        if constexpr (requires { ::hglrt::value_form<S>::text(held_); }) {
+            return ::hglrt::value_form<S>::text(held_);
+        } else if constexpr (requires { ::hglrt::type_named<S>::name; }) {
+            return ::hglrt::type_name<S>() + "()";
+        } else {
+            return "a value";
+        }
+    }
 };
 
 /// What `held`, the pointer of a value of an abstract struct, points to, as
@@ -563,7 +574,20 @@ struct value_form<T> {
         if constexpr (written_struct<T>) {
             return detail::fields_hash(value);
         } else {
-            return value.held_->hash_();
+            return value.held_ ? value.held_->hash_() : 0;
+        }
+    }
+
+    static std::string text(const T& value)
+        requires abstract_value<T>
+    {
+        if (value.held_) {
+            return value.held_->text_();
+        }
+        if constexpr (requires { name(); }) {
+            return "a value of " + name();
+        } else {
+            return "a value";
         }
     }
 
@@ -625,6 +649,16 @@ struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
         return hglrt::detail::named_scalar_meta<hglrt::dict<K, V>>();
+    }
+};
+
+/// TYPE-3, TYPE-9: an abstract struct is registered with hgraph as an atomic
+/// value, holding any concrete struct that inherits from it.
+template <hglrt::abstract_value A>
+struct hgraph::scalar_descriptor<A> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<A>();
     }
 };
 
