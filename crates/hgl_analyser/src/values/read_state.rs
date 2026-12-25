@@ -146,6 +146,13 @@ pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<PackKey>,
     pub(super) steps: Option<Vec<Step>>,
+    /// The steps to the collection the last step is into, where each is
+    /// named when the program is compiled, whether or not the last one is:
+    /// `xs` of `xs[i]`. `None` for the input itself.
+    pub(super) parent: Option<Vec<Step>>,
+    /// True where the last step is into a dictionary or an unsized list,
+    /// which may not hold the child it names.
+    pub(super) may_be_absent: bool,
 }
 
 // ---- Packs bound to a local ----

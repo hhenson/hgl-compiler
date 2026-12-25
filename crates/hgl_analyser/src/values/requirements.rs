@@ -17,6 +17,7 @@ mod rejections;
 mod solving;
 mod stated;
 mod type_pass;
+mod type_tests;
 use crate::body::OwnerId;
 use crate::body::Use;
 pub(super) use constants::{

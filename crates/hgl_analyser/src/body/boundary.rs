@@ -122,6 +122,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/solving.rs",
     "values/requirements/stated.rs",
     "values/requirements/type_pass.rs",
+    "values/requirements/type_tests.rs",
     "values/quantifiers.rs",
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
@@ -167,6 +168,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 6: remaining store readers.
     "values/graph_instance.rs",
     "const_inputs.rs",
+    "known_constants.rs",
     "store_keys.rs",
     "declared.rs",
     "substitution.rs",
@@ -308,6 +310,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/solving.rs", 0),
     ("values/requirements/stated.rs", 0),
     ("values/requirements/type_pass.rs", 0),
+    ("values/requirements/type_tests.rs", 0),
     ("values/quantifiers.rs", 0),
     ("values/requirement_solver.rs", 0),
     // Slice 5 (#1441), C3: callbacks.
@@ -353,6 +356,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 6: remaining store readers.
     ("values/graph_instance.rs", 0),
     ("const_inputs.rs", 0),
+    ("known_constants.rs", 0),
     ("store_keys.rs", 0),
     ("declared.rs", 2),
     ("substitution.rs", 0),
@@ -499,8 +503,9 @@ const EXACT_SPAN_TOKENS: &[&str] = &[
 /// `retained_operand`; the other three columns fall with #1744.
 const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // retained_operand, term_key_at, local_binding, store_binding
-    ("const_inputs.rs", [0, 3, 2, 1]),
+    ("const_inputs.rs", [0, 3, 2, 0]),
     ("key_types.rs", [0, 1, 0, 0]),
+    ("known_constants.rs", [0, 0, 0, 1]),
     ("lookup.rs", [0, 2, 0, 0]),
     ("store_keys.rs", [0, 0, 0, 1]),
     ("values/call_checks.rs", [3, 0, 0, 0]),

@@ -511,7 +511,9 @@ impl Family for Windows {
             // TYPE-11, ERR-14: the read of a window's value where its place
             // expects `result<list<V>, error>`.
             ExprKind::CheckedWindow(read) => {
-                if !reads_endpoints(emitter.kind()) {
+                // FN-14: a helper holds the endpoint its caller gave it.
+                let bound = matches!(read.place_root().kind, ExprKind::BoundChild(_));
+                if !bound && !reads_endpoints(emitter.kind()) {
                     return Some(
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );

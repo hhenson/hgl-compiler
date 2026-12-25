@@ -125,8 +125,13 @@ impl<'a> ImmediateValues<'a> {
 
     /// A checked ordinary expression reduced by the bounded const reader.
     pub(super) fn read(self, expression: &Expr) -> Option<Expr> {
-        crate::const_inputs::immediate_value(self.program, expression, self.generics, self.locals)
-            .ok()
+        crate::known_constants::immediate_value(
+            self.program,
+            expression,
+            self.generics,
+            self.locals,
+        )
+        .ok()
     }
 
     /// A known selector already in the representation of a `switch` label.
@@ -209,7 +214,7 @@ impl<'a> ImmediateValues<'a> {
 
     fn builtin_binary(self, expression: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)> {
         let binary = expression.kind.binary()?;
-        crate::const_inputs::builtin_operation(self.program, expression).then_some(binary)
+        crate::known_constants::builtin_operation(self.program, expression).then_some(binary)
     }
 
     /// The lexical local, following direct immutable copies to their source.

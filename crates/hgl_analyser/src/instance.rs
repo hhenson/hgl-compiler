@@ -608,7 +608,11 @@ impl Program {
             result,
             reader: false,
         } = &expression.kind
-            && let ExprKind::CheckedChild { read, result: true } = &result.kind
+            && let ExprKind::CheckedChild {
+                read,
+                result: true,
+                admitted,
+            } = &result.kind
             && let Type::Result { value, .. } = instance.project(&result.ty)
             && matches!(*value, Type::Nullable(_))
         {
@@ -616,6 +620,7 @@ impl Program {
             expression.kind = ExprKind::CheckedChild {
                 read: read.clone(),
                 result: false,
+                admitted: *admitted,
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());

@@ -1068,6 +1068,11 @@ pub enum ExprKind {
         read: Box<Expr>,
         /// True where the place expects `result<T, error>`.
         result: bool,
+        /// True where `all_valid` of the child's parent admits it: an
+        /// optional child that is not valid is then null, as it is in the
+        /// parent's whole value (TIME-9), and does not fail the read. A
+        /// child the parent does not hold fails it either way.
+        admitted: bool,
     },
     /// A read of a window's value where its place expects
     /// `result<list<V>, error>` (TYPE-11, ERR-14): `ok` of the `list<V>`
@@ -1981,15 +1986,27 @@ impl AnonymousFunction {
         let capture = self.captures[index];
         let ty = self.capture_type(index);
         let (kind, ty) = if let Some(key) = self.capture_pack_key(index) {
-            (
-                ExprKind::PackEntry {
-                    pack: capture,
-                    key: key.clone(),
-                },
-                ty.clone(),
-            )
+            let entry = ExprKind::PackEntry {
+                pack: capture,
+                key: key.clone(),
+            };
+            let kind = match ty {
+                Type::Endpoint(payload) => ExprKind::ChildEndpointOf(Box::new(Expr {
+                    kind: entry,
+                    ty: payload.as_ref().clone(),
+                    at,
+                    category: binding.category,
+                    widened: false,
+                })),
+                _ => entry,
+            };
+            (kind, ty.clone())
         } else if matches!(ty, Type::Endpoint(_)) && !matches!(binding.ty, Type::Endpoint(_)) {
             (ExprKind::EndpointOf(capture), ty.clone())
+        } else if matches!(binding.ty, Type::Endpoint(_)) && !matches!(ty, Type::Endpoint(_)) {
+            // The enclosing helper holds the endpoint for another of its
+            // reads. This one takes the value it has.
+            (ExprKind::BoundChild(capture), ty.clone())
         } else {
             (ExprKind::Local(capture), binding.ty.clone())
         };
