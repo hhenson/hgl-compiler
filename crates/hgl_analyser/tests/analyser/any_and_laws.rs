@@ -1716,9 +1716,6 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
     each_is(&[
         (program(has, f, states, "f"), true),
         (program(not, f, denies, "f"), true),
-        (program(has, f, states, "g"), false),
-        (program(not, f, denies, "g"), false),
-        (program(has, "ys: ...{Us}", states, "g"), false),
         (program(has, two, states, "f"), true),
         (program(has, two, states, "h"), false),
         (
@@ -1726,6 +1723,21 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
             true,
         ),
     ]);
+    // GEN-7a.1 (#1776): the types in `rest` are not known, so `g` is not
+    // shown to take them, and is refused before its names are asked for.
+    for source in [
+        program(has, f, states, "g"),
+        program(not, f, denies, "g"),
+        program(has, "ys: ...{Us}", states, "g"),
+    ] {
+        let checked = check(&[("m.hgl", &source)]);
+        assert_eq!(
+            codes(&checked),
+            ["type/type.mismatch"],
+            "{source}\n{}",
+            checked.report
+        );
+    }
     // A fixed input of the function takes the first entry of its pack.
     let fixed = |receives: &str, gives: &str| {
         format!(
@@ -1783,12 +1795,20 @@ fn a_pack_with_no_entry_has_no_key() {
              const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
         )
     };
+    // GEN-7a.1 (#1776): a function type that settles every type, as `{0}`
+    // does, is refused after `rest`, so another parameter says it here.
+    let empty = |asked: &str| {
+        program("", "", asked).replace(
+            "(...{Us}) -> i64) -> i64  =>",
+            "(...{Us}) -> i64, none: const fn(...{Us}{0}) -> i64) -> i64 =>",
+        )
+    };
     let not = "!(\"a\" in arg_keys(Ts))";
     let b = "requires \"b\" in arg_keys(Us)";
     each_is(&[
-        (program("{0}", "", not), true),
-        (program("{0}", "", "!(0 in arg_keys(Ts))"), true),
-        (program("{0}", "", "\"a\" in arg_keys(Ts)"), false),
+        (empty(not), true),
+        (empty("!(0 in arg_keys(Ts))"), true),
+        (empty("\"a\" in arg_keys(Ts)"), false),
         (program("{0:1}", "", not), false),
         (program("{1}", b, not), true),
         (program("{0:1}", b, not), true),
