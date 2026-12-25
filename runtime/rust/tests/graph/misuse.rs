@@ -1,10 +1,12 @@
 //! What the wiring and an instance refuse. What does not compile is in the
 //! engine's `src/refused.rs`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hgl_engine::{Instance, Wire, Wiring};
+use hgl_engine::{FOREVER, Instance, NEVER, Sched, Wire, Wiring};
 
+use crate::common::Alone;
 use crate::nodes::{Pass, Play};
 
 /// A wiring with one source.
@@ -32,7 +34,7 @@ fn the_result_refuses_a_wire_of_another_wiring() {
 #[should_panic(expected = "a node of one wiring used on an instance of another")]
 fn an_instance_refuses_a_node_of_another_wiring() {
     let ((wiring, _), (_, other)) = (source(), source());
-    let mut run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     run.wake(other.node());
 }
 
@@ -49,7 +51,7 @@ fn a_run_has_one_result() {
 fn a_result_is_read_as_its_type() {
     let (mut wiring, wire) = source();
     wiring.result(wire);
-    let run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     run.result::<f64>();
 }
 
@@ -57,5 +59,18 @@ fn a_result_is_read_as_its_type() {
 #[should_panic(expected = "a graph starts at a time above 0")]
 fn a_graph_does_not_start_at_never() {
     let (wiring, _) = source();
-    let _ = Instance::start(&Arc::new(wiring.plan()), hgl_engine::NEVER);
+    let _ = Alone::start(&Arc::new(wiring.plan()), NEVER);
+}
+
+/// The run has a good start, and the instance in it has none.
+#[test]
+fn an_instance_does_not_start_at_never_or_before() {
+    let plan = Arc::new(source().0.plan());
+    for now in [NEVER, NEVER - 1] {
+        let mut sched = Sched::new(5, FOREVER);
+        let start = || Instance::start(&plan, now, &mut sched).is_ok();
+        let said = catch_unwind(AssertUnwindSafe(start)).expect_err("it is refused");
+        let said = said.downcast_ref::<&str>();
+        assert_eq!(said, Some(&"a graph starts at a time above 0"));
+    }
 }

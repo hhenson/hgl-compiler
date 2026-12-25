@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use hgl_engine::{Instance, Phase, Storage, Wiring};
+use hgl_engine::{Phase, Storage, Wiring};
 
+use crate::common::Alone;
 use crate::nodes::{Act, Join, Pass, Play, Run, TOLD, fail, log};
 
 /// The one of rank 3 is wired first and lies first in memory.
@@ -26,7 +27,7 @@ fn the_failure_of_the_lower_rank_is_reported() {
         run.0.wake(deep.node());
         run.0.wake(near.node());
         let failed = run.0.cycle(20).expect_err("two nodes fail");
-        assert_eq!((failed.fault.code, failed.fault.at.line), (TOLD, 21));
+        assert_eq!((failed.code, failed.at.line), (TOLD, 21));
         assert_eq!((failed.node.name, failed.phase), ("Pass", Phase::Run));
         assert_eq!(
             failed.to_string(),
@@ -91,6 +92,6 @@ fn a_graph_is_walked_twice_at_one_time() {
 fn time_does_not_go_back() {
     let mut wiring = Wiring::new();
     wiring.node::<Play>(1, ());
-    let mut run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     let _ = run.cycle(4);
 }

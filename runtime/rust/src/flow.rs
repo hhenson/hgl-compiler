@@ -3,6 +3,8 @@
 
 use crate::memory::{Frame, Start};
 use crate::piece::{Cx, Fault, NodeDesc};
+use crate::views::Time;
+use crate::wakes::Found;
 
 /// What a record is called to do. A frame is always one of its own plan.
 pub(crate) enum Job<'a, 'r> {
@@ -14,6 +16,10 @@ pub(crate) enum Job<'a, 'r> {
     Run(&'a mut Frame, &'a mut Cx<'r>),
     /// Call its `stop`.
     Stop(&'a mut Frame, &'a mut Cx<'r>),
+    /// Compare its wake with a hint for that time.
+    Find(&'a mut Frame, Time, &'a mut Found),
+    /// Say which node it is.
+    Describe(&'a mut Option<&'static NodeDesc>),
 }
 
 /// The answer of a node.

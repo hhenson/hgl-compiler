@@ -4,9 +4,8 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use hgl_engine::{
-    Cx, Fault, In, Instance, NodeDesc, NodeId, Out, Parts, Piece, Place, Plan, Time, stored,
-};
+use crate::common::Alone;
+use hgl_engine::{Cx, Fault, In, NodeDesc, NodeId, Out, Parts, Piece, Place, Plan, Time, stored};
 
 /// What a [`Play`] does when it is evaluated.
 #[derive(Clone, Copy)]
@@ -20,6 +19,7 @@ pub enum Act {
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static FAILS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static PANICS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     static ACTS: RefCell<Vec<(i64, Act)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -41,12 +41,19 @@ pub fn play(acts: &[(i64, Act)]) {
 /// The code of a step that was told to fail. The line is the node's number.
 pub const TOLD: &str = "test.told_to_fail";
 
-/// Says that a node takes a step, and fails if it was told to. `more` is not a
-/// part of the step's name.
-fn say(step: &str, id: i64, more: &str) -> Result<(), Fault> {
+/// From now on these steps panic.
+pub fn panic_in(steps: &[&'static str]) {
+    PANICS.set(steps.to_vec());
+}
+
+/// Says that a node takes a step, and fails or panics if it was told to.
+/// `more` is not a part of the step's name.
+pub fn say(step: &str, id: i64, more: &str) -> Result<(), Fault> {
     let step = format!("{step} {id}");
     let failed = FAILS.with_borrow(|fails| fails.contains(&&*step));
     LOG.with_borrow_mut(|log| log.push(format!("{step}{more}")));
+    let panics = PANICS.with_borrow(|panics| panics.contains(&&*step));
+    assert!(!panics, "told to panic in {step}");
     let at = Place {
         file: "nodes.hgl",
         line: id as u32,
@@ -218,12 +225,12 @@ impl Piece for Quiet {
 }
 
 /// An instance, and what each walk of it says.
-pub struct Run(pub Instance);
+pub struct Run(pub Alone);
 
 impl Run {
     /// Starts an instance at 5 and forgets what it said.
     pub fn start(plan: Plan) -> Self {
-        let run = Run(Instance::start(&Arc::new(plan), 5).expect("no node fails"));
+        let run = Run(Alone::start(&Arc::new(plan), 5).expect("no node fails"));
         log();
         run
     }

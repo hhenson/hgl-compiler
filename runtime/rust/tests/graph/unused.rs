@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, Failure, Fault, In, Instance, NodeDesc, NodeId, Out, Piece, Place, Plan, Wiring, stored,
+    Cx, Failure, Fault, In, NodeDesc, NodeId, Out, Piece, Place, Plan, Wiring, stored,
 };
 
+use crate::common::Alone;
 use crate::nodes::{Act, NullSink, Pass, Play, Run, log, play};
 
 /// The operation that fails for a price of 0.
@@ -65,7 +66,7 @@ fn invoice(keep: bool) -> (Plan, NodeId) {
 
 /// Gives it the prices 5, 0 and 2, and stops it.
 fn prices(plan: Plan, x: NodeId) -> (Vec<i64>, Option<Failure>) {
-    let mut run = Run(Instance::start(&Arc::new(plan), 5).expect("it starts"));
+    let mut run = Run(Alone::start(&Arc::new(plan), 5).expect("it starts"));
     let mut seen = Vec::new();
     let mut failed = None;
     for (now, price) in [(10, 5), (20, 0), (30, 2)] {
@@ -98,7 +99,7 @@ fn a_sink_keeps_what_it_reads() {
     let (seen, failed) = prices(plan, x);
     assert_eq!(seen, [5]);
     let failed = failed.expect("it fails on 0");
-    assert_eq!((failed.fault.at, failed.node.name), (DIVISION, "charge"));
+    assert_eq!((failed.at, failed.node.name), (DIVISION, "charge"));
     // Nothing woke the sink. It has its hooks.
     let mut said = log();
     said.retain(|line| line.split(' ').nth(1) == Some("2"));
@@ -114,7 +115,7 @@ fn an_unused_branch_has_no_life() {
     let last = wiring.node::<Pass>(3, (unused,));
     wiring.node::<Pass>(4, (last,));
     wiring.result(used);
-    let mut run = Run(Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts"));
+    let mut run = Run(Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts"));
     // To wake one that was left out does nothing.
     run.0.wake(unused.node());
     run.0.wake(last.node());
@@ -129,7 +130,7 @@ fn a_graph_of_no_use_is_empty() {
     let source = wiring.node::<Play>(1, ());
     let plan = wiring.plan();
     assert_eq!((plan.nodes(), plan.frame_bytes()), (0, 0));
-    let mut run = Instance::start(&Arc::new(plan), 5).expect("it starts");
+    let mut run = Alone::start(&Arc::new(plan), 5).expect("it starts");
     run.wake(source.node());
     run.cycle(10).expect("no node fails");
     assert!(run.result::<i64>().is_none());

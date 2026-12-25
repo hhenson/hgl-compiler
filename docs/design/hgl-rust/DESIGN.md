@@ -99,14 +99,17 @@ pub struct Plan { layout: Arc<Layout>, records: Records, starts: Box<[u32]>, sto
                                                          // Records: one block in storage order, and the offsets by seq; later: ports, image
 pub struct Header { start_no: u64, due: u64 }            // head of every frame; start_no says "started this cycle"; a longer due set follows
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, outer: Outer<'r> }
+pub struct Cx<'r> { now: Time, node: u32, woken: bool, run: Option<(InstanceId, &'r mut Sched)> /* None in the end of an instance */ }  // later: first_start, outer
+pub struct Wakes { pending: Time, hint: Time, delivered: bool }  // in the struct of a node with a timer, which gives it in Piece::wakes
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Fault, &'static NodeDesc) }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
-pub struct Failure { fault: Fault, node: &'static NodeDesc, phase: Phase }  // later: check_at, path
+pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Path, panic: Option<String> }  // later: check_at
+pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one to report, and the first of a `stop` after it
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: Hints, watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
+pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time, began: Option<Time>,  // as built; the rest is later
+                   watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
                    retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
 pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
@@ -116,7 +119,7 @@ pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Emp
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No global and no
 thread-local state. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (about 690 lines with its comments, one module of three files; Miri in CI): a word range seen as a `T`. Its rules
+**The unsafe core** (about 710 lines with its comments, one module of three files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward is `OuterOff`;
 values are made only by the start routine, whose guard counts them and drops exactly those on a failure or an unwind;
@@ -210,6 +213,21 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - T: simulation, the first live hint; real time, hint h if h <= max(clock, last + 1 us), else that maximum when an
   arrival waits; stepped from outside, `step(to)` refuses to pass a hint. One cycle: choose T; fire hints; fix the
   arrivals pending and move them and fed-back deltas to their readers (the tap); walk; drain a slice of `retire`.
+
+**As built (R1a.3, hgl-compiler#3026).**
+- **`Wakes`** is a field of the node's struct with one pending time. A body calls `at`, `clear` and `delivered`; the call
+  of its record does the rest around the body: it takes a wake that is due, sets and clears the delivered mark, drops a
+  time that is not after the cycle (its warning is a later slice), and pushes a hint only where none is so early. So
+  `delivered` holds in the node's own body and in no other walk of the same `now`.
+- The wake in the struct is the truth, and a hint only says where to look. `Sched::next` checks the first hint before it
+  chooses T: a wake that moved later moves the hint, one that was cancelled drops it. A wake that moves earlier pushes
+  a second hint; the first no longer counts and goes when its time comes first.
+- Hints of one time are one list, and only the times are in a heap: a burst costs the same for each. Freed places are used
+  again, so a queue that has grown allocates nothing.
+- T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
+  first time allowed and the end. The engine reads no clock and does not sleep: `Next::Wait` tells the caller to.
+- In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and
+  makes no hint, so it runs in that cycle. A cycle lasts from `Sched::begin` until `Sched::next` is asked again.
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order
@@ -314,7 +332,14 @@ clear the due words of the failed instance and below, run the failed piece's epi
 `map` finishes its due members before the failure leaves it: the entries they wrote are seen in `.value`, and would
 otherwise depend on the order of the members. A panic in node or native code is caught once round the
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
-failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported. Stop goes by
+failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
+As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
+holds one part. It takes neither `Sched` nor the holder, so it can touch no other instance and its work does not
+depend on how many there are. It clears the due set and calls the stops; values and stamps stay until the instance is
+dropped, and no reader is marked. Its hints stay in the queue: they name the instance by a number that a run gives only
+once, find it ended, and go without a cycle when their time comes first. The first failure of a `stop` is returned
+apart from the failure before it (`Failures`). A panic has the code `engine.panic`, the engine's own. Under
+`panic = "abort"` the crate does not compile. Stop goes by
 structure [S]: each graph stops its nodes in reverse `seq`, a host its members at its place.
 
 The host of a `capture` (comment 172936 on hgl-compiler#2929):

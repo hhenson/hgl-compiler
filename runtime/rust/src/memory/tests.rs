@@ -21,6 +21,7 @@ use super::{
 };
 use crate::flow::{Flow, Job};
 use crate::piece::Cx;
+use crate::sched::{FOREVER, Sched};
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
 /// Values that a test places. Each `Drop` tells the test's thread.
@@ -584,7 +585,9 @@ impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Run(..) => Flow::Ran(readers),
-            Job::Init(_) | Job::Start(..) | Job::Stop(..) => Flow::Idle,
+            Job::Init(_) | Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Describe(_) => {
+                Flow::Idle
+            }
         }
     }
 }
@@ -607,7 +610,9 @@ impl Called for Token {
 /// What a call answers with, for the job of `run`.
 fn readers_of<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'p [u32] {
     let mut frame = start(&Arc::new(Layout::new()), |_| {});
-    match call(Job::Run(&mut frame, &mut Cx::new(1))) {
+    let mut sched = Sched::new(1, FOREVER);
+    let mut cx = Cx::new(1, sched.number(), &mut sched);
+    match call(Job::Run(&mut frame, &mut cx)) {
         Flow::Ran(readers) => readers,
         Flow::Idle | Flow::Fail(..) => panic!("each of them answers with its readers"),
     }

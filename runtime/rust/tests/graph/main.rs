@@ -6,10 +6,15 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod drivers;
+mod ending;
 mod hooks;
 mod misuse;
 mod nodes;
 mod order;
+mod panics;
 mod programs;
+mod timed;
+mod timers;
 mod unused;
 mod waking;

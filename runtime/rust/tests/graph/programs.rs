@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use hgl_engine::{Fault, Instance, Storage, Wiring};
+use hgl_engine::{Fault, Storage, Wiring};
 
 use crate::common::{
-    Program, START, chain, chain_out, control, fan_out, mixed, stateful, stateful_out, step,
+    Alone, Program, START, chain, chain_out, control, fan_out, mixed, stateful, stateful_out, step,
 };
 
 /// Miri takes long, so there a run is short. Its cells are then compared with
@@ -21,7 +21,7 @@ fn record(test: usize, program: Program, storage: Storage) -> Vec<String> {
     let source = program(&mut wiring, TICKS);
     wiring.store(storage);
     let plan = Arc::new(wiring.plan());
-    let mut run = Instance::start(&plan, START).expect("it starts");
+    let mut run = Alone::start(&plan, START).expect("it starts");
     let mut lines = Vec::new();
     for time in 1..=TICKS {
         run.wake(source);
