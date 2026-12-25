@@ -58,44 +58,17 @@ fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
     }
 }
 
-/// Compiler-emitted extensions beside an object `<stem>.o` (from `-o`,
-/// `-MD -MF $out.d`, `-gsplit-dwarf`, coverage, timing, diagnostics, or
-/// saved intermediates via `HGL_CPP_FLAGS`).
-const OBJECT_PRODUCT_SUFFIXES: [&str; 16] = [
-    ".o",
-    ".o.d",
-    ".d",
-    ".dwo",
-    ".gcno",
-    ".gcda",
-    ".su",
-    ".ci",
-    ".json",
-    ".opt.yaml",
-    ".opt.bitstream",
-    ".ii",
-    ".i",
-    ".s",
-    ".bc",
-    ".pdb",
-];
-
-/// Whether `name` in `dir` is a compiled object or a compiler side product
-/// beside one. Nothing is compiled directly into `obj/`, and user files
-/// (such as `.h` or `.hpp` headers) beside objects are not compiler products.
-fn is_object_product_name(dir: &str, name: &str) -> bool {
-    object_stem(dir, name).is_some_and(|rest| {
-        OBJECT_PRODUCT_SUFFIXES.iter().any(|suffix| {
-            rest.strip_suffix(suffix)
-                .is_some_and(|stem| !stem.is_empty())
-        })
-    })
-}
-
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
-        "obj/modules" | "obj/tests" | "obj/applications" => object_stem(dir, name)
-            .is_some_and(|rest| rest.strip_suffix(".o").is_some_and(|stem| !stem.is_empty())),
+        // Objects (`.o`) and any compiler side products (`-fdump-*`, `.dwo`,
+        // `.gcno`, etc.) recorded in the workspace stamps; clean() still
+        // requires an exact digest match in the stamps before deleting.
+        "obj/modules" | "obj/tests" | "obj/applications" => {
+            object_stem(dir, name).is_some_and(|rest| {
+                rest.split_once('.')
+                    .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+            })
+        }
         "bin" => name.starts_with("test-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "run" => name.starts_with("app-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "results" => {
@@ -130,6 +103,11 @@ fn is_generated_source_name(dir: &str, name: &str) -> bool {
 
 /// Whether `path`, relative to a workspace, is where the driver or a tool
 /// it runs writes. Judged by name: the file need not be there yet.
+///
+/// Files under `obj/` are never excluded by name alone: `providers::written_by_hgl`
+/// matches them against the workspace stamps so actual compiler outputs (with
+/// any flag-dependent extension) are excluded while user headers or colliding
+/// names beside them stay provider inputs (#2800).
 pub(super) fn is_output(path: &Path) -> bool {
     let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
     let Some((&name, directories)) = parts.as_deref().and_then(<[_]>::split_last) else {
@@ -144,10 +122,7 @@ pub(super) fn is_output(path: &Path) -> bool {
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
-        // A compiler's flags may add side products beside an object, but
-        // nothing is written directly under `obj/` and user files beside
-        // objects remain provider inputs (#2800).
-        "obj/modules" | "obj/tests" | "obj/applications" => is_object_product_name(dir, name),
+        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => false,
         "debug-results" => name.ends_with(".txt"),
         _ => is_generated_source_name(dir, name) || is_recorded_product_name(dir, name),
     }

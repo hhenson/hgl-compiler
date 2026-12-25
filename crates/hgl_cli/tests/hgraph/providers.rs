@@ -870,11 +870,21 @@ fn a_build_directory_a_link_reaches_is_no_input() {
     let root = twice_project("providers/outputs");
     write(&root, "value.hpp", "#define PICKED 2\n");
     write(&root, "build/obj/value.hpp", "#define OFFSET 0\n");
-    let picked = twice(TWICE_BODY).replace("2 *", "(PICKED + OFFSET) *");
+    write(
+        &root,
+        "build/obj/modules/mod-options.i",
+        "#define SCALE 1\n",
+    );
+    let picked = twice(TWICE_BODY).replace("2 *", "((PICKED + OFFSET) * SCALE) *");
     write(
         &root,
         "native/hgraph/demo/twice.cpp",
-        &format!("#include \"../up/value.hpp\"\n#include \"../up/build/obj/value.hpp\"\n{picked}"),
+        &format!(
+            "#include \"../up/value.hpp\"\n\
+             #include \"../up/build/obj/value.hpp\"\n\
+             #include \"../up/build/obj/modules/mod-options.i\"\n\
+             {picked}"
+        ),
     );
     std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
     let build = |reused: bool| {
@@ -890,6 +900,13 @@ fn a_build_directory_a_link_reaches_is_no_input() {
     build(false);
     build(true);
     write(&root, "build/obj/value.hpp", "#define OFFSET (1 - 1)\n");
+    build(false);
+    build(true);
+    write(
+        &root,
+        "build/obj/modules/mod-options.i",
+        "#define SCALE (2 - 1)\n",
+    );
     build(false);
     build(true);
 }

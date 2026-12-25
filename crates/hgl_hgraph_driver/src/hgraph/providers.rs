@@ -10,7 +10,7 @@
 //! what is missing is said of the HGL declaration and not in the linker's
 //! words. Nothing here writes outside the build's workspace.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ use walkdir::WalkDir;
 use super::build::{LOCK, write_if_changed};
 use super::clean::is_output;
 use super::prepare::DIRECTORY;
-use super::stamp::file_digest;
+use super::stamp::{PreviousBuild, file_digest};
 use crate::case_outcome::place;
 
 /// The directory of this target's providers in `tree`, as an absolute path:
@@ -108,12 +108,13 @@ impl Files {
 
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
         let mut digests = BTreeMap::new();
+        let mut stamps = HashMap::new();
         for root in roots.iter().filter(|root| root.is_dir()) {
             // `"../a.hpp"` is found from where the directory is, which a link
             // on the way to it may move with every file under it as it was.
             let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
             digests.insert(root.clone(), format!("the directory {}", location(&real)));
-            read_directory(root, &mut Vec::new(), &mut digests)?;
+            read_directory(root, &mut Vec::new(), &mut digests, &mut stamps)?;
         }
         Ok(Self { roots, digests })
     }
@@ -146,6 +147,7 @@ fn read_directory(
     directory: &Path,
     through: &mut Vec<Inside>,
     digests: &mut BTreeMap<PathBuf, String>,
+    stamps: &mut HashMap<PathBuf, Option<PreviousBuild>>,
 ) -> Result<(), String> {
     let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
     let first = real(directory)?;
@@ -172,7 +174,10 @@ fn read_directory(
             continue;
         }
         // No link is followed below `directory`, so this is its own path.
-        if written_by_hgl(&first.join(path.strip_prefix(directory).unwrap_or(path))) {
+        if written_by_hgl(
+            &first.join(path.strip_prefix(directory).unwrap_or(path)),
+            stamps,
+        ) {
             continue;
         }
         let kind = if entry.path_is_symlink() {
@@ -195,7 +200,7 @@ fn read_directory(
                 .iter()
                 .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
             if !read {
-                read_directory(path, through, digests)?;
+                read_directory(path, through, digests, stamps)?;
             }
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
@@ -211,7 +216,7 @@ fn read_directory(
                 // A compiler may know a file by where it is and not by what
                 // it holds: `#pragma once` reads two alike both.
                 let target = real(path)?;
-                let held = if written_by_hgl(&target) {
+                let held = if written_by_hgl(&target, stamps) {
                     // It follows from what the key holds already, and a
                     // provider's `.inputs` would take in its own digest.
                     "written by hgl".to_string()
@@ -240,17 +245,45 @@ fn location(path: &Path) -> blake3::Hash {
 /// writes. A link above a provider directory can lead the scan to a build's
 /// workspace or to the cache: to read them would make each build's key the
 /// last one's output. Both hold their lock, whichever build made them.
-fn written_by_hgl(real: &Path) -> bool {
+///
+/// Files under `obj/` are excluded only when recorded with a matching digest
+/// in the workspace's stamps (`.hgl-built.json` or `.hgl-previous-build.json`),
+/// tying exclusion to actual compiler outputs rather than names alone (#2800).
+fn written_by_hgl(real: &Path, stamps: &mut HashMap<PathBuf, Option<PreviousBuild>>) -> bool {
     real.ancestors()
         .skip(1)
         .enumerate()
         .any(|(above, directory)| {
+            if !directory.join(LOCK).is_file() {
+                return false;
+            }
             // All of a toolchain's directory is made by the build of it.
-            let toolchain =
-                directory.parent().and_then(Path::file_name) == Some("toolchains".as_ref());
+            if directory.parent().and_then(Path::file_name) == Some("toolchains".as_ref()) {
+                return true;
+            }
             // The deepest of a workspace's outputs is `obj/modules/a.o`.
-            let output = above < 3 && real.strip_prefix(directory).is_ok_and(is_output);
-            (toolchain || output) && directory.join(LOCK).is_file()
+            if above >= 3 {
+                return false;
+            }
+            let Ok(relative) = real.strip_prefix(directory) else {
+                return false;
+            };
+            if is_output(relative) {
+                return true;
+            }
+            let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
+            if let Some(parts) = parts
+                && parts.first().copied() == Some("obj")
+            {
+                let relative = parts.join("/");
+                let previous = stamps
+                    .entry(directory.to_path_buf())
+                    .or_insert_with(|| PreviousBuild::read_dir(directory));
+                return previous
+                    .as_ref()
+                    .is_some_and(|previous| previous.matches_artifact(directory, &relative));
+            }
+            false
         })
 }
 
@@ -1012,13 +1045,6 @@ mod tests {
             "build/modules/prov-m.inputs",
             "build/tests/test-m.cpp",
             "build/applications/app-m.cpp",
-            "build/obj/modules/prov-m.o",
-            "build/obj/modules/prov-m.o.d",
-            "build/obj/modules/prov-m.dwo",
-            "build/obj/modules/mod-m.gcno",
-            "build/obj/tests/test-m.o",
-            "build/obj/tests/test-m.o.d",
-            "build/obj/applications/app-m.o",
             "build/bin/test-m",
             "build/run/app-m",
             "build/results/test-m.0.txt",
@@ -1032,6 +1058,43 @@ mod tests {
             write(output, "second");
             assert!(files.unchanged().unwrap(), "{output}");
         }
+        // Actual compiled objects and compiler side products (such as `-gsplit-dwarf`
+        // `.dwo` and `-fdump-rtl-final` `.cpp.364r.final`) recorded in the workspace
+        // stamps are excluded while their digests match.
+        let digest = blake3::hash(b"second").to_hex().to_string();
+        let recorded = [
+            "obj/modules/prov-m.o",
+            "obj/modules/prov-m.dwo",
+            "obj/modules/mod-m.cpp.364r.final",
+            "obj/tests/test-m.o",
+            "obj/applications/app-m.o",
+        ];
+        let stamp = serde_json::json!({
+            "version": 2,
+            "key": "k",
+            "program": {"units": [], "applications": [], "tests": null},
+            "artifacts": [
+                {"path": "obj/modules/prov-m.o", "digest": digest},
+                {"path": "obj/tests/test-m.o", "digest": digest},
+                {"path": "obj/applications/app-m.o", "digest": digest},
+            ],
+            "retained_artifacts": [
+                {"path": "obj/modules/prov-m.dwo", "digest": digest},
+                {"path": "obj/modules/mod-m.cpp.364r.final", "digest": digest},
+            ]
+        });
+        write("build/.hgl-built.json", &stamp.to_string());
+        for output in recorded {
+            write(&format!("build/{output}"), "second");
+            assert!(files.unchanged().unwrap(), "{output}");
+        }
+        // Editing a previously recorded dump makes it a user input again.
+        let edited_dump = Files::read(roots.clone()).unwrap();
+        write("build/obj/modules/mod-m.cpp.364r.final", "edited");
+        assert!(!edited_dump.unchanged().unwrap());
+        write("build/obj/modules/mod-m.cpp.364r.final", "second");
+        assert!(edited_dump.unchanged().unwrap());
+
         for input in [
             "a.hpp",
             "build/config.hpp",
@@ -1040,6 +1103,8 @@ mod tests {
             "build/obj/mod-m.o",
             "build/obj/modules/value.hpp",
             "build/obj/modules/prov-m.hpp",
+            "build/obj/modules/mod-options.i",
+            "build/obj/modules/mod-options.o",
             "build/obj/tests/value.hpp",
             "build/obj/tests/test-m.hpp",
             "build/obj/applications/value.hpp",
@@ -1056,9 +1121,10 @@ mod tests {
         }
     }
 
-    /// NATIVE-7, #2800: a user header placed directly under `obj/` or beside
-    /// compiled objects in `obj/modules/` is kept in both the provider key
-    /// (`Files`) and `.inputs`, so editing it invalidates reuse.
+    /// NATIVE-7, #2800: user headers placed directly under `obj/` or beside
+    /// compiled objects in `obj/modules/` (including a colliding `mod-*.i`
+    /// name for no compiled module) stay in both `Files` and `.inputs`, while
+    /// a stamped compiler dump (`-fdump-rtl-final`) beside them is excluded.
     #[cfg(unix)]
     #[test]
     fn a_user_header_in_obj_stays_a_provider_input() {
@@ -1076,7 +1142,34 @@ mod tests {
             planned: vec![planned],
         };
         let workspace = project.join("build");
-        for header in ["build/obj/value.hpp", "build/obj/modules/value.hpp"] {
+        // A stamped compiler dump beside the user files stays out of `Files`.
+        let dump_bytes = b"rtl dump";
+        fs::write(
+            workspace.join("obj/modules/mod-demo-twice.cpp.364r.final"),
+            dump_bytes,
+        )
+        .unwrap();
+        let stamp = serde_json::json!({
+            "version": 2,
+            "key": "k",
+            "program": {"units": [], "applications": [], "tests": null},
+            "artifacts": [],
+            "retained_artifacts": [{
+                "path": "obj/modules/mod-demo-twice.cpp.364r.final",
+                "digest": blake3::hash(dump_bytes).to_hex().to_string()
+            }]
+        });
+        fs::write(
+            workspace.join(".hgl-previous-build.json"),
+            stamp.to_string(),
+        )
+        .unwrap();
+
+        for header in [
+            "build/obj/value.hpp",
+            "build/obj/modules/value.hpp",
+            "build/obj/modules/mod-options.i",
+        ] {
             let path = project.join(header);
             fs::write(&path, "#define PICKED 2\n").unwrap();
             let before = Files::read(BTreeSet::from([root.clone()])).unwrap();
