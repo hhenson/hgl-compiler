@@ -64,7 +64,7 @@ const fn spread<T, ...Ts>(x: T, xs: tuple<...Ts>) -> i64 {
 }
 
 fn signalled<T, U>(x: i64, s: U, const tag: T) -> i64 {
-    if T is Shape { let held: list<U>? = null }
+    if T is Shape { let listed: list<U>? = null }
     return x
 }
 
