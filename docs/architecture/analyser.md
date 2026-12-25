@@ -632,9 +632,11 @@ What is rejected there:
 alarm wakes the handler (TIME-3). It is that selector alone or as a
 top-level conjunct of its header; read as a bool, in a body or under a
 negation or a disjunction, it sets no subscription, and is not warned
-of. Where the node injects neither, or its
-`start` does not use the one it injects, the selector is warned of,
-`node.no_activation`, and the source is accepted. Any use in `start`
+of. Where the node injects neither, or uses the one it injects neither
+in `start` nor in a handler an input's tick runs, the selector is warned
+of, `node.no_activation`, and the source is accepted. Such a handler
+subscribes to an input, and its header has no `scheduled()` alone or as
+a top-level conjunct. Any use in either place
 counts, by the capability's name or by a local it is bound to: what a
 function given it does is not followed. The hooks may be written in any
 order, so the warning is given once the whole node is read. A node that
@@ -1001,9 +1003,8 @@ and a nullable read (ERR-15).
 
 What the pass does not read yet has no type, and nothing is reported of
 it or of what uses it (ERR-9): `&&`, `||` or `!` given configuration,
-an anonymous function's body, a call of a name nothing binds or of an
-operator that has a pack, and a conversion
-written `str(value)`. The arguments of a call that is not
+an anonymous function's body, and a call of a name nothing binds or of
+an operator that has a pack. The arguments of a call that is not
 read are read themselves. After a form that is not read every `var` is
 taken to be assigned. An operand that is a generic parameter has the
 operations its declaration requires: see "Requirements" below.
@@ -1125,8 +1126,9 @@ or of a `bool` standing for a `default`; nothing a loop's body assigns; and a `v
 written `T?` from its declaration, where it is null. A function that
 declares a result returns on every path, or is `return.missing`. The
 typed body keeps blocks, `if`, the loops and `switch` as they are
-written. Not read yet: whether a `switch` label is a constant, and the
-warning for a statement with no effect (ERR-10).
+written. Not read yet: whether a `switch` label is a constant. The warning
+for a statement with no effect (ERR-10) is given once the program is typed
+(`warnings.rs`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
@@ -1390,11 +1392,11 @@ a request past them is declined with its reason
 instance.
 
 What an instance reads again is what its declaration recorded
-(`obligations`, GEN-7's instance entries I1 to I6 and I8). Each
+(`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each
 obligation has its place and the instance input that makes it need a
 reading: a test's candidates, a function given at a parameter of
-function type, a type parameter bound to none, forwarded pack entries,
-const inputs, generic arguments, a node's endpoint shape, or every
+function type, a type parameter bound to none or to `signal`, forwarded
+pack entries, const inputs, generic arguments, a node's endpoint shape, or every
 instance. `checked_instance` reads the body again where one needs a
 reading. A typer that reads a body where it is declared records a use
 of a selected result whose check the provisional type fails

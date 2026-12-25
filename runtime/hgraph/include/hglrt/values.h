@@ -1,7 +1,7 @@
 // HGL's values as the C++ the target writes, and as hgraph holds them.
 //
 // A scalar of HGL is hgraph's own type (TYPE-1, TYPE-2): the aliases below
-// name them as HGL does. A list is `hglrt::list<T>`, which is a
+// name them as HGL does. `bytes` is this library's own (bytes.h). A list is `hglrt::list<T>`, which is a
 // `std::vector<T>` that hgraph can hash, and a tuple is a `std::tuple`.
 // hgraph holds a list as one opaque value (an atomic): it stores, copies
 // and compares it and never looks inside. A list it holds as configuration,
@@ -22,6 +22,8 @@
 // and `list_delta` for a list. A set's, a dictionary's and a struct's are the collections' and the
 // structs' work (docs/hgraph-target.md, "Not decided here").
 #pragma once
+
+#include <hglrt/bytes.h>
 
 #include <hgraph/types/metadata/type_registry.h>
 #include <hgraph/types/primitive_types.h>
@@ -55,8 +57,6 @@ using i64 = hgraph::Int;
 using f64 = hgraph::Float;
 /// `str` (TYPE-1): UTF-8 text.
 using str = hgraph::Str;
-/// `bytes` (TYPE-1): a sequence of octets.
-using bytes = hgraph::Bytes;
 /// `date` (TYPE-2): a Gregorian date of the years 1 to 9999.
 using date = hgraph::Date;
 /// `time` (TYPE-2): a time of day, in microseconds from midnight.

@@ -32,7 +32,8 @@ function compares two values of any struct field by field.
   connection ([TYPE-9][types]), keeping nullable `state`
   ([FN-2][functions], [TYPE-14][types], [ERR-12][errors],
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
-  requiring both `add_` and `lt_` ([GEN-16][generics]).
+  requiring the `add_` its body uses ([GEN-16][generics]), and leaving
+  the `lt_` that `larger` requires to each call ([GEN-7][generics]).
 - A `const` generic size parameter, `mean<const N: i64>(values: list<f64, N>)`,
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
@@ -124,14 +125,14 @@ export struct Summary<T> {
 
 `summary` remembers what it has seen, so it is a node with `state` and
 `when` ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
-[TIME-6][temporal]). Its `requires` asks for both `add_(T, T) -> T` and
-`lt_(T, T) -> bool` ([GEN-3][generics], [GEN-16][generics]), authorizing
-`+` and the call to `larger`:
+[TIME-6][temporal]). Its `requires` asks for the `add_(T, T) -> T` that its
+own `+` uses ([GEN-3][generics], [GEN-16][generics]). It says nothing of the
+`<` in `larger`, which states that itself: each instance of `summary` is
+held to it ([GEN-7][generics]), and a `requires` that repeated it would be
+warned of (`requires.unused`, [GEN-16][generics]):
 
 ```hgl
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
-    requires add_(T, T) -> T && lt_(T, T) -> bool
-{
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -484,8 +485,8 @@ fractional quantity. The compiler checks the comparison for both
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
 /** Whether two lots match: an equal quote and the same quantity. */
-const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
-    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
 
 /** Compare fills in whole or fractional units. */
 const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
@@ -528,10 +529,11 @@ test tagged_values_keep_their_exact_type_and_absence {
 ```
 
 `Trade` is an abstract struct that each kind of trade inherits from
-([TYPE-3][types]). `larger_trade` takes any type that is a `Trade`,
-`requires T is Trade` ([GEN-3][generics]). Its body gives a `T` to
-`size_of`, which takes a `Trade` ([GEN-7][generics]). Its result is still
-a `T`, so the larger spot trade has its `price`:
+([TYPE-3][types]). `size_of` and `larger_trade` take any type that is a
+`Trade`, `requires T is Trade` ([GEN-3][generics]). `size_of` reads
+`trade.quantity` directly through the type parameter `T`
+([GEN-7][generics]), and `larger_trade`'s result is still a `T`, so the
+larger spot trade has its `price`:
 
 ```hgl
 /** What every trade has, whatever was traded. */
@@ -551,7 +553,8 @@ export struct ForwardTrade : Trade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
 export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>

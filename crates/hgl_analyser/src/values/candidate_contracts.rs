@@ -7,6 +7,7 @@ use super::candidates::{parameter_types, payload_fits, result_in_candidate};
 
 use hgl_diagnostics::{Category, Diagnostics, Severity};
 
+use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Program};
@@ -79,7 +80,7 @@ pub(crate) fn check_candidate_contracts(
                 && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
             {
                 let at = candidate
-                    .source_root(program, crate::body::Slot::ParamType(0))
+                    .source_root(program, Slot::ParamType(0))
                     .map_or(first.at, |ty| ty.at());
                 diagnostics.emit(
                     error(Category::Operator, code, at, message, rule)
@@ -199,8 +200,8 @@ fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str
 }
 
 /// GEN-19 condition 6, GEN-19c condition 5: a struct, an `error`, a native
-/// type and the six types with date or clock properties (TYPE-2) have the
-/// members the language gives them and no other.
+/// type, a `bytes` (TYPE-24) and the six types with date or clock properties
+/// (TYPE-2) have the members the language gives them and no other.
 fn language_members(ty: &Type) -> bool {
     matches!(
         ty,
@@ -210,7 +211,8 @@ fn language_members(ty: &Type) -> bool {
                 ..
             }
             | Type::Scalar(
-                Scalar::Date
+                Scalar::Bytes
+                    | Scalar::Date
                     | Scalar::Time
                     | Scalar::ZonedTime
                     | Scalar::CivilDatetime

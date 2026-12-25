@@ -1634,18 +1634,11 @@ impl Emitter<'_> {
         true
     }
 
-    /// The line, counted from 1, that `at` is on in a file declared by the
-    /// current module, read from the analysed program's `hgl_source` line table.
-    /// Returns `0` when `at.file` has no declaration in `self.module` (#1375).
+    /// The line, counted from 1, that `at` is on in its own file, read from
+    /// the analysed program's `hgl_source` line table. The file may be another
+    /// module's: an instance holds the callback its caller wrote (FN-14).
+    /// Returns `0` for a file that is not among the analysed inputs.
     pub(super) fn line_of(&self, at: Location) -> usize {
-        let declared = &self.program.modules[self.module];
-        if !declared
-            .declarations
-            .iter()
-            .any(|declaration| declaration.at.file == at.file)
-        {
-            return 0;
-        }
         self.program.line_of(at).unwrap_or(0)
     }
 

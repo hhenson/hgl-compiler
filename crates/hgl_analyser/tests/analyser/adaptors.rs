@@ -144,11 +144,11 @@ adaptor pathed{p: str} serves limit { limit = quotes{path: p}("a") } #! local:ph
 fn an_adaptors_body_is_composition() {
     adaptors(
         r#"adaptor composed serves limit, scaled {
-    let keys = scaled.keys
+    let wanted = scaled.keys
     var n = 1
     n += 1
     limit = doubled(n).outcome
-    scaled = tenfold(keys)
+    scaled = tenfold(wanted)
 }
 adaptor valued serves limit { return 1 } #! local:phase/adaptor.body SVC-10; local:type/adaptor.output SVC-10
 adaptor returning serves limit {

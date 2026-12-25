@@ -36,7 +36,7 @@ const fn constructions(x: i64) -> bool {
     let reference = apply(f: twice<i64>)
     let change = delta<list<f64>>(added: [1.0])
     let failure = error(message: "bad")
-    let text = str(x)
+    let text = convert<str>(x)
     let kind = type(x)
     let lambda = fn(y, z: i64) -> i64 => y + z
     let configured = add{zero: .error}(x, 1) +{zero: .error} -{zero: .error} x

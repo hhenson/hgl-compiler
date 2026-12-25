@@ -297,12 +297,15 @@ impl<'a> Typer<'a> {
                     let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(typer.env.program, node, &written)
+                read_requirement(&typer, (module, declaration), node, &written, &map)
             }?;
-            let (operator, operands, result) = read;
-            typer
-                .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref(), node)
+            let (operator, operands, result, asking) = read;
+            typer.borrow_mut().callable(
+                (operator, &asking),
+                (file, operands),
+                result.as_ref(),
+                node,
+            )
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -323,31 +326,40 @@ impl<'a> Typer<'a> {
                           entries: &[PackEntry]|
          -> Option<bool> {
             let file = declared.at.file;
-            let (operator, operands, result) = read_requirement(program, call, written)?;
+            let read = {
+                let typer = typer.borrow();
+                read_requirement(&typer, (module, declaration), call, written, &map)
+            }?;
+            let (operator, operands, result, asking) = read;
             // GEN-10: a read at a site required of every member is kept,
             // once however often the condition's reading comes to it.
             let kept = trial.member_reads.filter(|member| {
                 let site = call.site();
                 member.sites.contains(&site)
-                    && !member.reads.borrow().iter().any(|(at, (_, kept, arrow))| {
-                        at.site() == site
-                            && arrow == &result
-                            && kept
-                                .iter()
-                                .map(|(_, ty)| ty)
-                                .eq(operands.iter().map(|(_, ty)| ty))
-                    })
+                    && !member
+                        .reads
+                        .borrow()
+                        .iter()
+                        .any(|(at, (_, kept, arrow, _))| {
+                            at.site() == site
+                                && arrow == &result
+                                && kept
+                                    .iter()
+                                    .map(|(_, ty)| ty)
+                                    .eq(operands.iter().map(|(_, ty)| ty))
+                        })
             });
-            let read = kept.map(|_| (operator, operands.clone(), result.clone()));
+            let read = kept.map(|_| (operator, operands.clone(), result.clone(), asking.clone()));
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
-            let held = typer.callable(operator, (file, operands), result.as_ref(), call);
+            let held = typer.callable((operator, &asking), (file, operands), result.as_ref(), call);
             typer.nullable_ties.ask_on_passes(&[]);
             if let (Some(true), Some(member), Some(read)) = (held, kept, read) {
                 member.reads.borrow_mut().push((call.clone(), read));
             }
             held
         };
+        let caller_pack = |pack: Location| typer.borrow().stated_pack(pack);
         let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
@@ -364,7 +376,9 @@ impl<'a> Typer<'a> {
                 callable: &callable,
                 quantified: &quantified,
                 unvalued: &unvalued,
+                open_alternatives: false,
                 type_packs,
+                caller_pack: &caller_pack,
                 member_fault,
             },
         );
@@ -406,6 +420,7 @@ impl<'a> Typer<'a> {
     /// type, or with a type that is not known.
     fn requirements_read(
         &self,
+        owner: (usize, usize),
         parameters: &[GenericParameter],
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         calls: &[SourceUse],
@@ -431,7 +446,7 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| read_requirement(program, call, &written))
+            .map(|call| read_requirement(self, owner, call, &written, &map))
             .collect()
     }
 
@@ -557,7 +572,12 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let file = declared_in.files[declared.file].file;
-        let read = self.requirements_read(&signature.generics, (generics, type_packs), &predicates);
+        let read = self.requirements_read(
+            (module, declaration),
+            &signature.generics,
+            (generics, type_packs),
+            &predicates,
+        );
         let report_unmet = !uses.is_empty()
             && generics.len() == signature.generics.len()
             && generics.iter().all(resolved_default_argument);
@@ -672,7 +692,7 @@ impl<'a> Typer<'a> {
         (file, site): (FileId, Option<Location>),
         (report_unmet, uses, condition): (bool, &[(usize, Location)], &SourceUse),
     ) -> hir::Answer {
-        let (operator, operands, result) = read;
+        let (operator, operands, result, asking) = read;
         // Where no test is underway, the requirement answered is
         // the one the whole test began at (GEN-16); a cycle found
         // under it reports there.
@@ -683,8 +703,13 @@ impl<'a> Typer<'a> {
         // that holds by coming back through `field_types`, or
         // does not hold where the candidate is left out (GEN-16),
         // has no answer of its own to give.
-        let (testing, step) =
-            self.requirement_step(operator, &operands, result.as_ref(), predicate, file);
+        let (testing, step) = self.requirement_step(
+            (operator, &asking),
+            &operands,
+            result.as_ref(),
+            predicate,
+            file,
+        );
         let at = self.solver.root();
         match step {
             Step::Hold | Step::Fail => {
@@ -702,7 +727,7 @@ impl<'a> Typer<'a> {
         self.solver.push_test(testing);
         let answer = self.answer(
             (module, declaration),
-            (index, operator, site),
+            (index, (operator, &asking), site),
             (file, operands),
             result.as_ref(),
             negated,
@@ -725,7 +750,7 @@ impl<'a> Typer<'a> {
     fn answer(
         &mut self,
         (module, declaration): (usize, usize),
-        (index, operator, site): (usize, OperatorRef, Option<Location>),
+        (index, (operator, asking), site): (usize, (OperatorRef, &Asking), Option<Location>),
         (file, operands): (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         negated: bool,
@@ -733,7 +758,7 @@ impl<'a> Typer<'a> {
     ) -> hir::Answer {
         let program = self.env.program;
         let cycles_before = self.solver.cycles();
-        let answered = self.answered(operator, (file, operands), result, true, negated);
+        let answered = self.answered((operator, asking), (file, operands), result, true, negated);
         // GEN-16: a cycle found under this test is its rejection,
         // already reported where the test began: nothing answers a
         // requirement the test gives no verdict for.
@@ -827,7 +852,7 @@ impl<'a> Typer<'a> {
     /// constraint call that states the requirement.
     pub(in crate::values) fn callable(
         &mut self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         mut supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         site: &SourceUse,
@@ -854,7 +879,7 @@ impl<'a> Typer<'a> {
             .root_if_idle(Location::new(supplied.0, site.span()));
         let cycles_before = self.solver.cycles();
         let (testing, step) =
-            self.requirement_step(operator, &supplied.1, result, site, supplied.0);
+            self.requirement_step((operator, asking), &supplied.1, result, site, supplied.0);
         // Where a repeat flips a requirement, the whole test reports
         // here (GEN-10, GEN-16).
         let at = self
@@ -884,7 +909,7 @@ impl<'a> Typer<'a> {
             self.nullable_ties
                 .begin_requirement(self.env.program, site, &supplied.1, result);
         self.solver.push_test(testing);
-        let answered = self.answered(operator, supplied, result, true, negated);
+        let answered = self.answered((operator, asking), supplied, result, true, negated);
         self.solver.pop_test();
         let outcome = self.nullable_ties.end_requirement(ties);
         if rooted {
@@ -966,6 +991,7 @@ impl<'a> Typer<'a> {
             operator: root.operator,
             operands: root.operands.iter().map(|(_, ty)| ty.clone()).collect(),
             result: root.result.clone(),
+            asking: root.asking.clone(),
             site: root.site,
             through_fields: false,
             negated: false,
@@ -977,7 +1003,7 @@ impl<'a> Typer<'a> {
         let root_key = root_testing.key();
         self.solver.push_test(root_testing);
         let answered = self.answered(
-            root.operator,
+            (root.operator, &root.asking),
             (root.file, root.operands.clone()),
             root.result.as_ref(),
             true,
@@ -1021,13 +1047,13 @@ impl<'a> Typer<'a> {
     /// and reports and keeps nothing of its own.
     fn requirement_step(
         &mut self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         operands: &[(SourceUse, Type)],
         result: Option<&Type>,
         site: &SourceUse,
         file: FileId,
     ) -> (Testing, Step) {
-        let requested = self.requested_result(operator, operands, result);
+        let requested = self.requested_result((operator, asking), operands, result);
         let testing = Testing {
             operator,
             operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -1036,6 +1062,7 @@ impl<'a> Typer<'a> {
             // and `spin(Row) -> str` are one requirement where the default
             // gives `str`.
             result: requested.clone().flatten(),
+            asking: asking.clone(),
             site: Location::new(file, site.span()),
             through_fields: site.enclosing_conditions().any(|node| over_fields(&node)),
             negated: site
@@ -1065,6 +1092,7 @@ impl<'a> Typer<'a> {
                 file,
                 operands: operands.to_vec(),
                 result: testing.result.clone(),
+                asking: testing.asking.clone(),
                 site: testing.site,
             });
         }
@@ -1138,6 +1166,7 @@ impl<'a> Typer<'a> {
         // each operand with the node it is written as, to run the test
         // again both ways where it meets a repeat
         // ([`Typer::flip_check`]).
+        let asking = self.call_asking((operator, public), given);
         self.solver.remember_root(|| {
             let operands = supplied
                 .iter()
@@ -1154,6 +1183,7 @@ impl<'a> Typer<'a> {
                     .clone()
                     .or_else(|| wanted.place.cloned())
                     .or_else(|| fixed_result(self.env.program, operator)),
+                asking: asking.clone(),
                 site,
             }
         });
@@ -1170,6 +1200,7 @@ impl<'a> Typer<'a> {
             result: requested
                 .or_else(|| wanted.place.cloned())
                 .or_else(|| fixed_result(self.env.program, operator)),
+            asking,
             site,
             through_fields: false,
             negated: false,
@@ -1186,7 +1217,7 @@ impl<'a> Typer<'a> {
     /// tests it so.
     fn requested_result(
         &self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         operands: &[(SourceUse, Type)],
         result: Option<&Type>,
     ) -> Option<Option<Type>> {
@@ -1196,14 +1227,16 @@ impl<'a> Typer<'a> {
         else {
             return Some(result.cloned());
         };
-        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        let mut found = options_of_operator(public, &asking.options);
+        let said = found.iter().any(Option::is_some);
         from_place(public, result, &mut found);
-        let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
+        let supplied =
+            requirement_inputs(public, operands.iter().map(|(_, ty)| ty), &asking.options);
         let Requested {
             place: requested,
             unfit,
             ..
-        } = self.output_requested(operator, public, found, &supplied, false);
+        } = self.output_requested(operator, public, found, &supplied, said);
         if unfit.is_some() {
             return None;
         }
@@ -1308,7 +1341,7 @@ impl<'a> Typer<'a> {
             ..
         } = self
             .answered(
-                operator,
+                (operator, &Asking::default()),
                 (self.env.file, vec![(operand.clone(), ty.clone())]),
                 Some(&result),
                 false,
@@ -1367,20 +1400,21 @@ impl<'a> Typer<'a> {
     /// output another type than the arrow's.
     pub(super) fn requirement_call(
         &mut self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         public: &Signature,
         operands: &[&Type],
         result: Option<&Type>,
     ) -> Option<(Option<Type>, Option<Vec<Type>>)> {
-        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        let mut found = options_of_operator(public, &asking.options);
+        let said = found.iter().any(Option::is_some);
         from_place(public, result, &mut found);
-        let supplied = requirement_inputs(public, operands.iter().copied());
+        let supplied = requirement_inputs(public, operands.iter().copied(), &asking.options);
         let Requested {
             place: requested,
             among,
             unfit,
             ..
-        } = self.output_requested(operator, public, found, &supplied, false);
+        } = self.output_requested(operator, public, found, &supplied, said);
         if unfit.is_some() {
             return None;
         }
@@ -1405,7 +1439,7 @@ impl<'a> Typer<'a> {
     /// `None` when it cannot be told.
     fn answered(
         &mut self,
-        operator: OperatorRef,
+        (operator, asking): (OperatorRef, &Asking),
         (file, operands): (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         testing_requirement: bool,
@@ -1426,7 +1460,9 @@ impl<'a> Typer<'a> {
         // place expects, and the types it is supplied with are its
         // arguments.
         let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
-        let Some((asked, among)) = self.requirement_call(operator, public, &types, result) else {
+        let Some((asked, among)) =
+            self.requirement_call((operator, asking), public, &types, result)
+        else {
             return Some(Answered::Unmet);
         };
         // GEN-2, GEN-16: a nested tie is judged at the call as the outer
@@ -1436,7 +1472,12 @@ impl<'a> Typer<'a> {
         let arrow = self.nullable_ties.read_arrow().cloned();
         let read_call = read.map(|read| {
             let types: Vec<&Type> = read.iter().collect();
-            self.requirement_call(operator, public, &types, arrow.as_ref().or(result))
+            self.requirement_call(
+                (operator, asking),
+                public,
+                &types,
+                arrow.as_ref().or(result),
+            )
         });
         if read_call.is_some() {
             self.nullable_ties.ask_read_call(read_call);
@@ -1450,6 +1491,11 @@ impl<'a> Typer<'a> {
             let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
             let stated = self.requirements().into_iter().find(|requirement| {
                 requirement.operator == operator
+                    // GEN-7b, condition 6: known only from a requirement
+                    // with the same options. Which kind of candidate the
+                    // body's own asks for does not matter: each instance
+                    // judges the callee's (GEN-7e).
+                    && requirement.asking.options == asking.options
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
                         Some(None) => asked.as_ref().is_none_or(|asked| {
@@ -1466,25 +1512,12 @@ impl<'a> Typer<'a> {
                 return Some(Answered::Stated(stated.index));
             }
         }
-        // In a graph the candidates of a call are the temporal ones
-        // too (GEN-5): a requirement is for the value ones.
-        let mut candidates = self.value_candidates(operator);
-        candidates.retain(|&(module, declaration, _)| {
-            matches!(
-                program.modules[module].declarations[declaration]
-                    .kind
-                    .candidate(),
-                Some((Role::Value, _))
-            )
-            // GEN-16: "A candidate that marks a parameter `var`
-            // (FN-15) answers no requirement: a requirement supplies
-            // types, and no place."
-            && !matches!(
-                program.modules[module].details.get(declaration),
-                Some(Detail::Callable(signature))
-                    if signature.parameters.iter().any(|parameter| parameter.var)
-            )
-        });
+        // GEN-16b: a graph's requirement asks for a candidate of either
+        // kind, as a call in it does (GEN-5a), and any other for a value
+        // candidate, whatever body names the declaration.
+        // A `var` mark drops none (condition 3): what a body gives it is
+        // judged against the candidate its instance selects (GEN-16g).
+        let candidates = self.requirement_candidates(operator, asking.temporal);
         if unreadable(public, &candidates) {
             self.solver.note_misdeclared();
             return None;
@@ -1505,6 +1538,7 @@ impl<'a> Typer<'a> {
                     .map(|(_, ty)| ty.clone())
                     .collect::<Vec<_>>(),
                 asked.clone(),
+                asking.clone(),
             )
         });
         // A kept answer does not tell whether the requirement ties below
@@ -1521,11 +1555,12 @@ impl<'a> Typer<'a> {
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // GEN-7, GEN-16: the types to judge a "no" by, where one names a
         // generic parameter of the body being read. The body may state it.
-        let open: Option<Vec<Type>> = (generic && !self.states_unmet(operator, &operands, result))
-            .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
+        let open: Option<Vec<Type>> = (generic
+            && !self.states_unmet((operator, asking), &operands, result))
+        .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
-        let given: Vec<Given> = operands
+        let mut given: Vec<Given> = operands
             .into_iter()
             .enumerate()
             .map(|(position, (node, ty))| {
@@ -1540,6 +1575,8 @@ impl<'a> Typer<'a> {
                 Some(Given::read(position, node, value))
             })
             .collect::<Option<_>>()?;
+        // GEN-16h: the options, as a call that gives them has them.
+        given.extend(self.option_arguments(public, operator, &asking.options));
         // A requirement writes no generic argument (GEN-16).
         let wanted = Wanted {
             said: None,
@@ -1571,7 +1608,7 @@ impl<'a> Typer<'a> {
                     &candidates,
                     &given,
                     &wanted,
-                    (frame, &refused),
+                    (frame, &refused, asking.temporal.then_some(Role::Temporal)),
                 )
             });
         // GEN-7b, GEN-7c: no one candidate takes every type the body
@@ -1683,7 +1720,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         let name = &self.env.program.modules[module].declarations[declaration].name;
-        let step = |(operator, operands, _): &Tested| {
+        let step = |(operator, operands, ..): &Tested| {
             let name =
                 &self.env.program.modules[operator.module].declarations[operator.declaration].name;
             let operands: Vec<String> = operands.iter().map(Type::to_string).collect();

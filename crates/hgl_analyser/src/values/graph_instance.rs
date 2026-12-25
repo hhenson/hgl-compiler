@@ -46,6 +46,8 @@ pub(crate) struct GraphDestinations {
     /// A known tuple's index whose category awaited selection (FN-3).
     unsettled_tuple_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
+    /// The dictionaries whose key type the source did not know (EXPR-9).
+    unsettled_keys: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
     rejected_sequences: HashSet<Location>,
@@ -62,6 +64,7 @@ impl GraphDestinations {
         let mut index_bases = HashSet::new();
         let mut unsettled_tuple_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
+        let mut unsettled_keys = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -91,6 +94,10 @@ impl GraphDestinations {
             };
             if !whole(&value.ty) {
                 expressions.insert(value.at);
+            }
+            if matches!((&value.kind, &value.ty), (ExprKind::Pairs(_), Type::Dict { key, .. }) if !whole(key))
+            {
+                unsettled_keys.insert(value.at);
             }
             match &value.kind {
                 ExprKind::Range { lower, upper } => {
@@ -165,6 +172,7 @@ impl GraphDestinations {
             index_bases,
             unsettled_tuple_indices,
             list_assignments,
+            unsettled_keys,
             unsettled_iterations,
             rejected_sequences,
             replay_source,
@@ -279,6 +287,7 @@ impl GraphDestinations {
             )
             .with_test_candidates(test_candidates)
         };
+        let reported = diagnostics.len();
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.sources = self.sources.clone();
         typer.modes.enter_graph();
@@ -293,6 +302,12 @@ impl GraphDestinations {
                 self.fit_destination(&mut typer, node, &rejected);
             });
             record(program, body, true);
+        }
+        // GEN-8, ERR-9: a call that waits for something still waits for good.
+        if typer.results.diagnostics.len() == reported {
+            hir::walk_statements(&body.statements, &mut |value| {
+                typer.report_unsettled_call(value, reported);
+            });
         }
         if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
             hir::walk_statements(&body.statements, &mut |value| match &value.kind {
@@ -459,9 +474,14 @@ impl GraphDestinations {
                 kind: ExprKind::Call {
                     callee, arguments, ..
                 },
+                at,
                 ..
             }) => {
+                let before = typer.results.diagnostics.len();
                 self.fit_arguments(typer, callee, arguments);
+                if typer.results.diagnostics.len() == before {
+                    self.check_requires(typer, *at, callee, arguments);
+                }
                 return;
             }
             // EXPR-6: keep both operand reads inside the intrinsic
@@ -615,10 +635,30 @@ impl GraphDestinations {
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Pairs(entries),
-                ty: Type::Dict { key, value },
+                ty: ty @ Type::Dict { .. },
                 at,
                 ..
             }) => {
+                // ERR-9: a call whose parameter has the key says so itself.
+                let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
+                    [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
+                        .map(Code::Catalogued)
+                        .contains(&report.code)
+                        && report.primary.file == at.file
+                        && report.primary.span.start <= at.span.start
+                        && at.span.end <= report.primary.span.end
+                });
+                if self.unsettled_keys.contains(at) && !reported {
+                    crate::key_types::check_inferred_key(
+                        typer.env.program,
+                        ty,
+                        *at,
+                        typer.results.diagnostics,
+                    );
+                }
+                let Type::Dict { key, value } = &*ty else {
+                    unreachable!("the pattern names a dictionary");
+                };
                 let settled = (self.expressions.contains(at), true);
                 for (entry_key, entry_value) in entries {
                     if whole(key) {
@@ -1006,6 +1046,45 @@ impl GraphDestinations {
         }
     }
 
+    /// GEN-3, GEN-7: the `requires` of a function whose generic arguments
+    /// the call's place gave where the body is declared, though an argument
+    /// had no type yet. It was not judged there, and is once the instance
+    /// gives the argument its type.
+    fn check_requires(
+        &self,
+        typer: &mut Typer<'_>,
+        at: Location,
+        callee: &Callee,
+        arguments: &[hir::Argument],
+    ) {
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            defer_pack_members: false,
+            ..
+        } = callee
+        else {
+            return;
+        };
+        let known = |argument: &Argument| match argument {
+            Argument::Type(ty) => whole(ty),
+            Argument::Constant(_) | Argument::NoResult => true,
+        };
+        // Packs are settled, and judged, with the call's inference.
+        if generics.is_empty()
+            || !type_packs.is_empty()
+            || !generics.iter().all(known)
+            || !arguments.iter().any(|argument| self.known(&argument.value))
+        {
+            return;
+        }
+        let target = (*module, *declaration);
+        let laws = typer.function_laws(target, arguments);
+        typer.requires_met_with_laws(at, target, generics, &laws);
+    }
+
     fn fit_arguments(
         &self,
         typer: &mut Typer<'_>,
@@ -1285,7 +1364,7 @@ fn check_control(
                 // One whose root is no `var` was rejected on its root
                 // when it was read in source, and keeps that one report.
                 if let Some((what, rule)) = Typer::read_only_inside(place) {
-                    typer.retract_unproven_reads(place);
+                    typer.retract_unproven_reads(0, place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
                         ExprKind::Local(local) | ExprKind::Narrowed(local) if Some(local) == typer.flow.out()

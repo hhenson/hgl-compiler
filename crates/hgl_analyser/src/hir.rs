@@ -1264,8 +1264,9 @@ pub enum ExprKind {
     /// The expression's type is already the enum it constructs (TYPE-7).
     DeferredEnumFrom(Box<Expr>),
     /// A field of a struct value, `quote.bid`; a property of a native
-    /// value, `clock.now`; or a property of a delta that is a type of
-    /// its own, `change.added` (TYPE-16).
+    /// value, `clock.now`; a property of a delta that is a type of
+    /// its own, `change.added` (TYPE-16); or [`IS_CONTIGUOUS`] of a
+    /// `bytes`, its one member, at 0 (TYPE-24).
     Field {
         /// The value.
         base: Box<Expr>,
@@ -1528,6 +1529,10 @@ pub enum ErrorPart {
 /// where it holds null (ERR-12; the catalogue's `value.null`).
 pub const NULL_READ_CODE: &str = "value.null";
 
+/// TYPE-24: the one member of a `bytes`, a read-only `bool`: whether its
+/// octets are in one block.
+pub const IS_CONTIGUOUS: &str = "is_contiguous";
+
 /// Where a failure raised by a place is raised (ERR-5: "This rule says
 /// what raised means"), for a result given where its T is expected
 /// ([`ExprKind::Raised`]) and a null read where a T is expected
@@ -1642,6 +1647,10 @@ pub struct ContextualArgument {
     /// The type it has with nothing expected of it, once its graph values
     /// settle: what it says of the callee's generic parameters (GEN-2).
     pub offers: Option<Type>,
+    /// True where it says so only of what no other argument decides: a list
+    /// whose entries differ, though they fit the first, has no type where one
+    /// may yet be expected of it (EXPR-9).
+    pub last: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
@@ -2052,6 +2061,10 @@ pub struct TypePackArgument {
     pub reflected: Option<ReflectedInputs>,
     /// Each type's name or position in the same order (GEN-17).
     pub keys: Vec<PackKey>,
+    /// The types are one pack of the enclosing declaration's, whole, and the
+    /// call gives on the function that names its entries: this pack has the
+    /// same keys as that one (GEN-17a).
+    pub keys_forwarded: bool,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2080,6 +2093,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 
@@ -2095,6 +2109,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 

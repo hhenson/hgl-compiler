@@ -688,3 +688,38 @@ fn a_reflected_anonymous_function_may_still_compose() {
     let (_, taken) = callback(&checked, "g");
     assert!(!taken.value, "{taken:?}");
 }
+
+/// ERR-9: a call whose callback is refused is not also reported for the
+/// pack its arguments were to fill (#713).
+#[test]
+fn a_refused_callback_has_one_report() {
+    let checked = module(
+        r#"const fn identity<T>(value: T) -> T => value
+const fn invoke<...Ps, ...As>(f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+test bad { assert invoke(identity<f64>, value: 1) == 1 }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 type/type.mismatch FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-8, ERR-9: nor is one whose callback is left without an argument it
+/// needs (#835).
+#[test]
+fn a_callback_left_without_an_argument_has_one_report() {
+    let checked = module(
+        r#"const fn relay_callback<...Ps, ...As>(
+    f: const fn(...{Ps}) -> i64, args: ...{As for f},
+) -> i64 => f(...args)
+const fn target(first: i64, last: i64) -> i64 => first + last
+test missing { assert relay_callback(target, 1) == 3 }
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/argument.missing");
+}

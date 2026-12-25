@@ -26,9 +26,7 @@ export struct Summary<T> {
 }
 
 /** The count, total and largest of the values seen so far. */
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
-    requires add_(T, T) -> T && lt_(T, T) -> bool
-{
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -231,8 +229,8 @@ test quotes_compare_by_their_own_equality_inside_values {
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
 /** Whether two lots match: an equal quote and the same quantity. */
-const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
-    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
 
 /** Compare fills in whole or fractional units. */
 const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
@@ -283,7 +281,8 @@ export struct ForwardTrade : Trade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
 export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>

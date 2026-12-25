@@ -22,6 +22,7 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 mod literals;
+mod public_conditions;
 mod report;
 mod sequence_readings;
 mod success;
@@ -305,6 +306,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 .then(|| ty.clone())
             },
             unvalued: &std::cell::Cell::new(None),
+            open_alternatives: false,
         };
         holds(condition, &partial) == Some(false)
     }
@@ -558,7 +560,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        (frame, refused): (Option<AdmissionFrame>, &Refused),
+        (frame, refused, template_role): (Option<AdmissionFrame>, &Refused, Option<Role>),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -568,6 +570,7 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 refused: Some(refused),
                 requirement_probe: true,
+                template_role,
                 frame,
                 ..AdmissionOptions::default()
             },
@@ -1466,9 +1469,10 @@ impl<'a> Typer<'a> {
         } else {
             TieFrame::default()
         };
+        let laws = self.public_laws(reading, tried);
         let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
             typer.public_requirement_holds(
-                operator,
+                (operator, &laws),
                 public,
                 (&taken.signature, places),
                 wanted,
@@ -1486,7 +1490,7 @@ impl<'a> Typer<'a> {
             // selected.
             let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
                 typer.public_types_refuse(
-                    operator,
+                    (operator, &laws),
                     public,
                     (&taken.signature, places),
                     wanted,
@@ -1542,6 +1546,14 @@ impl<'a> Typer<'a> {
                 trials.restart();
             }
             return None;
+        }
+        // GEN-18b: a law of the operator's condition that the body does not
+        // state is not known there, as one of the candidate's is not.
+        if public_holds.is_none()
+            && matches!(admits, Admits::Yes)
+            && laws.iter().any(|(_, answer)| answer.is_none())
+        {
+            return Some(Admits::Unknown(None));
         }
         Some(admits)
     }
@@ -1771,7 +1783,7 @@ impl<'a> Typer<'a> {
     /// requirement tells it to.
     fn public_requirement_holds(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1791,7 +1803,7 @@ impl<'a> Typer<'a> {
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
-                (&[], &[]),
+                (laws, &[]),
                 &[],
             )
             .and_then(|(_, holds, _)| holds);
@@ -1805,7 +1817,7 @@ impl<'a> Typer<'a> {
     /// quantifier over a pack or a struct's fields failed.
     fn public_types_refuse(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1822,40 +1834,11 @@ impl<'a> Typer<'a> {
         let refuses = self.condition_refuses(
             (operator.module, operator.declaration),
             (&arguments, &packs),
+            laws,
             &condition,
         );
         self.take_back(mark, false);
         refuses
-    }
-
-    /// True when `part` of the `requires` of `callee` is false whatever
-    /// its quantifiers come to, each being left untold (GEN-15).
-    pub(super) fn condition_refuses(
-        &mut self,
-        callee: (usize, usize),
-        generics: (&[Argument], &[hir::TypePackArgument]),
-        part: &SourceUse,
-    ) -> bool {
-        let part = part.condition_term();
-        // A part with no quantifier is judged as it is written.
-        if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
-        }
-        let both = match part.predicate() {
-            Some(Predicate::And) => true,
-            Some(Predicate::Or) => false,
-            // A quantifier, or the negation of a part that has one.
-            _ => return false,
-        };
-        let mut sides = [Operand::Left, Operand::Right]
-            .into_iter()
-            .filter_map(|slot| part.operand(slot));
-        // A conjunction is refused by either side, a disjunction by both.
-        if both {
-            sides.any(|side| self.condition_refuses(callee, generics, &side))
-        } else {
-            sides.all(|side| self.condition_refuses(callee, generics, &side))
-        }
     }
 
     /// [`Typer::public_arguments`], with the operator's type packs: each
@@ -1934,7 +1917,8 @@ impl<'a> Typer<'a> {
             let expected = (!names_parameter(declared)).then_some(declared);
             let Some(node) = &argument.node else { continue };
             let value = self
-                .given_constant(node, expected)
+                .option_constant(argument, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),
@@ -2456,7 +2440,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.modes.graph() || self.modes.value_code()) && selected.len() > 1 {
+        let mixed = self.modes.graph() || self.modes.value_code() || template_role.is_some();
+        if mixed && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
                     self.modes.graph(),
@@ -2823,9 +2808,14 @@ impl<'a> Typer<'a> {
             }
             let mut typer = typer.borrow_mut();
             let file = node.at().file;
-            let (operator, operands, result) =
-                super::requirements::read_requirement(typer.env.program, node, &supplied)?;
-            typer.callable(operator, (file, operands), result.as_ref(), node)
+            let (operator, operands, result, asking) = super::requirements::read_requirement(
+                &typer,
+                (module, declaration),
+                node,
+                &supplied,
+                &map,
+            )?;
+            typer.callable((operator, &asking), (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2870,7 +2860,7 @@ impl<'a> Typer<'a> {
             if let Some(position) = argument {
                 return typer
                     .borrow()
-                    .given_constant(given[position].node.as_ref()?, Some(ty))
+                    .option_constant(&given[position], Some(ty))?
                     .ok();
             }
             // A default and the file it is written in: the candidate's,
@@ -2999,6 +2989,7 @@ impl<'a> Typer<'a> {
                     .or_else(|| written(node))
             },
             unvalued: &unvalued,
+            open_alternatives: false,
         };
         let held = holds(&condition, &condition_of);
         typer.borrow_mut().condition_read(before, held);
@@ -3046,10 +3037,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|&place| place == Place::Parameter(index));
             let value = match argument {
-                Some(position) => trial.given[position]
-                    .node
-                    .as_ref()
-                    .and_then(|node| self.given_constant(node, Some(ty)).ok()),
+                Some(position) => self
+                    .option_constant(&trial.given[position], Some(ty))
+                    .and_then(Result::ok),
                 None => {
                     let public = trial
                         .public
@@ -3298,7 +3288,12 @@ impl<'a> Typer<'a> {
         let dependent = functions
             .clone()
             .filter(|(_, (argument, _))| argument.dependent_callback.is_some());
-        let other = functions.filter(|(_, (argument, _))| argument.dependent_callback.is_none());
+        // GEN-2: the others are tried in the order the candidate declares
+        // them, whatever order the call names them in.
+        let mut other: Vec<_> = functions
+            .filter(|(_, (argument, _))| argument.dependent_callback.is_none())
+            .collect();
+        other.sort_by_key(|(_, (_, slot))| slot.parameter());
         for (position, (given, slot)) in dependent.chain(other) {
             let parameter = signature.parameters.get(slot.parameter()?)?;
             let map: Vec<_> = generics
@@ -4244,6 +4239,9 @@ impl CallbackRequest<'_> {
                     agree(expected, actual)
                         && self.result_shapes.iter().all(|shape| agree(shape, actual))
                 }
+                (None, Some(actual)) if self.open_result => {
+                    self.result_shapes.iter().all(|shape| agree(shape, actual))
+                }
                 (None, None) => true,
                 _ => false,
             }
@@ -4956,7 +4954,8 @@ fn candidate_bindings(
             };
             let Some(node) = &given.node else { continue };
             let value = typer
-                .given_constant(node, expected)
+                .option_constant(given, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),
@@ -5533,7 +5532,7 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
 }
 
 /// EXPR-5: integer literals under a sign or grouping take their place.
-fn is_integer_written(node: &SourceUse) -> bool {
+pub(super) fn is_integer_written(node: &SourceUse) -> bool {
     match node.term() {
         Term::Atom(Literal::Integer(_)) => true,
         // EXPR-10: a configured operator is not a literal sign.

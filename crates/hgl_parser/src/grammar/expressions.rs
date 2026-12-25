@@ -10,6 +10,11 @@ use crate::parser::{Bracket, Choice, Context, Mark, Parser, Verdict};
 const BRACE_BEFORE_BODY: &str =
     "an expression with a brace in it is parenthesized before the `{` of a body";
 
+/// The notes on `str(value)` and `bytes(value)`, which are no expressions
+/// (LEX-10). `any(value)` has none: the rule names no other form for it.
+const STR_CONVERSION: &str = "a conversion is written `convert<str>(value)`";
+const BYTES_CONVERSION: &str = "a conversion is written `convert<bytes>(value)`";
+
 /// The precedence tier of `+` and `-`: where the grammar's `additive_expr`
 /// starts. A list size and a constraint operand are `additive_expr`.
 pub(crate) const ADDITIVE: u8 = 5;
@@ -437,7 +442,7 @@ impl Parser<'_> {
     /// ```text
     /// primary_expr = literal | IDENTIFIER | qualified_name | "(", expression, ")"
     ///              | tuple_literal | sequence_literal | typed_constructor
-    ///              | delta_constructor | type_call | type_of | pack_loop | function_expr
+    ///              | delta_constructor | error_constructor | type_of | pack_loop | function_expr
     ///              | if_expression | eval_expression | run_expression | block ;
     /// literal = INTEGER_LITERAL | FLOAT_LITERAL | STRING_LITERAL | TEMPORAL_LITERAL
     ///         | "true" | "false" | "null" ;
@@ -475,15 +480,18 @@ impl Parser<'_> {
                 self.expect_member_name();
                 self.finish();
             }
-            // LEX-10: `str(value)` is a conversion, though `str` is
-            // reserved where a name is expected, and `error(...)` a
-            // constructor. Each is a call, so its `(` touches it (LEX-27).
-            KwStr | KwBytes | KwAny | KwError if self.nth(1) == LParen && self.suffix_at(1) => {
+            // LEX-10: `error(...)` is a constructor, though `error` is
+            // reserved where a name is expected. It is a call, so its `(`
+            // touches it (LEX-27).
+            KwError if self.nth(1) == LParen && self.suffix_at(1) => {
                 self.start(TypeCall);
                 self.bump();
                 self.attached(Bracket::Call);
                 self.arg_list(ArgMode::Call);
                 self.finish();
+            }
+            KwStr | KwBytes | KwAny if self.nth(1) == LParen && self.suffix_at(1) => {
+                self.scalar_type_call();
             }
             LParen => self.paren_expr(),
             LBracket => self.sequence_expr(),
@@ -526,6 +534,26 @@ impl Parser<'_> {
             _ => self.expected("an expression"),
         }
         false
+    }
+
+    /// LEX-10: "`str(value)`, `bytes(value)`, and `any(value)` are no
+    /// expressions, and each rejects as a token that begins none does".
+    /// The cursor is on the type's name, with a `(` after it. The call is
+    /// kept in one `Error` node, so it is reported once. The report is on
+    /// the name, also where a line break stands before it (LEX-5): the
+    /// expression is not missing there, it is written wrong.
+    fn scalar_type_call(&mut self) {
+        let note = match self.current() {
+            KwStr => Some(STR_CONVERSION),
+            KwBytes => Some(BYTES_CONVERSION),
+            _ => None,
+        };
+        let message = format!("expected an expression, found `{}`", self.text(0));
+        self.error(&message, "LEX-10", note);
+        self.start(Error);
+        self.bump();
+        self.arg_list(ArgMode::Call);
+        self.finish();
     }
 
     /// EXPR-9, CTRL-10: only a delimiter after the first complete
@@ -1184,6 +1212,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
+        let mut start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1203,14 +1232,18 @@ impl Parser<'_> {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
                 }
+                parser.header_read(&mut start);
                 parser.body_block();
+                parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
                 if !parser.at(KwElse) || parser.nl() {
                     break;
                 }
                 parser.bump();
                 if !(parser.at(KwIf) && !parser.cut()) {
+                    parser.header_read(&mut start);
                     parser.body_block();
+                    parser.block_read(&mut start);
                     break;
                 }
             }
@@ -1218,6 +1251,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
+        self.drop_misread_header(&start, false);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is

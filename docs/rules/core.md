@@ -1507,6 +1507,7 @@ hgraph: partial
 analyser: partial
 
 - Value calls admit `{wall_time}` and reject `{engine_time}` with `format.argument`. A marked place accepts `Marked<T>`.
+- An argument a call of core's public `format` names `engine_time` or `wall_time` is `format.unused`, at the key, in a value and in a graph call.
 - A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers.
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
 - Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
@@ -2197,7 +2198,8 @@ hgraph: partial
 analyser: partial
 
 - `ok_value` of a plain T rejects (`type.mismatch`).
-- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599), and of a `signal` (#1276).
+- `not_null` of a `signal` rejects at the call, as it has no delta (`delta.unsupported_shape`, GEN-7).
+- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599).
 
 hgraph: partial
 

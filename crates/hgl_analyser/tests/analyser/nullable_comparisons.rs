@@ -364,7 +364,7 @@ fn a_generic_part_is_judged_where_its_types_are_known() {
         "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
         "const fn used(a: Grade, b: Grade) -> bool => both(a, b) && held(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
     let tied = module(concat!(
         "struct Grade {\n",
         "    rank: i64\n",
@@ -806,7 +806,7 @@ fn a_rejected_callback_reports_no_part_beside_its_rejection() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -837,7 +837,7 @@ fn a_part_reached_by_two_requirements_is_reported_once() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -896,7 +896,7 @@ fn a_part_two_compared_types_hold_is_reported_once() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -933,7 +933,7 @@ fn an_open_result_callback_tests_its_requires_before_its_parts() {
         ),
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
             "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
@@ -953,7 +953,7 @@ fn an_open_result_callback_tests_its_requires_before_its_parts() {
             "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
         ),
     ));
-    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    assert_eq!(declared.judged(), NONE, "{}", declared.report);
 }
 
 /// GEN-17, OPS-2: a callback read against a reflected template waits
@@ -2436,7 +2436,7 @@ fn a_function_with_a_type_pack_checks_its_requirements_parts() {
             "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
         ),
     ));
-    let mut summary = unmet.summary();
+    let mut summary = unmet.judged();
     summary.retain(|line| !line.contains("candidates_tie"));
     assert_eq!(
         summary,
@@ -2457,7 +2457,7 @@ const PACK_GRADE: &str = "struct Grade { rank: i64 }\n\
 
 /// The summary of `checked` without the crossed candidates' ties.
 fn without_ties(checked: &common::Checked) -> Vec<String> {
-    let mut summary = checked.summary();
+    let mut summary = checked.judged();
     summary.retain(|line| !line.contains("candidates_tie"));
     summary
 }
@@ -2518,7 +2518,7 @@ fn a_member_requirement_not_required_of_every_member_is_not_answered() {
 fn a_rejected_type_pack_call_reports_no_part_beside_it() {
     let source = format!(
         "{PACK_GRADE}\
-         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ T in {{i64, str}} }} => a == b\n\
          const fn g<W>(x: tuple<Grade, Grade>, w: W) -> bool => splat(x, x, (w, 1))\n"
     );
     let checked = module(&source);

@@ -63,7 +63,7 @@ impl Typer<'_> {
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(super) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {

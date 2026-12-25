@@ -698,8 +698,8 @@ fn a_switch_on_both_values_of_a_bool_is_complete() {
 }
 
 /// CTRL-6, GEN-7: a `switch` on a `bool` or enum whose labels name a
-/// generic value parameter is judged after placement in each instance,
-/// while a `switch` with too few cases rejects at its declaration.
+/// generic value parameter is judged after placement in each instance, a
+/// repeat reported at the call that makes it (GEN-7p, #1355), while a `switch` with too few cases rejects at its declaration.
 #[test]
 fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
     let checked = module(concat!(
@@ -730,7 +730,7 @@ fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:22:14 type/switch.duplicate_label CTRL-6",
+            "m.hgl:26:31 type/switch.duplicate_label CTRL-6",
             "m.hgl:27:4 type/return.missing FN-7",
         ],
         "{}",

@@ -117,6 +117,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/octets.rs"]
+mod octets;
 #[path = "hgraph/optional_children.rs"]
 mod optional_children;
 #[path = "hgraph/own_tick.rs"]
@@ -3545,7 +3547,7 @@ fn pack_entries_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with(
-            "rejection cases: 8 passed, 0 failed\nexecutable cases: 12 passed, 0 failed, 0 not run\n"
+            "rejection cases: 8 passed, 0 failed\nexecutable cases: 13 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );
@@ -7249,6 +7251,13 @@ fn lexical_names_can_hide_module_and_prelude_functions() {
     assert_eq!(
         diagnostics.matches("warning[name.hides_function]").count(),
         1,
+        "{diagnostics}"
+    );
+    assert_eq!(
+        diagnostics
+            .matches("warning[name.hides_declaration]")
+            .count(),
+        2,
         "{diagnostics}"
     );
 
