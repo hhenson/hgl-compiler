@@ -15,8 +15,22 @@ error make_error(std::string message, std::optional<std::string> code) {
     return error{.code = std::move(code), .message = std::move(message), .context = std::nullopt};
 }
 
+namespace {
+thread_local std::uint64_t raised = 0;
+} // namespace
+
+std::uint64_t failures_raised() noexcept {
+    return raised;
+}
+
+void count_failure() noexcept {
+    ++raised;
+}
+
 Failure::Failure(hglrt::error failure, std::source_location where)
-    : hgraph::ExecutionFailure(std::move(failure)), where_(where) {}
+    : hgraph::ExecutionFailure(std::move(failure)), where_(where) {
+    count_failure();
+}
 
 void fail(std::string_view code, std::string message, std::source_location where) {
     throw Failure(make_error(std::move(message), std::string{code}), where);

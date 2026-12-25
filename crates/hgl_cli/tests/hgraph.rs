@@ -161,6 +161,8 @@ mod unbounded_source;
 mod value_code_forms;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
+#[path = "hgraph/wake_guard.rs"]
+mod wake_guard;
 #[path = "hgraph/whole_forms.rs"]
 mod whole_forms;
 #[path = "hgraph/window_children.rs"]

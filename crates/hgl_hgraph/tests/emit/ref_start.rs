@@ -83,7 +83,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{permitted}"
     );
     assert!(
-        permitted.contains("::hgraph::DateTime ref_start_time_{};"),
+        permitted.contains("::hgraph::DateTime start_time_{};"),
         "{permitted}"
     );
     assert!(
@@ -91,7 +91,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{permitted}"
     );
     assert!(
-        permitted.contains("state_.modify().ref_start_time_ = ref_start_now_;"),
+        permitted.contains("state_.modify().start_time_ = start_now_;"),
         "{permitted}"
     );
     let filter_pos = permitted
@@ -105,12 +105,12 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{filter}"
     );
     assert!(
-        filter.contains("ref_start_now_ == ref_start_.ref_start_time_"),
+        filter.contains("start_now_ == ref_start_.start_time_"),
         "{filter}"
     );
     assert!(
         filter.contains(
-            "if (ref_start_now_ == ref_start_.ref_start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_))))"
+            "if (start_now_ == ref_start_.start_time_ && !(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_))))"
         ),
         "{filter}"
     );
@@ -119,7 +119,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     let declared = permitted
         .find(
             "const bool ref_start_designated_ = state_.ref().ref_start_pending_ && \
-             ref_start_now_ == state_.ref().ref_start_time_ && \
+             start_now_ == state_.ref().start_time_ && \
              ((::hglrt::fn_is_active(x_hgl) && ::hglrt::fn_valid(x_hgl)));",
         )
         .expect("flag declared");
@@ -134,7 +134,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
 
     let stateful = between(unit, "namespace n_::with_state_hgl", "namespace w_");
     assert!(
-        stateful.contains("kept_.ref_start_time_ = ref_start_now_;"),
+        stateful.contains("kept_.start_time_ = start_now_;"),
         "{stateful}"
     );
     assert!(
@@ -146,7 +146,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{stateful}"
     );
     assert!(
-        stateful.contains("ref_start_now_ == kept_.ref_start_time_"),
+        stateful.contains("start_now_ == kept_.start_time_"),
         "{stateful}"
     );
     assert!(
@@ -290,7 +290,7 @@ impl View<'_> {
         if atom.ends_with(".invalidated()") {
             return false;
         }
-        if atom.ends_with(".ref_start_pending_") || atom.starts_with("ref_start_now_ == ") {
+        if atom.ends_with(".ref_start_pending_") || atom.starts_with("start_now_ == ") {
             return self.start;
         }
         if atom.ends_with(".was_due()") || atom.ends_with(".is_scheduled_now()") {
