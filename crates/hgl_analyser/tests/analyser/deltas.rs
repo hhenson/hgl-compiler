@@ -525,6 +525,54 @@ fn a_lists_delta_has_its_properties_and_a_constant_overlap_is_rejected() {
     );
 }
 
+/// TYPE-16i: "A struct's `removed` holds the name of each field ... A name
+/// in a struct's `removed` that is no field of the struct ... a constant one
+/// rejects (`member.unknown`)." TYPE-16h.2: an overlap "rejects only where a
+/// constant entry in `removed` names a field ... and the compiler can tell
+/// that the field's property ... cannot be null". TYPE-16i.7: "A struct with
+/// a field of its own named `removed` keeps that name for the field".
+#[test]
+fn a_structs_delta_names_the_fields_that_lost_their_value() {
+    let checked = module(concat!(
+        "struct Pair {\n    a: i64\n    b: i64\n    tag: i64?\n}\n",
+        "struct Own {\n    removed: i64\n}\n",
+        "const B: str = \"b\"\n",
+        "const fn uses(change: delta<Pair>, own: delta<Own>) -> i64 {\n",
+        "    let gone = change.removed\n",
+        "    let field = own.removed\n",
+        "    return 1\n",
+        "}\n",
+        // What only the run knows, and what may be null, is no overlap.
+        "const fn named(name: str) -> delta<Pair> => delta<Pair>(b: 1, removed: [name])\n",
+        "const fn may(b: i64?) -> delta<Pair> => delta<Pair>(b: b, removed: [\"b\"])\n",
+        "const fn nothing() -> delta<Pair> => delta<Pair>(b: null, removed: [\"b\"])\n",
+        "const fn other() -> delta<Pair> => delta<Pair>(a: 1, removed: {\"b\", \"tag\"})\n",
+        "const fn own() -> delta<Own> => delta<Own>(removed: 2)\n",
+        // Line 21 on: each a rejection.
+        "const fn both() -> delta<Pair> => delta<Pair>(b: 1, removed: [\"b\"])\n",
+        "const fn before() -> delta<Pair> => delta<Pair>(removed: [B], b: 1)\n",
+        "const fn null_set() -> delta<Pair> => delta<Pair>(tag: delta<i64?>(), removed: [\"tag\"])\n",
+        "const fn stranger() -> delta<Pair> => delta<Pair>(removed: [\"c\"])\n",
+        "const fn names() -> delta<Own> => delta<Own>(removed: [\"removed\"])\n",
+        "const fn numbers() -> delta<Pair> => delta<Pair>(removed: [1])\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:21:63 type/delta.overlap TYPE-16",
+            "m.hgl:22:66 type/delta.overlap TYPE-16",
+            "m.hgl:23:81 type/delta.overlap TYPE-16",
+            "m.hgl:24:61 name/member.unknown TYPE-16",
+            "m.hgl:25:55 type/type.mismatch EXPR-5",
+            "m.hgl:26:60 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert_eq!(
+        locals(&checked, "uses")[2..],
+        ["gone: set<str>", "field: i64?"]
+    );
+}
+
 /// TYPE-16 and EXPR-9: static overlap and bounds checks inspect entries
 /// in braced collection arguments, including alongside bracketed ones.
 #[test]

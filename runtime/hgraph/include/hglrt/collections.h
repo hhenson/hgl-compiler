@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -42,6 +43,7 @@
 #include <optional>
 #include <set>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -123,6 +125,14 @@ struct set : std::unordered_set<K, key_hash, key_equal> {
         }
         return true;
     }
+};
+
+/// The delta of a struct (TYPE-16i): a property for each field, which `fields`
+/// names, and `removed_`, the names of the fields that lost their value. No
+/// field's C++ name ends in `_`, so a field called `removed` is another member.
+template <class D>
+concept struct_change = requires(const D& change) {
+    { change.removed_ } -> std::same_as<const set<str>&>;
 };
 
 /// `dict<K, V>` (TYPE-14, TYPE-16): a value for each of its keys, in no order
@@ -444,13 +454,17 @@ inline std::size_t mixed(std::uint64_t hash) {
     return static_cast<std::size_t>(hash ^ (hash >> 31U));
 }
 
-/// The hash of a `written_struct` through `fields<T>::members`, in order.
+/// The hash of a `written_struct` through `fields<T>::members`, in order, and
+/// of what a struct's delta removes, which `members` leaves out.
 template <written_struct T>
 std::size_t fields_hash(const T& value) {
     std::size_t seed = std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>;
     std::apply(
         [&](const auto... member) { ((seed = detail::combined(seed, ::hglrt::hash_of(value.*member))), ...); },
         fields<T>::members);
+    if constexpr (struct_change<T>) {
+        seed = detail::combined(seed, ::hglrt::hash_of(value.removed_));
+    }
     return seed;
 }
 
@@ -476,6 +490,10 @@ template <class K>
 std::string set_text(const set<K>& members) {
     return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
 }
+
+/// Fails with `value.no_field` where `removed`, of a struct's delta that is
+/// published, names what is none of the struct's `fields` (TYPE-16i).
+void no_strangers(const set<str>& removed, std::span<const std::string_view> fields, std::source_location where);
 
 /// A dictionary's entries as the language writes them.
 template <class K, class V>
@@ -594,6 +612,11 @@ struct value_form<T> {
                 }(),
                 ...);
         }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
+        if constexpr (struct_change<T>) {
+            if (!value.removed_.empty()) {
+                parts += (parts.empty() ? "" : ", ") + std::string{"removed: "} + detail::set_text(value.removed_);
+            }
+        }
         return name() + "(" + parts + ")";
     }
 };

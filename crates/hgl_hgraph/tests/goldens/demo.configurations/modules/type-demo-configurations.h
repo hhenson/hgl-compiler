@@ -73,6 +73,7 @@ struct Holder_hgl
 {
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>> xs_hgl;
     ::std::optional<::hgraph::Int> n_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Holder_hgl&, const struct Holder_hgl&) = default;
 };
@@ -94,6 +95,7 @@ struct Tagged_hgl
 {
     ::std::optional<::hglrt::set_delta<::hgraph::Int>> tags_hgl;
     ::std::optional<::hgraph::Int> n_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Tagged_hgl&, const struct Tagged_hgl&) = default;
 };
@@ -115,6 +117,7 @@ struct Noted_hgl
 {
     ::std::optional<::hgraph::Int> bid_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Noted_hgl&, const struct Noted_hgl&) = default;
 };
@@ -136,6 +139,7 @@ struct Scale_hgl
 {
     ::std::optional<::hgraph::Float> factor_hgl;
     ::std::optional<::hgraph::Str> label_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Scale_hgl&, const struct Scale_hgl&) = default;
 };
@@ -157,6 +161,7 @@ struct NestedScale_hgl
 {
     ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::d_::Scale_hgl> scale_hgl;
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Float>>> weights_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct NestedScale_hgl&, const struct NestedScale_hgl&) = default;
 };
@@ -178,6 +183,7 @@ struct TaggedScale_hgl
 {
     ::std::optional<::hglrt::set_delta<::hglrt::list<::hgraph::Int>>> tags_hgl;
     ::std::optional<::hgraph::Float> factor_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct TaggedScale_hgl&, const struct TaggedScale_hgl&) = default;
 };

@@ -20,13 +20,13 @@ namespace hgl::demo_hgl::composites_hgl::m_
 // published_null() -> delta<Reading> (`const fn`), module demo.composites, line 129
 ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl published_null_hgl()
 {
-    return ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{}};
+    return ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{}, {}};
 }
 
 // unchanged() -> delta<Reading> (`const fn`), module demo.composites, line 131
 ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl unchanged_hgl()
 {
-    return ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::std::nullopt};
+    return ::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::std::nullopt, {}};
 }
 
 namespace c_
@@ -275,7 +275,7 @@ namespace c_
 // nudged() -> delta<Point> (`const fn`), module demo.composites, line 277
 ::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl nudged_hgl()
 {
-    return ::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl{1.0, ::std::nullopt};
+    return ::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl{1.0, ::std::nullopt, {}};
 }
 
 // listed_in_order() -> delta<list<i64>> (`const fn`), module demo.composites, line 281
@@ -709,7 +709,7 @@ void a_nullable_delta_is_no_nullable_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check([&] { const ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> left_04_ = (::hgl::demo_hgl::composites_hgl::m_::unchanged_hgl()).level_hgl; const ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int> right_05_ = ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{}; return left_04_ != right_05_; }());
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> left_06_ = (::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{2}}).level_hgl; const ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int> right_07_ = ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{2}; return left_06_ == right_07_; }());
+    ::hglrt::testing::check([&] { const ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> left_06_ = (::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl{::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{2}, {}}).level_hgl; const ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int> right_07_ = ::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>{2}; return left_06_ == right_07_; }());
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hgraph::Int reads_hgl = 0;
     ::hglrt::testing::statement();

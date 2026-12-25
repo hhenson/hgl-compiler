@@ -18,10 +18,10 @@ struct impl_
         {
             if (::hglrt::checked_value(is_bid_hgl))
             {
-                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_value(price_hgl), ::std::nullopt});
+                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_value(price_hgl), ::std::nullopt, {}});
                 return;
             }
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_value(price_hgl)});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_value(price_hgl), {}});
             return;
         }
     }
@@ -129,9 +129,9 @@ struct impl_
     {
         // when, line 45 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{0, ::std::nullopt});
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_value(ask_hgl)});
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{0, ::std::nullopt, {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_value(ask_hgl), {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt, {}});
         }
     }
 };
@@ -381,7 +381,7 @@ struct impl_
     {
         // when, line 141 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt, {}});
             return;
         }
     }
@@ -592,7 +592,7 @@ struct impl_
                 ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 2}, ::hglrt::checked_value(size_hgl)});
                 return;
             }
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{::std::nullopt, ::hglrt::checked_value(size_hgl)}, ::std::nullopt});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{::std::nullopt, ::hglrt::checked_value(size_hgl), {}}, ::std::nullopt, {}});
             return;
         }
     }
@@ -1017,7 +1017,7 @@ struct impl_
     {
         // when, line 336 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt}, ::hglrt::checked_value(bid_hgl)});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt, {}}, ::hglrt::checked_value(bid_hgl), {}});
             return;
         }
     }
@@ -1461,7 +1461,7 @@ void a_struct_delta_keeps_the_final_write_to_each_field_hgl()
         ::hgraph::wire<held_07_>(wiring_, result_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1demo_1structs_1_1MarketQuote_1hgl(wiring_, result_08_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_010_ = ::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{10, 12}}, ::std::nullopt, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{11, 14}}};
+        const auto right_010_ = ::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{10, 12, {}}}, ::std::nullopt, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{11, 14, {}}}};
         ::hglrt::testing::expect_same(left_09_, right_010_);
     }();
 }
@@ -1515,7 +1515,7 @@ void a_whole_struct_is_a_trace_cell_hgl()
     ::hglrt::testing::statement();
     [&] {
         const auto left_04_ = ::hglrt::testing::evaluate<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1structs_1_1MarketQuote_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl{10, 12}}}, ::std::nullopt, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, 13}}}, start_));
+        const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1structs_1_1MarketQuote_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl{10, 12}}}, ::std::nullopt, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, 13, {}}}}, start_));
         const auto port_01_ = ::hgl::demo_hgl::structs_hgl::m_::w_::relay_quote_hgl(wiring_, input_00_);
         struct held_02_
         {
@@ -1707,7 +1707,7 @@ void a_nested_struct_delta_is_recorded_hgl()
         ::hgraph::wire<held_02_>(wiring_, result_03_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1demo_1structs_1_1Outer_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_05_ = ::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{1, 2}, 1}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 5}, 1}}}};
+        const auto right_05_ = ::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{1, 2, {}}, 1, {}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>{::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 5}, 1}}}};
         ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
 }
@@ -1717,7 +1717,7 @@ void a_struct_delta_reads_the_field_that_changed_hgl()
     ::hglrt::testing::statement();
     [&] {
         const auto left_04_ = ::hglrt::testing::evaluate<::std::optional<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl, ::hgraph::Field<"bid", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"note", ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1structs_1_1NotedQuote_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{1, ::hgraph::Str{"a"}}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::std::nullopt, ::hgraph::Str{"b"}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{3, ::std::nullopt}}}, start_));
+        const ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl, ::hgraph::Field<"bid", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"note", ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1structs_1_1NotedQuote_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{1, ::hgraph::Str{"a"}}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::std::nullopt, ::hgraph::Str{"b"}, {}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{3, ::std::nullopt, {}}}}, start_));
         const auto port_01_ = ::hgl::demo_hgl::structs_hgl::m_::w_::bid_delta_hgl(wiring_, input_00_);
         struct held_02_
         {

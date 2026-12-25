@@ -365,8 +365,8 @@ struct Output_hgl
   An empty optional is no change of that field. A null published for a field is
   `::hglrt::nullable_delta<T>{}`.
 - `removed` has the HGL names of the fields that lost their value, with no
-  `_hgl`. It cannot be applied yet (#2024): an offer that fills it, at any
-  depth, throws `std::invalid_argument`.
+  `_hgl` (TYPE-16i). A name that is no field of the struct fails the offer with
+  `value.no_field`.
 - An offer is made the program's type before it is queued, on the thread that
   offers. So what has no such value, as an enum's that is none of its members,
   throws there too. A closed channel does nothing with an offer, whatever is in

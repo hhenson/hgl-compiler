@@ -48,6 +48,7 @@ namespace d_ {
 struct Pair {
     std::optional<i64> a{};
     std::optional<i64> b{};
+    hglrt::set<hglrt::str> removed_{};
     friend bool operator==(const Pair&, const Pair&) = default;
 };
 } // namespace d_
@@ -66,6 +67,7 @@ struct Deep {
     std::optional<d_::Pair> pair{};
     std::optional<hglrt::delta_t<std::optional<t::Pair>>> maybe{};
     std::optional<hglrt::delta_t<std::optional<i64>>> note{};
+    hglrt::set<hglrt::str> removed_{};
     friend bool operator==(const Deep&, const Deep&) = default;
 };
 } // namespace hglrt_arrivals_test::d_
@@ -83,12 +85,24 @@ struct hglrt::fields<t::d_::Pair> {
     static constexpr auto members = std::tuple{&t::d_::Pair::a, &t::d_::Pair::b};
 };
 template <>
+struct hglrt::type_named<t::d_::Pair> {
+    static constexpr std::string_view name = "delta<test::Pair>";
+    static constexpr std::array<std::string_view, 2> fields{"a", "b"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hglrt::fields<t::Deep> {
     static constexpr auto members = std::tuple{&t::Deep::pair, &t::Deep::maybe, &t::Deep::note};
 };
 template <>
 struct hglrt::fields<t::d_::Deep> {
     static constexpr auto members = std::tuple{&t::d_::Deep::pair, &t::d_::Deep::maybe, &t::d_::Deep::note};
+};
+template <>
+struct hglrt::type_named<t::d_::Deep> {
+    static constexpr std::string_view name = "delta<test::Deep>";
+    static constexpr std::array<std::string_view, 3> fields{"pair", "maybe", "note"};
+    static constexpr bool delta = true;
 };
 template <>
 struct std::hash<t::Pair> {
@@ -178,6 +192,9 @@ std::string parts(const D& change) {
             return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::fields<D>::members)>>;
         }
     }()>{});
+    if constexpr (hglrt::struct_change<D>) {
+        all += change.removed_.empty() ? "" : " -" + joined(change.removed_, [](const str& name) { return name; });
+    }
     return all + ")";
 }
 template <class T>
@@ -249,6 +266,9 @@ std::string held(const V& view) {
 
 struct Random {
     std::mt19937 bits;
+    /// Whether what is made is of a struct held whole, in a nullable. It has a
+    /// value in each field but an optional one, so it can lose no other yet.
+    bool whole = false;
 
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
     bool one_in(i64 count) { return below(count) == 0; }
@@ -282,7 +302,10 @@ struct Random {
         if constexpr (std::is_same_v<D, i64>) {
             return below(100);
         } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
-            return one_in(3) ? D{} : D{make<typename D::delta_type>()};
+            const bool outer = std::exchange(whole, true);
+            const D made = one_in(3) ? D{} : D{make<typename D::delta_type>()};
+            whole = outer;
+            return made;
         } else if constexpr (requires(D change) { change.added; }) {
             D made;
             for (i64 member = 0; member < 4; ++member) {
@@ -325,7 +348,16 @@ struct Random {
             if constexpr (hglrt::detail::is_tuple<D>::value) {
                 std::apply([&](auto&... part) { (fill(part), ...); }, made);
             } else {
-                std::apply([&](const auto... member) { (fill(made.*member), ...); }, hglrt::fields<D>::members);
+                std::size_t at = 0;
+                const auto field = [&]<class Part>(std::optional<Part>& part) {
+                    fill(part);
+                    const bool loses = !whole || hglrt::detail::is_nullable_delta<Part>::value;
+                    if (loses && !part.has_value() && one_in(3)) {
+                        made.removed_.emplace(hglrt::type_named<D>::fields[at]);
+                    }
+                    ++at;
+                };
+                std::apply([&](const auto... member) { (field(made.*member), ...); }, hglrt::fields<D>::members);
             }
             return made;
         }

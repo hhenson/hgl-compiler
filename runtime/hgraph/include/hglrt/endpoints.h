@@ -358,6 +358,13 @@ class Child {
     /// Whether the child published in the cycle.
     [[nodiscard]] bool modified() const { return view_.has_value() && view_->modified(); }
 
+    /// Whether the child is a scalar that was cleared in the cycle.
+    [[nodiscard]] bool invalidated() const
+        requires requires(const V& view) { view.invalidated(); }
+    {
+        return view_.has_value() && view_->invalidated();
+    }
+
     /// The time of the publication the child retains; only where it is valid.
     [[nodiscard]] hgraph::DateTime last_modified_time() const { return view_->last_modified_time(); }
 
@@ -619,6 +626,18 @@ class Departures {
 template <class E>
 bool has_update(const E& child) {
     return has_delta(child) && !only_departures(child);
+}
+
+/// Whether its parent's delta names the child `child` in `removed` (TYPE-16i):
+/// it lost its value in the cycle. hgraph tells it of a scalar alone, and of one
+/// that had no value before a write that the same evaluation cleared (#2026).
+template <class E>
+bool lost(const E& child) {
+    if constexpr (requires { child.invalidated(); }) {
+        return child.invalidated() && !fn_valid(child);
+    } else {
+        return false;
+    }
 }
 
 } // namespace detail

@@ -83,6 +83,24 @@ auto& part_of(D& change) {
     }
 }
 
+/// Whether a struct's delta `change` removes the `I`-th field (TYPE-16i).
+template <std::size_t I, class D>
+bool removes_part(const D& change) {
+    if constexpr (struct_change<D>) {
+        return change.removed_.contains(str{hglrt::detail::field_name<I, D>});
+    } else {
+        return false;
+    }
+}
+
+/// `change` made to remove the `I`-th field too.
+template <std::size_t I, class D>
+void remove_part(D& change) {
+    if constexpr (struct_change<D>) {
+        change.removed_.emplace(hglrt::detail::field_name<I, D>);
+    }
+}
+
 // ---- Collapsing (CSVC-20, item 5) --------------------------------------------
 
 /// Whether a delta of the form `Schema` ever joins another, and where it does
@@ -163,8 +181,7 @@ struct Collapsing<hgraph::TSL<C, N>> {
     }
 };
 
-/// A struct's, and no tuple's. A struct's delta names no field that it removes
-/// until #2024.
+/// A struct's, and no tuple's: a field given or removed (TYPE-16i) is named.
 template <class S>
     requires(hglrt::detail::bundle<S> && !hglrt::detail::tuple_schema<S>)
 struct Collapsing<S> {
@@ -173,7 +190,7 @@ struct Collapsing<S> {
 
     static bool conflict(const D& earlier, const D& later) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ((part_of<I>(earlier).has_value() && part_of<I>(later).has_value()) || ...);
+            return ((names<I>(earlier) && names<I>(later)) || ...);
         }(fields_of);
     }
     static void join(D& earlier, D&& later) {
@@ -185,9 +202,15 @@ struct Collapsing<S> {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (take(part_of<I>(earlier), part_of<I>(later)), ...);
         }(fields_of);
+        earlier.removed_.merge(std::move(later.removed_));
     }
 
   private:
+    template <std::size_t I>
+    static bool names(const D& change) {
+        return part_of<I>(change).has_value() || removes_part<I>(change);
+    }
+
     static constexpr std::make_index_sequence<hglrt::detail::field_count<S>> fields_of{};
 };
 
@@ -219,6 +242,31 @@ class Last {
     std::optional<D> last_;
 };
 
+/// What was said of a dictionary's key, a list's position or a struct's field:
+/// whether it was removed at all, and what has been set since, or none where it
+/// ends removed or nothing was said.
+template <class M>
+struct MergedEntry {
+    bool removed = false;
+    std::optional<M> set{};
+
+    void remove() {
+        removed = true;
+        set.reset();
+    }
+    template <class D>
+    void merge(D&& change, bool fresh) {
+        if (!set.has_value()) {
+            set.emplace(fresh || removed);
+        }
+        set->merge(std::forward<D>(change));
+    }
+    template <class D>
+    [[nodiscard]] bool takes(const D& change, bool fresh) const {
+        return set.has_value() ? set->takes(change) : M(fresh || removed).takes(change);
+    }
+};
+
 /// Of a struct or a tuple, D its delta and each M what its part's come to.
 template <class D, class... M>
 class MergedParts {
@@ -231,8 +279,8 @@ class MergedParts {
         if constexpr (takes_any) {
             return true;
         } else {
-            const auto taken = [&]<class Part>(const std::optional<Part>& held, const auto& given) {
-                return !given.has_value() || (held.has_value() ? held->takes(*given) : Part(fresh_).takes(*given));
+            const auto taken = [&](const auto& held, const auto& given) {
+                return !given.has_value() || held.takes(*given, fresh_);
             };
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 return (taken(std::get<I>(parts_), part_of<I>(change)) && ...);
@@ -240,43 +288,51 @@ class MergedParts {
         }
     }
     void merge(D&& change) {
-        const auto one = [&](auto& held, auto& given) {
+        const auto one = [&](auto& held, auto& given, bool removed) {
+            if (removed) {
+                held.remove();
+            }
             if (given.has_value()) {
-                if (!held.has_value()) {
-                    held.emplace(fresh_);
-                }
-                held->merge(*std::move(given));
+                held.merge(*std::move(given), fresh_);
             }
         };
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (one(std::get<I>(parts_), part_of<I>(change)), ...);
+            (one(std::get<I>(parts_), part_of<I>(change), removes_part<I>(change)), ...);
         }(all);
     }
     [[nodiscard]] std::optional<D> before() {
         D made{};
         bool any = false;
-        const auto one = [&](auto& held, auto& out) {
-            if (held.has_value()) {
-                if (auto first = held->before(); first.has_value()) {
-                    out = *std::move(first);
-                    any = true;
-                }
+        const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            auto& held = std::get<I>(parts_);
+            if (!held.set.has_value()) {
+                return;
+            }
+            if (held.removed) {
+                remove_part<I>(made);
+                any = true;
+            } else if (auto first = held.set->before(); first.has_value()) {
+                part_of<I>(made) = *std::move(first);
+                any = true;
             }
         };
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (one(std::get<I>(parts_), part_of<I>(made)), ...);
+            (one(std::integral_constant<std::size_t, I>{}), ...);
         }(all);
         return any ? std::optional<D>{std::move(made)} : std::nullopt;
     }
     [[nodiscard]] D after() {
         D made{};
-        const auto one = [](auto& held, auto& out) {
-            if (held.has_value()) {
-                out = held->after();
+        const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            auto& held = std::get<I>(parts_);
+            if (held.set.has_value()) {
+                part_of<I>(made) = held.set->after();
+            } else if (held.removed) {
+                remove_part<I>(made);
             }
         };
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (one(std::get<I>(parts_), part_of<I>(made)), ...);
+            (one(std::integral_constant<std::size_t, I>{}), ...);
         }(all);
         return made;
     }
@@ -284,7 +340,7 @@ class MergedParts {
   private:
     static constexpr std::index_sequence_for<M...> all{};
 
-    std::tuple<std::optional<M>...> parts_{};
+    std::tuple<MergedEntry<M>...> parts_{};
     bool fresh_;
 };
 
@@ -312,30 +368,6 @@ class MergedSet {
 
   private:
     D net_{};
-};
-
-/// What was said of a dictionary's key or a list's position: whether it was
-/// removed at all, and what has been set since, or none where it ends removed.
-template <class M>
-struct MergedEntry {
-    bool removed = false;
-    std::optional<M> set{};
-
-    void remove() {
-        removed = true;
-        set.reset();
-    }
-    template <class D>
-    void merge(D&& change, bool fresh) {
-        if (!set.has_value()) {
-            set.emplace(fresh || removed);
-        }
-        set->merge(std::forward<D>(change));
-    }
-    template <class D>
-    [[nodiscard]] bool takes(const D& change, bool fresh) const {
-        return set.has_value() ? set->takes(change) : M(fresh || removed).takes(change);
-    }
 };
 
 /// Of a dictionary, M what an entry's deltas come to.
@@ -560,6 +592,31 @@ struct held_whole {
     using type = Last<P>;
 };
 
+/// Makes `change`, the delta of a struct that is held whole and has a value, set
+/// each optional field that it removes to null, which is what losing it comes to
+/// there (TYPE-16i, TIME-1): a delta that only removes gives a null no value.
+template <class D>
+void null_what_is_removed(D& change) {
+    if constexpr (struct_change<D>) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    auto& part = part_of<I>(change);
+                    using Part = typename std::remove_cvref_t<decltype(part)>::value_type;
+                    if (part.has_value()) {
+                        null_what_is_removed(*part);
+                    } else if constexpr (hglrt::detail::is_nullable_delta<Part>::value) {
+                        if (removes_part<I>(change)) {
+                            part.emplace();
+                            change.removed_.erase(str{hglrt::detail::field_name<I, D>});
+                        }
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<D>)>>>{});
+    }
+}
+
 /// Of a nullable `T?`, D the delta of T: whether it was null, and what was set
 /// since. A delta that sets no part of T changes nothing (TIME-7), a null
 /// before it included. `AtEndpoint` where it is the endpoint's, of which a
@@ -575,12 +632,19 @@ class MergedNullable {
     void merge(Delta&& change) {
         if (!change.value.has_value()) {
             null_ = true;
+            there_ = false;
             set_.reset();
             return;
         }
-        if (!hglrt::detail::sets_part<T>(*change.value)) {
+        // A null has nothing to lose (TYPE-16h).
+        const bool sets = hglrt::detail::sets_part<T>(*change.value);
+        if (!sets && ((null_ && !there_) || !hglrt::detail::sets_part<T>(*change.value, true))) {
             return;
         }
+        if (there_) {
+            null_what_is_removed(*change.value);
+        }
+        there_ = there_ || sets;
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
             if (hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
                 set_.reset();
@@ -613,6 +677,8 @@ class MergedNullable {
 
   private:
     bool null_ = false;
+    /// Whether what was said since a null, or in all, gives the T a value.
+    bool there_ = false;
     std::optional<typename held_whole<T, D>::type> set_{};
 };
 

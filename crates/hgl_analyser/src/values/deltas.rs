@@ -10,7 +10,7 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::fit::{nullable, placed};
 use super::list_extent::ListConstant;
-use crate::hir::{Expr, ExprKind};
+use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
 use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
@@ -28,7 +28,8 @@ impl Program {
     /// property `value`, a `delta<V>?`: null for a published null"; "A
     /// struct: ... a property for each field `name: F`, of the same
     /// name and of type `delta<F>?`: null where the field did not
-    /// change".
+    /// change", and `removed`, a `set<str>`, but where a field has that
+    /// name (TYPE-16i).
     pub(super) fn delta_properties(&self, of: &Type) -> Option<Vec<(String, Type)>> {
         // A wholly unknown payload does not yet say what shape its
         // delta has. A written generic parameter still has a symbolic delta.
@@ -102,23 +103,27 @@ impl Program {
                 let types = self
                     .specialized_members(read, arguments)
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]);
-                Some(
-                    read.members
-                        .iter()
-                        .zip(types)
-                        .map(|(member, ty)| {
-                            let ty = placed(ty, &own);
-                            // A field whose type is not known has a
-                            // delta that is not known either.
-                            let delta = if ty == Type::Unknown {
-                                ty
-                            } else {
-                                nullable(Type::delta(ty))
-                            };
-                            (member.name.clone(), delta)
-                        })
-                        .collect(),
-                )
+                let mut properties: Vec<_> = read
+                    .members
+                    .iter()
+                    .zip(types)
+                    .map(|(member, ty)| {
+                        let ty = placed(ty, &own);
+                        // A field whose type is not known has a
+                        // delta that is not known either.
+                        let delta = if ty == Type::Unknown {
+                            ty
+                        } else {
+                            nullable(Type::delta(ty))
+                        };
+                        (member.name.clone(), delta)
+                    })
+                    .collect();
+                if properties.iter().all(|(name, _)| name != "removed") {
+                    let names = Type::Set(Box::new(Type::Scalar(Scalar::Str)));
+                    properties.push(("removed".to_string(), names));
+                }
+                Some(properties)
             }
             _ => None,
         }
@@ -421,24 +426,98 @@ impl<'a> Typer<'a> {
                 .map(|(gone, _)| gone.at());
             let changed = changed.at();
             if let Some(gone) = clash {
-                let later = if gone.span.start > changed.span.start {
-                    gone
-                } else {
-                    changed
-                };
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Type,
-                        codes::DELTA_OVERLAP,
-                        later,
-                        format!("`{of}`'s delta names this both as changed and as removed"),
-                        "TYPE-16",
-                    )
-                    .with_note("a delta that names one entry both ways is malformed"),
-                );
+                self.names_both_ways(of, changed, gone);
             }
         }
     }
+}
+
+impl Typer<'_> {
+    /// TYPE-16i.4: a constant name in the `removed` of a struct's delta `ty`
+    /// that is no field of the struct rejects (`member.unknown`). TYPE-16h.2:
+    /// so does one of a field that the delta gives a value that cannot be
+    /// null (`delta.overlap`), the later of the two reported. `written` are
+    /// the properties as they are written, and `arguments` as they are typed.
+    pub(super) fn delta_lost_fields(
+        &mut self,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
+        let Type::Delta(of) = ty else {
+            return;
+        };
+        let Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } = &**of
+        else {
+            return;
+        };
+        let properties = self.env.program.delta_properties(of).unwrap_or_default();
+        // The struct's own `removed`, where it has one, is a field.
+        let Some((removed, fields)) = properties
+            .split_last()
+            .filter(|((name, ty), _)| name == "removed" && matches!(ty, Type::Set(_)))
+            .map(|(_, fields)| (fields.len(), fields))
+        else {
+            return;
+        };
+        for (entry, name) in self.delta_entries(written, removed) {
+            let ConstantValue::Str(name) = name else {
+                continue;
+            };
+            let gone = entry.at();
+            let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    gone,
+                    format!("`{of}` has no field `{name}`"),
+                    "TYPE-16",
+                ));
+                continue;
+            };
+            let given = arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(field))
+                .filter(|argument| has_a_value(&argument.value));
+            let place = written.iter().find(|(position, _, _)| *position == field);
+            if let (Some(_), Some((_, place, _))) = (given, place) {
+                self.names_both_ways(of, place.at(), gone);
+            }
+        }
+    }
+
+    /// Reports `delta.overlap` for the delta of `of`, at the later of
+    /// `changed` and `gone`, which name one entry.
+    fn names_both_ways(&mut self, of: &Type, changed: Location, gone: Location) {
+        let later = if gone.span.start > changed.span.start {
+            gone
+        } else {
+            changed
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::DELTA_OVERLAP,
+                later,
+                format!("`{of}`'s delta names this both as changed and as removed"),
+                "TYPE-16",
+            )
+            .with_note("a delta that names one entry both ways is malformed"),
+        );
+    }
+}
+
+/// Whether `value`, given to a field or a position of a delta, is known to be
+/// no null (TYPE-16g, TYPE-16h.2). One of a generic parameter's type may be.
+fn has_a_value(value: &Expr) -> bool {
+    !matches!(value.kind, ExprKind::Literal(Value::Null))
+        && !matches!(
+            value.ty,
+            Type::Nullable(_) | Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        )
 }
 
 /// Why a constant position of a list's delta is outside the list

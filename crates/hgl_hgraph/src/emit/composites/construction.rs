@@ -14,7 +14,7 @@ use crate::emit::statements::Scope;
 use crate::runtime;
 
 use super::collection_of;
-use super::layouts::property_type;
+use super::layouts::{REMOVED_FIELDS, property_type};
 
 /// One value a constructor of a struct or a delta is given, in the
 /// order HGL evaluates it (TYPE-5, EXPR-2).
@@ -229,7 +229,7 @@ impl Emitter<'_> {
     /// `added` and `removed`, a dictionary's `updated` and `removed`, a
     /// list's `updated`, `removed` and `size_modified`, a nullable's
     /// `value`, which is the optional itself, and a struct's of the
-    /// field's name.
+    /// field's name, and after its fields' `removed` (TYPE-16i).
     pub(in crate::emit) fn field(
         &mut self,
         scope: &mut Scope,
@@ -272,7 +272,7 @@ impl Emitter<'_> {
                         ..
                     } => match hgl_lower::types::field_of(program, of, member) {
                         Some(field) => Some(identifier(&field.name)),
-                        None => return self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
+                        None => Some(REMOVED_FIELDS.to_string()),
                     },
                     _ => None,
                 };
@@ -404,6 +404,12 @@ impl Emitter<'_> {
                     properties.push((property, "::std::nullopt".to_string()));
                     types.push(prop_ty);
                 }
+                let names = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::Str)));
+                let Some(removed) = self.written_type(&names, value.at) else {
+                    return "0".to_string();
+                };
+                properties.push((removed, "{}".to_string()));
+                types.push(names);
                 (properties, types)
             }
             _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),

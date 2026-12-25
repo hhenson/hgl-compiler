@@ -35,6 +35,7 @@ namespace d_ {
 struct Book {
     std::optional<d_::Quote> top;
     std::optional<i64> size;
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Book&, const Book&) = default;
 };
@@ -50,6 +51,7 @@ namespace d_ {
 
 struct FixedCounts {
     std::optional<hglrt::delta_t<std::array<i64, 2>>> counts;
+    hglrt::set<hglrt::str> removed_{};
 };
 
 } // namespace d_
@@ -82,6 +84,7 @@ template <class T_>
 struct Box {
     std::optional<hglrt::delta_t<T_>> value{};
     std::optional<i64> count{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Box&, const Box&) = default;
 };
@@ -103,6 +106,12 @@ struct hglrt::fields<t::d_::Book> {
     static constexpr auto members = std::tuple{&t::d_::Book::top, &t::d_::Book::size};
 };
 template <>
+struct hglrt::type_named<t::d_::Book> {
+    static constexpr std::string_view name = "delta<test::Book>";
+    static constexpr std::array<std::string_view, 2> fields{"top", "size"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::Book> {
     using schema = NominalBundle<"test.structs", "Book", false, BundleParents<>, BundleArguments<>,
                                  Field<"top", native_bundle<t::Quote>::schema>, Field<"size", Int>>;
@@ -120,6 +129,12 @@ struct hglrt::fields<t::Box<T_>> {
 template <class T_>
 struct hglrt::fields<t::d_::Box<T_>> {
     static constexpr auto members = std::tuple{&t::d_::Box<T_>::value, &t::d_::Box<T_>::count};
+};
+template <class T_>
+struct hglrt::type_named<t::d_::Box<T_>> {
+    static constexpr std::string_view name = "delta<test::Box>";
+    static constexpr std::array<std::string_view, 2> fields{"value", "count"};
+    static constexpr bool delta = true;
 };
 template <class T_>
 struct hgraph::native_bundle<t::Box<T_>> {
@@ -140,6 +155,12 @@ struct hglrt::fields<t::FixedCounts> {
 template <>
 struct hglrt::fields<t::d_::FixedCounts> {
     static constexpr auto members = std::tuple{&t::d_::FixedCounts::counts};
+};
+template <>
+struct hglrt::type_named<t::d_::FixedCounts> {
+    static constexpr std::string_view name = "delta<test::FixedCounts>";
+    static constexpr std::array<std::string_view, 1> fields{"counts"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hgraph::native_bundle<t::FixedCounts> {
@@ -257,6 +278,77 @@ TEST_CASE("a struct's fields publish on their own, and the struct's delta names 
                             // evaluation is the one published.
                             {start + 4us, true, true, true, t::d_::Quote{30, 32}, t::Quote{30, 32}, true},
                         });
+}
+
+/// Publishes each delta of `script` in turn, one a cycle, or a whole quote
+/// where it has a first.
+struct LoseQuote {
+    static constexpr auto name = "test::lose_quote";
+    static inline std::vector<t::d_::Quote> script;
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
+        hglrt::publish(out, script.at(static_cast<std::size_t>(hglrt::checked_value(at))));
+    }
+};
+
+/// What `WatchQuote` sees of `script`, published a delta a cycle.
+std::vector<QuoteSeen> lost_quotes(std::vector<t::d_::Quote> script) {
+    Dense<i64> steps;
+    for (std::size_t step = 0; step < script.size(); ++step) {
+        steps.emplace_back(static_cast<i64>(step));
+    }
+    LoseQuote::script = std::move(script);
+    quote_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchQuote>(wiring, hgraph::wire<LoseQuote>(wiring, replayed(wiring, steps)));
+    });
+    return quote_seen;
+}
+
+TEST_CASE("TYPE-16i: a struct's delta removes a field, and names each that lost its value") {
+    using Change = t::d_::Quote;
+    const std::optional<i64> none;
+    const std::vector<QuoteSeen> seen = lost_quotes({
+        Change{9, 9},
+        Change{1, none, {"ask"}},
+        // TYPE-16h: a field that is not valid has nothing to lose.
+        Change{2, none, {"ask"}},
+        Change{none, none, {"ask"}},
+        Change{none, 5},
+        // The last valid field goes in the cycle another is set.
+        Change{none, none, {"bid"}},
+        Change{7, none, {"ask"}},
+        // TYPE-16i.3: one that leaves none valid is no tick.
+        Change{none, none, {"bid", "ask"}},
+    });
+    REQUIRE(seen.size() == 7);
+    CHECK(seen[0] == QuoteSeen{start, true, true, true, Change{9, 9}, t::Quote{9, 9}, true});
+    CHECK(seen[1] == QuoteSeen{start + 1us, true, false, true, Change{1, none, {"ask"}}, std::nullopt, true});
+    CHECK(seen[2] == QuoteSeen{start + 2us, true, false, true, Change{2, none}, std::nullopt, true});
+    CHECK(seen[3] == QuoteSeen{start + 4us, true, true, true, Change{none, 5}, t::Quote{2, 5}, false});
+    CHECK(seen[4] == QuoteSeen{start + 5us, true, false, true, Change{none, none, {"bid"}}, std::nullopt, false});
+    CHECK(seen[5] == QuoteSeen{start + 6us, true, false, true, Change{7, none, {"ask"}}, std::nullopt, true});
+    // The reader wakes for the loss (TIME-3), and nothing ticked.
+    CHECK(seen[6] == QuoteSeen{start + 7us, false, false, false, std::nullopt, std::nullopt, false});
+}
+
+TEST_CASE("TYPE-16i.4: a name that is no field of the struct fails the write") {
+    std::optional<std::string> code;
+    try {
+        (void)lost_quotes({t::d_::Quote{std::nullopt, std::nullopt, {"mid"}}});
+    } catch (const std::exception& failure) {
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        code = carried.has_value() ? carried->code : std::nullopt;
+    }
+    CHECK(code == hglrt::codes::no_field);
+}
+
+TEST_CASE("TYPE-16i: what a struct's delta removes is part of its value and of its text") {
+    const t::d_::Quote gone{1, std::nullopt, {"ask"}};
+    CHECK_FALSE(gone == t::d_::Quote{1, std::nullopt});
+    CHECK(hglrt::hash_of(gone) != hglrt::hash_of(t::d_::Quote{1, std::nullopt}));
+    CHECK(hglrt::text_of(gone) == "delta<test.structs::Quote>(bid: 1, removed: [\"ask\"])");
+    CHECK(hglrt::text_of(t::d_::Quote{{}, {}, {"ask"}}) == "delta<test.structs::Quote>(removed: [\"ask\"])");
 }
 
 /// A reader of a quote read whole.

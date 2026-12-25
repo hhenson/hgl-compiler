@@ -2272,6 +2272,7 @@ impl<'a> Typer<'a> {
             written.push((position, value, expected.clone()));
         }
         self.delta_overlap(&ty, &written);
+        self.delta_lost_fields(&ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);
         Some((ExprKind::Delta { arguments }, ty))
     }

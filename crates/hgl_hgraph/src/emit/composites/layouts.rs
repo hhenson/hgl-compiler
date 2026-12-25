@@ -1214,10 +1214,18 @@ impl Emitter<'_> {
             }
         }
         if has_delta {
+            // TYPE-16i: the names of the fields that lost their value, in a
+            // member that `fields` does not list and no field's name can be.
+            let mut properties = members.clone();
+            properties.push((
+                REMOVED_FIELDS.to_string(),
+                String::new(),
+                format!("::{}::set<::hgraph::Str>", runtime::NAMESPACE),
+            ));
             definition.push_str(&format!(
                 "\nnamespace d_\n{{\n// delta<{}> (TYPE-16)\n{}}}  // namespace d_\n",
                 declaration.name,
-                aggregate(&template, &name, &members, |(_, _, property)| property)
+                aggregate(&template, &name, &properties, |(_, _, property)| property)
             ));
         }
         layout.definition = definition;
@@ -1290,6 +1298,10 @@ impl Emitter<'_> {
         self.piece.layout = Some(Box::new(layout));
     }
 }
+
+/// The member of a struct's delta that names the fields that lost their value
+/// (TYPE-16i, `hglrt::struct_change`). No field's C++ name ends in `_`.
+pub(super) const REMOVED_FIELDS: &str = "removed_";
 
 /// A struct of `members` (each a name, a type and a property's type),
 /// named `name`, as a C++ aggregate with `==` of each member, the member's

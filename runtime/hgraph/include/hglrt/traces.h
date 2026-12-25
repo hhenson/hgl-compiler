@@ -552,6 +552,9 @@ std::string arrival_text(const D& delta) {
                 }(),
                 ...);
         }(std::make_index_sequence<field_count<D>>{});
+        if (!delta.removed_.empty()) {
+            parts += (parts.empty() ? "" : ", ") + std::string{"removed: "} + text_of(delta.removed_);
+        }
         return type_name<D>() + "(" + parts + ")";
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return arrival_name<V, D>() + "(" +

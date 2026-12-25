@@ -138,10 +138,16 @@ template <class To, class T, class D, class F>
     return offered.value.has_value() ? To(convert(*offered.value)) : To(std::nullopt);
 }
 
-/// Refuses an offer that says a field of the struct `name` lost its value:
-/// `removed` are the names of those that did. The program's delta of a struct
-/// cannot say so yet (TYPE-16i, #2024).
-void no_field_removed(const set<str>& removed, std::string_view name);
+/// The fields that an offer of the struct whose delta `D` is says lost their
+/// value (TYPE-16i). A name that is no field fails here, before the offer joins
+/// another that is pending.
+template <struct_change D>
+[[nodiscard]] set<str> lost_fields(set<str> removed) {
+    D offered{};
+    offered.removed_ = std::move(removed);
+    hglrt::detail::check_removed(offered, std::source_location::current());
+    return std::move(offered.removed_);
+}
 
 namespace detail {
 template <class Schema>

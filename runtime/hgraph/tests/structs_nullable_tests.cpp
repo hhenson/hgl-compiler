@@ -29,6 +29,7 @@ struct Tagged {
     std::optional<i64> bid{};
     std::optional<hglrt::delta_t<std::optional<i64>>> tag{};
     std::optional<hglrt::delta_t<std::optional<hglrt::str>>> label{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Tagged&, const Tagged&) = default;
 };
@@ -52,6 +53,7 @@ struct NestedTagged {
     std::optional<i64> id{};
     std::optional<d_::Tagged> inner{};
     std::optional<hglrt::delta_t<std::optional<hglrt::str>>> note{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const NestedTagged&, const NestedTagged&) = default;
 };
@@ -73,6 +75,12 @@ struct hglrt::fields<t::d_::Tagged> {
     static constexpr auto members = std::tuple{&t::d_::Tagged::bid, &t::d_::Tagged::tag, &t::d_::Tagged::label};
 };
 template <>
+struct hglrt::type_named<t::d_::Tagged> {
+    static constexpr std::string_view name = "delta<test::Tagged>";
+    static constexpr std::array<std::string_view, 3> fields{"bid", "tag", "label"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::Tagged> {
     using schema = NominalBundle<"test.structs", "Tagged", false, BundleParents<>, BundleArguments<>,
                                  Field<"bid", Int>, Field<"tag", Optional<Int>>, Field<"label", Optional<Str>>>;
@@ -92,6 +100,12 @@ template <>
 struct hglrt::fields<t::d_::NestedTagged> {
     static constexpr auto members =
         std::tuple{&t::d_::NestedTagged::id, &t::d_::NestedTagged::inner, &t::d_::NestedTagged::note};
+};
+template <>
+struct hglrt::type_named<t::d_::NestedTagged> {
+    static constexpr std::string_view name = "delta<test::NestedTagged>";
+    static constexpr std::array<std::string_view, 3> fields{"id", "inner", "note"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hgraph::native_bundle<t::NestedTagged> {

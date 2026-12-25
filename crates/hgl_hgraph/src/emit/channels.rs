@@ -516,15 +516,12 @@ impl Emitter<'_> {
                 None => field,
             });
         }
-        Some(format!(
-            "({LIBRARY}::no_field_removed({}, {}), {delta}{{{}}})",
-            format_args!("{}.removed", names::temporary("value", 0)),
-            names::string(&format!(
-                "{}::{}",
-                declared.path, declared.declarations[of.1].name
-            )),
-            fields.join(", ")
-        ))
+        // TYPE-16i: the delta's last member names what lost its value.
+        fields.push(format!(
+            "{LIBRARY}::lost_fields<{delta}>({}.removed)",
+            names::temporary("value", 0)
+        ));
+        Some(format!("{delta}{{{}}}", fields.join(", ")))
     }
 
     /// Declares the function that gives `body` of `value_00_` for `of`, and

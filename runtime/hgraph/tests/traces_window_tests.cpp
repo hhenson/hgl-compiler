@@ -135,6 +135,7 @@ namespace d_ {
 struct Beside {
     std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>> xs{};
     std::optional<i64> tag{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Beside&, const Beside&) = default;
 };
