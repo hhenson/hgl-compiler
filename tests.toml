@@ -122,7 +122,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 name = "runtime-sanitize-test"
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -180,7 +180,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
 name = "sdk-sanitize"
 on = ["pull-request"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -277,7 +277,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 name = "macos-runtime-sanitize-test"
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -343,7 +343,7 @@ needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
 name = "macos-sdk-sanitize"
 on = ["pull-request"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -383,7 +383,7 @@ name = "macos-core-cases-sanitize"
 # Native emission, its inputs and the pinned Core suites. SDK test edits
 # alone exercise the SDK sanitizer without rebuilding all of Core.
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/provision-*.sh",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/provision-*.sh",
     "scripts/hgraph-dependencies.sh", "spec/**", "Cargo.*", ".cargo/**",
     "rust-toolchain*", "crates/*/Cargo.toml", "crates/*/build.rs",
     "crates/hgl_hgraph*/src/**", "crates/hgl_cpp*/src/**", "crates/hgl_targets/src/**",
