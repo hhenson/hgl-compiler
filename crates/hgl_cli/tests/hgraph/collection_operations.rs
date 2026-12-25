@@ -192,6 +192,52 @@ test coll_4_remove_value_and_state {
     assert eval drop_from_set_state(day: ["mon", "sat", "sun"]) == [2, 1, 0]
 }
 
+# TYPE-1: an unstable key fails alike in a container never filled, one that
+# `remove` emptied, which equals it, and one with an entry (hgl-compiler#3134).
+const fn unstable() -> any => 1.5
+
+const fn emptied() -> dict<any, i64> {
+    var values: dict<any, i64> = {boxed(): 1}
+    remove(values, boxed())
+    return values
+}
+
+const fn boxed() -> any => "a"
+
+const fn removed(values: dict<any, i64>, key: any) -> i64 {
+    var rest = values
+    remove(rest, key)
+    return len(rest)
+}
+
+const fn removed_member(values: set<any>, key: any) -> i64 {
+    var rest = values
+    remove(rest, key)
+    return len(rest)
+}
+
+test type_1_unstable_keys_fail_in_an_empty_container {
+    let none: dict<any, i64> = {:}
+    let one: dict<any, i64> = {boxed(): 1}
+    let no_members: set<any> = {,}
+    let member: set<any> = {boxed(),}
+    assert len(emptied()) == 0
+    assert !has(none, boxed())
+    assert has(one, boxed())
+    assert removed(one, boxed()) == 0
+    assert removed_member(member, boxed()) == 0
+    assert raises("key.unstable") { has(none, unstable()) }
+    assert raises("key.unstable") { has(emptied(), unstable()) }
+    assert raises("key.unstable") { has(one, unstable()) }
+    assert raises("key.unstable") { has(no_members, unstable()) }
+    assert raises("key.unstable") { has(member, unstable()) }
+    assert raises("key.unstable") { removed(none, unstable()) }
+    assert raises("key.unstable") { removed(emptied(), unstable()) }
+    assert raises("key.unstable") { removed(one, unstable()) }
+    assert raises("key.unstable") { removed_member(no_members, unstable()) }
+    assert raises("key.unstable") { removed_member(member, unstable()) }
+}
+
 test coll_5_lifted_len_and_has {
     # COLL-5: both traces of `listed`
     assert eval listed(
@@ -270,7 +316,7 @@ fn collection_operations_run_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with(
-            "rejection cases: 4 passed, 0 failed\nexecutable cases: 4 passed, 0 failed, 0 not run\n"
+            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );

@@ -156,8 +156,7 @@ fn a_struct_that_holds_a_type_is_named_without_a_delta() {
         ("Base", ""),
         ("Kid", ""),
     ] {
-        let of =
-            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{name}_hgl{arguments}>\n");
+        let of = format!("struct hglrt::type_named<::hgl::m_hgl::m_::{name}_hgl{arguments}>\n");
         assert_eq!(types.matches(&of).count(), 1, "{of}:\n{types}");
     }
     assert!(

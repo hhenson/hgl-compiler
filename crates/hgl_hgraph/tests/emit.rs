@@ -69,6 +69,8 @@ mod losses;
 mod made;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
+#[path = "emit/out_places.rs"]
+mod out_places;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
