@@ -291,6 +291,9 @@ pub const WARNING_CODES: &[&str] = &[
     // GEN-6: registered with the specification pin. Emission is tracked by #466.
     "operator.candidates_tie",
     "operator.sequence_reading",
+    "requires.excluded",
+    "requires.incomplete",
+    "requires.unused",
     "statement.no_effect",
 ];
 

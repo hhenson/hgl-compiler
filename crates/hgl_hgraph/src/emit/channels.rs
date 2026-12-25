@@ -474,6 +474,28 @@ impl Emitter<'_> {
                 let key = self.crossed(made, key, depth + 1, Way::In)?;
                 both(key, self.changed(made, held, depth + 1)?)
             }
+            // TYPE-16c: `updated` alone holds what differs.
+            Type::Tuple(positions) => {
+                let updated = names::temporary("value", depth + 1);
+                let mut same = true;
+                let mut parts = Vec::new();
+                for (position, ty) in positions.iter().enumerate() {
+                    let part = format!("::std::get<{position}>({updated})");
+                    parts.push(match self.changed(made, ty, depth + 2)? {
+                        Some(changed) => {
+                            same = false;
+                            format!("{LIBRARY}::within({part}, {changed})")
+                        }
+                        None => part,
+                    });
+                }
+                (!same).then(|| {
+                    convert(
+                        depth + 1,
+                        &format!("::std::make_tuple({})", parts.join(", ")),
+                    )
+                })
+            }
             Type::Named {
                 module: owner,
                 declaration,
@@ -519,15 +541,12 @@ impl Emitter<'_> {
                 None => field,
             });
         }
-        Some(format!(
-            "({LIBRARY}::no_field_removed({}, {}), {delta}{{{}}})",
-            format_args!("{}.removed", names::temporary("value", 0)),
-            names::string(&format!(
-                "{}::{}",
-                declared.path, declared.declarations[of.1].name
-            )),
-            fields.join(", ")
-        ))
+        // TYPE-16i: the delta's last member names what lost its value.
+        fields.push(format!(
+            "{LIBRARY}::lost_fields<{delta}>({}.removed)",
+            names::temporary("value", 0)
+        ));
+        Some(format!("{delta}{{{}}}", fields.join(", ")))
     }
 
     /// Declares the function that gives `body` of `value_00_` for `of`, and

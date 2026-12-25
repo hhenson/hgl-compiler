@@ -1905,6 +1905,72 @@ fn the_full_comparison_sits_with_the_comparisons() {
     );
 }
 
+// ---- EXPR-34 ----
+
+#[test]
+fn a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type() {
+    // EXPR-34: "It stands at the tier of a comparison (EXPR-1). S is a type
+    // written with its generic arguments".
+    assert_eq!(
+        statements("a is Round && b"),
+        "ExprStmt[BinaryExpr[IsExpr[NameExpr[\"a\"] \"is\" NamedType[\"Round\"]] \"&&\" \
+         NameExpr[\"b\"]]]"
+    );
+    assert_eq!(
+        statements("a + 1 is Round == c"),
+        "ExprStmt[BinaryExpr[IsExpr[BinaryExpr[NameExpr[\"a\"] \"+\" Literal[\"1\"]] \"is\" \
+         NamedType[\"Round\"]] \"==\" NameExpr[\"c\"]]]"
+    );
+    assert_eq!(
+        statements("a[0].b is m::Base<i64, 2>?"),
+        "ExprStmt[IsExpr[MemberExpr[IndexExpr[NameExpr[\"a\"] \"[\" Literal[\"0\"] \"]\"] \".\" \"b\"] \
+         \"is\" NullableType[NamedType[QualifiedName[\"m\" \"::\" \"Base\"] GenericArgs[\"<\" \
+         ScalarType[\"i64\"] \",\" Literal[\"2\"] \">\"]] \"?\"]]]"
+    );
+    // A type stands on the left too: a struct with its arguments, and a
+    // pack's member.
+    assert_eq!(
+        statements("Base<i64> is Shape"),
+        "ExprStmt[IsExpr[FunctionReference[\"Base\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"]] \
+         \"is\" NamedType[\"Shape\"]]]"
+    );
+    assert_eq!(
+        statements("Ps[k] is Ps[j]"),
+        "ExprStmt[IsExpr[IndexExpr[NameExpr[\"Ps\"] \"[\" NameExpr[\"k\"] \"]\"] \"is\" \
+         PackMemberType[\"Ps\" \"[\" \"j\" \"]\"]]]"
+    );
+    // The braces that follow open a body, and `is` first on its line goes
+    // on with the line before (LEX-5): it begins no statement.
+    assert!(statements("if a is Round { b }").contains("NamedType[\"Round\"]] Block["));
+    assert!(statements("a\nis Round").starts_with("ExprStmt[IsExpr["));
+    // Another comparison may follow the type, and arithmetic a test in
+    // parentheses.
+    assert!(statements("a is Round <= b").starts_with("ExprStmt[BinaryExpr[IsExpr["));
+    assert!(statements("(a is Round) + 1").starts_with("ExprStmt[BinaryExpr[ParenExpr["));
+}
+
+#[test]
+fn a_test_for_a_struct_takes_no_option_no_negated_form_and_no_value() {
+    for text in [
+        "a is {exact: true} Round",
+        "a is !Round",
+        "a is 1",
+        "a is",
+        "a !is Round",
+        // The grammar of a comparison has no arithmetic after the type.
+        "a is Round + 1",
+        "a == b is Round * 2",
+        "a && b is Round - 1",
+    ] {
+        let run = run(Entry::Statements, text);
+        assert!(
+            run.report.contains("syntax.expected_token"),
+            "{text}: {}",
+            run.report
+        );
+    }
+}
+
 // ---- EXPR-9 ----
 
 #[test]
@@ -2644,6 +2710,63 @@ fn a_constraint_call_has_one_form_with_an_optional_result() {
 }
 
 #[test]
+fn a_constraint_call_names_its_options_in_braces() {
+    // GEN-16h: written as in a call's braces, before the types. An option
+    // is given a constant or a type.
+    assert_eq!(
+        declarations("fn f() requires add_{invalid: .identity, abs: f64,}(T, T) -> T {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"add_\" OperatorConfig[\"{\" ConfigArg[\"invalid\" \":\" \
+         ImpliedMember[\".\" \"identity\"]] \",\" ConfigArg[\"abs\" \":\" ScalarType[\"f64\"]] \",\" \"}\"] \
+         \"(\" NamedType[\"T\"] \",\" NamedType[\"T\"] \")\" ReturnType[\"->\" NamedType[\"T\"]]]] \
+         Block[\"{\" \"}\"]]"
+    );
+    // A qualified name, a parameter and an expression as the constant.
+    let tree = declarations("fn f() requires !m::paced{mode: M, steps: N + 1}(T) {}");
+    assert!(
+        tree.contains(
+            "ConstraintCall[QualifiedName[\"m\" \"::\" \"paced\"] OperatorConfig[\"{\" \
+             ConfigArg[\"mode\" \":\" NamedType[\"M\"]]"
+        ),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_brace_after_a_requires_opens_options_only_before_a_call() {
+    // The grammar's note: a `{` opens `constraint_options` only where a
+    // `(` directly follows its `}`. Any other opens the body.
+    for body in [
+        "{ return 1 }",
+        "{\n    let x = {a: 1}\n    return g{b: 2}(x)\n}",
+    ] {
+        let tree = declarations(&format!("fn f() requires stable {body}\n"));
+        assert!(
+            tree.contains("RequiresClause[\"requires\" ConstraintValue[\"stable\"]] Block["),
+            "{tree}"
+        );
+    }
+    let tree = declarations("struct S requires stable { a: i64 }\nfn g(x: i64) {}\n");
+    assert!(tree.contains("ConstraintValue[\"stable\"]"), "{tree}");
+    // Options are named, there is at least one, and none is a set.
+    for source in [
+        "fn f() requires add_{}(T, T) {}",
+        "fn f() requires add_{f64}(T, T) {}",
+        "fn f() requires add_{abs: {f64}}(T, T) {}",
+        "fn f() requires add_{abs: }(T, T) {}",
+    ] {
+        assert!(
+            !rejected(Entry::Declarations, source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_constraint_relation_has_an_operand_on_each_side() {
     // The grammar: `constraint_relation = constraint_operand,
     // ( "==" | "in" | "is" ), constraint_operand ;`. A missing operand is
@@ -2937,6 +3060,67 @@ fn a_brace_before_the_body_of_if_for_or_switch_is_parenthesized() {
     // The note says what to write.
     let outcome = run(Entry::Statements, "if { ready } { step() }");
     assert!(outcome.report.contains(message), "{}", outcome.report);
+}
+
+#[test]
+fn a_misread_header_leaves_no_statement() {
+    // CTRL-9: "the first `{` outside parentheses, brackets, and operator
+    // configuration (EXPR-10) opens the body". Where the line goes on after
+    // that block, neither the header nor the body is what was meant: each is
+    // an `Error` node, and one syntax error is reported.
+    for text in [
+        "when { ready } { return 1 }",
+        "while { ready } { step() }",
+        "if f{by: 1}(value) == 2 { return 1 }",
+        "for item in f{by: 1}(value) { step() }",
+        "switch f{by: 1}(value) { }",
+    ] {
+        let outcome = run(Entry::Statements, &format!("{text}\nstep()"));
+        assert_eq!(outcome.findings.len(), 1, "{text}: {}", outcome.report);
+        let outline = outcome.outline();
+        for kind in [
+            "WhenStmt",
+            "WhileStmt",
+            "IfExpr",
+            "ForStmt",
+            "SwitchStmt",
+            "ReturnStmt",
+        ] {
+            assert!(!outline.contains(kind), "{text}: {outline}");
+        }
+        // The next line is a statement as before.
+        assert!(
+            outline.ends_with("ExprStmt[CallExpr[NameExpr[\"step\"] ArgList[\"(\" \")\"]]]]"),
+            "{text}: {outline}"
+        );
+    }
+    // An error in a header itself, the first or an `else if`'s, drops
+    // nothing.
+    for text in [
+        "let x = if type(delta<A>) == b { 1 } else { 2 } + 1",
+        "let x = if a { 1 } else if type(delta<A>) == b { 2 } else { 3 } + 1",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.outline().contains("IfExpr"), "{}", outcome.report);
+    }
+    // EXPR-10: a `{` after an `if` in an expression can be the configuration
+    // of a call, and nothing is misread.
+    for text in [
+        "let x = if c { 1 } else { 2 }{k: 1}(3)",
+        "let x = if c { 1 }{k: 1}(3)",
+        "return if a { f } else if b { g } else { h }{k: 1}(3)",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.findings.is_empty(), "{text}: {}", outcome.report);
+        assert!(!outcome.has_error_node(), "{text}: {}", outcome.outline());
+        assert!(outcome.outline().contains("IfExpr"), "{text}");
+    }
+    // A statement whose body goes on over lines keeps what was read.
+    let outcome = run(
+        Entry::Statements,
+        "when ready {\n    let = 1\n    step()\n} other",
+    );
+    assert!(outcome.outline().contains("WhenStmt"), "{}", outcome.report);
 }
 
 // ---- NATIVE-1 ----

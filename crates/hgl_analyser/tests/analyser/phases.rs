@@ -43,6 +43,37 @@ fn growing_renamed(items: list<i64>) -> list<i64> =>
     );
 }
 
+/// FN-7: "A direct call in composition gives the anonymous function kind
+/// `fn`": where a connection reaches it, each of its parameters is one
+/// (FN-3), an ordinary argument's too. In value code it stays `const fn`.
+#[test]
+fn a_direct_call_given_a_connection_makes_each_parameter_one() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+fn scaled(x: i64, const k: i64) -> i64 => x * k
+const fn plain(x: i64, k: i64) -> i64 => x * k
+fn given(p: i64) -> i64 => (fn(x: i64) -> i64 => scaled(1, x))(p)
+fn beside(p: i64) -> i64 => (fn(x, k) => scaled(x, k))(p, 3)
+fn counted(p: i64) -> i64 => (fn(x, n) { var t = x
+    for i in 0..<n { t = t + x }
+    return t })(p, 3)
+fn captured(p: i64, const k: i64) -> i64 => (fn(x) => scaled(x, k))(p)
+const fn value(p: i64) -> i64 => (fn(x, k) => plain(x, k))(p, 3)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:60 phase/connection.as_constant FN-3",
+            "m.hgl:5:52 phase/connection.as_constant FN-3",
+            "m.hgl:7:18 phase/connection.as_constant EXPR-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-2: "`state`, `cache`, `start`, `when`, `stop`, `yield`, or an
 /// `inject` of any capability but `global_state` classifies that
 /// complete body as runtime ... A graph may inject `global_state`

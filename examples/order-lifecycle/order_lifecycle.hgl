@@ -81,6 +81,12 @@ export fn describe(status: Status, filled: i64) -> str {
     }
 }
 
+/** A line of text once an order closes; publishes nothing while it is still open. */
+export fn closing_note(status: Status, filled: i64) -> str {
+    if !is_closed(status) { return }
+    return describe(status, filled)
+}
+
 /** One order's events, each `after` the one before it, the first after the start. */
 export fn script(const events: list<tuple<duration, Event>>) -> atomic<Event> {
     for entry in events {
@@ -130,6 +136,13 @@ test the_text_follows_the_status {
         status: [Status.part_filled,                  _, Status.filled],
         filled: [                40,                 50,           100],
     ) ==        [ "part filled: 40", "part filled: 50",      "filled"]
+}
+
+test a_closing_note_waits_for_the_order_to_close {
+    assert eval closing_note(
+        status: [Status.open, Status.part_filled, Status.filled],
+        filled: [          0,                 40,           100],
+    ) ==        [          _,                  _,      "filled"]
 }
 
 test each_event_plays_after_the_one_before {

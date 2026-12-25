@@ -313,7 +313,7 @@ TEST_CASE("text and a bool, text and bytes, a date and a datetime (OPS-6, OPS-7)
     // UTF-8 both ways.
     const str text = "héllo";
     const bytes encoded = hglrt::convert_str<bytes>(text);
-    CHECK(encoded.data.size() == 6);
+    CHECK(encoded.text().size() == 6);
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(encoded) == text);
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(bytes{""}).empty());
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(bytes{std::string{"a\0b", 3}}).size() == 3);

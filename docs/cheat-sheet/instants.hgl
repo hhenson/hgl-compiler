@@ -59,6 +59,17 @@ test lags {
     assert eval previous(price: [1.0, 2.0, 3.0]) == [_, 1.0, 2.0]
 }
 
+/** Each name's last price: one entry is written, and the others stay. */
+fn last_prices(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when modified(price) { out[name] = price }
+}
+
+test one_entry {
+    assert eval last_prices(name: ["a", "b"], price: [1.0, 2.0]) ==
+        [["a": 1.0], delta<dict<str, f64>>(updated: ["b": 2.0])]
+}
+
 /** The price while it is one: a negative price clears the result. */
 fn priced(price: f64) -> f64 {
     inject out
@@ -69,6 +80,26 @@ fn priced(price: f64) -> f64 {
 }
 fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
 fn has_price(price: f64) -> bool => known(priced(price))
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn one_side(price: f64) -> Quote {
+    inject out
+    when {
+        if price > 1.0 {
+            out = Quote(bid: price, ask: price)
+        } else {
+            out.bid = 1.0
+            invalidate(out.ask)
+        }
+    }
+}
+
+test clears_a_field {
+    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: ["ask"])]
+}
 
 fn cleared_first(price: f64) -> f64 {
     inject out

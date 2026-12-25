@@ -287,6 +287,8 @@ pub enum Widening {
     Nullable,
     /// Nullable payload of a delta (TYPE-16).
     DeltaNullable,
+    /// A tuple of its positions' deltas as the tuple's delta (TYPE-16d).
+    TupleDelta,
     /// Parent struct (TYPE-6).
     Parent,
     /// The type any (TYPE-8).

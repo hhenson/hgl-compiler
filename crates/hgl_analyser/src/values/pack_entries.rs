@@ -4,7 +4,6 @@
 
 use super::Typer;
 use super::read_state::BoundPack;
-use crate::body::terms::Predicate;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
@@ -73,7 +72,8 @@ pub(super) struct ForwardedArgument {
 impl<'a> Typer<'a> {
     /// FN-19, TIME-4, TYPE-9: an ordinary parameter reads a forwarded
     /// entry's matched payload, all valid as the input's own type needs,
-    /// with the same lifecycle and guard checks as an index of it.
+    /// with the same lifecycle and guard checks as an index of it, and
+    /// is named as one: `items[1]` of `...items`.
     pub(super) fn read_forwarded_entry(
         &mut self,
         input: &ForwardedInput,
@@ -82,8 +82,18 @@ impl<'a> Typer<'a> {
         source: &SourceUse,
     ) {
         let whole = super::children::read_whole_all_valid(&input.raw);
-        self.pack_input_read(input.pack, Some(key.clone()), source.view(), whole);
-        self.signal_read(input.pack, entry.at, Some((&entry.ty, source.text())));
+        let pack = source.ungrouped();
+        let written = match key {
+            PackKey::Position(position) => format!("{}[{position}]", pack.text()),
+            PackKey::Name(name) => format!("{}[\"{name}\"]", pack.text()),
+        };
+        self.signal_read(input.pack, entry.at, Some((&entry.ty, &written)));
+        self.input_payload_read(
+            input.pack,
+            source.at(),
+            whole,
+            Some((Some(key.clone()), written)),
+        );
     }
 
     /// GEN-7: the pack's keys exist only in the instance that supplies it.
@@ -258,11 +268,14 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (parent.guard()?.predicate() == Some(Predicate::Membership)
-                    && [true, false]
-                        .into_iter()
-                        .filter_map(|yes| parent.branch(yes))
-                        .any(|child| child.used.term == arm.used.term))
+                (super::tables::selects_branch(
+                    self.env.program,
+                    parent.owner,
+                    parent.guard()?.used,
+                ) && [true, false]
+                    .into_iter()
+                    .filter_map(|yes| parent.branch(yes))
+                    .any(|child| child.used.term == arm.used.term))
                 .then(|| Location::new(file, arm.span()))
             }),
         );

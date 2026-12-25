@@ -1,0 +1,98 @@
+module is_tests.bodies
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Pair {
+    a: Round
+    b: i64
+}
+
+const fn title<T>(x: T) -> str requires T is Shape => "t"
+
+# a graph
+fn graph_of<T>(x: atomic<T>) -> bool => T is Round
+
+fn chosen<T>(x: atomic<T>) -> str {
+    if T is Shape { return named(x) } else { return "none" }
+}
+
+fn named<T>(x: atomic<T>) -> str requires T is Shape {
+    when { return title(x) }
+}
+
+# a node
+fn node_of<T>(x: atomic<T>) -> str {
+    when {
+        if T is Shape { return title(x) }
+        return "none"
+    }
+}
+
+# an expression, an assignment, a chain, a nested test
+const fn valued<T>(x: T) -> str => if T is Shape { title(x) } else { "none" }
+
+const fn assigned<T>(x: T) -> str {
+    var s = "none"
+    if T is Shape { s = title(x) }
+    return s
+}
+
+const fn chain<T>(x: T) -> i64 {
+    if T is Round { return 1 } else if T is Square { return 2 } else { return 3 }
+}
+
+const fn nested<T>(x: T) -> str {
+    if T is Shape {
+        if T is Round { return title(x) }
+        return title(x)
+    }
+    return ""
+}
+
+# a pack
+const fn member<const k: str, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[k]) -> str requires k in arg_keys(Ps) {
+    if Ps[k] is Shape { return title(x) }
+    return ""
+}
+
+const fn takes(a: Round, b: i64) -> i64 => b
+
+# a field loop: the condition names a loop's name too
+const fn fields<S, T>(x: S, y: T) -> i64 requires S in struct {
+    var n = 0
+    for name, value in x {
+        if T is Shape && name == "a" { n = n + 1 }
+    }
+    return n
+}
+
+# a function in the branch
+const fn mapped<T>(xs: list<T>) -> list<str> {
+    if T is Shape { return [for x in xs: title(x)] }
+    return []
+}
+
+# eval-run: compiler, 1 test: the branch each instance of a graph and a node composes, by the type it has (#2779)
+test all {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", side: 3.0)
+    assert [valued(round), valued(1)] == ["t", "none"]
+    assert [assigned(round), assigned(1)] == ["t", "none"]
+    assert [chain(round), chain(square), chain(1)] == [1, 2, 3]
+    assert [nested(round), nested(square), nested(1)] == ["t", "t", ""]
+    assert member<"a">(takes, round) == "t"
+    assert member<"b">(takes, 1) == ""
+    assert [fields(Pair(a: round, b: 1), round), fields(Pair(a: round, b: 1), 1), fields(round, round)] == [1, 0, 0]
+    assert mapped([round]) == ["t"]
+    assert mapped([1]) == []
+    assert eval graph_of<i64>(x: [1, 2]) == [false]
+    assert eval graph_of<Round>(x: [round]) == [true]
+    assert eval chosen<Round>(x: [round]) == ["t"]
+    assert eval chosen<i64>(x: [1]) == ["none"]
+    assert eval node_of<Round>(x: [round]) == ["t"]
+    assert eval node_of<i64>(x: [1]) == ["none"]
+}

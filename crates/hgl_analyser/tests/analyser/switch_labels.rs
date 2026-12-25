@@ -257,8 +257,9 @@ fn a_constant_named_many_times_is_read_once() {
 
 /// CTRL-6, CTRL-12 and GEN-13: a generic value parameter is a label
 /// (CTRL-12); an instance gives it the value the call passes (GEN-13),
-/// and two labels of one value reject there, at the repeated label in
-/// the source (issue 982).
+/// and two labels of one value reject there, at the call that makes the
+/// instance (GEN-7p, #1355), with the repeated label as a note
+/// (issue 982).
 #[test]
 fn an_instance_value_argument_repeating_a_label_rejects() {
     let checked = module(concat!(
@@ -273,13 +274,13 @@ fn an_instance_value_argument_repeating_a_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:9:20 type/switch.duplicate_label CTRL-6"]
     );
 }
 
 /// CTRL-6, CTRL-12 and GEN-13 in a graph: the same switch, in a
-/// function an `eval` over a connection makes temporal, rejects at the
-/// repeated label in the source (issue 982).
+/// function an `eval` over a connection makes temporal, rejects at that
+/// call (GEN-7p; issue 982).
 #[test]
 fn an_instance_value_argument_repeating_a_graph_label_rejects() {
     let checked = module(concat!(
@@ -294,7 +295,7 @@ fn an_instance_value_argument_repeating_a_graph_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:9:13 type/switch.duplicate_label CTRL-6"]
     );
 }
 
@@ -341,7 +342,7 @@ fn an_instance_enum_argument_repeating_a_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:10:20 type/switch.duplicate_label CTRL-6"]
     );
 }
 
@@ -363,7 +364,7 @@ fn a_forwarded_value_argument_repeating_a_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:10:20 type/switch.duplicate_label CTRL-6"]
     );
 }
 
@@ -386,14 +387,14 @@ fn an_instance_argument_repeating_a_constant_expression_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:9:20 type/switch.duplicate_label CTRL-6"]
     );
 }
 
-/// CTRL-6: one instance made through two paths reports its repeated
-/// labels once (issue 982).
+/// CTRL-6, GEN-7p: one instance made through two paths reports its
+/// repeated labels once at each outer call (issue 982, #1355).
 #[test]
-fn one_instance_made_through_two_paths_reports_once() {
+fn one_instance_made_through_two_paths_reports_at_each_call() {
     let checked = module(concat!(
         "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
         "    switch choice {\n",
@@ -408,13 +409,16 @@ fn one_instance_made_through_two_paths_reports_once() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        [
+            "m.hgl:10:20 type/switch.duplicate_label CTRL-6",
+            "m.hgl:11:23 type/switch.duplicate_label CTRL-6",
+        ]
     );
 }
 
 /// CTRL-6, FN-20: an `expect` line each instance reads again does not
-/// make the body read again: the repeated label is still reported once,
-/// at the repeated label, though two calls make the instance (#1919).
+/// make the body read again: the repeated label is still reported once at
+/// each of the two calls that make the instance (#1919, #1355).
 #[test]
 fn a_line_read_in_the_instance_leaves_the_labels_reported_once() {
     let checked = module(concat!(
@@ -435,7 +439,10 @@ fn a_line_read_in_the_instance_leaves_the_labels_reported_once() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:8:14 type/switch.duplicate_label CTRL-6"]
+        [
+            "m.hgl:13:12 type/switch.duplicate_label CTRL-6",
+            "m.hgl:14:12 type/switch.duplicate_label CTRL-6",
+        ]
     );
 }
 
@@ -465,7 +472,7 @@ fn an_instance_fault_is_not_reported_again_for_a_target() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:9:20 type/switch.duplicate_label CTRL-6"]
     );
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
@@ -512,7 +519,7 @@ fn an_instance_argument_repeating_a_module_constant_expression_label_rejects() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:7:14 type/switch.duplicate_label CTRL-6"]
+        ["m.hgl:11:20 type/switch.duplicate_label CTRL-6"]
     );
 }
 

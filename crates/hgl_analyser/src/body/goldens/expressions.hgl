@@ -48,3 +48,6 @@ test evaluated {
     assert ![1, 2][0] == 1
 }
 # eval-run: golden, 1 test: Body-tree builder goldens: built and printed, never analysed or run #1437
+
+# EXPR-34: a test of a value, and one of a type.
+const fn round<T>(shape: Shape) -> bool => !(shape is Round<T>) || T is Shape

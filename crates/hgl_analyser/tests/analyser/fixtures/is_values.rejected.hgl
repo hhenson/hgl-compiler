@@ -1,0 +1,488 @@
+module is_values.rejected
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+abstract struct Tagged { tag: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Rect : Flat { width: f64 }
+
+struct Label : Shape, Tagged { size: i64 }
+
+struct Other { size: i64 }
+
+struct Frame { inner: Shape }
+
+abstract struct Named { name: str }
+
+struct Person : Named { age: i64 }
+
+abstract struct Base<T> { v: T }
+
+struct Whole : Base<i64> { n: i64 }
+
+# rejected: no proof
+const fn unproved(shape: Shape) -> f64 {
+    if shape is Flat { return 0.0 }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn apart(shape: Shape) -> f64 {
+    if shape is Round {
+        if shape.radius < 0.0 { return -1.0 }
+    } else {
+        if !(shape is Square) { return 0.0 }
+    }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn two_flats(shape: Shape) -> i64 {
+    if shape is Square {
+        if shape.side < 0.0 { return -1 }
+    } else {
+        if !(shape is Rect) { return 0 }
+    }
+    # expect-error(name, "member.unknown")
+    return shape.sides
+}
+
+const fn varied(shape: Shape) -> f64 {
+    var held: Shape = shape
+    if held is Round {
+        # expect-error(name, "member.unknown")
+        return held.radius
+    }
+    return 0.0
+}
+
+const fn field_kept(frame: Frame) -> f64 {
+    if frame.inner is Round {
+        # expect-error(name, "member.unknown")
+        return frame.inner.radius
+    }
+    return 0.0
+}
+
+const fn untagged(shape: Shape) -> i64 {
+    if shape is Tagged {
+        # expect-error(name, "member.unknown")
+        return shape.tag
+    }
+    return 0
+}
+
+# rejected: it can never hold
+const fn number(n: i64) -> bool {
+    # expect-error(type, "type.mismatch")
+    return n is Shape
+}
+
+const fn no_parent(shape: Shape) -> bool {
+    # expect-error(type, "type.mismatch")
+    return shape is Other
+}
+
+const fn two_final(round: Round) -> bool {
+    # expect-error(type, "type.mismatch")
+    return round is Square
+}
+
+const fn nullable(shape: Shape) -> bool {
+    # expect-error(type, "type.mismatch")
+    return shape is Round?
+}
+
+const fn a_result(r: result<Round, error>) -> bool {
+    # expect-error(type, "type.mismatch")
+    return r is Round
+}
+
+const fn wrong_argument(whole: Whole) -> bool {
+    # expect-error(type, "type.mismatch")
+    return whole is Base<str>
+}
+
+const fn proved_already(shape: Shape) -> bool {
+    if shape is Round {
+        # expect-error(type, "type.mismatch")
+        return shape is Square
+    }
+    return false
+}
+
+const fn in_while(shape: Shape) -> f64 {
+    var n = 0
+    while shape is Round && n < 3 {
+        if shape.radius > 1.0 { n = 3 }
+        n = n + 1
+    }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn else_if(shape: Shape) -> i64 {
+    if shape is Square { let s = shape.side } else if shape is Rect { let w = shape.width } else { return 0 }
+    # expect-error(name, "member.unknown")
+    return shape.sides
+}
+
+const fn or_apart(shape: Shape) -> i64 {
+    # expect-error(name, "member.unknown")
+    if shape is Square || shape is Rect { return shape.sides }
+    return 0
+}
+
+const fn deeper(shape: Shape) -> f64 {
+    if shape is Flat {
+        if shape is Square { return shape.side }
+        # expect-error(name, "member.unknown")
+        return shape.side
+    }
+    return 0.0
+}
+
+const fn text(s: str) -> bool {
+    # expect-error(type, "type.mismatch")
+    return s is i64
+}
+
+const fn atomic_side(shape: Shape) -> bool {
+    # expect-error(type, "type.mismatch")
+    return shape is atomic<Round>
+}
+
+const fn left(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Square) { return 0 } }
+        case 2: { if !(shape is Flat) { return 1 } }
+    }
+    # expect-error(name, "member.unknown")
+    return shape.sides
+}
+
+# in an instance too, a binding of a type parameter is not proved: `S` is not stated to be a `Shape`
+const fn unstated<S>(shape: Shape) -> S? {
+    # expect-error(type, "type.mismatch")
+    if shape is S { return shape }
+    return null
+}
+
+# a constructor's call is a value, whose arguments are read
+struct Box<T> { value: T }
+
+const fn made() -> bool {
+    # expect-error(type, "type.mismatch")
+    return Box<i64>(value: "bad") is Box<i64>
+}
+
+const fn wrapped(x: str) -> bool {
+    # expect-error(type, "type.mismatch")
+    return (Box<i64>(value: x)) is Box<i64>
+}
+
+# a test that proves the type `n` has says nothing of null
+const fn never_null(n: i64) -> bool {
+    if n is i64 {
+        # expect-error(operator, "operator.no_candidate")
+        return n == null
+    }
+    return false
+}
+
+# neither type names `T`, in a branch that each instance selects
+const fn left_to_instance<T>(n: i64) -> bool {
+    if T is Round { return n is Shape }
+    return false
+}
+
+const fn local_of_instance<T>(shape: Shape) -> bool {
+    if T is Round {
+        let round = Round(name: "a", radius: 1.0)
+        let held: Round = round
+        let again = held
+        return again is Square
+    }
+    return false
+}
+
+# `x` is a `T` in the instance too, and so is `y`
+const fn parameter_kept<T>(x: T) -> f64 {
+    if T is Shape { if x is Round { return x.radius } }
+    return 0.0
+}
+
+const fn alias_kept<T>(x: T) -> f64 {
+    if T is Shape {
+        let y = x
+        if y is Round { return y.radius }
+    }
+    return 0.0
+}
+
+const fn element_kept<T>(xs: list<T>) -> f64 {
+    if T is Shape { for x in xs { if x is Round { return x.radius } } }
+    return 0.0
+}
+
+# neither names `T` in a construction, a field, an operator, an index or an anonymous function
+const fn made_in_instance<T>() -> bool {
+    if T is Round {
+        let round = Round(name: "a", radius: 1.0)
+        return round is Square
+    }
+    return false
+}
+
+const fn field_in_instance<T>(shape: Shape) -> bool {
+    if T is Round { return shape.name is i64 }
+    return false
+}
+
+const fn sum_in_instance<T>(n: i64) -> bool {
+    if T is Round { return (n + 1) is Shape }
+    return false
+}
+
+const fn entry_in_instance<T>(ns: list<i64>) -> bool {
+    if T is Round {
+        let n = ns[0]
+        return n is Shape
+    }
+    return false
+}
+
+const fn function_in_instance<T>() -> bool {
+    if T is Round {
+        let f = fn(a: i64) -> bool => a is Shape
+        return f(1)
+    }
+    return false
+}
+
+# each of these is a `T`, whatever gives it
+const fn value_kept<T>(d: dict<str, T>) -> f64 {
+    if T is Shape { for k, v in d { if v is Round { return v.radius } } }
+    return 0.0
+}
+
+const fn key_kept<T>(d: dict<T, i64>) -> i64 {
+    if T is Named { for k, n in d { if k is Person { return k.age } } }
+    return 0
+}
+
+const fn optional_kept<T>(xs: list<T>?) -> f64 {
+    if T is Shape {
+        if xs == null { return 0.0 }
+        for x in xs { if x is Round { return x.radius } }
+    }
+    return 0.0
+}
+
+const fn first_kept<T>(xs: list<T>) -> f64 {
+    if T is Shape {
+        let y = xs[0]
+        if y is Round { return y.radius }
+    }
+    return 0.0
+}
+
+const fn argument_kept<T>(x: T) -> f64 {
+    if T is Shape {
+        let f = fn(a: T) -> f64 => if a is Round { a.radius } else { 0.0 }
+        return f(x)
+    }
+    return 0.0
+}
+
+const fn same<U>(x: U) -> U => x
+
+const fn result_kept<T>(x: T) -> f64 {
+    if T is Shape {
+        let y = same(x)
+        if y is Round { return y.radius }
+    }
+    return 0.0
+}
+
+# a pass over a pack's keys, a computed pack and a call beside a spread wait for the pack
+const fn count<...Ps>(flag: bool, args: ...Ps) -> i64 => 0
+
+const fn in_pass<...Ps>(n: i64, args: ...Ps) -> i64 {
+    var c = 0
+    for k in arg_keys(Ps) { if n is Shape { c = c + 1 } }
+    return c
+}
+
+const fn in_computed<...Ps>(n: i64, args: ...Ps) -> i64 => count(true, ...{for k in arg_keys(Ps): n is Shape})
+
+const fn beside_spread<...Ps>(n: i64, args: ...Ps) -> i64 => count(n is Shape, ...args)
+
+const fn member_kept<...Ps>(args: ...Ps) -> f64 {
+    for k in arg_keys(Ps) {
+        let v = args[k]
+        if v is Round { return v.radius }
+    }
+    return 0.0
+}
+
+const fn member_first<...Ps>(args: ...Ps) -> f64 {
+    let v = args[0]
+    if v is Round { return v.radius }
+    return 0.0
+}
+
+# one path of the block, of the cases and of the loop proves nothing
+const fn block_apart(shape: Shape, flag: bool) -> f64 {
+    { if flag { if !(shape is Round) { return 0.0 } } }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn present_apart(flag: bool, shape: Shape?) -> list<Shape> {
+    if flag { if !(shape is Round) { return [] } }
+    let held = shape
+    let all = [held]
+    # expect-error(type, "type.mismatch")
+    return all
+}
+
+const fn in_body(shape: Shape) -> f64 {
+    var n = 0
+    while n < 1 {
+        if !(shape is Round) { return 0.0 }
+        n = n + 1
+    }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn is_a<S>(shape: Shape) -> bool => shape is S
+
+test a_value_where_a_type_is_asked_for {
+    # expect-error(type, "type.not_a_type")
+    assert is_a<3>(Round(name: "round", radius: 1.0))
+}
+
+test a_parameter_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !left_to_instance<Round>(1)
+}
+
+test a_local_of_no_generic_type {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(type, "type.mismatch")
+    assert !local_of_instance<Round>(shape)
+}
+
+test a_parameter_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert parameter_kept(shape) == 1.0
+}
+
+test a_local_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert alias_kept(shape) == 1.0
+}
+
+test an_element_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert element_kept([shape]) == 1.0
+}
+
+test a_construction_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !made_in_instance<Round>()
+}
+
+test a_field_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !field_in_instance<Round>(Round(name: "round", radius: 1.0))
+}
+
+test a_sum_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !sum_in_instance<Round>(1)
+}
+
+test an_entry_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !entry_in_instance<Round>([1])
+}
+
+test a_function_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !function_in_instance<Round>()
+}
+
+test a_value_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert value_kept({"a": shape}) == 1.0
+}
+
+test a_key_of_type_t {
+    let named: Named = Person(name: "a", age: 1)
+    # expect-error(name, "member.unknown")
+    assert key_kept({named: 1}) == 1
+}
+
+test an_element_of_an_optional_list {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert optional_kept<Shape>([shape]) == 1.0
+}
+
+test an_entry_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert first_kept([shape]) == 1.0
+}
+
+test an_argument_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert argument_kept(shape) == 1.0
+}
+
+test a_result_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert result_kept(shape) == 1.0
+}
+
+test a_pass_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert in_pass(1, 2) == 0
+}
+
+test a_computed_entry_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert in_computed(1, 2) == 0
+}
+
+test an_argument_beside_a_spread {
+    # expect-error(type, "type.mismatch")
+    assert beside_spread(1, 2) == 0
+}
+
+test a_member_of_a_pack {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert member_kept(shape) == 1.0
+}
+
+test a_first_member_of_a_pack {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert member_first(shape) == 1.0
+}

@@ -150,8 +150,8 @@ fn a_use_no_member_admits_rejects_where_it_is_declared() {
 
 /// GEN-7: a declaration with nothing its instances decide records only
 /// obligations an instance's inputs bring (a test's candidates, a type
-/// parameter bound to none, const inputs): an ordinary instance reads
-/// nothing again.
+/// parameter bound to none or to `signal`, const inputs): an ordinary
+/// instance reads nothing again.
 #[test]
 fn a_plain_declaration_leaves_its_instances_nothing_to_read() {
     let checked = module(concat!(
@@ -164,5 +164,13 @@ fn a_plain_declaration_leaves_its_instances_nothing_to_read() {
         .iter()
         .map(|obligation| obligation.need)
         .collect();
-    assert_eq!(needs, [Need::TestScope, Need::NoResult, Need::Constants]);
+    assert_eq!(
+        needs,
+        [
+            Need::TestScope,
+            Need::NoResult,
+            Need::Signal,
+            Need::Constants
+        ]
+    );
 }

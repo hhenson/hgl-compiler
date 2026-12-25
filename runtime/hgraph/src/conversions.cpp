@@ -433,10 +433,12 @@ detail::made<bool> detail::flag_of(std::string_view text) {
 }
 
 detail::made<str> detail::decoded(const bytes& value) {
-    if (!well_formed(value.data)) {
+    // A character may be cut by the end of a block, so the octets are put together first.
+    str text = value.text();
+    if (!well_formed(text)) {
         return std::unexpected(conversion_reason{"the bytes are not well-formed UTF-8"});
     }
-    return value.data;
+    return text;
 }
 
 } // namespace hglrt

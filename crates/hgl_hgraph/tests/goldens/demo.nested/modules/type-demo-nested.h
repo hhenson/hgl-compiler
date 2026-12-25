@@ -38,6 +38,7 @@ struct Basket_hgl
 {
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>> counts_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Basket_hgl&, const struct Basket_hgl&) = default;
 };

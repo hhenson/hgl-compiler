@@ -1,0 +1,84 @@
+module is_tests.rejected
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Held<T> requires T is Shape { v: T }
+
+struct Fixed<const N: i64> { value: i64 }
+
+const fn title<T>(x: T) -> str requires T is Shape => "t"
+
+const fn round_title<T>(x: T) -> str requires T is Round => "r"
+
+const fn round_shown<T>(x: T) -> str {
+    if T is Shape { return round_title(x) }
+    return ""
+}
+
+const fn sized_three<const N: i64>(x: i64) -> str {
+    if Fixed<3> is Fixed<N> { return "three" } else { return x }
+}
+
+const fn selected_is_checked(x: i64) -> str {
+    # expect-error(type, "type.mismatch")
+    if Round is Shape { return x } else { return "no" }
+}
+
+const fn after<T>(x: T) -> str {
+    if T is Round { return "" }
+    # expect-error(constraint, "requires.unmet")
+    return title(x)
+}
+
+# both branches are checked: the condition is no constant
+const fn no_constant<T>(x: T, flag: bool) -> str {
+    # expect-error(constraint, "requires.unmet")
+    if T is Shape && flag { return title(x) }
+    return ""
+}
+
+# a type's own requires
+const fn written<T>(x: T) -> bool {
+    # expect-error(constraint, "requires.unmet")
+    return T is Held<i64>
+}
+
+const fn wrong_held<T>(x: T) -> i64 {
+    if T is Shape { let h: Held<i64>? = null }
+    return 0
+}
+
+# a missing return, in the instance
+const fn missing<T>(x: T) -> i64 {
+    if T is Shape { return 1 }
+}
+
+test instances {
+    assert missing(Round(name: "r", radius: 1.0)) == 1
+    # expect-error(type, "return.missing")
+    assert missing(1) == 1
+    let square = Square(name: "square", side: 3.0)
+    # expect-error(constraint, "requires.unmet")
+    assert round_shown(square) == ""
+    # expect-error(type, "type.mismatch")
+    assert sized_three<4>(1) == ""
+    # expect-error(constraint, "requires.unmet")
+    assert wrong_held(square) == 0
+}
+
+const fn sized<T, const N: i64>(x: T) -> i64 {
+    if T is Shape { let xs: list<i64, N - 3>? = null }
+    return 0
+}
+
+test sizes {
+    let square = Square(name: "square", side: 3.0)
+    assert sized<Square, 3>(square) == 0
+    assert sized<i64, 2>(1) == 0
+    # expect-error(type, "list.size")
+    assert sized<Square, 2>(square) == 0
+}

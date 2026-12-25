@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -38,6 +39,7 @@ namespace d_ {
 struct Quote {
     std::optional<i64> bid;
     std::optional<i64> ask;
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Quote&, const Quote&) = default;
 };
@@ -59,6 +61,7 @@ namespace d_ {
 struct Envelope {
     std::optional<hglrt_structs_test::Quote> quote;
     std::optional<i64> size;
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Envelope&, const Envelope&) = default;
 };
@@ -80,6 +83,12 @@ struct hglrt::fields<t::Envelope> {
 template <>
 struct hglrt::fields<t::d_::Envelope> {
     static constexpr auto members = std::tuple{&t::d_::Envelope::quote, &t::d_::Envelope::size};
+};
+template <>
+struct hglrt::type_named<t::d_::Envelope> {
+    static constexpr std::string_view name = "delta<test::Envelope>";
+    static constexpr std::array<std::string_view, 2> fields{"quote", "size"};
+    static constexpr bool delta = true;
 };
 
 template <>
@@ -121,4 +130,6 @@ struct hglrt::type_named<t::Quote> {
 template <>
 struct hglrt::type_named<t::d_::Quote> {
     static constexpr std::string_view name = "delta<test.structs::Quote>";
+    static constexpr std::array<std::string_view, 2> fields{"bid", "ask"};
+    static constexpr bool delta = true;
 };

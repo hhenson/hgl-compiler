@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | The body, its statements and `yield` among them | a static member `body_` of the node's struct, an `::hglrt::generator` of `::hglrt::Yielded<T>` or `Yielded<delta<T>>`, with a variant as its payload where the body yields both forms (TIME-7). The source's `const` parameters are given by value: no hgraph view is held across a `yield` |
-//! | `yield time: value` (SOURCE-2) | `co_yield yielded_type_{time, value};`, the time evaluated first, then the payload, tagged for a mixed source; a `delta<S>` yielded by a source of `S?` is the nullable's delta, `nullable_delta<S, delta<S>>{value}` (TYPE-16) |
+//! | `yield time: value` (SOURCE-2) | `{ yielded_type_ yielded_{time, value}; co_yield ::std::move(yielded_); }`, the time evaluated first, then the payload, tagged for a mixed source; holding `yielded_` before `co_yield` ends any temporaries (such as `std::initializer_list` arrays of `Str`) before the suspension point, avoiding a GCC 15.2 coroutine ICE; a `delta<S>` yielded by a source of `S?` is the nullable's delta, `nullable_delta<S, delta<S>>{value}` (TYPE-16) |
 //! | A bare `return`, the body's end (SOURCE-4) | `co_return;`, the coroutine's end |
 //! | A `while` with no condition (SOURCE-4) | `while (true) { ... }`, left at a `return`, a failure, or the frame's end with the run |
 //! | An `expect` line (FN-20) | a guard in `start`, before the body is made (`expectations`) |
@@ -83,12 +83,12 @@ impl Family for Sources {
                     .as_ref()
                     .and_then(|context| context.result.clone());
                 if let Some(result) = &result
-                    && super::nullables::refuses_published_delta(
+                    && (super::nullables::refuses_published_delta(
                         emitter,
                         result,
                         *publication,
                         value.at,
-                    )
+                    ) || super::losses::refuses_lost_field(emitter, result, value))
                 {
                     return true;
                 }
@@ -118,8 +118,17 @@ impl Family for Sources {
                     value =
                         format!("{payload_type}{{::std::in_place_index<{alternative}>, {value}}}");
                 }
+                // Hold the yielded pair in a block-scoped local before
+                // `co_yield` so temporaries in `time` or `value` (such as a
+                // `std::initializer_list` of `Str`) end before the suspension
+                // point; GCC 15.2 stops in `gimple_add_tmp_var` otherwise
+                // (hgl-compiler#2645).
+                let inner = INDENT.repeat(depth + 1);
                 text.push_str(&format!(
-                    "{indent}co_yield yielded_type_{{{time}, {value}}};\n"
+                    "{indent}{{\n\
+                     {inner}yielded_type_ yielded_{{{time}, {value}}};\n\
+                     {inner}co_yield ::std::move(yielded_);\n\
+                     {indent}}}\n"
                 ));
                 true
             }
