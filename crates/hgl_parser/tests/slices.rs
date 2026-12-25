@@ -163,6 +163,10 @@ fn what_stands_before_a_double_colon_in_brackets_decides() {
     let named = "IndexExpr[NameExpr[\"xs\"] \"[\" \
                  NameExpr[QualifiedName[\"pc\" \"::\" \"b\"]] \"]\"]";
     assert_eq!(body("xs[pc::b]"), named);
+    // One that a parameter hides is read as the alias still.
+    let hidden = "module m\n\nuse pricing.curves as pc\n\n\
+                  const fn f(xs: list<i64>, pc: i64) -> i64 => xs[pc::b]\n";
+    assert!(slices(&accepted(Entry::SourceFile, hidden)).is_empty());
     // Any other name begins a slice. Whether it is a parameter, a local, a
     // constant, an enum, a function or nothing is the analyser's to say.
     for name in ["a", "local", "LIMIT", "Side", "helper", "nothing"] {
@@ -191,7 +195,9 @@ fn what_stands_before_a_double_colon_in_brackets_decides() {
         ("xs[a::f(1)]", ["xs", "a", "-", "f(1)"]),
         // No name on each side, or a member's name before it.
         ("xs[pc::-1]", ["xs", "pc", "-", "-1"]),
+        // How a slice is written whatever the name is.
         ("xs[pc: :b]", ["xs", "pc", "-", "b"]),
+        ("xs[(pc)::b]", ["xs", "(pc)", "-", "b"]),
         ("xs[a.pc::b]", ["xs", "a.pc", "-", "b"]),
     ] {
         assert_eq!(ends(text), expected, "`{text}`");
