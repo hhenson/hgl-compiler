@@ -18,6 +18,7 @@ mod line_reports;
 mod listed_keys;
 mod of_callee;
 mod omitted;
+mod omitted_arguments;
 mod options;
 mod pack_keys;
 mod rejections;
@@ -36,6 +37,7 @@ use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
+pub(super) use omitted_arguments::Omitted;
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
@@ -47,7 +49,7 @@ pub(crate) use unmatched::warn_unmatched;
 
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
-pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
+pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
 use finite::{FiniteDomains, combinations};
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
@@ -371,125 +373,44 @@ impl<'a> Typer<'a> {
             if relation.predicate() != Some(Predicate::Equal) {
                 continue;
             }
-            let Some((ref left, ref right)) = relation.predicate_pair() else {
+            let Some((at, constant)) = self.equal_constant(&relation, &own) else {
                 continue;
             };
-            let (generic, constant) = match (
-                self.own_value_parameter(left),
-                self.own_value_parameter(right),
-            ) {
-                (Some(generic), None) => (generic, right),
-                (None, Some(generic)) => (generic, left),
-                _ => continue,
-            };
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            let Ok(value) = self.source_constant(constant, Some(ty)) else {
-                continue;
-            };
-            if !crate::constant::worked_out(&value)
-                || value.names_one_of(&own)
-                || bound.iter().any(|(at, _)| *at == generic.at)
+            if finite::other_signed_zero(&constant).is_some()
+                || bound.iter().any(|(known, _)| *known == at)
             {
                 continue;
             }
-            bound.push((
-                generic.at,
-                Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                }),
-            ));
+            bound.push((at, Argument::Constant(constant)));
         }
         bound
     }
 
-    /// Bind generic value arguments from the callee's positive conjunctive
-    /// equalities, revisiting them until no more can be resolved. A fallback
-    /// default is known data, but values derived from fallbacks remain
-    /// replaceable by a binding from non-default data.
-    pub(super) fn generic_value_equalities(
+    /// The generic value parameter of the declaration being read, of those
+    /// at `own`, that `relation`, an equality, compares with a constant, and
+    /// that constant as a value of its type (GEN-3c).
+    fn equal_constant(
         &self,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        found: &mut [Option<Argument>],
-        fallback: &mut [bool],
-    ) {
-        let Some(condition) = declaration.written_condition(self.env.program) else {
-            return;
+        relation: &SourceUse,
+        own: &[Location],
+    ) -> Option<(Location, Constant)> {
+        let (ref left, ref right) = relation.predicate_pair()?;
+        let (generic, constant) = match (
+            self.own_value_parameter(left),
+            self.own_value_parameter(right),
+        ) {
+            (Some(generic), None) => (generic, right),
+            (None, Some(generic)) => (generic, left),
+            _ => return None,
         };
-        let mut conjuncts = Vec::new();
-        super::quantifiers::positive(&condition, &mut conjuncts);
-        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        for _ in 0..=generics.len() {
-            let before = (found.to_vec(), fallback.to_vec());
-            for relation in &conjuncts {
-                if relation.predicate() != Some(Predicate::Equal) {
-                    continue;
-                }
-                let Some((ref left, ref right)) = relation.predicate_pair() else {
-                    continue;
-                };
-                let parameter = |operand: &SourceUse| {
-                    let Binding::Local { at, .. } = operand
-                        .named_type()
-                        .then(|| self.binding(operand))
-                        .flatten()?
-                    else {
-                        return None;
-                    };
-                    generics.iter().enumerate().find(|(_, generic)| {
-                        generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-                    })
-                };
-                let available = |index: usize| found[index].is_none() || fallback[index];
-                let (index, constant, source) = match (parameter(left), parameter(right)) {
-                    (Some((index, _)), None) if available(index) => (index, right, None),
-                    (None, Some((index, _))) if available(index) => (index, left, None),
-                    (Some((left_index, _)), Some((right_index, _))) => {
-                        match (
-                            available(left_index),
-                            available(right_index),
-                            found[left_index].is_some(),
-                            found[right_index].is_some(),
-                        ) {
-                            (true, false, _, true) => (left_index, right, Some(right_index)),
-                            (false, true, true, _) => (right_index, left, Some(left_index)),
-                            (true, true, false, true) => (left_index, right, Some(right_index)),
-                            (true, true, true, false) => (right_index, left, Some(left_index)),
-                            _ => continue,
-                        }
-                    }
-                    _ => continue,
-                };
-                let GenericKind::Value(ty) = &generics[index].kind else {
-                    continue;
-                };
-                let resolved: Vec<Argument> = found
-                    .iter()
-                    .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
-                    .collect();
-                let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
-                let expected = substitute_within(ty, &map);
-                let Ok(value) =
-                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
-                else {
-                    continue;
-                };
-                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
-                    continue;
-                }
-                found[index] = Some(Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                }));
-                fallback[index] = source.is_some_and(|source| fallback[source]);
-            }
-            if found == before.0 && fallback == before.1 {
-                break;
-            }
-        }
+        let GenericKind::Value(ty) = &generic.kind else {
+            return None;
+        };
+        let value = self.source_constant(constant, Some(ty)).ok()?;
+        (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
+            let text = constant.text().trim().to_string();
+            (generic.at, Constant { text, value })
+        })
     }
 
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
@@ -1015,10 +936,9 @@ impl<'a> Typer<'a> {
         generics: &[Option<Argument>],
         type_packs: &[hir::TypePackArgument],
     ) -> bool {
-        if type_packs.is_empty()
-            || type_packs
-                .iter()
-                .any(|pack| pack.forwarded_from.is_some() || pack.infer_from_arguments)
+        if type_packs
+            .iter()
+            .any(|pack| pack.forwarded_from.is_some() || pack.infer_from_arguments)
         {
             return false;
         }
@@ -1027,10 +947,11 @@ impl<'a> Typer<'a> {
         };
         let mut conjuncts = Vec::new();
         super::quantifiers::positive(&condition, &mut conjuncts);
-        if !conjuncts
-            .iter()
-            .any(|node| node.quantifier() == Some(CollectionMode::Any))
-        {
+        // GEN-10f: the view of a struct's fields needs no pack.
+        if !conjuncts.iter().any(|node| {
+            node.quantifier() == Some(CollectionMode::Any)
+                && (!type_packs.is_empty() || over_fields(node))
+        }) {
             return false;
         }
         let generics: Vec<_> = generics
@@ -4106,52 +4027,7 @@ fn requires_holds(
             .filter(identity::symbolic)
     };
     let written = |node: &SourceUse| keyed_type(node, &[]);
-    // GEN-10: `field_types(Row)` names a type where the declaration is
-    // written: a struct, an enum or a native type, over which neither
-    // quantifier holds. A struct that takes generic arguments names no
-    // one type.
-    let named = |name: &SourceUse| -> Option<Type> {
-        let Binding::Declarations {
-            module,
-            declarations,
-        } = program.binding_of(name.owner, name.used)?
-        else {
-            return None;
-        };
-        declarations.iter().find_map(|&declaration| {
-            let declared = &program.modules[*module].declarations[declaration];
-            let kind = match declared.kind {
-                DeclarationKind::Struct => {
-                    match program.modules[*module].details.get(declaration) {
-                        // GEN-10: "one whose only parameter is a pack that
-                        // admits none may be named bare", with the empty pack.
-                        Some(Detail::Struct(read))
-                            if matches!(
-                                read.generics.as_slice(),
-                                [] | [GenericParameter {
-                                    kind: GenericKind::Pack { minimum: 0, .. },
-                                    ..
-                                }]
-                            ) =>
-                        {
-                            NamedKind::Struct
-                        }
-                        _ => return None,
-                    }
-                }
-                DeclarationKind::Enum => NamedKind::Enum,
-                DeclarationKind::NativeType => NamedKind::Native,
-                _ => return None,
-            };
-            Some(Type::Named {
-                name: declared.name.clone(),
-                module: *module,
-                declaration,
-                arguments: Vec::new(),
-                kind,
-            })
-        })
-    };
+    let named = |name: &SourceUse| named_subject(program, name);
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         let written = |operand: &SourceUse| {

@@ -1,4 +1,5 @@
-//! Binding equalities and existential pack constraints (GEN-3, GEN-10).
+//! Binding equalities and existential constraints over a pack or a struct's
+//! fields (GEN-3, GEN-10).
 //!
 //! Only positive conjuncts can contribute a binding. A trial is private until
 //! both sides are known equal, so a failed earlier pack entry cannot leak
@@ -24,17 +25,45 @@ pub(super) fn bind(
     packs: &[TypePackArgument],
     found: &mut [Option<Argument>],
 ) {
+    bind_except(program, declaration, generics, packs, &[], found);
+}
+
+/// Whether a positive `any` of the `requires` of `declaration` may bind one
+/// of its parameters (GEN-10b).
+pub(super) fn may_bind(program: &Program, declaration: &Declaration) -> bool {
+    let Some(condition) = declaration.written_condition(program) else {
+        return false;
+    };
+    let mut conjuncts = Vec::new();
+    positive(&condition, &mut conjuncts);
+    conjuncts
+        .iter()
+        .any(|condition| condition.quantifier_name().is_some())
+}
+
+/// [`bind`], which leaves each parameter at one of `held` unresolved: what an
+/// argument still to settle may say of it comes first (GEN-12). A conjunct
+/// that would bind one binds nothing, and every other binds as it does.
+pub(super) fn bind_except(
+    program: &Program,
+    declaration: &Declaration,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+    held: &[Location],
+    found: &mut [Option<Argument>],
+) {
     let Some(condition) = declaration.written_condition(program) else {
         return;
     };
     let mut conjuncts = Vec::new();
     positive(&condition, &mut conjuncts);
     let types = PackTypes::new(generics, packs);
+    let known = (&types, held);
     for _ in 0..=generics.len() {
         let before = found.iter().filter(|argument| argument.is_some()).count();
         for condition in &conjuncts {
             if condition.relation() {
-                equality(program, condition, generics, &types, &[], found);
+                equality(program, condition, generics, known, &[], found);
                 continue;
             }
             let (Some(view), Some(body)) =
@@ -42,49 +71,19 @@ pub(super) fn bind(
             else {
                 continue;
             };
-            let Some((callee, pack_name)) = super::requirements::pack_view(view) else {
-                continue;
-            };
-            if program.binding_of(callee.owner, callee.used).is_some() {
-                continue;
-            }
-            let Some(Binding::Local { at: pack_at, .. }) =
-                program.binding_of(pack_name.owner, pack_name.used)
-            else {
-                continue;
-            };
-            let Some(parameter) = generics.iter().position(|generic| generic.at == *pack_at) else {
-                continue;
-            };
-            let Some(pack) = packs.iter().find(|pack| pack.parameter == parameter) else {
-                continue;
-            };
             let Some(name) = condition.quantifier_name() else {
                 continue;
             };
             let at = Location::new(declaration.at.file, name.span);
-            for (index, ty) in pack.types.iter().enumerate() {
-                let argument = if callee.bare_name() == Some("types") {
-                    Argument::Type(ty.clone())
-                } else {
-                    let value = match &pack.keys[index] {
-                        PackKey::Name(name) => ConstantValue::Str(name.clone()),
-                        PackKey::Position(position) => {
-                            let Ok(position) = i64::try_from(*position) else {
-                                continue;
-                            };
-                            ConstantValue::Int(position)
-                        }
-                    };
-                    Argument::Constant(Constant {
-                        text: name.text.to_string(),
-                        value,
-                    })
-                };
+            let Some(elements) = view_elements(program, view, &name.text, generics, packs, found)
+            else {
+                continue;
+            };
+            for argument in &elements {
                 // GEN-10: the body of an `any` may be a membership in
                 // a set of types, which binds as an equality does.
-                if equality(program, &body, generics, &types, &[(at, &argument)], found)
-                    || membership(program, &body, generics, &types, &[(at, &argument)], found)
+                if equality(program, &body, generics, known, &[(at, argument)], found)
+                    || membership(program, &body, generics, known, &[(at, argument)], found)
                 {
                     break;
                 }
@@ -94,6 +93,64 @@ pub(super) fn bind(
             break;
         }
     }
+}
+
+/// What an `any` over `view` gives its `name`, in order (GEN-10b): the types
+/// or the keys of a pack, or the types of a struct's fields, a parent's
+/// first (CTRL-15). `None` where that is not known: the pack is not settled,
+/// or nothing has resolved the struct yet, which another conjunct may do.
+fn view_elements(
+    program: &Program,
+    view: SourceUse,
+    name: &str,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+    found: &[Option<Argument>],
+) -> Option<Vec<Argument>> {
+    let parameter = |subject: &SourceUse| match program.binding_of(subject.owner, subject.used)? {
+        Binding::Local { at, .. } => generics.iter().position(|generic| generic.at == *at),
+        _ => None,
+    };
+    let unbound = |callee: &SourceUse| program.binding_of(callee.owner, callee.used).is_none();
+    if let Some((callee, subject)) = super::requirements::field_view(view.clone()) {
+        if !unbound(&callee) {
+            return None;
+        }
+        let written;
+        let ty = match parameter(&subject) {
+            Some(index) => match found[index].as_ref()? {
+                Argument::Type(ty) => ty,
+                _ => return None,
+            },
+            // `field_types(Row)` names a struct where it is written.
+            None => {
+                written = super::requirements::named_subject(program, &subject)?;
+                &written
+            }
+        };
+        let fields = super::requirements::field_types(program, ty)??;
+        return Some(fields.into_iter().map(Argument::Type).collect());
+    }
+    let (callee, subject) = super::requirements::pack_view(view)?;
+    if !unbound(&callee) {
+        return None;
+    }
+    let index = parameter(&subject)?;
+    let pack = packs.iter().find(|pack| pack.parameter == index)?;
+    if callee.bare_name() == Some("types") {
+        return Some(pack.types.iter().cloned().map(Argument::Type).collect());
+    }
+    let keys = pack.keys.iter().filter_map(|key| {
+        let value = match key {
+            PackKey::Name(name) => ConstantValue::Str(name.clone()),
+            PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+        };
+        Some(Argument::Constant(Constant {
+            text: name.to_string(),
+            value,
+        }))
+    });
+    Some(keys.collect())
 }
 
 /// GEN-3: only positive conjuncts may contribute an inferred binding.
@@ -109,7 +166,7 @@ fn equality(
     program: &Program,
     relation: &SourceUse,
     generics: &[GenericParameter],
-    packs: &PackTypes<'_>,
+    (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
@@ -174,7 +231,10 @@ fn equality(
     if names_parameter(&left) || names_parameter(&right) || same_type(&left, &right) != Some(true) {
         return false;
     }
-    found.clone_from_slice(&trial);
+    // One that is held is decided here by no element, a later one included.
+    if !held.contains(&unresolved[0]) {
+        found.clone_from_slice(&trial);
+    }
     true
 }
 
@@ -188,7 +248,7 @@ fn membership(
     program: &Program,
     relation: &SourceUse,
     generics: &[GenericParameter],
-    packs: &PackTypes<'_>,
+    (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
@@ -266,7 +326,9 @@ fn membership(
                 {
                     continue;
                 }
-                found.clone_from_slice(&trial);
+                if !held.contains(&unresolved[0]) {
+                    found.clone_from_slice(&trial);
+                }
                 return true;
             }
             _ => {}

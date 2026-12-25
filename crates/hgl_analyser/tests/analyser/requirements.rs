@@ -3766,9 +3766,9 @@ fn a_structs_requirement_that_waits_for_a_candidate_is_told_per_instance() {
 
 /// GEN-2: "a generic value parameter that nothing says anything of
 /// takes its default". A positive equality supplies a named call's value
-/// first. Otherwise GEN-3 holds a `requires` to a default, where it names a
-/// constant (UNIT-13) or is an expression of constants: for a construction
-/// and a written type, each of which leaves the parameter out.
+/// first, and a construction's (GEN-2d, #1117). Otherwise GEN-3 holds a
+/// `requires` to a default, where it names a constant (UNIT-13) or is an
+/// expression of constants: for a written type that leaves the parameter out.
 #[test]
 fn a_requires_is_held_to_a_default_that_names_a_constant() {
     let checked = module(concat!(
@@ -3792,7 +3792,8 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
         "const fn a() -> i64 => pick(1)\n",
         "const fn b() -> i64 => moded(1)\n",
         "const fn c() -> i64 => plus(1)\n",
-        // These supplied arguments and struct defaults do not hold.
+        // These supplied arguments do not hold. Lines 23 and 24 are the
+        // `Flag<true>` and the `Wide<2>` that their `requires` binds.
         "const fn d() -> i64 => plus<TWO + 2>(1)\n",
         "const fn e() -> i64 => plus(1, size: TWO * 2)\n",
         "const fn f() -> i64 => Flag(value: 1).value\n",
@@ -3812,8 +3813,6 @@ fn a_requires_is_held_to_a_default_that_names_a_constant() {
         [
             "m.hgl:21:24 constraint/requires.unmet GEN-3",
             "m.hgl:22:24 constraint/requires.unmet GEN-3",
-            "m.hgl:23:24 constraint/requires.unmet GEN-3",
-            "m.hgl:24:24 constraint/requires.unmet GEN-3",
             "m.hgl:25:24 constraint/requires.unmet GEN-3",
             "m.hgl:26:18 constraint/requires.unmet GEN-3",
             "m.hgl:27:18 constraint/requires.unmet GEN-3",

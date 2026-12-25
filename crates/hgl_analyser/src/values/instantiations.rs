@@ -501,7 +501,7 @@ impl<'r> Requested<'r> {
         let retained: Vec<_> = (public.generics.iter().zip(&found).take(arguments.len()))
             .filter_map(|(generic, found)| found.is_none().then_some(generic))
             .collect();
-        bind_by_requirement(typer, operator, public, &mut found);
+        typer.bind_by_requirement(operator, &public.generics, &[], &mut found);
         for (generic, found) in public.generics.iter().zip(&mut found) {
             if retained.iter().any(|open| open.at == generic.at) {
                 *found = None;
@@ -619,7 +619,7 @@ impl<'r> Requested<'r> {
             }
         }
         // GEN-2d: `requires` may then bind another from the defaults.
-        bind_by_requirement(typer, operator, public, &mut all);
+        typer.bind_by_requirement(operator, &public.generics, &[], &mut all);
         (all.into_iter().zip(&public.generics))
             .map(|(found, generic)| {
                 found.unwrap_or_else(|| match generic.kind {
@@ -629,24 +629,6 @@ impl<'r> Requested<'r> {
             })
             .collect()
     }
-}
-
-/// GEN-2d, GEN-3: what the `requires` of `declaration` binds of its
-/// parameters from those `found`, by an equality or a positive `any`.
-fn bind_by_requirement(
-    typer: &Typer<'_>,
-    declaration: &Declaration,
-    signature: &Signature,
-    found: &mut [Option<Argument>],
-) {
-    let generics = &signature.generics;
-    super::quantifiers::bind(typer.env.program, declaration, generics, &[], found);
-    typer.generic_value_equalities(
-        declaration,
-        generics,
-        found,
-        &mut vec![false; generics.len()],
-    );
 }
 
 /// Infers candidate generic parameters from `requested`, a type the request

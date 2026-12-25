@@ -48,6 +48,16 @@ impl Typer<'_> {
                 }
                 continue;
             }
+            // GEN-3c, NUM-5: `M == 0.0` admits both zeros, as `M in {0.0}`
+            // does. Any other constant is bound to M ([`Typer::bindings`]).
+            if relation.predicate() == Some(Predicate::Equal)
+                && let Some((at, constant)) = self.equal_constant(&relation, &own)
+                && other_signed_zero(&constant).is_some()
+            {
+                let zeros = admitted_identities(vec![Argument::Constant(constant)]);
+                domains.restrict(FiniteSlot::Parameter(at), zeros);
+                continue;
+            }
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
@@ -244,9 +254,10 @@ pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> V
     all
 }
 
-/// Every instance identity a finite membership of constants admits.
+/// Every instance identity a finite membership of constants, or an equality
+/// with one, admits.
 ///
-/// A membership uses language equality (GEN-3, UNIT-13), so a written zero
+/// Each uses language equality (GEN-3, UNIT-13), so a written zero
 /// admits both signed zeros while they stay two constants (NUM-5,
 /// UNIT-13), and so two instances of a generic declaration (GEN-13). The
 /// body is checked under each (GEN-7): `positive<1.0 / M>` holds for
@@ -274,7 +285,7 @@ fn admitted_identities(choices: Vec<Argument>) -> Vec<Argument> {
 }
 
 /// The other signed-zero identity of a written `f64` zero, if it is one.
-fn other_signed_zero(constant: &Constant) -> Option<Argument> {
+pub(super) fn other_signed_zero(constant: &Constant) -> Option<Argument> {
     let ConstantValue::Float(value) = &constant.value else {
         return None;
     };
