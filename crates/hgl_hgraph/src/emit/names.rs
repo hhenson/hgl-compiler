@@ -590,6 +590,38 @@ mod tests {
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
     }
 
+    /// NUM-14, NATIVE-7: named operators without a trailing underscore take
+    /// one `_` before their parameter types (`sqrt_f64`), unlike symbol
+    /// operators whose HGL name ends with `_` (`neg__f64`).
+    #[test]
+    fn native_candidate_names_sqrt_with_one_underscore() {
+        use hgl_analyser::{Parameter, Scalar, Signature, Type};
+        use hgl_diagnostics::Location;
+        use hgl_source::{SourceMap, Span};
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", "").expect("test file");
+        let signature = Signature {
+            generics: Vec::new(),
+            parameters: vec![Parameter {
+                name: "value".into(),
+                at: Location::new(file, Span::new(0, 0)),
+                configuration: false,
+                constant: false,
+                var: false,
+                reference: false,
+                ty: Type::Scalar(Scalar::F64),
+                pack: None,
+                pack_bounds: (0, None),
+                has_default: false,
+            }],
+            result: Some(Type::Scalar(Scalar::F64)),
+            reference: false,
+        };
+        assert_eq!(super::native_candidate("sqrt", &signature), "sqrt_f64");
+        assert_eq!(super::native_candidate("neg_", &signature), "neg__f64");
+    }
+
     /// UNIT-10, UNIT-12 (#1506): unique locals keep their plain `identifier`,
     /// while distinct locals sharing a source spelling take disjoint `_l{id}_`
     /// names and scalar labels without creating `__` or reserved prefixes.
