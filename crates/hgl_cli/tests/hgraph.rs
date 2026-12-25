@@ -85,6 +85,8 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[path = "hgraph/key_wakes.rs"]
+mod key_wakes;
 #[path = "hgraph/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
