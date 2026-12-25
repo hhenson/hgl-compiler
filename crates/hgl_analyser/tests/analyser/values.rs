@@ -1877,6 +1877,9 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "m.hgl:17:17 type/type.mismatch CTRL-10",
             "m.hgl:25:19 type/null.context_type TYPE-14",
             "m.hgl:31:10 type/return.missing FN-7",
+            "m.hgl:44:19 warning/statement.no_effect ERR-10",
+            "m.hgl:45:28 warning/statement.no_effect ERR-10",
+            "m.hgl:47:5 warning/statement.no_effect ERR-10",
             "m.hgl:51:23 type/type.mismatch EXPR-5",
         ]
     );
@@ -1888,6 +1891,9 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "this has no value: a block's value is its last statement, when that is an expression",
             "this is null when its condition does not hold, and nothing here gives that a type: write the type",
             "`missing` declares a result of `i64`, and can reach its end with no value",
+            "this expression has no effect, and its value is dropped",
+            "this expression has no effect, and its value is dropped",
+            "this expression has no effect, and its value is dropped",
             "this is `str`, and the value of this block is `i64`",
         ]
     );
@@ -2137,7 +2143,7 @@ fn a_loop_form_binds_its_names_as_a_for_statement_does() {
     let checked = module(concat!(
         "const fn forms(prices: dict<str, f64>, xs: list<i64>, tags: set<str>, n: i64) {\n",
         "    let doubled = [for key, price in prices: price * 2.0]\n",
-        "    let keys = [for key, price in prices: key]\n",
+        "    let names = [for key, price in prices: key]\n",
         "    let wrong_list = [for i, x in xs: x]\n",
         "    let wrong_set = [for i, tag in tags: tag]\n",
         "    let wrong_range = [for i, j in 0..<3: i]\n",

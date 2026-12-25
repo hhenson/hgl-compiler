@@ -999,7 +999,7 @@ fn a_constructors_fields_decide_a_parameter_as_a_calls_arguments_do() {
         ] {
             let checked = module(&format!(
                 "{declarations}{phase} made(round: Round, shape: Shape, real: f64) -> {result} {{\n    \
-                 let made = {made}\n    return made\n}}\n"
+                 let pair = {made}\n    return pair\n}}\n"
             ));
             assert_eq!(
                 checked.summary(),

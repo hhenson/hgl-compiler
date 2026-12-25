@@ -109,9 +109,17 @@ fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         for (edge, inner) in term.edges() {
             let drops = match (term, edge) {
                 (Term::Region { .. }, Edge::Step(_)) => true,
-                (Term::Region { .. }, Edge::Tail) | (Term::Select { .. }, Edge::ArmBody(_)) => {
-                    dropped
-                }
+                (Term::Region { .. }, Edge::Tail)
+                // A `switch` is a statement, and so is what its cases hold
+                // (CTRL-6). An `if` that is not reported holds a call, an
+                // assignment or a `return`, and the value of its branch is
+                // part of it.
+                | (
+                    Term::Select {
+                        subject: Some(_), ..
+                    },
+                    Edge::ArmBody(_),
+                ) => dropped,
                 (Term::Iterate { collect, .. }, Edge::Body) => *collect == CollectionMode::Nothing,
                 // `assert raises("...") { 7 // 0 }` (TST-10) evaluates the last
                 // expression of its block for the error it raises, and that is

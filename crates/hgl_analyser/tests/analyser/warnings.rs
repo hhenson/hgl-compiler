@@ -104,6 +104,8 @@ const fn called(value: i64) -> i64 {
     var last = 0
     if value > 1 { last = value } else { last = 2 }
     if value > 5 { return 5 }
+    if value > 6 { value } else { return 6 }
+    if seen(value) > 1 { value }
     value + last
 }
 const fn chosen(value: i64) -> i64 {
