@@ -36,15 +36,16 @@
 //! forms, `TSS` and `TSD`, and the struct's nominal bundle holds them as
 //! hgraph's Set and Map of a key and of an entry's value (TYPE-9).
 //!
-//! Not this family's, and reported: a plain (non-atomic) abstract struct, a struct with no field,
-//! a struct with an unsupported generic value argument kind (such as `str`,
+//! A struct with no field and `tuple<>` are bundles with no child: valid once
+//! their one value is published, which ticks once (TIME-7, TIME-9).
+//!
+//! Not this family's, and reported: a plain (non-atomic) abstract struct, a
+//! struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
-//! position, a struct's tuple field with no position (#1173), a tuple as a
-//! list's or a window's element in a struct's bundle, a struct or a
-//! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's, a window's, a set's, a dictionary's or another of this family's, a
-//! constant connection of a structural struct or of a tuple with an empty tuple
-//! endpoint (FN-3, #1173 for empty tuples), and a read of a part of `out`.
+//! position, a tuple as a list's or a window's element in a struct's bundle, a
+//! struct or a tuple with a part whose form is not a scalar's, an enum's, a
+//! nullable's, a list's, a window's, a set's, a dictionary's or another of
+//! this family's, and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
@@ -191,10 +192,9 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::Constant(constant) => bundle_value_argument(&constant.value),
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
-        !fields.is_empty()
-            && fields
-                .iter()
-                .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
+        fields
+            .iter()
+            .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
     });
     if supported {
         checked.push((ty.clone(), depth));
@@ -285,13 +285,11 @@ fn bundle_field(
         }
         // TYPE-9: a tuple field is held as the value of its temporal form,
         // hgraph's structural bundle of its positions (`hglrt::tuple_value`).
-        // Its form refuses an atomic position, and an empty tuple endpoint
-        // is #1173's.
+        // Its form refuses an atomic position.
         Type::Tuple(positions)
-            if !positions.is_empty()
-                && !positions
-                    .iter()
-                    .any(|position| matches!(position, Type::Atomic(_))) =>
+            if !positions
+                .iter()
+                .any(|position| matches!(position, Type::Atomic(_))) =>
         {
             let parts = positions
                 .iter()
@@ -541,18 +539,6 @@ fn held_in_tuple(program: &Program, field: &Type) -> bool {
     }
 }
 
-/// Whether a tuple constant would need to publish an empty tuple endpoint
-/// (#1173). Tuples and lists expose their members as child endpoints (TYPE-9).
-fn has_empty_tuple_endpoint(ty: &Type) -> bool {
-    match ty {
-        Type::Tuple(positions) => {
-            positions.is_empty() || positions.iter().any(has_empty_tuple_endpoint)
-        }
-        Type::List { element, .. } => has_empty_tuple_endpoint(element),
-        _ => false,
-    }
-}
-
 /// The C++ type of a temporal form of this family, and which it is.
 enum Form {
     /// A struct, `NativeTSB<S>` or `NominalTSB<S, ...>`.
@@ -628,9 +614,10 @@ impl Family for Structs {
                     } else {
                         written
                     };
-                    let parts = parts.join(", ");
+                    // A struct with no field has no part to separate.
+                    let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
                     Some(format!(
-                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>, {parts}>, {parts}>"
+                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>{parts}>{parts}>"
                     ))
                 } else if !native {
                     Some(format!(
@@ -670,9 +657,17 @@ impl Family for Structs {
     // endpoint (TYPE-9).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         let (written, schema) = match ty {
-            Type::Tuple(_) if !has_empty_tuple_endpoint(ty) => {
+            Type::Tuple(_) => {
                 let schema = self.schema(emitter, ty)?;
                 (emitter.named_type(ty)?, schema)
+            }
+            // A struct publishes each field through that field's form, one
+            // left null among them (TYPE-5).
+            Type::Named { .. } => {
+                let Form::Struct(written) = form(emitter, ty)? else {
+                    return None;
+                };
+                (written, self.schema(emitter, ty)?)
             }
             Type::Atomic(_) => {
                 let Form::Atomic(written) = form(emitter, ty)? else {
@@ -782,6 +777,11 @@ impl Family for Structs {
         // (`trace_types`), a window's position its arrival.
         let types = emitter.held_and_delta(ty, written.clone(), value.at)?;
         let made = emitter.expression(scope, value);
+        // TYPE-16: the delta of `tuple<>` is `tuple<>`: a cell of it is one
+        // value, whole and delta alike.
+        if matches!(ty, Type::Tuple(positions) if positions.is_empty()) {
+            return Some(made);
+        }
         if !publication.is_delta() {
             Some(format!(
                 "{testing}::Cell<{types}>{{{testing}::Whole<{written}>{{{made}}}}}"
@@ -1085,9 +1085,17 @@ impl Emitter<'_> {
         at: Location,
         save_parent: bool,
     ) -> Option<String> {
+        let ns = runtime::NAMESPACE;
+        // TYPE-9: an atomic tuple is one endpoint of the whole tuple.
+        if self.held_tuple(parent) {
+            let port = printer.projection_parent(self, scope, of);
+            let schema = self.temporal_schema(ty, at)?;
+            return Some(format!(
+                "::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})"
+            ));
+        }
         let form = form(self, parent)?;
         let port = printer.projection_parent(self, scope, of);
-        let ns = runtime::NAMESPACE;
         Some(match form {
             Form::Atomic(_) => {
                 let schema = self.temporal_schema(ty, at)?;
@@ -1133,7 +1141,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if read.members.is_empty() || !bundle_generics(&read.generics) {
+        if !bundle_generics(&read.generics) {
             return String::new();
         }
         let generic = !parameters.is_empty();
@@ -1165,7 +1173,7 @@ impl Emitter<'_> {
                 return String::new();
             };
             fields.push(format!(
-                "::hgraph::Field<{}, {field}>",
+                ", ::hgraph::Field<{}, {field}>",
                 names::string(&member.name)
             ));
         }
@@ -1207,9 +1215,9 @@ impl Emitter<'_> {
             (names::string(name), arguments)
         };
         let schema = format!(
-            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>, {}>",
+            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>{}>",
             names::string(namespace),
-            fields.join(", ")
+            fields.concat()
         );
         format!(
             "// TYPE-9: `{name}` as hgraph's nominal bundle, its fields as `fields` names them.\n\

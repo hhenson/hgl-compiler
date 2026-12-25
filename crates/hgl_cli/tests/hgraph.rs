@@ -167,6 +167,8 @@ mod string_append;
 mod struct_values;
 #[path = "hgraph/supplied_configuration.rs"]
 mod supplied_configuration;
+#[path = "hgraph/temporal_forms.rs"]
+mod temporal_forms;
 #[path = "hgraph/test_candidate_options.rs"]
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
