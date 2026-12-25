@@ -673,3 +673,56 @@ fn the_braces_give_a_parameter_after_the_function() {
         );
     }
 }
+
+/// FN-4, FN-18: a pack that a graph gives on may decide which definition of
+/// a pair the call takes, so what one definition alone lacks is judged in
+/// the instance, and what both lack where the call is written.
+#[test]
+fn a_forwarding_call_of_a_pair_waits_for_its_definition() {
+    let pair = |value: &str, temporal: &str| {
+        format!(
+            "const fn zero() -> i64 => 42\n\
+             const fn leaf(n: i64) -> i64 => n\n\
+             const fn both<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R,{value} args: ...{{As for f}}) -> R => f(...args)\n\
+             fn both<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R,{temporal} args: ...{{As for f}}) -> R => f(...args)\n"
+        )
+    };
+    let unlike = pair("", " t: i64,");
+    for rest in [
+        "fn relay<...Ts>(xs: ...Ts) -> i64 => both(zero, ...xs)\n\
+         fn used(x: i64) -> i64 => x + relay()\n",
+        "fn relay<...Ts>(xs: ...Ts) -> i64 => both(leaf, ...{for k in arg_keys(Ts): 1})\n\
+         fn used(x: i64) -> i64 => x + relay(5)\n",
+        "fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => both(f, ...args)\n\
+         fn used(x: i64) -> i64 => x + relay(zero)\n",
+    ] {
+        let checked = module(&format!("{unlike}{rest}"));
+        assert!(checked.findings.is_empty(), "{rest}: {}", checked.report);
+    }
+    // An entry that is a connection takes the temporal definition, which is
+    // given no `t`: the call that makes the instance is rejected.
+    let checked = module(&format!(
+        "{unlike}fn relay<...Ts>(xs: ...Ts) -> i64 => both(leaf, ...xs)\n\
+         fn used(x: i64) -> i64 =>\n    relay(x)\n"
+    ));
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.at, "m.hgl:8:5");
+    assert_eq!(found.code, "type/argument.missing");
+    // Neither definition is given `t`, and in value code only the value
+    // definition can be called.
+    for (declared, role) in [
+        (pair(" t: i64,", " t: i64,"), "fn"),
+        (pair(" t: i64,", ""), "const fn"),
+    ] {
+        let checked = module(&format!(
+            "{declared}{role} relay<...Ts>(xs: ...Ts) -> i64 =>\n    both(leaf, ...xs)\n"
+        ));
+        let [found] = checked.findings.as_slice() else {
+            panic!("{role}: {}", checked.report);
+        };
+        assert_eq!(found.at, "m.hgl:7:5", "{role}");
+        assert_eq!(found.code, "type/argument.missing", "{role}");
+    }
+}

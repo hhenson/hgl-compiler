@@ -5,7 +5,7 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use super::arguments::applies;
+use super::arguments::{applies, given_none};
 use super::held::holds_trace;
 use super::held::ordinary_place;
 use super::operands::{generic_default, has_ordered_block};
@@ -1388,6 +1388,50 @@ impl<'a> Typer<'a> {
             self.check_unreached_parameters(name, list, (module, declaration));
         }
         Some(call)
+    }
+
+    /// FN-18, FN-19b: a call that gives on a pack is checked once an
+    /// instance supplies the pack's entries. A parameter that no entry can
+    /// reach is left with nothing in every instance, and is reported where
+    /// the call is written, as the instance would report it (EXPR-2).
+    ///
+    /// FN-4: in composition the entries may decide which definition of a
+    /// pair the call takes, so one of a pair is reported only where neither
+    /// definition is given it. What one alone lacks is the instance's to say.
+    fn check_unreached_parameters(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) {
+        let mut missing = self.unreached_parameters(list, (module, declaration));
+        if missing.is_empty() {
+            return;
+        }
+        if self.modes.graph() {
+            let declared = &self.env.program.modules[module].declarations;
+            let named: Vec<usize> = (0..declared.len())
+                .filter(|&index| declared[index].name == declared[declaration].name)
+                .collect();
+            if let (Some(value), Some(temporal)) = function_pair(self.env.program, module, &named) {
+                let other = if value == declaration {
+                    temporal
+                } else {
+                    value
+                };
+                let lacks = self.unreached_parameters(list, (module, other));
+                missing.retain(|parameter| lacks.contains(parameter));
+            }
+        }
+        for parameter in missing {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::ARGUMENT_MISSING,
+                Location::new(self.env.file, name.span),
+                given_none(name, parameter, Takes::Parameters.noun()),
+                "EXPR-2",
+            ));
+        }
     }
 
     /// A call of the value function `declaration` of `module`.

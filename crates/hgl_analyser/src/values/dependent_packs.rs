@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
-use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
 use super::inference::pack_bounds;
@@ -298,7 +297,7 @@ pub(super) fn reflected_bounds(
     }
 }
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// Read callback identity and dependent keys before fitting arguments
     /// whose written types themselves use a pack member (GEN-17). The
     /// flag is true when the arguments of a pack declared for the
@@ -531,30 +530,26 @@ impl Typer<'_> {
         (packs, rejected, (deferred, owned))
     }
 
-    /// FN-18, FN-19b: a call that gives on a pack is checked once an
-    /// instance supplies the pack's entries. Where the call writes the
-    /// function, every other argument of the parentheses that follows,
-    /// the pack's entries among them, is the function's own. So a
-    /// parameter that must be given and is not given by then is left with
-    /// nothing whatever the pack holds, and is reported where it is
-    /// written, as the instance would report it (EXPR-2).
-    pub(super) fn check_unreached_parameters(
-        &mut self,
-        name: &TokenSite,
+    /// The names of the parameters that a call giving on a pack leaves with
+    /// nothing whatever the pack holds. FN-18: once the parentheses give the
+    /// function, all that follows, the pack's entries among them, is the
+    /// function's own, so what must be given and is not by then never is.
+    /// None where the call does not write the function: the pack may hold it.
+    pub(super) fn unreached_parameters(
+        &self,
         list: &SourceUse,
         (module, declaration): (usize, usize),
-    ) {
-        let unit = &self.env.program.modules[module];
+    ) -> Vec<&'a str> {
+        let program = self.env.program;
+        let unit = &program.modules[module];
         let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-            return;
+            return Vec::new();
         };
         let Some((_, Some(function))) = pack_and_callback(unit, signature) else {
-            return;
+            return Vec::new();
         };
         let parameters = &signature.parameters;
         let mut filled = vec![false; parameters.len()];
-        // Whether the parentheses have given the function.
-        let mut function_given = false;
         for (brace, written, _) in self.call_entries(list) {
             let slot = match &written {
                 Some(written) => parameters.iter().position(|parameter| {
@@ -567,29 +562,17 @@ impl Typer<'_> {
                     .map(|(index, _)| index)
                     .find(|&index| !filled[index]),
             };
-            if let Some(slot) = slot {
-                filled[slot] = true;
-                function_given = !brace && slot == function;
-            }
-            if function_given {
-                break;
-            }
-        }
-        // Otherwise the pack may still fill the parameters left.
-        if !function_given {
-            return;
-        }
-        for (index, parameter) in signature.positional_parameters() {
-            if !filled[index] && must_be_given(parameter) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::ARGUMENT_MISSING,
-                    Location::new(self.env.file, name.span),
-                    given_none(name, &parameter.name, Takes::Parameters.noun()),
-                    "EXPR-2",
-                ));
+            let Some(slot) = slot else { continue };
+            filled[slot] = true;
+            if !brace && slot == function {
+                return signature
+                    .positional_parameters()
+                    .filter(|&(index, parameter)| !filled[index] && must_be_given(parameter))
+                    .map(|(_, parameter)| parameter.name.as_str())
+                    .collect();
             }
         }
+        Vec::new()
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a
