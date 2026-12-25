@@ -2276,11 +2276,26 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
     ) -> Omitted {
         let packs = self.read_packs(places, given, found);
+        let mut late = late.clone();
+        // GEN-12: in a generic graph the instance settles the rest of an
+        // argument that is not whole here, `ok(chosen)`, and that decides.
+        if self.modes.graph() && !self.env.signature.generics.is_empty() {
+            for (entry, value) in given.assigned.iter().zip(&given.values) {
+                if let Some(slot) = entry.slot
+                    && !value.as_ref().is_some_and(|value| whole(&value.ty))
+                    // `null` and `.member` never say what it is.
+                    && !(written_null(&entry.value) || entry.value.implied())
+                {
+                    let named = places.generics.iter().map(|generic| generic.at);
+                    late.extend(named.filter(|at| mentions(places.patterns[slot], &[*at])));
+                }
+            }
+        }
         self.settle_omitted(
             places.declaration,
             places.generics,
             &packs,
-            (&places.defaults, late),
+            (&places.defaults, &late),
             found,
         )
     }
