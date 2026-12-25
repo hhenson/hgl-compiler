@@ -462,7 +462,7 @@ run @0:644..676 sequenced simulation
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
-              declaration: 453,
+              declaration: 457,
               generics: [
                 Constant(
                   Constant {
@@ -524,7 +524,7 @@ run @0:644..676 sequenced simulation
                 operator_generics: [],
                 operator_type_packs: [],
                 module: 0,
-                declaration: 435,
+                declaration: 439,
                 generics: [],
                 type_packs: [],
                 requirements: [],
@@ -610,7 +610,7 @@ run @0:644..676 sequenced simulation
                         operator_generics: [],
                         operator_type_packs: [],
                         module: 0,
-                        declaration: 442,
+                        declaration: 446,
                         generics: [],
                         type_packs: [],
                         requirements: [],
