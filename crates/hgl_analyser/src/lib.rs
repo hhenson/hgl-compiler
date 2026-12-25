@@ -98,6 +98,7 @@ mod imports;
 mod instance;
 pub mod instance_set;
 mod key_types;
+mod known_constants;
 pub use crate::program_tables::ConstInputFault;
 pub use const_inputs::ConstInput;
 pub use instance::InstanceInputs;

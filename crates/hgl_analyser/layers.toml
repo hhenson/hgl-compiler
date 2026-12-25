@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 87
 functions_over_400 = 4
-largest_cycle = 90
-largest_cycle_without_doors = 63
+largest_cycle = 91
+largest_cycle_without_doors = 49
 modes_writers = 1
 program_writers = 23
 results_writers = 1
@@ -155,6 +155,7 @@ results_writers = 1
 "constant/left_out" = 5
 "constant/parts" = 5
 "constant_terms" = 5
+"known_constants" = 5
 "substitution" = 5
 # 6 Declarations
 "forms" = 6
@@ -234,6 +235,7 @@ results_writers = 1
 "values/services" = 10
 "values/channels" = 10
 "values/selected_calls" = 10
+"formatting" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
 "values/members" = 11
@@ -262,7 +264,6 @@ results_writers = 1
 "instance" = 14
 "const_inputs" = 14
 "obligations" = 14
-"formatting" = 14
 # 15 Whole-program checks
 "cycles" = 15
 "channel_sites" = 15
@@ -301,9 +302,6 @@ results_writers = 1
 [exceptions."values/attribute_reads"]
 "values/members" = 4
 
-[exceptions."values/call_checks"]
-"const_inputs" = 1
-
 [exceptions."values/callback_evidence"]
 "values/function_arguments" = 1
 
@@ -330,7 +328,6 @@ results_writers = 1
 "values/statements" = 1
 
 [exceptions."values/format_calls"]
-"formatting" = 48
 "values" = 2
 
 [exceptions."values/forwarded_packs"]
@@ -346,7 +343,6 @@ results_writers = 1
 "instance" = 1
 
 [exceptions."values/lifting"]
-"const_inputs" = 2
 "values/arguments" = 1
 "values/calls" = 1
 "values/members" = 1

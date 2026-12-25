@@ -397,7 +397,7 @@ fn key_use(
         return None;
     }
     Some(KeyUse {
-        key: crate::const_inputs::known_store_key_in(program, owner, key)?,
+        key: crate::known_constants::known_store_key_in(program, owner, key)?,
         ty,
         at: expression.at,
         made_by: Vec::new(),
