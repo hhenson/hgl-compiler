@@ -10,11 +10,7 @@ fn accepts(source: &str) {
 
 fn rejects(source: &str, code: &str) {
     let checked = check(&[("m.hgl", source)]);
-    let found: Vec<_> = checked
-        .findings
-        .iter()
-        .map(|finding| &finding.code)
-        .collect();
+    let found: Vec<_> = checked.judging().map(|finding| &finding.code).collect();
     assert_eq!(found, [code], "{source}\n{}", checked.report);
 }
 
@@ -206,12 +202,13 @@ impl const fn describe(value: i64) -> str => "i64"
 impl const fn describe(value: str) -> str => "str"
 operator allowed<T>(x: T) -> bool
 impl const fn allowed(x: i64) -> bool => true
-const fn inner<T>(x: T) -> bool requires allowed(T) -> bool => true
+operator inner<T>(x: T) -> bool
+impl const fn inner<T>(x: T) -> bool requires allowed(T) -> bool => true
 "#;
 
 /// GEN-7b, GEN-7c, GEN-10: an `each` over the types states of a member that
 /// the pack must have what it states of all: the types it may be, and the
-/// operators that take it (#723).
+/// operators that take it, which an operator's candidate asks (#723).
 #[test]
 fn an_each_over_the_types_speaks_for_a_guaranteed_member() {
     accepts(&format!(
@@ -235,7 +232,6 @@ test t {
 /// members are not one type.
 #[test]
 fn an_each_over_the_types_proves_no_more_than_it_states() {
-    let unmet = "constraint/requires.unmet";
     let refused = "operator/operator.no_candidate";
     for (wrapper, code) in [
         (
@@ -256,19 +252,19 @@ fn an_each_over_the_types_proves_no_more_than_it_states() {
         ),
         (
             "<...Us{1:*}>(x: tuple<...Us>) -> bool requires any U in types(Us) { allowed(U) -> bool } => inner(x[0])",
-            unmet,
+            refused,
         ),
         (
             "<...Us{1:*}>(x: tuple<...Us>) -> bool requires each U in types(Us) { allowed(U) -> bool || U == str } => inner(x[0])",
-            unmet,
+            refused,
         ),
         (
             "<...Us{1:*}, ...Vs{1:*}>(x: tuple<...Us>, y: tuple<...Vs>) -> bool requires each U in types(Vs) { allowed(U) -> bool } => inner(x[0])",
-            unmet,
+            refused,
         ),
         (
             "<...Us{1:*}>(x: tuple<...Us>) -> bool requires !each U in types(Us) { allowed(U) -> bool } => inner(x[0])",
-            unmet,
+            refused,
         ),
     ] {
         rejects(&format!("{DESCRIBE}const fn outer{wrapper}\n"), code);
@@ -283,7 +279,9 @@ fn an_each_over_the_types_proves_no_more_than_it_states() {
 }
 
 /// GEN-7b, GEN-7c: a function and an operator's candidate whose condition of
-/// every type is the one that the body states take the whole pack.
+/// every type is the one that the body states take the whole pack. What the
+/// function asks of an operator is left to each instance, whatever the body
+/// states (GEN-7c, condition 6).
 #[test]
 fn a_whole_pack_meets_the_condition_that_the_body_states_of_it() {
     let shared = format!(
@@ -307,11 +305,13 @@ test t {
 }
 "#
     ));
+    let on = format!(
+        "{shared}const fn on<...Us>(x: tuple<...Us>) -> i64\n    \
+         requires each U in types(Us) {{ allowed(U) -> bool || U in {{str}} }} => whole(x)\n"
+    );
+    accepts(&on);
     rejects(
-        &format!(
-            "{shared}const fn on<...Us>(x: tuple<...Us>) -> i64\n    \
-             requires each U in types(Us) {{ allowed(U) -> bool || U in {{str}} }} => whole(x)\n"
-        ),
+        &format!("{on}test t {{ assert on((\"a\",)) == 1 }}\n"),
         "constraint/requires.unmet",
     );
     rejects(
@@ -338,7 +338,7 @@ fn an_each_over_fields_that_does_not_hold_gives_the_pack_no_member() {
     accepts(&source("...Vs", "tuple<...Vs>", "types(Vs)"));
 }
 
-/// GEN-7c, GEN-16: a condition that a callee of another module states of each
+/// GEN-7c, GEN-16: a condition that a candidate of another module states of each
 /// type, or of each member by its key, alone or in a written type, is met by
 /// the same one of the body's.
 #[test]
@@ -349,14 +349,15 @@ fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
                 "a.hgl",
                 &format!(
                     "module a\nexport operator allowed<T>(x: T) -> bool\n\
-                     export const fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires {callee} => 1\n"
+                     export operator inner<T>(x: T) -> i64\n\
+                     impl const fn inner<...Ts{{1:*}}>(x: tuple<...Ts>) -> i64 requires {callee} => 1\n"
                 ),
             ),
             (
                 "m.hgl",
                 &format!(
                     "module m\nuse a as a\n\
-                     const fn outer<...Us>(x: tuple<...Us>) -> i64 requires {own} => a::inner(x)\n"
+                     const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> i64 requires {own} => a::inner(x)\n"
                 ),
             ),
         ])
@@ -381,8 +382,13 @@ fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
         &by_key("Ts", "allowed(Ts[k])"),
         &by_key("Us", "a::allowed(list<Us[k]>)"),
     );
-    let codes: Vec<_> = other.findings.iter().map(|found| &found.code).collect();
-    assert_eq!(codes, ["constraint/requires.unmet"], "{}", other.report);
+    let codes: Vec<_> = other.judging().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        other.report
+    );
     let listed = |of: &str| {
         format!("each k in arg_keys({of}) {{ list<{of}[k]> in {{list<i64>, list<str>}} }}")
     };
@@ -392,6 +398,34 @@ fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
         listed("Ts"),
         listed("Us")
     ));
+}
+
+/// GEN-7b, condition 6, and GEN-16h: what a body states of each member answers
+/// what a candidate asks only with the same options.
+#[test]
+fn a_requirement_of_each_member_is_compared_with_its_options() {
+    let source = |own: &str| {
+        format!(
+            "module m\nenum Mode {{ fast, slow }}\n\
+             operator paced<T, const mode: Mode = .fast>(value: T) -> T\n\
+             operator one<T>(x: T) -> i64\n\
+             impl const fn one<T>(x: T) -> i64 requires paced{{mode: .slow}}(T) -> T => 1\n\
+             operator whole<T>(x: T) -> i64\n\
+             impl const fn whole<...Ts{{1:*}}>(x: tuple<...Ts>) -> i64\n    \
+             requires each T in types(Ts) {{ paced{{mode: .slow}}(T) -> T }} => 1\n\
+             const fn of_member<...Us{{1:*}}>(x: tuple<...Us>) -> i64\n    \
+             requires each U in types(Us) {{ {own} }} => one(x[0])\n\
+             const fn of_pack<...Us{{1:*}}>(x: tuple<...Us>) -> i64\n    \
+             requires each U in types(Us) {{ {own} }} => whole(x)\n"
+        )
+    };
+    accepts(&source("paced{mode: .slow}(U) -> U"));
+    for own in ["paced{mode: .fast}(U) -> U", "paced(U) -> U"] {
+        let checked = check(&[("m.hgl", &source(own))]);
+        let codes: Vec<_> = checked.judging().map(|found| &found.code).collect();
+        let refused = "operator/operator.no_candidate";
+        assert_eq!(codes, [refused, refused], "{}", checked.report);
+    }
 }
 
 /// How the calls of `inner`, a function of two packs that states a condition,
@@ -416,7 +450,7 @@ fn assert_answers(callers: &[(&str, &str, &str)], table: &[(&str, &str)]) {
     }
     let checked = check(&[("m.hgl", &source)]);
     let mut found = vec![vec!['+'; callers.len() + 1]; table.len()];
-    for finding in &checked.findings {
+    for finding in checked.judging() {
         let line = finding
             .at
             .split(':')
@@ -493,7 +527,7 @@ fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
 
 /// GEN-7c: a condition with any part that is not listed is read whole by the
 /// general reader, which takes a pack passed on for one type with one key. Its
-/// answers are those of main at 57b3d29d, before the list; some accept what an
+/// answers are those of main at d36fa74f, before the list; some accept what an
 /// instance fails (#3010), and the call of that instance is rejected.
 #[test]
 fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
@@ -791,17 +825,17 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "++-+++++-+",
                 "each F in field_types(Point) { each k in arg_keys(Ts) { k in arg_keys(Vs) } }",
             ),
-            // A named operator.
+            // A named operator: each instance judges it (GEN-7c, condition 6).
             (
-                "-+m+------",
+                "++++++++++",
                 "each k in arg_keys(Ts) { allowed(Vs[k]) -> bool }",
             ),
             (
-                "--m-+++---",
+                "++++++++++",
                 "each k in arg_keys(Ts) { !(allowed(Vs[k]) -> bool) }",
             ),
             (
-                "----------",
+                "++++++++++",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) && allowed(Ts[k]) -> bool }",
             ),
         ],

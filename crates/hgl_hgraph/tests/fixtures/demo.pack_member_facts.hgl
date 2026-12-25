@@ -9,7 +9,8 @@ operator describe<T>(value: T) -> str
 impl const fn describe(value: i64) -> str => "i64"
 impl const fn describe(value: str) -> str => "str"
 
-const fn described<T>(value: T) -> str requires describe(T) -> str => describe(value)
+operator described<T>(value: T) -> str
+impl const fn described<T>(value: T) -> str requires describe(T) -> str => describe(value)
 
 const fn has_one<...Ts>(value: tuple<i64, ...Ts>) -> bool
     requires any T in types(Ts) { T in struct } {
@@ -20,6 +21,8 @@ const fn has_one<...Ts>(value: tuple<i64, ...Ts>) -> bool
 const fn first<...Us{1:*}>(value: tuple<...Us>) -> str
     requires each U in types(Us) { U in {i64, str} } => describe(value[0])
 
+# The candidate of `described` asks for it, not the body (GEN-7b, condition 6).
+@suppress_warning("requires.unused")
 const fn second<...Us{2:*}>(value: tuple<...Us>) -> str
     requires each U in types(Us) { describe(U) -> str } => described(value[1])
 
