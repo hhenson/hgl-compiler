@@ -456,7 +456,11 @@ fn check_inherited_defaults<'a>(
         let (Some(slot), Some(default)) = (slot, default) else {
             continue;
         };
-        if !configuration_default(parameter) || supplied(slot) {
+        // GEN-6g, condition 2: the candidate's own default is the one used.
+        if !configuration_default(parameter)
+            || supplied(slot)
+            || candidate.parameters[slot].has_default
+        {
             continue;
         }
         // GEN-6: the expression belongs to the public binder even when
@@ -1084,7 +1088,8 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
 
 impl Program {
     /// The operator's configuration default inherited by a candidate's parameter
-    /// at `slot` (GEN-6). Candidate-only configuration has its own default.
+    /// at `slot` (GEN-6g, condition 3). There is none where the candidate
+    /// writes its own (condition 2), as for candidate-only configuration.
     pub fn inherited_configuration_default(
         &self,
         callee: &Callee,
@@ -1107,6 +1112,9 @@ impl Program {
         else {
             return None;
         };
+        if candidate.parameters.get(slot)?.has_default {
+            return None;
+        }
         let index = public
             .candidate_parameters(candidate)
             .position(|index| index == Some(slot))?;

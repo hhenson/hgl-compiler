@@ -1017,7 +1017,12 @@ impl<'a> Printer<'a> {
             },
             Wired::Constant { value, ty, .. } => {
                 let written = self.operand(emitter, scope, value)?;
-                Some(emitter.temporal_constant(ty, &written, at))
+                Some(match value {
+                    Operand::Default { value, .. } => {
+                        emitter.default_constant(ty, &value.value.ty, &written, at)
+                    }
+                    _ => emitter.temporal_constant(ty, &written, at),
+                })
             }
             Wired::Silent { ty, .. } => {
                 let schema = emitter.temporal_schema(ty, at)?;
