@@ -11,7 +11,10 @@ pub(crate) use crate::instance_set::has_forwarded_calls;
 pub(super) use crate::instance_set::{
     statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
 };
-use crate::values::{SourceUse, operands::ungrouped};
+use crate::values::{
+    SourceUse,
+    operands::{arguments_of, ungrouped},
+};
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -50,7 +53,7 @@ pub(crate) fn defer_pack_branch_reports(
         let found: Vec<_> = file
             .items
             .iter()
-            .flat_map(|&owner| super::pack_key_branches(store, owner))
+            .flat_map(|&owner| super::selected_branches(program, owner))
             .map(|branch| (store.origin(branch).span, branch))
             .collect();
         if !found.is_empty() {
@@ -166,6 +169,10 @@ impl<'a> Typer<'a> {
             }
             return Some((kind, ty));
         }
+        let written = arguments_of(list).into_iter().map(|(_, value)| value);
+        self.name_tests(written, |typer, value| {
+            typer.read_source(value, None);
+        });
         Some((
             ExprKind::Call {
                 callee: Callee::DeferredPackCall,
@@ -188,6 +195,11 @@ impl<'a> Typer<'a> {
         };
         self.check_pack_conditions(entry.ungrouped());
         self.check_pack_entry(&entry, &mut HashSet::new());
+        if let Some(key) = node.name() {
+            self.name_pass_tests(&key, Some(entry), |typer, entry| {
+                typer.read_source(entry, None);
+            });
+        }
     }
 
     /// FN-19: a `let` names an existing pack or holds each selected

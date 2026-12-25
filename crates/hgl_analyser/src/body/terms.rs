@@ -286,7 +286,7 @@ pub(crate) enum Head {
 }
 
 /// The analyser primitives: the fixed list of operations pinned Core
-/// declares no identity for (body-tree design, slice 1).
+/// declares no identity for (body-tree design).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Primitive {
     /// Aggregate construction.

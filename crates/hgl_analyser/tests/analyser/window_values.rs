@@ -145,7 +145,7 @@ fn a_loop_in_a_hook_binds_what_an_atomic_or_a_window_holds() {
 fn a_value_read_whole_holds_no_atomic_and_no_window() {
     let checked = module(concat!(
         "struct Order { q: i64 }\nstruct Held { tag: i64\n    order: atomic<Order>\n",
-        "    w: rolling_window<i64, 3>\n    book: dict<str, atomic<Order>> }\nstruct Box<T> { v: T }\n",
+        "    w: rolling_window<i64, 3>\n    book: dict<str, atomic<Order>> }\nstruct Box<T> { v: T }\nstruct Book { book: dict<str, atomic<Order>> }\n",
         "const fn size(o: Order) -> i64 => o.q\nconst fn sum(xs: list<i64>) -> i64 => xs[0]\n",
         "fn entry(d: dict<str, atomic<Order>>) -> Order { when { var v = d\n    return v[\"a\"] } }\n",
         "fn typed(d: dict<str, atomic<Order>>) -> i64 { when { var v = d\n    let o: Order = v[\"a\"]\n    return size(v[\"a\"]) + o.q + v[\"a\"].q } }\n",
@@ -153,7 +153,7 @@ fn a_value_read_whole_holds_no_atomic_and_no_window() {
         "fn whole(d: dict<str, atomic<Order>>) -> dict<str, Order> { when { return d } }\n",
         "fn position(d: tuple<i64, atomic<Order>>) -> Order { when all_valid(d) { var v = d\n    return v[1] } }\n",
         "fn element(d: list<atomic<Order>>) -> Order { when { var v = d\n    return v[0] } }\n",
-        "fn field(d: Held) -> Order { when all_valid(d) { var v = d\n    return v.book[\"a\"] } }\n",
+        "fn field(d: Book) -> Order { when all_valid(d) { var v = d\n    return v.book[\"a\"] } }\n",
         "fn optional(d: tuple<i64, atomic<Order?>>) -> Order? { when all_valid(d) { var v = d\n    return v[1] } }\n",
         "fn deep(d: dict<str, tuple<i64, atomic<Order>>>) -> Order { when { var v = d\n    return v[\"a\"][1] } }\n",
         "fn item(d: dict<str, tuple<i64, atomic<Order>>>) -> Order { when { for k, v in d { return v[1] } } }\n",
@@ -164,7 +164,7 @@ fn a_value_read_whole_holds_no_atomic_and_no_window() {
         "fn w_list(d: dict<str, rolling_window<i64, 3>>) -> list<i64> { when { var v = d\n    return v[\"a\"] } }\n",
         "fn w_whole(d: list<rolling_window<i64, 3>>) -> list<list<i64>> { when { return d } }\n",
         "fn w_position(d: tuple<i64, rolling_window<i64, 3>>) -> i64 { when all_valid(d) { var v = d\n    return v[1][0] } }\n",
-        "fn w_field(d: Held) -> i64 { when all_valid(d) { var v = d\n    return v.w[0] } }\n",
+        "fn w_field(d: Held) -> i64 { when all_valid(d) { var v = d.w\n    return v[0] + d.w[0] } }\n",
     ));
     assert_eq!(checked.summary(), [""; 0]);
 }
@@ -266,5 +266,160 @@ fn a_generic_struct_read_or_written_whole_holds_ordinary_arguments() {
             "m.hgl:31:76 type/type.mismatch EXPR-5",
             "m.hgl:32:46 type/type.mismatch EXPR-5",
         ]
+    );
+}
+
+/// TIME-7, TYPE-11: a local's written type makes no window of a held list
+/// it reads, so what the local gives is not published as one (#2528). Nor
+/// does a value written with the input inside it. An input and a child of
+/// one, named, are still passed on.
+#[test]
+fn a_typed_hook_local_publishes_no_held_list_as_a_window() {
+    let checked = module(concat!(
+        "struct Outer { books: dict<str, rolling_window<i64, 3>> }\n",
+        "fn returned(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { return d } }\n",
+        "fn assigned(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { inject out\n    when { out = d } }\n",
+        "fn placed(d: dict<str, rolling_window<i64, 3>>) -> Outer { inject out\n    when { out.books = d } }\n",
+        "fn child(d: Outer) -> Outer { inject out\n    when valid(d.books) { out.books = d.books } }\n",
+        "fn read(d: dict<str, rolling_window<i64, 3>>) -> i64 { when { var v: dict<str, list<i64>> = d\n    return v[\"a\"][0] } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(concat!(
+        "struct Outer { books: dict<str, rolling_window<i64, 3>> }\n",
+        "fn typed(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { var v: dict<str, rolling_window<i64, 3>> = d\n    return v } }\n",
+        "fn fixed(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { let v: dict<str, rolling_window<i64, 3>> = d\n    return v } }\n",
+        "fn later(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { var v: dict<str, rolling_window<i64, 3>>\n    v = d\n    return v } }\n",
+        "fn child(d: list<dict<str, rolling_window<i64, 3>>>) -> dict<str, rolling_window<i64, 3>> { when valid(d[0]) { var v: dict<str, rolling_window<i64, 3>> = d[0]\n    return v } }\n",
+        "fn listed(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { var v: dict<str, list<i64>> = d\n    return v } }\n",
+        "fn field(d: dict<str, rolling_window<i64, 3>>) -> Outer { when { return Outer(books: d) } }\n",
+        "fn element(d: list<rolling_window<i64, 3>>) -> tuple<i64, list<rolling_window<i64, 3>>> { when { return (1, d) } }\n",
+        "fn entry(d: list<rolling_window<i64, 3>>) -> dict<str, list<rolling_window<i64, 3>>> { when { return {\"a\": d} } }\n",
+        "fn branch(d: list<rolling_window<i64, 3>>, c: bool) -> list<rolling_window<i64, 3>> { when { return if c { d } else { [] } } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:137 type/type.mismatch EXPR-5",
+            "m.hgl:5:137 type/type.mismatch EXPR-5",
+            "m.hgl:8:9 type/type.mismatch EXPR-5",
+            "m.hgl:10:155 type/type.mismatch EXPR-5",
+            "m.hgl:13:12 type/type.mismatch EXPR-5",
+            "m.hgl:14:86 type/type.mismatch EXPR-5",
+            "m.hgl:15:109 type/type.mismatch EXPR-5",
+            "m.hgl:16:108 type/type.mismatch EXPR-5",
+            "m.hgl:17:108 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// TYPE-12: a struct with a window in a field, its own, a parent's or that
+/// of a struct inside it, holds no ordinary value, so "`var held = recent`
+/// in a hook" rejects (#2528). A window inside a `delta`, or given as a
+/// generic argument, makes a struct none.
+#[test]
+fn a_hook_local_holds_no_struct_with_a_window() {
+    let declared = concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "abstract struct Base { w: rolling_window<i64, 3> }\nstruct Own: Base { tag: i64 }\n",
+        "struct Outer { inner: dict<str, Recent> }\nstruct Box<T> { value: T }\n",
+        "struct Saved { change: delta<Recent> }\nstruct Link { q: i64\n    next: Link? }\n",
+    );
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(d: Recent) -> Recent { when all_valid(d) { return d } }\n",
+            "fn b(d: Recent) -> Recent { inject out\n    when all_valid(d) { out = d } }\n",
+            "fn c(d: Recent) -> i64 { when all_valid(d) { var v = d.w\n    return v[0] + d.w[0] } }\n",
+            "fn e(d: Box<rolling_window<i64, 3>>) -> i64 { when all_valid(d) { var v = d\n    return v.value[0] } }\n",
+            "fn f(d: Saved) -> i64 { when all_valid(d) { var v = d\n    return 1 } }\n",
+            "fn g(d: Link) -> i64 { when all_valid(d) { var v = d\n    return v.q } }\n",
+            "fn h(d: Recent) -> i64 { when { var v = delta_value(d)\n    return 1 } }\n",
+        )
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(d: Recent) -> Recent { when all_valid(d) { var v = d\n    return v } }\n",
+            "fn b(d: Recent) -> Recent { when all_valid(d) { var v: Recent = d\n    return v } }\n",
+            "fn c(d: Recent) -> Recent { when all_valid(d) { let v: Recent = d\n    return v } }\n",
+            "fn e(d: list<Recent>) -> list<Recent> { when { var v = d\n    return v } }\n",
+            "fn f(d: Own) -> Own { when all_valid(d) { var v = d\n    return v } }\n",
+            "fn g(d: Outer) -> Outer { when all_valid(d) { var v = d\n    return v } }\n",
+            "fn h(d: Box<Recent>) -> Box<Recent> { when all_valid(d) { var v = d\n    return v } }\n",
+            "fn i(d: Recent) -> Recent { when all_valid(d) { var v: Recent\n    v = d\n    return v } }\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:57 type/type.not_ordinary TYPE-12",
+            "m.hgl:13:56 type/type.not_ordinary TYPE-12",
+            "m.hgl:15:56 type/type.not_ordinary TYPE-12",
+            "m.hgl:17:56 type/type.not_ordinary TYPE-12",
+            "m.hgl:19:51 type/type.not_ordinary TYPE-12",
+            "m.hgl:21:55 type/type.not_ordinary TYPE-12",
+            "m.hgl:23:67 type/type.not_ordinary TYPE-12",
+            "m.hgl:25:56 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// GEN-7: an instance holds its own types to TIME-7, TYPE-11 and TYPE-12.
+#[test]
+fn a_generic_hook_local_publishes_no_window() {
+    let checked = module(concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "fn pass<T>(a: T) -> T { when { return a } }\n",
+        "fn hold<T>(a: T) -> T { when { var v = a\n    return v } }\n",
+        "fn typed<T>(a: T) -> T { when { var v: T = a\n    return v } }\n",
+        "fn a(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> => pass(d)\n",
+        "fn b(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> => hold(d)\n",
+        "fn c(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> => typed(d)\n",
+        "fn e(d: list<Recent>) -> list<Recent> => hold(d)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:84 type/type.mismatch EXPR-5",
+            "m.hgl:11:84 type/type.mismatch EXPR-5",
+            "m.hgl:12:42 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// TYPE-12, TIME-5, TIME-6: a `state` and a `cache` stand outside the hooks
+/// and hold values too, in a node and in a source (#2528).
+#[test]
+fn a_state_and_a_cache_hold_no_struct_with_a_window() {
+    let checked = module(concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "fn a(d: Recent) -> Recent {\n    state kept: Recent? = null\n    when all_valid(d) { kept = d\n    return kept } }\n",
+        "fn b(d: Recent) -> Recent {\n    cache kept: list<Recent> = []\n    when all_valid(d) { kept = [d]\n    return kept[0] } }\n",
+        "fn c(const n: i64) -> i64 {\n    state kept: Recent? = null\n    cache more: list<Recent> = []\n    for x in [n] { yield 1us: x } }\n",
+        "fn e(d: Recent) -> i64 {\n    state kept: list<i64> = []\n    cache more: delta<Recent>? = null\n    when all_valid(d) { kept = d.w\n    return kept[0] } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:9:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:13:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:14:17 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// TYPE-12, CTRL-11: a refused `T?` local declared with no value is null as
+/// another is, so its read reports nothing more.
+#[test]
+fn a_refused_nullable_local_is_reported_once() {
+    let checked = module(concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "fn a(d: Recent) -> bool { when all_valid(d) { var v: Recent?\n    return v == null } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:54 type/type.not_ordinary TYPE-12"]
     );
 }

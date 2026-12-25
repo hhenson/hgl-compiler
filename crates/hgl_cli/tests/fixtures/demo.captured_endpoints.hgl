@@ -1,0 +1,126 @@
+module demo.captured_endpoints
+# eval-run: compiler, 15 tests: endpoint operations on an input that an anonymous function captures, on the hgraph runtime
+
+# FN-14, TIME-9: an anonymous function in a hook asks what the hook may ask, and
+# reads the input only where the read is reached (TIME-1, TIME-4).
+const fn one(f: const fn(i64) -> i64, n: i64) -> i64 => f(n)
+
+fn inside(value: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if valid(value) { n + value } else { n }, 1)
+    }
+}
+
+test reads_conditionally {
+    assert eval inside(value: [_, 3], trigger: [0, 1]) == [1, 4]
+}
+
+const fn two(f: const fn(i64) -> i64, n: i64) -> i64 => one(f, n) + 1
+
+const fn sum_of(a: list<i64>) -> i64 { var t = 0
+    for x in a { t += x }
+    return t }
+fn both(a: i64, b: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return two(fn(n) => if valid(a, b) { n + a + b } else { n }, 1)
+    }
+}
+fn moved(a: i64, b: i64) -> i64 {
+    when valid([]) {
+        return one(fn(n) => if modified(a, b) { n } else { 0 }, 1)
+    }
+}
+fn nested(a: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => one(fn(m) => if valid(a) { m + a } else { m }, n), 1)
+    }
+}
+fn nullable(trigger: i64, a: i64?) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if valid(a) { if a != null { n + a } else { -1 } } else { n }, 1)
+    }
+}
+fn listed(a: list<i64>, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if valid(a) { n + sum_of(a) } else { n }, 1)
+    }
+}
+fn deltas(a: list<i64>, trigger: i64) -> bool {
+    when modified(trigger) && valid([]) {
+        let seen = one(fn(n) => if modified(a) { let d = delta_value(a)
+            if d == delta<list<i64>>(updated: [0: 5]) { 2 } else { n } } else { 0 }, 1)
+        return seen > 0
+    }
+}
+fn direct(a: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return (fn(n) => if valid(a) { n + a } else { n })(1)
+    }
+}
+
+test bothv { assert eval both(a: [_, 3], b: [_, _, 4], trigger: [0, 1, 2]) == [2, 2, 9] }
+test movedv { assert eval moved(a: [1, _], b: [_, 2]) == [1, 1] }
+test nestedv { assert eval nested(a: [_, 3], trigger: [0, 1]) == [1, 4] }
+test nullablev { assert eval nullable(a: [_, 3, null], trigger: [0, 1, 2]) == [1, 4, -1] }
+test listedv { assert eval listed(a: [_, [3]], trigger: [0, 1]) == [1, 4] }
+test deltasv { assert eval deltas(a: [_, [3]], trigger: [0, 1, 2]) == [false, true, false] }
+test directv { assert eval direct(a: [_, 3], trigger: [0, 1]) == [1, 4] }
+
+fn active(a: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if is_active(a) { n } else { 0 }, 1)
+    }
+}
+fn active_direct(a: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) { return if is_active(a) { 1 } else { 0 } }
+}
+fn whole(a: list<i64, 2>, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if all_valid(a) { n } else { 0 }, 1)
+    }
+}
+fn when_moved(a: i64, trigger: i64) -> bool {
+    when modified(trigger) && valid([]) {
+        return one(fn(n) => if last_modified(a) == null { 0 } else { n }, 1) == 1
+    }
+}
+test activev { assert eval active(a: [_, 3], trigger: [0, 1]) == [0, 0]
+    assert eval active_direct(a: [_, 3], trigger: [0, 1]) == [0, 0] }
+test wholev { assert eval whole(a: [_, delta<list<i64, 2>>(updated: [0: 3]), delta<list<i64, 2>>(updated: [1: 3])], trigger: [0, 1, 2]) == [0, 0, 1] }
+test last_movedv { assert eval when_moved(a: [_, 3], trigger: [0, 1]) == [false, true] }
+
+fn sub(a: i64, trigger: i64) -> i64 {
+    when modified(trigger) && valid([]) {
+        let k = (fn() { if trigger == 0 { passivate(a) } else { activate(a) }
+            return 0 })()
+        return one(fn(n) => if is_active(a) { n } else { 0 }, 1)
+    }
+    when modified(a) && valid(a) { return a }
+}
+fn stopped(a: i64) -> i64 {
+    when modified(a) { return a }
+    stop {
+        let k = one(fn(n) => if is_active(a) { 1 } else { 0 }, 1)
+        if k == 1 { let bad = k / 0 }
+    }
+}
+test subv { assert eval sub(a: [1, _, 3, _, 5], trigger: [_, 0, _, 1]) == [1, 0, _, 1, 5] }
+test stopv { assert eval stopped(a: [_, 3]) == [_, 3] }
+
+fn asks_child(q: list<i64, 2>) -> bool {
+    when {
+        return (fn() {
+            let held = q[0]
+            return modified(held)
+        })()
+    }
+}
+fn asks_whole(q: i64) -> bool {
+    when { return (fn() => modified(q))() }
+}
+test asked_child {
+    assert eval asks_child(q: [[1, 2], delta<list<i64, 2>>(updated: {1: 3})]) == [true, false]
+}
+test asked_whole {
+    assert eval asks_whole(q: [1, 2]) == [true, true]
+}

@@ -1178,6 +1178,7 @@ lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`: the child reads the `T`, and its call widens it (TYPE-14, #1562).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1243,6 +1244,7 @@ hgraph: partial
 hgraph: partial
 
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
+- A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
 - Left: missing entries under joins of growing lists (#370).
 
 ## MAP-9
@@ -1269,7 +1271,8 @@ hgraph: partial
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
 - The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
-- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
+- A key without a value that comes or goes in a row, or in a dictionary inside a child's list, struct or tuple, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
+- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it, in a struct, a tuple or a list too, and where it gives a part of a node's output (CTRL-2, CTRL-3).
 - A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - A child that clears its value keeps its key and its entry, which is invalid until the child publishes again. The dictionary's delta names the key in `removed` while another entry has a value (TIME-7). With none left the result is invalid (TIME-9). A second map, a join and a `ref` reader over the key keep their children, and a held window reader sees the next arrival (TIME-10, hgl_core#678, #2192). Under explicit keys, a pass-through child whose split entry leaves clears in the same way (MAP-8).
@@ -1284,7 +1287,7 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370). A later change of keys in a dictionary without a value inside a child's struct or list result is not passed on. Where a map splits a dictionary of dictionaries that a switch or a `ref` result gives, a key without a value that comes or goes in a row reaches it only as it next runs (#2497).
+- Left: other native result shapes (#370).
 
 ## MAP-11
 
@@ -1362,7 +1365,7 @@ hgraph: planned
 
 hgraph: partial
 
-- The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
+- The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update. Of a dictionary that can be given for another it is a set of its own, so a change to one with the same keys is silent too (TIME-7, TIME-10, #2060). A reader that is given another set is sampled.
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
@@ -1403,7 +1406,7 @@ analyser: partial
 - Direct native calls take a constant `str` pattern followed by positional and named packs. A generic value pattern and dependent argument types are checked together at their concrete call.
 - An enclosing function can pass or capture an ordinary `const` parameter as the pattern. A generic value body carries the demand through deferred operator selection to the concrete call (FN-1, #695, #704).
 - A `const` parameter given beside forwarded packs, `format(fmt_str, ...args, ...kwargs)`, through forwarding calls, generic relays given a pack entry, and candidates an instance selects, is an input of each instance whose body reads it at compile time, and is read there with the entries (FN-19, #706). So is one an enclosing value function, node, graph, option or operator candidate gives with its own `const`.
-- Left: the graph and diagnostic candidates (#368, #434). The hgraph target declines a graph that gives its own `const` parameter to a value call as the pattern (#745). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
+- Left: the graph and diagnostic candidates (#368, #434). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
 
 ## FMT-2
 
@@ -1513,15 +1516,20 @@ hgraph: partial
 
 hgraph: partial
 
-- Core's value candidate writes and flushes one line to the program's standard output
-  where it is executed. Its output stays separate from publications and test outcomes.
-- Left: the HGL graph candidate (#434).
+- Core's candidates write and flush one line to the program's standard output where the
+  call is executed. The line stays separate from publications and test outcomes. The
+  bytes are checked against Core's record of each case (`hgl_cli`'s `hgraph/formatting.rs`).
+- Left: a graph call that lifts the value candidate (#1570, DBG-2).
 
 ## DBG-2
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's graph and start candidates as it does any node: a line in each cycle an
+  argument ticks, and with no arguments and an option given, one line at each start of
+  the graph or child. With neither, the value candidate writes while the graph is wired.
+- Left: an argument that is no `i64`, `f64`, `bool` or `str` selects the value candidate,
+  lifted, which is not written (#1570).
 
 ## DBG-3
 
@@ -1536,40 +1544,42 @@ hgraph: done
 
 ## DBG-4
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- `sample` writes the nth line, the 2nth and so on; one below 1 fails as the graph starts, with `numeric.out_of_range`, and no line is written. At a start it counts that start alone.
+- Left: `print_delta`, which Core does not declare yet (hgl_core#423).
 
 ## DBG-5
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- An argument with no value is written `<not valid>`; with `require_valid: true` no line is written until every argument is valid.
 
 ## DBG-6
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- A marked place writes `*` before its value where its argument ticked in the cycle.
 
 ## DBG-7
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
 
 ## DBG-8
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
+- Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
 
 ## DBG-9
 
 hgraph: partial
 
-- The bundled HGL value candidate calls `format` and `write` with flushing.
-- Left: the HGL graph candidate and its options (#434).
+- Writes Core's HGL candidates on `format` and `write`; `require_valid` is false unless given. The sentence that begins "Proposed:" is implemented as written, in Core: the graph and trigger candidates call what `format`'s call, so a program's candidate of `format` changes no line.
+- Left: `print_delta` (DBG-4).
 
 ## COLL-1
 
@@ -1641,165 +1651,165 @@ hgraph: planned
 
 ## LIFT-1
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An unsized list's node asks for ordinary validity alone, of the list and not of its elements.
 
 ## LIFT-2
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid input is read at its held value each time another input wakes the node, and a repeated publication wakes it again.
 
 ## LIFT-3
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The whole list is read as one value, for one call of the helper.
 
 ## LIFT-4
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An input with no default that admits no null is one hgraph asks to be valid before it evaluates the node.
 
 ## LIFT-5
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds null where such an input is not valid.
 
 ## LIFT-6
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds the declared default where the input is not valid.
 
 ## LIFT-7
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid null is read as any published value: only an input that is not valid takes the default.
 
 ## LIFT-8
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A default changes admission alone. The node has no start hook, so only a notification of an input evaluates it.
 
 ## LIFT-9
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The list is read at its present length.
 
 ## LIFT-10
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An empty list that is valid is given as it is.
 
 ## LIFT-11
 
-lowering: partial
+lowering: done
 
-- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`).
-- Left: the forms the `hgraph` entry lists.
+- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`), and which can hold a lifted call back (`may_hold_back`).
 
-hgraph: partial
+hgraph: done
 
-- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
-- Left: a lifted call still asks `fn_all_valid` one level deep: lowering gives the flag (`hgl_lower::wire::lifting`), and the emitter chooses the helper (`emit/lifting.rs`, #1409).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/lifted_admission.rs`), and so does a node's `expect` line (FN-20, `hgraph/expect_guards.rs`).
 
 ## LIFT-12
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node returns before it binds the default where the input is valid and not admitted (LIFT-11).
 
 ## LIFT-13
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An optional field that never published does not hold the helper back, and is read as null.
 
 ## LIFT-14
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper is given a value of its own, read whole, and its result is published as one. A later change of the input reaches neither.
 
 ## LIFT-15
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- An endpoint operation or a native `endpoint<T>` parameter takes an input of the function, a child of one, or `out`: a local holds a payload and a literal none, so neither is one (`endpoint.argument`). What a provider does with a view inside the call is the provider's.
 
 ## LIFT-16
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- Each publication of the trigger calls the helper with what `value` then holds: the default, a present null or the value.
 
 ## LIFT-17
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- With no default the node binds null for an input that is not valid.
 
 ## LIFT-18
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A published null ticks and is held, as any value is.
 
 ## LIFT-19
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper's own test of null decides what it gives; the node adds none.
 
 ## LIFT-20
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A null member is a value of the list, and nothing is asked of a list's members.
 
 ## LIFT-21
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A missing element does not hold the helper back, and one read of the whole list gives its length. Reading the missing payload fails with `value.unset_read`.
 
 ## LIFT-22
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A retained result is a value of its own (LIFT-14).
 
 ## LIFT-23
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- `endpoint<T>` is the type of a native value function's parameter and of nothing else (`endpoint.position`): no field, result or HGL body keeps a borrow past its call.
 
 ## TADD-1
 
-hgraph: planned
+analyser: done
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The option selects core's temporal candidate; without it the value candidate is selected and lifted (OPS-9).
 
 ## TADD-2
 
-hgraph: planned
+analyser: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The candidate is admitted where the value operations it requires exist for the operands' one type, asked of T for a `T?` (GEN-16). It converts nothing.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## TADD-3
 
-hgraph: planned
+hgraph: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- Writes core's node: both operands, the left alone, the right alone, and otherwise a null or an invalidated output, in that order.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## CSVC-1
 

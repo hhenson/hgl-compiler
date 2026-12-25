@@ -4,7 +4,6 @@
 
 use super::Typer;
 use super::read_state::BoundPack;
-use crate::body::terms::Predicate;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
@@ -258,11 +257,14 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (parent.guard()?.predicate() == Some(Predicate::Membership)
-                    && [true, false]
-                        .into_iter()
-                        .filter_map(|yes| parent.branch(yes))
-                        .any(|child| child.used.term == arm.used.term))
+                (super::tables::selects_branch(
+                    self.env.program,
+                    parent.owner,
+                    parent.guard()?.used,
+                ) && [true, false]
+                    .into_iter()
+                    .filter_map(|yes| parent.branch(yes))
+                    .any(|child| child.used.term == arm.used.term))
                 .then(|| Location::new(file, arm.span()))
             }),
         );

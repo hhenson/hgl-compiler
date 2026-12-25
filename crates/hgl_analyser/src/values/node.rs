@@ -523,7 +523,13 @@ impl<'a> Typer<'a> {
         };
         // Each hook is run from its beginning: nothing has returned.
         self.flow.begin_path();
-        self.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        let read = |typer: &mut Self, node: &SourceUse| {
+            typer.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        };
+        self.name_pack_tests(node, |typer, node| {
+            read(typer, node);
+        });
+        read(self, node)
     }
 
     fn read_hook(&mut self, node: &SourceUse, hook: Hook) -> Stmt {
@@ -937,6 +943,7 @@ impl<'a> Typer<'a> {
             }
             self.take_back(mark, false);
             let value = self.expression(node, Some(&whole));
+            let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }
         (self.fit(value, &whole, what), Publication::Whole)
