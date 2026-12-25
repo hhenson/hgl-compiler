@@ -2,7 +2,8 @@
 //!
 //! `fixtures/slices/` holds HGL of the specification that is newer than
 //! this repository's pin: `examples.slices`, `examples.composition_slices`
-//! and the fragment of GEN-19f, as `hgl_spec` has them at `5f14367558c5`.
+//! and the fragment of GEN-19f, as `hgl_spec` has them at `5f14367558c5`,
+//! but for the first line of the second, its `eval-run` mark.
 //! The corpus test reads them from the chapters once the pin has them.
 
 mod common;

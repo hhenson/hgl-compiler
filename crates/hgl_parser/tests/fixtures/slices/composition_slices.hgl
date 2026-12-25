@@ -1,3 +1,4 @@
+# eval-run: compiler, 1 test: The specification's module, parsed and never run (EXPR-35, GEN-21h, #2936)
 module examples.composition_slices
 
 fn last_two(xs: list<i64, 3>) -> list<i64, 2> => xs[-2:]
