@@ -6,29 +6,41 @@
 //! the frame there. All below is shared (`Lower`), the node's own struct is
 //! exclusive (`Upper`): what a node reads and what it writes never overlap.
 //!
+//! The plan of a graph keeps the records of its nodes in a second kind of
+//! block, `Records`: one for all its instances, and only
+//! read once it is made.
+//!
 //! This is the only module that may use `unsafe`. It rests on these rules:
 //!
 //! 1. An `Off<T>` comes from `Layout::place` alone. It is aligned for
-//!    `T`, no two values of a layout overlap, and later ones lie higher.
+//!    `T`, no two values of a layout overlap, and later ones lie higher. A
+//!    `Link<T>` comes from an `Off` alone, and names a part of its value.
 //! 2. An offset carries the number of its layout, and each use compares it
 //!    with the frame's, in every build.
 //! 3. A frame exists only once every value of its layout is made. Its
 //!    layout cannot change while it lives, as the frame shares it.
 //! 4. A value is [`Stored`]: it does not change while it is shared.
+//! 5. A record is called at an offset that its own block made for it.
 //!
-//! Generated code sees [`Time`], [`Stored`], [`stored!`](crate::stored),
-//! [`Stamped`], [`In`] and [`Out`]. The rest is the engine's.
+//! Generated code sees [`Stored`], [`stored!`](crate::stored!) and the views of
+//! `views.rs`, which need no `unsafe`. The rest is the engine's.
 
 use std::any::type_name;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU32};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod link;
+mod records;
 #[cfg(test)]
 mod tests;
+
+pub use crate::views::{In, NEVER, Out, Stamped, Time};
+pub(crate) use link::{Link, Node};
+pub(crate) use records::{Called, Records, Room};
 
 /// The alignment of a block, the most that a value in it may need.
 const BLOCK_ALIGN: usize = 16;
@@ -39,16 +51,10 @@ const BLOCK_LIMIT: u64 = 1 << 32;
 /// What a use of an offset on a frame of another layout reports.
 const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of another";
 
-/// A time of the engine, in microseconds. 0 is [`NEVER`].
-pub type Time = i64;
-
-/// The time of what has not happened: core's `never`.
-pub const NEVER: Time = 0;
-
 /// A type whose values may lie in the block of a graph's instance.
 ///
 /// The engine implements it for its own types. Generated code has it from
-/// [`stored!`](crate::stored), which checks each field.
+/// [`stored!`](crate::stored!), which checks each field.
 ///
 /// # Safety
 ///
@@ -65,6 +71,8 @@ unsafe impl Stored for i64 {}
 unsafe impl Stored for f64 {}
 // SAFETY: as `i64`.
 unsafe impl Stored for bool {}
+// SAFETY: it holds nothing.
+unsafe impl Stored for () {}
 // SAFETY: a time and a `Stored` value.
 unsafe impl<T: Stored> Stored for Stamped<T> {}
 
@@ -79,132 +87,20 @@ macro_rules! copied {
         impl<T> Copy for $name {}
     )*};
 }
-copied!(In<'_, T>, Off<T>, OuterOff<T>);
-
-/// A value and its stamp, the time of its last change of state.
-///
-/// Above 0, it is valid and was published then. Below 0, it lost its value
-/// at that time, negated. At 0, it never had one.
-#[repr(C)]
-pub struct Stamped<T> {
-    stamp: Time,
-    value: T,
-}
-
-impl<T> Stamped<T> {
-    /// A place that never had a value. Its memory holds `placeholder`, which
-    /// no view shows.
-    pub const fn never(placeholder: T) -> Self {
-        Stamped {
-            stamp: NEVER,
-            value: placeholder,
-        }
-    }
-}
-
-/// A node's view of an input. Only the engine makes it.
-pub struct In<'c, T> {
-    place: &'c Stamped<T>,
-    now: Time,
-}
-
-impl<'c, T> In<'c, T> {
-    /// The view of `place` in the cycle at `now`, which is above 0.
-    pub(crate) fn new(place: &'c Stamped<T>, now: Time) -> Self {
-        debug_assert!(now > NEVER, "a cycle's time is above 0");
-        In { place, now }
-    }
-
-    /// The value, or `None` where it is not valid.
-    pub fn value(self) -> Option<&'c T> {
-        self.valid().then_some(&self.place.value)
-    }
-
-    /// Whether it has a value.
-    pub fn valid(self) -> bool {
-        self.place.stamp > NEVER
-    }
-
-    /// Whether it was published in this cycle. The loss of its value is no
-    /// publication (END-4).
-    pub fn modified(self) -> bool {
-        self.place.stamp == self.now
-    }
-
-    /// Whether it lost its value in this cycle, which wakes a reader (END-4).
-    pub fn lost(self) -> bool {
-        self.place.stamp == -self.now
-    }
-
-    /// When it was last published, or `None` where it is not valid (END-6).
-    pub fn last_modified(self) -> Option<Time> {
-        self.valid().then_some(self.place.stamp)
-    }
-}
-
-/// A node's view of its output in one evaluation. Only the engine makes it.
-///
-/// A write stamps the place at once. The view keeps the stamp it found, so
-/// that the evaluation as a whole reports its net change (END-5).
-pub struct Out<'c, T> {
-    place: &'c mut Stamped<T>,
-    now: Time,
-    entry: Time,
-}
-
-impl<'c, T> Out<'c, T> {
-    /// The view of `place` for one evaluation at `now`, which is above 0.
-    pub(crate) fn new(place: &'c mut Stamped<T>, now: Time) -> Self {
-        debug_assert!(now > NEVER, "a cycle's time is above 0");
-        let entry = place.stamp;
-        Out { place, now, entry }
-    }
-
-    /// Publishes `value` (TIME-9). The last write of an evaluation counts,
-    /// and is one change (TIME-7).
-    ///
-    /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
-    pub fn write(&mut self, value: T) {
-        self.place.stamp = self.now;
-        self.place.value = value;
-    }
-
-    /// Takes the value away (END-4). Where the place was not valid before
-    /// the evaluation, nothing has happened and it keeps its earlier stamp
-    /// (END-5).
-    pub fn invalidate(&mut self) {
-        let had_value = self.entry > NEVER;
-        self.place.stamp = if had_value { -self.now } else { self.entry };
-    }
-
-    /// The value after the writes so far, or `None` where it is not valid.
-    pub fn value(&self) -> Option<&T> {
-        self.valid().then_some(&self.place.value)
-    }
-
-    /// Whether it has a value after the writes so far.
-    pub fn valid(&self) -> bool {
-        self.place.stamp > NEVER
-    }
-
-    /// When it was last published before this evaluation, or `None` where it
-    /// was not valid then (END-6).
-    pub fn last_modified(&self) -> Option<Time> {
-        (self.entry > NEVER).then_some(self.entry)
-    }
-}
+copied!(Off<T>, Link<T>, OuterOff<T>);
 
 /// The number of a layout. No two layouts of a process have the same.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct LayoutId(u32);
+pub(crate) struct LayoutId(NonZeroU32);
 
 impl LayoutId {
     /// A number that no layout has had.
     fn next() -> Self {
         // The engine's one global. No behaviour depends on a layout's number.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let used = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1));
-        LayoutId(used.expect("a process makes fewer than 2^32 layouts"))
+        static USED: AtomicU32 = AtomicU32::new(0);
+        let used = USED.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1));
+        let next = used.ok().and_then(|used| NonZeroU32::MIN.checked_add(used));
+        LayoutId(next.expect("a process makes fewer than 2^32 layouts"))
     }
 }
 
@@ -217,6 +113,7 @@ pub(crate) struct Off<T> {
     of: PhantomData<fn(T) -> T>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "a nested graph is its user"))]
 impl<T: Stored> Off<T> {
     /// The same place, for a reader in a graph `levels` below, 1 or more.
     pub(crate) fn outer(self, levels: NonZeroU8) -> OuterOff<T> {
@@ -226,15 +123,24 @@ impl<T: Stored> Off<T> {
 
 /// Where a `T` lies in the frame of a host, 1 or more levels up. It is a
 /// type of its own, so that it cannot be used on the reader's own frame.
+#[cfg_attr(not(test), expect(dead_code, reason = "a nested graph is its user"))]
 pub(crate) struct OuterOff<T> {
     levels: NonZeroU8,
     off: Off<T>,
 }
 
-/// One value of a layout: where it lies, and how to drop it if it needs that.
-struct Placed {
+/// A value of a block that needs a `drop`: where it lies, and its `drop`.
+struct Dropped {
     at: u32,
-    drop: Option<unsafe fn(*mut u8)>,
+    drop: unsafe fn(*mut u8),
+}
+
+impl Dropped {
+    /// The entry of a `T` at `at`, if a `T` needs one.
+    fn of<T>(at: u32) -> Option<Self> {
+        let drop = drop_value::<T>;
+        needs_drop::<T>().then_some(Dropped { at, drop })
+    }
 }
 
 /// Drops the `T` at `at`. Safe where one lies there that nothing uses again.
@@ -248,8 +154,20 @@ pub(crate) struct Layout {
     id: LayoutId,
     /// The bytes used, at most [`BLOCK_LIMIT`].
     size: u64,
-    /// In the order of their offsets.
-    places: Vec<Placed>,
+    /// The offset of each value, rising.
+    places: Vec<u32>,
+    /// The values that need a `drop`, in the same order. Few do, so the
+    /// others pay nothing for it.
+    drops: Vec<Dropped>,
+}
+
+/// The place of `size` bytes, aligned, after the first `used` of a block:
+/// where it begins and ends. `None` where it would pass 4 GiB.
+fn after(used: u64, size: u64, align: usize) -> Option<(u32, u64)> {
+    let at = used.checked_next_multiple_of(align as u64)?;
+    let end = at.checked_add(size).filter(|end| *end <= BLOCK_LIMIT)?;
+    // It fails for a place of no bytes at 4 GiB.
+    Some((u32::try_from(at).ok()?, end))
 }
 
 impl Layout {
@@ -259,7 +177,23 @@ impl Layout {
             id: LayoutId::next(),
             size: 0,
             places: Vec::new(),
+            drops: Vec::new(),
         }
+    }
+
+    /// Its number.
+    pub(crate) fn id(&self) -> LayoutId {
+        self.id
+    }
+
+    /// The bytes of a frame.
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Makes room for the places of `values` more values, and no more.
+    pub(crate) fn reserve(&mut self, values: usize) {
+        self.places.reserve_exact(values);
     }
 
     /// Gives a `T` the next aligned place. Panics, and changes nothing, if `T`
@@ -272,15 +206,12 @@ impl Layout {
         );
         // A type of no size takes a byte: an offset names one value.
         let size = (size_of::<T>() as u64).max(1);
-        let at = self.size.checked_next_multiple_of(align as u64);
-        let end = at.and_then(|at| at.checked_add(size));
-        let (Some(at), Some(end @ ..=BLOCK_LIMIT)) = (at, end) else {
+        let Some((at, end)) = after(self.size, size, align) else {
             panic!("the layout passes 4 GiB with `{name}`, of {size} bytes");
         };
-        let at = u32::try_from(at).expect("it lies below the end, so below 4 GiB");
         self.size = end;
-        let drop = needs_drop::<T>().then_some(drop_value::<T> as unsafe fn(_));
-        self.places.push(Placed { at, drop });
+        self.places.push(at);
+        self.drops.extend(Dropped::of::<T>(at));
         Off {
             layout: self.id,
             at,
@@ -292,36 +223,34 @@ impl Layout {
 // A block is made of `u128`, for its alignment.
 const _: () = assert!(align_of::<u128>() == BLOCK_ALIGN);
 
-/// The memory of one frame. It frees the memory and drops no value.
+/// The memory of one frame, or of the records of a plan. It frees the memory and drops no value.
 ///
 /// It holds the `Box` as a pointer: a `Box` claims its bytes as its own alone,
 /// and here the views of a split share them.
 struct Block(NonNull<[MaybeUninit<u128>]>);
 
 impl Block {
-    /// Memory for the values of `layout`, none of them made.
-    fn new(layout: &Layout) -> Self {
-        let units = layout.size.div_ceil(size_of::<u128>() as u64);
-        let units = usize::try_from(units).expect("the address space holds a frame");
+    /// Memory of `size` bytes, with no value in it.
+    fn new(size: u64) -> Self {
+        let units = size.div_ceil(size_of::<u128>() as u64);
+        let units = usize::try_from(units).expect("the address space holds a block");
         Block(NonNull::from(Box::leak(Box::new_uninit_slice(units))))
     }
 
-    /// The byte at an offset. It is inside the block for an offset of the
-    /// layout that the block was made for.
+    /// The byte at an offset. It is inside the block for an offset below the
+    /// size that the block was made with.
     fn at(&self, at: u32) -> *mut u8 {
         self.0.as_ptr().cast::<u8>().wrapping_add(at as usize)
     }
 
-    /// Drops the values at `places`, last first. If a `drop` panics, the rest
-    /// is leaked. Safe where they are places of the block's layout whose
-    /// values are made and nothing uses again.
-    unsafe fn drop_values(&self, places: &[Placed]) {
-        for placed in places.iter().rev() {
-            if let Some(drop) = placed.drop {
-                // SAFETY: the caller's promise. `drop` is that of the type
-                // that was given this place, and each place is met once.
-                unsafe { drop(self.at(placed.at)) }
-            }
+    /// Drops the values of `drops`, last first. If a `drop` panics, the rest
+    /// is leaked. Safe where each is a place of this block whose value is
+    /// made and nothing uses again.
+    unsafe fn drop_values(&self, drops: &[Dropped]) {
+        for dropped in drops.iter().rev() {
+            // SAFETY: the caller's promise. `drop` is that of the type that
+            // was given this place, and each place is met once.
+            unsafe { (dropped.drop)(self.at(dropped.at)) }
         }
     }
 }
@@ -348,7 +277,7 @@ impl Start {
     /// layout, or not the next place in it.
     pub(crate) fn make<T: Stored>(&mut self, at: Off<T>, value: T) {
         assert!(at.layout == self.layout.id, "{OTHER_LAYOUT}");
-        let next = self.layout.places.get(self.made).map(|next| next.at);
+        let next = self.layout.places.get(self.made).copied();
         assert!(
             next == Some(at.at),
             "a start makes each value once, in order"
@@ -364,8 +293,14 @@ impl Start {
 impl Drop for Start {
     fn drop(&mut self) {
         if let Some(block) = &self.block {
-            // SAFETY: `make` counted these, and no view of them was given.
-            unsafe { block.drop_values(&self.layout.places[..self.made]) }
+            let Layout { places, drops, .. } = &*self.layout;
+            // The first place that `make` did not reach. All of them are made
+            // where there is none.
+            let made = places.get(self.made).map_or(drops.len(), |next| {
+                drops.partition_point(|dropped| dropped.at < *next)
+            });
+            // SAFETY: `make` made these, and no view of them was given.
+            unsafe { block.drop_values(&drops[..made]) }
         }
     }
 }
@@ -394,7 +329,7 @@ impl Frame {
         inits: impl FnOnce(&mut Start) -> Result<(), E>,
     ) -> Result<Frame, E> {
         let mut start = Start {
-            block: Some(Block::new(layout)),
+            block: Some(Block::new(layout.size)),
             layout: Arc::clone(layout),
             made: 0,
         };
@@ -435,7 +370,7 @@ impl Frame {
 impl Drop for Frame {
     fn drop(&mut self) {
         // SAFETY: a frame has all its values, and no view outlives it.
-        unsafe { self.block.drop_values(&self.layout.places) }
+        unsafe { self.block.drop_values(&self.layout.drops) }
     }
 }
 
@@ -448,9 +383,28 @@ pub(crate) struct Lower<'c> {
     /// Values at this offset and above are not seen.
     end: u64,
     /// What the node that holds this graph sees of its own.
+    #[cfg_attr(not(test), expect(dead_code, reason = "a nested graph is its user"))]
     host: Option<&'c Lower<'c>>,
 }
 
+impl<'c> Lower<'c> {
+    /// The output that `link` names. Panics if `link` is of another layout, or
+    /// not below the split.
+    pub(crate) fn output<T: Stored>(&self, link: Link<T>) -> &'c Stamped<T> {
+        assert!(link.layout == self.layout, "{OTHER_LAYOUT}");
+        assert!(
+            u64::from(link.at) < self.end,
+            "a read at or above the split"
+        );
+        // SAFETY: the link is of the frame's layout, so the made output of a
+        // node lies there. The node begins there or lower, so below the
+        // split, where another value begins: the output ends below it too.
+        // What is written during `'c` is at the split.
+        unsafe { &*self.frame.block.at(link.at).cast::<Stamped<T>>() }
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "a nested graph is its user"))]
 impl<'c> Lower<'c> {
     /// This view, in a graph held by a node that sees `host`.
     pub(crate) fn held_by(mut self, host: &'c Lower<'c>) -> Self {
@@ -463,9 +417,7 @@ impl<'c> Lower<'c> {
     pub(crate) fn at<T: Stored>(&self, off: Off<T>) -> &'c T {
         assert!(off.layout == self.layout, "{OTHER_LAYOUT}");
         assert!(u64::from(off.at) < self.end, "a read at or above the split");
-        // SAFETY: the offset is of the frame's layout, so a made `T` lies
-        // there. It starts below the split, where another value starts, so
-        // it ends below it too. What is written during `'c` is at the split.
+        // SAFETY: as in `output`, for a whole value.
         unsafe { &*self.frame.block.at(off.at).cast::<T>() }
     }
 
@@ -492,7 +444,7 @@ impl<'c> Upper<'c> {
     pub(crate) fn own<T: Stored>(self, node: Off<T>) -> &'c mut T {
         assert!(node.layout == self.frame.layout.id, "{OTHER_LAYOUT}");
         assert!(node.at == self.node, "a node may take its own struct only");
-        // SAFETY: a made `T` lies there, as in `Lower::at`. The split holds
+        // SAFETY: a made `T` lies there, as in `Lower::output`. The split holds
         // the frame's exclusive borrow for `'c` and made one `Upper`, which
         // this uses up. Its `Lower` gives nothing at the split or above.
         unsafe { &mut *self.frame.block.at(node.at).cast::<T>() }

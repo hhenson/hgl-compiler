@@ -16,7 +16,11 @@ use std::num::NonZeroU8;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use super::{Frame, In, Layout, Off, Out, Stamped, Start, Stored, Time};
+use super::{
+    Called, Frame, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Start, Stored, Time,
+};
+use crate::flow::{Flow, Job};
+use crate::piece::Cx;
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
 /// Values that a test places. Each `Drop` tells the test's thread.
@@ -309,6 +313,39 @@ fn an_init_that_panics_drops_what_was_made() {
     assert_eq!(dropped(), [2, 1]);
 }
 
+/// Values that need no `drop` lie between those that do.
+#[test]
+fn a_start_that_fails_drops_only_what_it_made() {
+    let mut layout = Layout::new();
+    let (a, b, c, d) = (
+        layout.place(),
+        layout.place(),
+        layout.place(),
+        layout.place(),
+    );
+    let layout = Arc::new(layout);
+    let dropped_after = |made| {
+        let failed = Frame::start(&layout, |start| {
+            let mut steps: [&mut dyn FnMut(&mut Start); 4] = [
+                &mut |start| start.make(a, 1_i64),
+                &mut |start| start.make(b, Loud(2)),
+                &mut |start| start.make(c, true),
+                &mut |start| start.make(d, Loud(4)),
+            ];
+            for step in &mut steps[..made] {
+                step(start);
+            }
+            Err(())
+        });
+        assert!(failed.is_err());
+        dropped()
+    };
+    let expected: [&[i64]; 5] = [&[], &[], &[2], &[2], &[4, 2]];
+    for (made, expected) in expected.into_iter().enumerate() {
+        assert_eq!(dropped_after(made), expected);
+    }
+}
+
 /// The values below the one whose `drop` panics are leaked. None is dropped
 /// a second time.
 #[test]
@@ -465,6 +502,188 @@ fn two_threads_read_one_split() {
     // A frame may also move to another thread, and be dropped there.
     let moved = std::thread::spawn(move || *frame.read().at(node));
     assert_eq!(moved.join().expect("the thread ends"), 1);
+}
+
+// --- The output of a node ---
+
+/// A frame of two nodes, each with an output, and their offsets.
+#[expect(clippy::type_complexity, reason = "two nodes of two types")]
+fn two_nodes() -> (Frame, Off<Node<i64, Text>>, Off<Node<bool, Loud>>) {
+    let mut layout = Layout::new();
+    let (first, second) = (layout.place(), layout.place());
+    let frame = start(&Arc::new(layout), |start| {
+        let own = Text("own".to_owned());
+        start.make(
+            first,
+            Node {
+                out: published(7),
+                own,
+            },
+        );
+        let out = Stamped::never(false);
+        start.make(second, Node { out, own: Loud(1) });
+    });
+    (frame, first, second)
+}
+
+#[test]
+fn a_link_reads_the_output_of_a_node_below() {
+    let (mut frame, first, second) = two_nodes();
+    let link: Link<i64> = first.link();
+    let (lower, upper) = frame.split(second);
+    let input = In::new(lower.output(link), 10);
+    let own = upper.own(second);
+    // The reader writes while it holds its input.
+    Out::new(&mut own.out, 10).write(input.value() == Some(&7));
+    own.own.0 += 1;
+    assert!(input.modified());
+    assert_eq!(
+        In::new(frame.read().output(second.link()), 10).value(),
+        Some(&true)
+    );
+    assert_eq!(frame.read().at(first).own.0, "own");
+    drop(frame);
+    assert_eq!(dropped(), [2]);
+}
+
+#[test]
+fn a_link_at_or_above_the_split_panics() {
+    let (mut frame, first, second) = two_nodes();
+    let (lower, _) = frame.split(first);
+    assert_eq!(
+        panic_of(|| lower.output(first.link()).value_is_there()),
+        NOT_BELOW
+    );
+    assert_eq!(
+        panic_of(|| lower.output(second.link()).value_is_there()),
+        NOT_BELOW
+    );
+}
+
+#[test]
+fn a_link_of_another_layout_panics() {
+    let ((frame, ..), (_, other, _)) = (two_nodes(), two_nodes());
+    assert_eq!(
+        panic_of(|| frame.read().output(other.link()).value_is_there()),
+        OTHER_LAYOUT
+    );
+}
+
+impl<T> Stamped<T> {
+    /// Uses the place, for a read that must not come so far.
+    fn value_is_there(&self) -> bool {
+        In::new(self, 1).valid()
+    }
+}
+
+// --- Records ---
+
+/// A record that answers with its readers if it is called with `run`, and says
+/// its value with a `drop` otherwise.
+impl Called for Loud {
+    fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
+        match job {
+            Job::Run(..) => Flow::Ran(readers),
+            Job::Init(_) | Job::Start(..) | Job::Stop(..) => Flow::Idle,
+        }
+    }
+}
+
+/// One of another size, with a value behind a pointer. It answers with the
+/// readers before its text's length.
+impl Called for Text {
+    fn call<'p>(&'p self, readers: &'p [u32], _: Job<'_, '_>) -> Flow<'p> {
+        Flow::Ran(&readers[..self.0.len()])
+    }
+}
+
+/// One of no size.
+impl Called for Token {
+    fn call<'p>(&'p self, readers: &'p [u32], _: Job<'_, '_>) -> Flow<'p> {
+        Flow::Ran(readers)
+    }
+}
+
+/// What a call answers with, for the job of `run`.
+fn readers_of<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'p [u32] {
+    let mut frame = start(&Arc::new(Layout::new()), |_| {});
+    match call(Job::Run(&mut frame, &mut Cx::new(1))) {
+        Flow::Ran(readers) => readers,
+        Flow::Idle | Flow::Fail(..) => panic!("each of them answers with its readers"),
+    }
+}
+
+/// Records of three types with 1, 3, 2 and 0 readers.
+fn four_records() -> Records {
+    let mut room = Room::default();
+    room.add::<Loud>(1);
+    room.add::<Text>(3);
+    room.add::<Token>(2);
+    room.add::<Loud>(0);
+    let mut records = Records::new(&room);
+    records.push(Loud(1), &[10]);
+    records.push(Text("ab".to_owned()), &[20, 21, 22]);
+    records.push(Token, &[30, 31]);
+    records.push(Loud(4), &[]);
+    records
+}
+
+#[test]
+fn records_of_many_types_are_called_in_both_orders() {
+    let mut records = four_records();
+    let added: Vec<_> = (0..records.len())
+        .map(|n| readers_of(|job| records.call_added(n, job)).to_vec())
+        .collect();
+    assert_eq!(added, [&[10][..], &[20, 21], &[30, 31], &[]]);
+    records.sort(&[3, 1, 0, 2]);
+    let sorted = [0, 1, 2, 3].map(|n| readers_of(|job| records.call(n, job)));
+    assert_eq!(sorted, [&[][..], &[20, 21], &[10], &[30, 31]]);
+    // Two threads may call them.
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| readers_of(|job| records.call(2, job)).len());
+        assert_eq!(readers_of(|job| records.call(3, job)).len(), 2);
+        assert_eq!(other.join().expect("the thread ends"), 1);
+    });
+    drop(records);
+    assert_eq!(dropped(), [4, 0, 1]);
+}
+
+#[test]
+fn a_record_that_is_not_there_panics() {
+    let mut records = four_records();
+    // Before `sort` there is no second order.
+    let past_the_end = "index out of bounds: the len is";
+    for message in [
+        panic_of(|| readers_of(|job| records.call(0, job)).len()),
+        panic_of(|| readers_of(|job| records.call_added(4, job)).len()),
+        panic_of(|| records.sort(&[4])),
+    ] {
+        assert!(message.starts_with(past_the_end), "{message}");
+    }
+}
+
+#[test]
+fn a_record_without_room_panics() {
+    let mut records = four_records();
+    let message = panic_of(|| records.push(Loud(5), &[]));
+    assert_eq!(message, "there is no room for this record");
+    // Neither does one with more readers than were counted.
+    let mut room = Room::default();
+    room.add::<Loud>(1);
+    let mut one = Records::new(&room);
+    let message = panic_of(|| one.push(Loud(6), &[1, 2, 3]));
+    assert_eq!(message, "there is no room for this record");
+    assert_eq!(dropped(), [5, 6]);
+    drop(one);
+    drop(records);
+    assert_eq!(dropped(), [4, 0, 1]);
+}
+
+#[test]
+fn the_room_of_records_past_4_gib_panics() {
+    let mut room = Room::default();
+    let message = panic_of(|| room.add::<Loud>(1 << 30));
+    assert_eq!(message, "the records of a plan take less than 4 GiB");
 }
 
 // --- The frame of a host ---
