@@ -828,8 +828,10 @@ EXPR-3, EXPR-4):
 | A `var` declared in the branch | The branch's own |
 
 A `return` with a value in a branch selected at runtime makes the
-graph's result the continuation's where the branch is not selected, so
-a graph that can then reach its end with no value is `return.missing`.
+graph's result the continuation's where the branch is not selected. A
+graph that declares a result and can reach its end with no value is
+`return.missing`, wherever its path is chosen (FN-7). A `return` with no
+value ends a path: the result is never valid while it is selected.
 
 A `switch` and the loops of a graph are told apart the same way
 (CTRL-15):
@@ -847,9 +849,8 @@ A `switch` and the loops of a graph are told apart the same way
 | `while condition`, the condition a connection | `connection.as_constant`: the condition is tested while the graph is built |
 | `while { }` | `while.condition`, as in a value function |
 
-Not read yet in a graph: whether a graph that returns nowhere under a
-temporal condition gives a result on every path; the traversal forms
-`elements`, `keys`, `values` and `items` (CTRL-8).
+Not read yet in a graph: the traversal forms `elements`, `keys`,
+`values` and `items` (CTRL-8).
 
 ## Constants
 
@@ -1119,8 +1120,8 @@ no part. `for` binds each element of a list or a set, or a dictionary's
 key and value; `while` has a `bool` condition; a `switch` selects on a
 `bool`, `i64`, `str` or enum value and its labels are of that type. What
 is assigned is followed along each path: after an `if` or a `switch`,
-what every branch that does not return assigns, an enum's coverage
-standing for a `default`; nothing a loop's body assigns; and a `var`
+what every branch that does not return assigns, the coverage of an enum
+or of a `bool` standing for a `default`; nothing a loop's body assigns; and a `var`
 written `T?` from its declaration, where it is null. A function that
 declares a result returns on every path, or is `return.missing`. The
 typed body keeps blocks, `if`, the loops and `switch` as they are

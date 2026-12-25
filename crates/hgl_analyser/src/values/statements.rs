@@ -158,22 +158,18 @@ impl<'a> Typer<'a> {
                 super::record(program, body, composition);
             });
         }
-        // CTRL-14: retain the source flow result for a graph where the
-        // continuation would be needed if a return becomes temporal.
+        // CTRL-6: a tail that returns if its switches cover their enums
+        // or both values of a `bool` is judged where an instance settles
+        // their selectors.
         let check_return = body
             .as_ref()
             .filter(|_| {
                 self.env.signature.result.as_ref().is_some_and(required)
                     && !self.flow.returned()
                     && !self.flow.unsure()
-                    && !self.flow.must_return()
             })
-            .map(|body| {
-                self.returning_statement(body.statements.last())
-                    .map_or(GraphReturnCheck::Fallthrough, |switches| {
-                        GraphReturnCheck::TailSwitches(switches.to_vec())
-                    })
-            });
+            .and_then(|body| self.returning_statement(body.statements.last()))
+            .map(|switches| GraphReturnCheck(switches.to_vec()));
         (body, check_return)
     }
 
@@ -221,15 +217,18 @@ impl<'a> Typer<'a> {
             null_end = null;
         }
         // FN-7: "A `const fn` that declares a result ends every path in
-        // `return value` or in its body's value". CTRL-14: a graph that
-        // returns a value in a branch selected at runtime does too:
-        // "the continuation returns a value too, and one that can reach
-        // its end with none rejects."
+        // `return value` or in its body's value". A graph's body does
+        // too, in a branch selected at runtime (CTRL-14) or not
+        // (hgl_spec#61: "a path that ends with no value is
+        // `return.missing`"). A tail that waits for a switch's selector
+        // is judged in the instance (`Typer::graph`).
         if let Some(result) = result
             && required(result)
             && !self.flow.returned()
             && !self.flow.unsure()
-            && (self.env.anonymous.is_some() || !self.modes.graph() || self.flow.must_return())
+            && (self.env.anonymous.is_some()
+                || !self.modes.graph()
+                || self.returning_statement(statements.last()).is_none())
         {
             self.results
                 .diagnostics
@@ -252,10 +251,12 @@ impl<'a> Typer<'a> {
     /// CTRL-10: a null among them "makes it `T?`", and takes no part in
     /// what T is; nulls alone have no type (TYPE-14).
     ///
-    /// FN-7: a body that gives a value on one path gives one on every
-    /// path: a `return` with none and an end it can reach reject. An end
-    /// that is null (`null_end`) is a value where the result is a `T?`, as
-    /// where that is written.
+    /// FN-7, FN-17c: a body that gives a value on one path gives one on
+    /// every path: an end it can reach rejects, and in value code a
+    /// `return` with none rejects too; in a graph a bare `return` is
+    /// accepted and publishes nothing while selected (CTRL-14). An end
+    /// that is null (`null_end`) is a value where the result is a `T?`,
+    /// as where that is written.
     fn given_result(
         &mut self,
         body: &mut [Stmt],
@@ -319,8 +320,10 @@ impl<'a> Typer<'a> {
         }
         // A result known in part was checked as the body was read.
         if open(result) && required(&given.ty) {
-            for at in bare {
-                self.results.diagnostics.emit(bare_return(at, &given.ty));
+            if !self.modes.graph() {
+                for at in bare {
+                    self.results.diagnostics.emit(bare_return(at, &given.ty));
+                }
             }
             if !self.flow.returned() && !self.flow.unsure() {
                 self.results
@@ -540,9 +543,12 @@ impl<'a> Typer<'a> {
                 // FN-7: "A value return yields an ordinary value." One
                 // with nothing written yields none.
                 // In a temporal function a `return` with no value "ends
-                // the evaluation and publishes nothing itself".
+                // the evaluation and publishes nothing itself". A graph's
+                // result is never valid while a path that ends in one is
+                // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
                     && !open(result)
+                    && !self.modes.graph()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {
                     let report = bare_return(at, result);
@@ -576,12 +582,6 @@ impl<'a> Typer<'a> {
                             hook.as_str()
                         ),
                     );
-                }
-                // CTRL-14: "A `return value` in a branch of a temporal
-                // `if` makes the graph's result that value while the
-                // branch is selected and the continuation's otherwise".
-                if value.is_some() && self.flow.temporal().is_some() {
-                    self.flow.record_runtime_return();
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.record_return();

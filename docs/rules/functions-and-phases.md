@@ -118,12 +118,12 @@ hgraph: partial
 
 analyser: partial
 
-- A value function's `return`, arrow body and final expression are of its result type; a `return` with no value is rejected where a result is declared, and one with a value where none is; a function that declares a result returns on every path (`return.missing`), an `any` as any other type, though the typing of `any` is pending (TYPE-8)
-- In a hook a `return` with no value is accepted where a result is declared, and one with a value is of the result's type
+- A value function's `return`, arrow body and final expression are of its result type; a `return` with no value is rejected where a result is declared, and one with a value where none is; a function that declares a result, a graph included, returns on every path (`return.missing`), an `any` as any other type, though the typing of `any` is pending (TYPE-8)
+- In a hook or a graph a `return` with no value is accepted where a result is declared (CTRL-14), and one with a value is of the result's type
 - A call that gives no result reports `type.mismatch` where its value is required (GEN-1).
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
-- Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and a `return` with no value `type.mismatch`. A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
+- Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - Left: a node's construct in an anonymous function given as `fn` is not reported as `node.in_composition` (#2324, FN-17a).
 

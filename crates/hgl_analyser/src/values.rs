@@ -58,7 +58,7 @@ use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::check_instance_switch_labels;
+pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,

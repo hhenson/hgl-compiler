@@ -388,6 +388,7 @@ impl Program {
                 || self.has_contextual_pack((module, declaration))
                 || !requirements.is_empty()
                 || pending_forwards.is_some()
+                || declared.graph_return_checks[declaration].is_some()
                 // ERR-7, FN-17: what the instance is given for a function
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
@@ -433,6 +434,11 @@ impl Program {
                 changed_results,
                 reports,
             });
+        }
+        // CTRL-6: populate switch case values resolved by placement before
+        // instance return-coverage checks and lowering read them (GEN-13).
+        if !reread_body {
+            crate::values::resolve_placed_switch_labels(self, &mut body);
         }
         // FN-3, FN-6: what each expression is, and which calls are
         // lifted, with the candidates in place, which the generic body
