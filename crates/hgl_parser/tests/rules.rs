@@ -2835,6 +2835,46 @@ fn a_brace_before_the_body_of_if_for_or_switch_is_parenthesized() {
     assert!(outcome.report.contains(message), "{}", outcome.report);
 }
 
+#[test]
+fn a_misread_header_leaves_no_statement() {
+    // CTRL-9: "the first `{` outside parentheses, brackets, and operator
+    // configuration (EXPR-10) opens the body". Where the line goes on after
+    // that block, neither the header nor the body is what was meant: each is
+    // an `Error` node, and one syntax error is reported.
+    for text in [
+        "when { ready } { return 1 }",
+        "while { ready } { step() }",
+        "if f{by: 1}(value) == 2 { return 1 }",
+        "for item in f{by: 1}(value) { step() }",
+        "switch f{by: 1}(value) { }",
+    ] {
+        let outcome = run(Entry::Statements, &format!("{text}\nstep()"));
+        assert_eq!(outcome.findings.len(), 1, "{text}: {}", outcome.report);
+        let outline = outcome.outline();
+        for kind in [
+            "WhenStmt",
+            "WhileStmt",
+            "IfExpr",
+            "ForStmt",
+            "SwitchStmt",
+            "ReturnStmt",
+        ] {
+            assert!(!outline.contains(kind), "{text}: {outline}");
+        }
+        // The next line is a statement as before.
+        assert!(
+            outline.ends_with("ExprStmt[CallExpr[NameExpr[\"step\"] ArgList[\"(\" \")\"]]]]"),
+            "{text}: {outline}"
+        );
+    }
+    // A statement whose body goes on over lines keeps what was read.
+    let outcome = run(
+        Entry::Statements,
+        "when ready {\n    let = 1\n    step()\n} other",
+    );
+    assert!(outcome.outline().contains("WhenStmt"), "{}", outcome.report);
+}
+
 // ---- NATIVE-1 ----
 
 #[test]

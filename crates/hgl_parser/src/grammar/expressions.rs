@@ -1168,6 +1168,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
+        let start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1202,6 +1203,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
+        self.drop_misread_header(&start);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is

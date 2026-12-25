@@ -165,6 +165,15 @@ pub(crate) struct Report {
     pub(crate) diagnostic: Diagnostic,
 }
 
+/// Where a statement whose header ends at a `{` began: see
+/// [`Parser::drop_misread_header`].
+pub(crate) struct HeaderStart {
+    position: usize,
+    events: usize,
+    runs: usize,
+    errors: usize,
+}
+
 /// Everything a probe may change, saved so it can be put back.
 pub(crate) struct Snapshot {
     position: usize,
@@ -1146,6 +1155,12 @@ impl<'a> Parser<'a> {
                 || stop(self))
             {
                 self.expected_rule("a line break", rule);
+                // CTRL-9: a `{` here follows a body the brace before it
+                // opened, `when { ready } { step() }`. It begins no entry
+                // of its own, and what it holds is not read as one.
+                if self.at(SyntaxKind::LBrace) {
+                    self.skip_line(false);
+                }
             }
         }
     }
@@ -1198,6 +1213,49 @@ impl<'a> Parser<'a> {
         if open {
             self.finish();
         }
+    }
+
+    /// The cursor's place before a statement whose header ends at a `{`,
+    /// for [`Parser::drop_misread_header`].
+    pub(crate) fn header_start(&self) -> HeaderStart {
+        HeaderStart {
+            position: self.position,
+            events: self.events.len(),
+            runs: self.runs.len(),
+            errors: self.errors,
+        }
+    }
+
+    /// CTRL-9: "the first `{` outside parentheses, brackets, and operator
+    /// configuration (EXPR-10) opens the body". In `if f{by: 1}(x) { ... }`
+    /// that is the brace of `f{by: 1}`, so the block does not parse and the
+    /// header goes on after it. In `when { ready } { step() }` the block
+    /// parses, and the body the reader meant follows it. The syntax error
+    /// stands. What was read since `start` is not the header and body meant,
+    /// and becomes one `Error` node, so that no later stage judges it. A
+    /// statement of several lines keeps what was read.
+    pub(crate) fn drop_misread_header(&mut self, start: &HeaderStart) {
+        let goes_on = !self.at_line_start()
+            && !matches!(
+                self.current(),
+                SyntaxKind::Eof | SyntaxKind::Comma | SyntaxKind::Semicolon
+            )
+            && !is_closer(self.current());
+        let one_line =
+            || (start.position + 1..=self.position).all(|at| !self.input.line_break_before(at));
+        let misread = self.errors != start.errors || self.at(SyntaxKind::LBrace);
+        if self.probing > 0 || !misread || !goes_on || !one_line() {
+            return;
+        }
+        let end = self.position;
+        self.events.truncate(start.events);
+        self.runs.truncate(start.runs);
+        self.position = start.position;
+        self.start(SyntaxKind::Error);
+        while self.position < end {
+            self.bump();
+        }
+        self.finish();
     }
 
     /// Steps over the rest of the line, into one `Error` node.
