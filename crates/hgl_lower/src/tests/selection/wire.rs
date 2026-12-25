@@ -578,8 +578,7 @@ fn atomic_child_connection_widens_to_abstract_parent() {
         returned(at.body),
         Held {
             given: &[0],
-            defaults: &[],
-            raw: &[],
+            ..Held::default()
         },
     )
     .unwrap();
