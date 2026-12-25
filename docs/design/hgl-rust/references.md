@@ -55,10 +55,10 @@ An ordinary reader of a `ref` result. Notation of the tests: number = ticks with
 | 5 | Key appears later, is removed, comes back | Logical: `_ 1 2 x 5 31 35 _`. A saved designation: row 11 | FN-16, END-10 | `r04_r05` |
 | 6 | Child of `map` that returns `ref` † | Silent: MAP-7 to MAP-10 have no word on references. Assumed: the entry observes the endpoint as a reader would; `delta_value` holds the entries whose target ticked | - | `r06` |
 | 7 | Result of `switch` or temporal `if` at a flip | Samples: one tick with the held value, also where both branches give one connection; a repeat of the selector: nothing; selector lost: woken once, no tick. Every collection, tuple and struct: all of the new target updated, removed = held before the cycle less held now, at every depth (section 4.1). A list's size only where it differs; two equal sets give a tick that names no change | CTRL-13, CTRL-2 | `r07` (3) |
-| 8 | `ref` through `ref` | A relay that returns its `ref` parameter samples as it runs: `[1,2,3,11,12]`. An ordinary input given a `ref` result and returned follows: `[1,10,11]`. A sampled copy of a selection does not follow the key † (ruled, section 9; one more word is awaited, OPEN.md C17; the prototype had it follow). No `ref<ref<T>>` | FN-16, TYPE-12 | `r08` |
+| 8 | `ref` through `ref` | A relay that returns its `ref` parameter samples as it runs: `[1,2,3,11,12]`. An ordinary input given a `ref` result and returned follows: `[1,10,11]`. A designation taken from a selection is weak: when the entry goes away it designates nothing, and the returning key is a new endpoint (the owner, OPEN.md C17; the prototype still had it follow the key). No `ref<ref<T>>` | FN-16, TYPE-12, END-10 | `r08` |
 | 9 | Absent | Never written, or `invalidate(out)`: `valid(param)` false, reader not valid and silent; clearing wakes an active follower once, `modified` false. Empty designation: a valid reference to nothing. A `ref` parameter is passive to its target: `[1,_,_]` | TIME-10, FN-16 | `r09` (2) |
 | 10 | In a struct or collection | No type holds one (TYPE-12). A list literal of connections: each element its own link; one re-pointed, the other reports in place | TYPE-12 | `r10` |
-| 11 | Kept across cycles | Not in `state` (TYPE-12). A relay's saved designation expires with its entry for good; expiry wakes no follower; the first write after wakes the follower once, the reader stays silent; the key back or the slot reused never reaches it | END-10 | `r11` (3 scripts) |
+| 11 | Kept across cycles | Not in `state` (TYPE-12). The designation that a relay's `ref` result keeps is weak: with its entry it goes away, designates nothing from then on and never dangles; expiry wakes no follower; the first write after wakes the follower once, the reader stays silent; the key back or the slot reused never reaches it | END-10 | `r11` (3 scripts) |
 | 12 | Target dies in the cycle | Moves away as the old one dies: one tick, the new value. Moves to an entry removed then: woken once. Removed and restored in one evaluation: no change of membership | END-4, END-5 | `r12` |
 | 13 | In a feedback † | No source text writes one (TIME-2). It "delivers what that input observes one smallest step later" (CSVC-5): the value crosses, the designation does not (inference) | CSVC-5 | `r13` |
 | 14 | Reference changes and target ticks | One tick, the new target's value; the old one's tick is not seen; old ticks and new has no value: woken once | CTRL-13, END-4 | `r14` |
@@ -226,8 +226,9 @@ against 113), and wins from about three where a change moves watches or the chai
 
 ## 9. Decisions for the owner
 
-**Ruled (170601), against item 4.** A sampled copy does not follow a key that comes back: a saved entry expires for good
-(END-10). The selection it was taken from does.
+**Settled by the owner, against the recommendation of item 4** (OPEN.md C17). A designation is weak. When its endpoint goes away it
+designates nothing, it never dangles, and a key that comes back is a new endpoint (END-10; hgraph's TS-23). A selection `d[k]`
+keeps no reference: it selects anew when the key returns (TIME-10).
 
 1. **A `map` child that returns `ref`** (rules silent). `fn child(key: str, n: i64, a: f64, b: f64) -> f64 => pick(key == "a", a, b)`,
    `let r = map(child, ks, a, b)`; `a` ticks. a) `delta_value(r)` holds the keys whose child designates `a`; b) a compile error;
@@ -238,9 +239,9 @@ against 113), and wins from about three where a change moves watches or the chai
    value (version 2 as written). Recommend a: FN-16 speaks of "another endpoint".
 3. **A child held, not valid in the new target.** `let q = if go { b } else { a }` over `list<i64, 2>`; `a` holds an ask, `b` none.
    a) the ask is removed in the delta, as a key of a `dict` is; b) nothing removed. **Answered: a** (OPEN.md C16).
-4. **A sampled copy of a logical designation.** `sample_reference(take, select_entry(key, book))`; `book["a"]` is removed and returns.
-   a) the copy follows the key, as its source does; b) it froze at the entry and has expired (END-10). Recommend a: a designation
-   is a value and a copy is equal to it; b makes expiry depend on who made it.
+4. **A designation taken from a selection.** `sample_reference(take, select_entry(key, book))`; `book["a"]` is removed and returns.
+   a) it follows the key, as the selection does; b) it named the entry and has gone away with it (END-10). The study recommended a.
+   **Answered: b.**
 5. **Keys after a change of branch that gives no tick. Answered:** there is no such change. The owner has dropped the option
    (OPEN.md C18, hgl_spec#648); a change of endpoint always gives the whole difference, removals included.
 

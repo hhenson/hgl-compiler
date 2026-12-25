@@ -204,7 +204,7 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   step below (F10, RED-5). Each pair holds a bit: a valid member lies below it. Pass-through and `zero` go by that bit, never by what `f`
   gave (C7, RED-2).
 - **Ruled (170601).** A pair holds two bits: "waits" and "ran and gave none" differ (RED-2; `dynamic-children.md` section 4).
-- **A designation** is a list of steps from a root: a field; a table entry `(slot, gen)`, which expires for good (END-10); a list position,
+- **A designation** is a list of steps from a root: a field; a table entry `(slot, gen)`, which is weak: once the entry goes away it designates nothing, and a returning key is a new entry (END-10); a list position,
   also counted from the end, which is logical: empty while the list does not reach it, and following the list as it grows (C4, FN-16,
   IDX-6). `books[v][s]` is two entry steps.
 - **One resolver a reference** (`references.md`, its form S; C3, C4, C11). The plan builder puts a resolver piece after the source of a

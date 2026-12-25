@@ -2,8 +2,8 @@
 
 The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five that the owner has
 answered (25 December): what a program means, or how one works with the system; **B** eighteen, ruled by the architect (comment 170601 on
-hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14, 16 and 18 are answered by the owner, 17 is open, the
-rest is taken as proposed, so that the owner can object. **D** is the list of differences from hgraph. No slice of PLAN.md
+hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14 and 16 to 18 are answered by the owner, the rest
+is taken as proposed, so that the owner can object. **D** is the list of differences from hgraph. No slice of PLAN.md
 waits for an answer.
 Settled and not asked again: the order by rank is promised (the owner, 21 December: "what is visible depends on rank
 ordering, anything at the same rank is non-deterministic"); inside a rank the order is the wiring's and no program may
@@ -79,22 +79,17 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 13. Yes, but the owner validates each case: where hgraph and a rule differ, hgl-rust follows the rule and the case joins the list of differences (part D) with its program. It counts as settled only after that, since the rule may be the bad one.
 14. Time is given at ingress, in the cycle that takes the value, and engine time never goes back. Back-pressure is the queue and its limits, by the engine's rules (DESIGN.md 14).
 
-### Answered by the owner (25 December): 16 and 18, references and branches
+### Answered by the owner (25 December): 16 to 18, references and branches
 16. Yes: a child that the new target lacks is removed in the delta, for a list, a tuple and a struct as for a `dict`, at every depth (hgl_spec#648). `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
+17. A designation is weak. When its endpoint goes away it designates nothing, and it never dangles. A key that comes back is a new endpoint and does not bring the reference back (END-10, and hgraph's TS-23, as they stand). A selection `d[k]` is no kept reference: it selects anew when the key returns (TIME-10).
 18. Falls away: the option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (`648.v1` on hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
 
 ### 15 to 42: only where hgl-rust would differ from hgraph
-The text is that of comment 172630, for the owner; name a number to change it. 16 and 18 are answered above and **17 is
-open**. The others are taken as proposed. Each has what hgraph does today (read at `2fbf6ec83`;
-the places in its source are in the comment), the proposal and one example.
+The text is that of comment 172630, for the owner; name a number to change it. 16 to 18 are answered above. The others
+are taken as proposed. Each has what hgraph does today (read at `2fbf6ec83`; the places in its source are in the comment),
+the proposal and one example.
 
 **Names.** `dict` is TSD, `list<V, N>` is TSL, `ref` is REF. An *adaptor* is hgraph's `service_adaptor_impl` with its push source and sink. A *link* is new: an adaptor between two of our own processes. A *recording* is what `record` writes and `replay` reads.
-
-#### References and branches
-
-**17. A saved copy of a selection. Open: one more word from the owner is awaited.**
-- *As written, and as in hgraph:* the copy does not follow the key. A saved dictionary entry expires for good, and the key coming back is a new target (END-10). The selection it was taken from does follow.
-- The design goes by this until the owner says otherwise; no slice waits for it.
 
 #### Types and native code
 

@@ -40,13 +40,14 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
 22. Where hgraph and a rule differ, the owner validates each case, since the rule may be the bad one.
 23. A change from one endpoint to another always gives the whole difference, lost keys and children as removed. `if` has no
     option to leave the tick out (hgl_spec#648).
+24. A designation is weak: when its endpoint goes away it designates nothing, and a key that comes back is a new endpoint.
 
 ## The design
 
 - [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
 - [PLAN.md](PLAN.md): the slices in order, each with its tests and budgets
-- [OPEN.md](OPEN.md): the owner's answers, the architect's eighteen rulings, what is taken as proposed, the one point that is
-  open, and the list of differences from hgraph
+- [OPEN.md](OPEN.md): the owner's answers, the architect's eighteen rulings, what is taken as proposed, and the list of
+  differences from hgraph
 
 Where a study and DESIGN.md differ, DESIGN.md holds.
 
