@@ -30,12 +30,15 @@
 //! falls to the value code's writer (`statements`, `expressions`), which
 //! reports each form it does not write.
 
+use crate::runtime;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
 use super::Emitter;
+use super::graphs::WIRING;
+use super::names;
 use super::reasons;
 use super::statements::Scope;
 
@@ -271,6 +274,39 @@ impl Emitter<'_> {
             Some(constant) => constant,
             None => self.missing_reason(at, reasons::with(&reasons::CONSTANT_CONNECTION, &[&ty])),
         }
+    }
+
+    /// The connection of what is left out (UNIT-8, TYPE-5): `value`, the
+    /// default, of type `held`, as a constant of `ty`. A default of null
+    /// that no literal shows, a function's result among them, is known when
+    /// the graph is built, and gives a connection that is never valid.
+    pub(super) fn default_constant(
+        &mut self,
+        ty: &Type,
+        held: &Type,
+        value: &str,
+        at: Location,
+    ) -> String {
+        if !matches!(held, Type::Nullable(_)) {
+            return self.temporal_constant(ty, value, at);
+        }
+        let (Some(schema), Some(written)) =
+            (self.temporal_schema(ty, at), self.written_type(held, at))
+        else {
+            return "0".into();
+        };
+        let known = names::temporary("default", self.temporary());
+        // TYPE-14: that of an `atomic<V>?` is held to the V.
+        let given = if matches!(ty, Type::Nullable(_)) {
+            known.clone()
+        } else {
+            format!("*{known}")
+        };
+        let constant = self.temporal_constant(ty, &given, at);
+        format!(
+            "::{}::left_out<{schema}, {written}>({WIRING}, {value}, [&](const {written}& {known}) {{ return {constant}; }})",
+            runtime::NAMESPACE
+        )
     }
 
     /// The C++ type of what a publication to a temporal value of `ty`

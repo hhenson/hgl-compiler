@@ -11,6 +11,8 @@
 #pragma once
 
 #include <hglrt/collections.h>
+#include <hglrt/control.h>
+#include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/sources.h>
@@ -51,8 +53,10 @@ hgraph::Port<void> structural_list(hgraph::Wiring& wiring, std::vector<hgraph::W
 void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts,
                           std::span<const hgraph::Value> keys);
 
-/// The growing list whose elements are those of the fixed list `parts`.
-hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts);
+/// The growing list whose elements are those of the fixed list `parts`. `keys`,
+/// where given, ticks as the keys of a dictionary in one of them change.
+hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts,
+                                 const hgraph::WiringPortRef* keys);
 
 /// The node of a dictionary made of connections ([`made_dictionary`]).
 template <class K, class V, std::size_t N>
@@ -74,6 +78,24 @@ struct MadeDictionary {
     }
 };
 
+/// [`MadeDictionary`] of values with a dictionary in them. `moved` ticks as the
+/// keys of one change, which the value need not (SET-1).
+template <class K, class V, std::size_t N>
+struct MadeDictionaryKeyed {
+    using Made = MadeDictionary<K, V, N>;
+    static constexpr auto name = "hgl.made_dictionary_keyed";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(hgraph::Out<typename Made::Schema> out) { Made::start(std::move(out)); }
+
+    static void eval(hgraph::In<"parts", hgraph::TSL<V, N>, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Scalar<"keys", configured<list<K>>> keys,
+                     hgraph::In<"moved", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<typename Made::Schema> out) {
+        Made::eval(std::move(parts), std::move(keys), std::move(out));
+    }
+};
+
 } // namespace detail
 
 /// `Quote(bid: bid, ask: ask)` and `(bid, ask)` given connections (TYPE-5,
@@ -92,6 +114,17 @@ hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
         (add.template operator()<I>(parts), ...);
     }(std::index_sequence_for<P...>{});
     return detail::structural<S>(wiring, std::move(children));
+}
+
+/// The field of the schema `S` that a constructor leaves out, whose default is
+/// `value` (TYPE-5): `constant` of it, or, where it is null, "a child that is
+/// never valid". `T` is the nullable the default is held as.
+template <class S, class T, class F>
+hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
+    if (!value) {
+        return never<S>(wiring);
+    }
+    return constant(value);
 }
 
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
@@ -123,8 +156,21 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<hgrap
         using Whole = schema_value_t<hgraph::TSL<C>>;
         return constant<Whole, hgraph::TSL<C>>(wiring, Whole{});
     }
+    std::vector<hgraph::Port<void>> moved;
+    if constexpr (key_ticks::KeyTicks<C>::any) {
+        for (const auto& child : children) {
+            moved.push_back(key_ticks::KeyTicks<C>::of(wiring, hgraph::Port<C>{wiring, child}));
+        }
+    }
     const auto parts = detail::structural_list<C>(wiring, std::move(children)).erased();
-    return hgraph::Port<void>{wiring, detail::grown_list(wiring, parts)}.template as<hgraph::TSL<C>>();
+    const auto grown = [&] {
+        if (moved.empty()) {
+            return detail::grown_list(wiring, parts, nullptr);
+        }
+        const auto keys = key_ticks::all_key_ticks(wiring, moved).erased();
+        return detail::grown_list(wiring, parts, &keys);
+    }();
+    return hgraph::Port<void>{wiring, grown}.template as<hgraph::TSL<C>>();
 }
 
 /// `["bid": bid, "ask": ask]` with ordinary keys and a value that is a
@@ -150,8 +196,13 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     // The node reads one part for each key held, so a part past them, for a
     // key written twice, only fills the input.
     parts.resize(N, parts.front());
-    return hgraph::wire<detail::MadeDictionary<K, V, N>>(
-        wiring, detail::structural<hgraph::TSL<V, N>>(wiring, std::move(parts)), configured<list<K>>{std::move(held)});
+    const auto whole = detail::structural<hgraph::TSL<V, N>>(wiring, std::move(parts));
+    if constexpr (key_ticks::KeyTicks<V>::any) {
+        return hgraph::wire<detail::MadeDictionaryKeyed<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)},
+                                                                 key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole));
+    } else {
+        return hgraph::wire<detail::MadeDictionary<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)});
+    }
 }
 
 } // namespace hglrt

@@ -1,0 +1,194 @@
+module demo.keyed_field_places
+
+# TYPE-9: where the target writes a struct with a dictionary and a set as fields:
+# a branch, a reference, an entry, a list, a state, a lifted call, and what a
+# service gives (SVC-5, hgl-compiler#2834).
+
+struct Listener {
+    streams: dict<i64, i64>
+    seen: set<i64>
+    failure: str
+}
+
+fn made(n: i64) -> Listener {
+    when { return delta<Listener>(streams: delta<dict<i64, i64>>(updated: [n: n]), seen: delta<set<i64>>(added: [n])) }
+}
+
+fn full(n: i64) -> Listener { when { return Listener(streams: [n: n], seen: [n], failure: "f") } }
+fn chosen(c: bool, n: i64) -> Listener { if c { return made(n) } else { return full(n) } }
+
+fn re(l: Listener) -> ref Listener { when valid(l) { return l } }
+fn refd(n: i64) -> Listener => re(made(n))
+fn per(keys: dict<str, i64>) -> dict<str, Listener> => map(full, keys)
+fn picked(keys: dict<str, i64>) -> dict<i64, i64> => per(keys)["a"].streams
+fn book(step: i64) -> dict<str, Listener> {
+    inject out
+    when {
+        if step == 0 { out = ["a": Listener(streams: [1: 1], seen: [1], failure: "x")] }
+        if step == 1 { out = delta<dict<str, Listener>>(updated: ["a": delta<Listener>(streams: delta<dict<i64, i64>>(removed: [1]))]) }
+        if step == 2 {
+            out = delta<dict<str, Listener>>(removed: ["a"])
+            out = delta<dict<str, Listener>>(updated: ["a": delta<Listener>(seen: delta<set<i64>>(added: [2]))])
+        }
+        if step == 3 { out = delta<dict<str, Listener>>(updated: ["b": delta<Listener>(failure: "y")]) }
+        if step == 4 { out = delta<dict<str, Listener>>(removed: ["a"]) }
+    }
+}
+
+fn told(b: dict<str, Listener>) -> str {
+    when modified(b) {
+        var s = ""
+        for k, c in delta_value(b).updated { s += format("{}: {} {} {}; ", k, c.streams, c.seen, c.failure) }
+        return format("{}{}", s, delta_value(b).removed)
+    }
+}
+
+fn books(step: i64) -> str => told(book(step))
+fn look(b: dict<str, Listener>) -> str {
+    when {
+        return format("{}{} {}{}{} {}{}", valid(b["a"]), all_valid(b["a"]), valid(b["a"].streams), modified(b["a"].streams), valid(b["a"].streams[1]), valid(b["a"].seen), modified(b["a"].seen))
+    }
+}
+
+fn looked(step: i64) -> str => look(book(step))
+fn sum(b: dict<str, Listener>) -> i64 {
+    when all_valid(b["a"]) {
+        var t = 0
+        for k, v in b["a"].streams { t += v }
+        for v in b["a"].seen { t += 10 * v }
+        return t
+    }
+}
+
+fn sums(step: i64) -> i64 => sum(book(step))
+fn deltas(b: dict<str, Listener>) -> str { when modified(b["a"].streams) { return format("{}", delta_value(b["a"].streams)) } }
+fn deltad(step: i64) -> str => deltas(book(step))
+fn list_of(l: list<Listener, 1>) -> i64 { when valid(l[0].streams[1]) { return l[0].streams[1] } }
+
+fn held(l: Listener) -> dict<i64, i64> {
+    state last: Listener = Listener(streams: {:}, seen: {,}, failure: "")
+    when all_valid(l) {
+        last = l
+        return last.streams
+    }
+}
+
+const fn whole(l: Listener) -> str => format("{} {}", l.streams, l.failure)
+fn lifted(n: i64) -> str => whole(full(n))
+
+test in_a_branch {
+    assert eval chosen(c: [true, _, false], n: [1, 2]) == [made_of(1), made_of(2), Listener(streams: [2: 2], seen: [2], failure: "f")]
+}
+
+const fn made_of(n: i64) -> delta<Listener> => delta<Listener>(streams: delta<dict<i64, i64>>(updated: [n: n]), seen: delta<set<i64>>(added: [n]))
+
+test by_reference {
+    assert eval refd(n: [1]) == [made_of(1)]
+}
+
+test mapped_to {
+    assert eval picked(keys: [["a": 1], ["a": 2]]) == [[1: 1], [2: 2]]
+}
+
+test an_entrys_changes {
+    assert eval books(step: [0, 1, 2, 3, 4]) == ["a: delta<dict<i64, i64>>(updated: {1: 1}) delta<set<i64>>(added: {1,}) x; {,}", "a: delta<dict<i64, i64>>(removed: {1,}) null null; {,}", "a: null delta<set<i64>>(added: {2,}, removed: {1,}) null; {,}", "b: null null y; {,}", "{\"a\",}"]
+}
+
+test an_entrys_endpoints {
+    assert eval looked(step: [0, 1, 2, 4]) == ["truetrue truetruetrue truetrue", "truetrue truetruefalse truefalse", "truefalse falsefalsefalse truetrue", "falsefalse falsefalsefalse falsefalse"]
+}
+
+test an_entrys_loops {
+    assert eval sums(step: [0, 1]) == [11, 10]
+}
+
+test an_entrys_delta {
+    assert eval deltad(step: [0, 1, 3]) == ["delta<dict<i64, i64>>(updated: {1: 1})", "delta<dict<i64, i64>>(removed: {1,})", _]
+}
+
+test in_a_list {
+    assert eval list_of(l: [[Listener(streams: [1: 4], seen: [], failure: "")]]) == [4]
+}
+
+test held_in_a_state {
+    assert eval held(l: [Listener(streams: [1: 4], seen: [], failure: "")]) == [[1: 4]]
+}
+
+test lifted_whole {
+    assert eval lifted(n: [2]) == ["{2: 2} f"]
+}
+
+export subscribe listen(on: i64) -> Listener
+export feed fed_in() -> Listener
+fn at(n: i64) -> Listener => full(n)
+fn all(keys: set<i64>) -> dict<i64, Listener> => map(at, numbered(keys))
+fn numbered(keys: set<i64>) -> dict<i64, i64> {
+    when modified(keys) {
+        var next: dict<i64, i64> = {:}
+        for k in keys { next[k] = k }
+        return next
+    }
+}
+
+# Gives the dictionary alone: `failure` stays unset.
+fn counted(keys: set<i64>) -> dict<i64, Listener> {
+    when modified(keys) {
+        var next: dict<i64, delta<Listener>> = {:}
+        for k in delta_value(keys).added { next[k] = delta<Listener>(streams: delta<dict<i64, i64>>(updated: [k: k])) }
+        return delta<dict<i64, Listener>>(updated: next)
+    }
+}
+
+adaptor desk serves listen, fed_in {
+    listen = all(listen.keys)
+    fed_in = full(4)
+}
+
+# The same result with no struct around it.
+export subscribe bare(on: i64) -> dict<i64, i64>
+fn bares(keys: set<i64>) -> dict<i64, dict<i64, i64>> {
+    when modified(keys) {
+        var next: dict<i64, delta<dict<i64, i64>>> = {:}
+        for k in delta_value(keys).added { next[k] = delta<dict<i64, i64>>(updated: [k: k]) }
+        return delta<dict<i64, dict<i64, i64>>>(updated: next)
+    }
+}
+
+fn bare_mapped(on: i64) -> dict<i64, i64> => map(twice, bare(on))
+adaptor some serves listen, bare {
+    bare = bares(bare.keys)
+    listen = counted(listen.keys)
+}
+
+fn streams(on: i64) -> dict<i64, i64> => listen(on).streams
+const fn twice(x: i64) -> i64 => x * 2
+fn mapped(on: i64) -> dict<i64, i64> => map(twice, listen(on).streams)
+fn failing(on: i64) -> str => listen(on).failure
+fn fed(on: i64) -> set<i64> => fed_in().seen
+fn fanned(ks: dict<str, i64>) -> dict<str, dict<i64, i64>> => map(streams, ks)
+
+test a_subscriptions_result {
+    bind desk
+    assert eval streams(on: [3]) == [_, [3: 3]]
+    assert eval mapped(on: [3]) == [_, [3: 6]]
+    assert eval failing(on: [3]) == [_, "f"]
+    assert eval fanned(ks: [["a": 3, "b": 4]]) == [_, ["a": [3: 3], "b": [4: 4]]]
+}
+
+test a_feeds_result {
+    bind desk
+    assert eval fed(on: [3]) == [[4]]
+}
+
+test as_a_dictionary_alone_does {
+    bind some
+    assert eval bare_mapped(on: [3, _, 5]) == [_, [3: 6], delta<dict<i64, i64>>(removed: [3]), delta<dict<i64, i64>>(updated: [5: 10])]
+}
+
+test a_result_given_in_part {
+    bind some
+    assert eval mapped(on: [3, _, 5]) == [_, [3: 6], delta<dict<i64, i64>>(removed: [3]), delta<dict<i64, i64>>(updated: [5: 10])]
+    assert eval failing(on: [3]) == []
+}
+
+# eval-run: compiler, 14 tests: A struct with a dictionary and a set in each place of a temporal value, a service's result among them (#2834)
