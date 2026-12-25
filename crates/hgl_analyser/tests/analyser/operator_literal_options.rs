@@ -329,16 +329,17 @@ fn a_typed_input_keeps_its_binding_beside_a_contextual_argument() {
     }
 }
 
-/// GEN-7 admits generic-dependent literals. The unrelated fully concrete
-/// call inside a generic declaration retains its existing request.
+/// GEN-5, GEN-6, GEN-7: a literal in a generic declaration's body takes the
+/// selected candidate's type, in a generic-dependent call and in a fully
+/// concrete one, with or without a defaulted option (#3065).
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn generic_literal_calls_are_admitted_without_changing_concrete_body_calls() {
-    for (index, body) in [
+fn literal_calls_in_generic_bodies_are_admitted_with_or_without_an_option() {
+    for body in [
         "const fn observed<V>(items: list<V>, seed: V) -> V requires V in {i64, f64} => op(items, seed) + op(items, 1)",
         "fn observed<V>(items: list<V>, seed: V) -> V requires V in {i64, f64} => op(items, seed) + op(items, 1)",
         "const fn observed<V>(unused: V) { let picked = op([1.5, 2.0], 1) }",
-    ].into_iter().enumerate() {
+    ] {
         for option in [false, true] {
             let generic = if option {
                 ", const on: bool = true"
@@ -350,21 +351,7 @@ fn generic_literal_calls_are_admitted_without_changing_concrete_body_calls() {
                 "module m\noperator op<L, C{generic}>(items: C, zero: L? = null) -> L\nimpl const fn op<V{generic}>(items: list<V>, zero: V? = null) -> V{requires} => items[0]\n{body}\n"
             );
             let checked = check(&[("m.hgl", &source)]);
-            assert_eq!(
-                checked.rejected, option && index == 2,
-                "{body}/{option}: {}",
-                checked.report
-            );
-            if option && index == 2 {
-                assert!(
-                    checked
-                        .findings
-                        .iter()
-                        .any(|f| f.code == "operator/operator.no_candidate"),
-                    "{}",
-                    checked.report
-                );
-            }
+            assert!(!checked.rejected, "{body}/{option}: {}", checked.report);
         }
     }
 }
@@ -1105,5 +1092,81 @@ fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
         ),
     ] {
         one(body, &[expected]);
+    }
+}
+
+/// CTRL-10, GEN-2b, FN-17: an `if` that may be null is a `T?` beside a
+/// callback, whether its null is written or is the `else` it leaves out, and
+/// wherever it stands in an aggregate. The guard refuses the `i64` that its
+/// other branch is alone (#3065).
+#[test]
+fn a_conditional_beside_a_callback_keeps_its_null_branch() {
+    let declared = concat!(
+        "operator probe<T>(f: const fn(T) -> bool, x: T) -> bool\n",
+        "impl const fn probe<T>(f: const fn(T) -> bool, x: T) -> bool requires !(T == i64) => f(x)\n",
+        "operator each<T>(f: const fn(T) -> bool, x: list<T>) -> bool\n",
+        "impl const fn each<T>(f: const fn(T) -> bool, x: list<T>) -> bool requires !(T == i64) => f(x[0])\n",
+    );
+    for (call, admitted) in [
+        ("probe(fn(a) => true, if c { v })", true),
+        ("probe(fn(a) => true, if c { v } else { null })", true),
+        ("probe(fn(a) => true, if c { null } else { v })", true),
+        ("probe(fn(a) => true, if c { v } else if !c { 1 })", true),
+        ("probe(fn(a) => true, if c { 1 })", true),
+        ("probe(fn(a) => true, if c { 1 } else { null })", true),
+        ("each(fn(a) => true, [if c { v }])", true),
+        // Neither branch is null: `T` is `i64`, which the guard refuses.
+        ("probe(fn(a) => true, if c { v } else { 1 })", false),
+        ("each(fn(a) => true, [if c { v } else { 1 }])", false),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn use_it(c: bool, v: i64) -> bool => {call}\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-2b, EXPR-5, TYPE-14: a later argument types an earlier one's integer
+/// literals and leaves the rest of its type, so a `T?` it decided is no `T`
+/// for the `T` that follows (#3065).
+#[test]
+fn a_later_argument_types_literals_without_dropping_their_null() {
+    let declared = concat!(
+        "operator pair<T>(f: const fn(T) -> bool, x: T, y: T) -> bool\n",
+        "impl const fn pair<T>(f: const fn(T) -> bool, x: T, y: T) -> bool => f(x)\n",
+        "operator seeded<T>(f: const fn(T) -> bool, x: list<T>, y: T) -> bool\n",
+        "impl const fn seeded<T>(f: const fn(T) -> bool, x: list<T>, y: T) -> bool => f(y)\n",
+    );
+    for (call, admitted) in [
+        ("pair(fn(a) => true, if c { 1 } else { null }, v)", true),
+        ("pair(fn(a) => true, [1, null], [v])", true),
+        (
+            "pair(fn(a) => true, (if c { 1 } else { null }, \"a\"), (v, \"b\"))",
+            true,
+        ),
+        ("seeded(fn(a) => true, [1, null], v)", true),
+        // The literal takes the decided `f64`, bare or beside a `?`.
+        ("pair(fn(a) => true, [1], [w])", true),
+        ("pair(fn(a) => true, if c { 1 }, if c { w })", true),
+        // An `i64?` takes no `f64`.
+        ("pair(fn(a) => true, if c { 1 }, w)", false),
+        ("seeded(fn(a) => true, [1, null], w)", false),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn use_it(c: bool, v: i64, w: f64) -> bool => {call}\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
     }
 }
