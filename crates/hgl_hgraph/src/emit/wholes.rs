@@ -17,9 +17,9 @@
 //! property `value`, a `W?`"). It is no `TS<Optional<V>>`, the form of
 //! `Quote?`, whose delta is by parts.
 //!
-//! Each is a part of a list or a dictionary too, published whole there. A
-//! trace of a list or a dictionary that holds an atomic is not written
-//! ([`holds_atomic`], hgl-compiler#1429).
+//! Each is a part of a list or a dictionary too, published whole there, and
+//! a trace of either names that delta beside the value it holds
+//! (`tests::held_and_delta`).
 
 use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{NamedKind, Type};
@@ -67,21 +67,6 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// True where `ty` is an atomic of a nullable composite.
 fn optional(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
-}
-
-/// True where `ty` is a list or a dictionary whose element or value is an
-/// atomic, or another such at any depth. Its C++ value is the payload's
-/// (`composites`), so a trace of it, which is of the C++ type, would take
-/// the payload's own delta, part by part, for an entry's, which is the whole
-/// payload (TYPE-16: "`atomic<V>`: V"); the endpoint's delta says so
-/// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
-pub(super) fn holds_atomic(ty: &Type) -> bool {
-    match ty {
-        Type::Dict { value: part, .. } | Type::List { element: part, .. } => {
-            matches!(**part, Type::Atomic(_)) || holds_atomic(part)
-        }
-        _ => false,
-    }
 }
 
 impl Family for Wholes {
