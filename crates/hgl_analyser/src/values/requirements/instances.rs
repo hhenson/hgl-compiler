@@ -2,6 +2,8 @@
 //! makes, the `requires` of every instance they reach, and the reports at
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::instance_set::called_or_referenced;
 use crate::values::{self, lifting};
@@ -27,6 +29,35 @@ pub(in crate::values) struct Made {
     pub(super) at: Location,
     /// A concrete forwarding path that exposed this call to the walk.
     pub(super) via: Option<Rc<MakingPath>>,
+}
+
+/// What a call gives its callee's generic parameters, and its type packs.
+type Given<'a> = (&'a [Argument], &'a [hir::TypePackArgument]);
+
+impl Made {
+    fn given(&self) -> Given<'_> {
+        (&self.generics, &self.type_packs)
+    }
+}
+
+/// What `made` gives each generic parameter of its callee, `detail`, and
+/// each type pack. GEN-10c: a struct's application writes the types its
+/// pack takes among its arguments; here each parameter has its own, and
+/// the pack has its types.
+fn made_arguments<'a>(
+    detail: &Detail,
+    made: &'a Made,
+) -> (Cow<'a, [Argument]>, Cow<'a, [hir::TypePackArgument]>) {
+    match detail {
+        Detail::Struct(read) => (
+            read.slotted(&made.generics),
+            Cow::Owned(crate::key_types::struct_packs(read, &made.generics)),
+        ),
+        _ => (
+            Cow::Borrowed(&made.generics[..]),
+            Cow::Borrowed(&made.type_packs[..]),
+        ),
+    }
 }
 
 /// The compile-time arguments a call gives, as read for its instance.
@@ -337,11 +368,11 @@ pub(in crate::values) fn instances_hold(
                 .get(declaration)
                 .is_some_and(Option::is_some)
     };
-    let checks_instance = |callee, generics: &[Argument], test_candidates| {
+    let checks_instance = |callee, (generics, type_packs): Given<'_>, test_candidates| {
         reaching.contains(&callee)
             || test_body(callee, test_candidates)
             || generics.contains(&Argument::NoResult)
-            || crate::signals::binds_signal(generics)
+            || crate::signals::binds_signal(generics, type_packs)
             || generic_value_labels.contains(&callee)
             || has_graph_return_check(program, callee)
     };
@@ -352,7 +383,7 @@ pub(in crate::values) fn instances_hold(
     let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
     for mut made in given
         .into_iter()
-        .filter(|made| checks_instance(made.callee, &made.generics, made.test_candidates))
+        .filter(|made| checks_instance(made.callee, made.given(), made.test_candidates))
         // GEN-3: a call whose `requires` does not hold makes no instance,
         // so its body is not read for it. A second report from that body
         // would cascade from the first (ERR-9: "Do not demand cascaded
@@ -471,7 +502,7 @@ pub(in crate::values) fn instances_hold(
             let recheck_told = recheck_indices
                 || recheck_values
                 || recheck_tests
-                || crate::signals::binds_signal(&made.generics);
+                || crate::signals::binds_signal(&made.generics, &made.type_packs);
             // CTRL-6: a label that names a generic value parameter
             // (CTRL-12) comes to the value this call passes only in the
             // instance (GEN-13); judge the labels there.
@@ -500,8 +531,9 @@ pub(in crate::values) fn instances_hold(
             // actual members of the pack supplied by the making call.
             let inputs = made_inputs(&made);
             let declared = own(made.callee);
+            let (generics, given_packs) = made_arguments(&unit.details[made.callee.1], &made);
             let map: Vec<(Location, &Argument)> =
-                declared.iter().copied().zip(&made.generics).collect();
+                declared.iter().copied().zip(generics.iter()).collect();
             let chain = InstanceChain {
                 made: &made,
                 from: &root_calls,
@@ -522,13 +554,13 @@ pub(in crate::values) fn instances_hold(
                 }
                 continue;
             }
-            let enclosing_packs = match &program.modules[made.callee.0].details[made.callee.1] {
+            let enclosing_packs = match &unit.details[made.callee.1] {
                 Detail::Callable(signature) => &signature.generics[..],
                 Detail::Struct(read) => &read.generics[..],
                 _ => &[],
             };
             let enclosing_packs =
-                values::dependent_packs::PackTypes::new(enclosing_packs, &made.type_packs);
+                values::dependent_packs::PackTypes::new(enclosing_packs, &given_packs);
             let mut delta_reports = Diagnostics::new();
             crate::type_values::instance_deltas(
                 program,
@@ -546,10 +578,11 @@ pub(in crate::values) fn instances_hold(
             let type_reports =
                 written_type_reports(program, &made, |ty| enclosing_packs.project(ty, &map).ok());
             if type_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in type_reports.as_slice() {
-                    emit_instance_report(report.clone(), &paths, diagnostics);
-                }
+                emit_type_reports(
+                    &type_reports,
+                    &chain.paths(program, &root_calls),
+                    diagnostics,
+                );
                 continue;
             }
             let mut key_reports = Diagnostics::new();
@@ -1049,7 +1082,7 @@ pub(in crate::values) fn instances_hold(
                     }
                 }
                 let child_calls = untold(&told, &key, &making);
-                if checks_instance(callee, &generics, test_candidates)
+                if checks_instance(callee, (&generics, &type_packs), test_candidates)
                     && !child_calls.is_empty()
                     && seen.insert(key)
                 {
@@ -1257,12 +1290,53 @@ fn written_type_reports(
         values::instance_types::instance_types(
             program,
             made.callee,
-            &made.generics,
+            (&made.generics, &made.type_packs),
             project,
             &mut reports,
         );
     }
     reports
+}
+
+/// Reports what [`written_type_reports`] found at each outer making call.
+fn emit_type_reports(
+    reports: &Diagnostics,
+    paths: &[Vec<MakingCall>],
+    diagnostics: &mut Diagnostics,
+) {
+    for report in reports.as_slice() {
+        let paths = untold_type_paths(paths, report, diagnostics);
+        emit_instance_report(report.clone(), &paths, diagnostics);
+    }
+}
+
+/// The `paths` whose outer call is not yet told `report`, one for each
+/// such call. ERR-9: one fault is reported once, though the type a
+/// construction writes and the construction both make the instance, and
+/// though reading a pack's entries told the `signal` of the call before.
+fn untold_type_paths(
+    paths: &[Vec<MakingCall>],
+    report: &Diagnostic,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<MakingCall>> {
+    let signal = report.code == Code::Catalogued(codes::SIGNAL_POSITION);
+    // `Duo<i64>` and the construction `Duo<i64>()` begin at one place.
+    let start = |at: Location| (at.file, at.span.start);
+    let mut outer = HashSet::new();
+    paths
+        .iter()
+        .filter(|path| {
+            path.last().is_none_or(|call| {
+                outer.insert(start(call.at))
+                    && !diagnostics.as_slice().iter().any(|existing| {
+                        existing.code == report.code
+                            && start(existing.primary) == start(call.at)
+                            && (signal || existing.message == report.message)
+                    })
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Report the instance's rejection once at each outer making call.

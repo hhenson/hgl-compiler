@@ -148,6 +148,173 @@ fn n4(bid: f64, tick: signal? = null) -> f64 => local(tick, bid)
     );
 }
 
+/// TYPE-12: a `signal` is no result, no part of another type and no const
+/// value, so an instance whose signature gives it such a place rejects at
+/// the call. A whole input is one, and so is an input of a function type
+/// (FN-17) (#3113).
+#[test]
+fn a_signal_in_a_signature_rejects_at_the_call() {
+    assert_eq!(
+        findings(
+            "\
+fn on(t: signal) -> bool { when modified(t) { return true } }
+fn silent<T>(x: T) -> T { when valid(x) { return } }
+fn listed<T>(x: T) -> list<T> => []
+fn option<T>(x: T, y: list<T>? = null) -> i64 => 1
+fn configured<T>{y: list<T>? = null}(x: T) -> i64 => 1
+fn fixed<T>(x: T, const y: T? = null) -> i64 => 1
+fn whole<T>(x: T, y: T? = null) -> i64 => 1
+fn applied<T>(x: T, given: fn(T) -> bool) -> bool => given(x)
+fn relay<T>(x: T) -> i64 => option(x)
+fn good(tick: signal, n: i64) -> bool => applied(tick, on) && whole(tick) > 0 && option(n) > 0
+fn a(tick: signal) -> bool => on(silent(tick))
+fn b(tick: signal) -> bool => on(listed(tick))
+fn c(tick: signal) -> i64 => option(tick)
+fn d(tick: signal) -> i64 => configured(tick)
+fn e(tick: signal) -> i64 => fixed(tick)
+fn f1(tick: signal? = null) -> i64 => option(tick)
+fn g(tick: signal) -> i64 => relay(tick)
+"
+        ),
+        [
+            "11:34 type/signal.position",
+            "12:34 type/signal.position",
+            "13:30 type/signal.position",
+            "14:30 type/signal.position",
+            "15:30 type/signal.position",
+            "16:39 type/signal.position",
+            "17:30 type/signal.position",
+        ]
+    );
+}
+
+/// GEN-7 I11, GEN-10, TYPE-12: a type pack that holds a `signal` binds it as
+/// a type parameter does, in the body and in the signature, and one fault is
+/// told once for a call (ERR-9) (#3113).
+#[test]
+fn a_signal_in_a_type_pack_rejects_at_the_call() {
+    assert_eq!(
+        findings(
+            "\
+fn on(t: signal) -> bool { when modified(t) { return true } }
+fn local<...Ts>(xs: ...Ts) -> f64 {
+    let held: tuple<...Ts>? = null
+    return 1.0
+}
+fn both<...Ts{1:*}>(xs: ...Ts) -> f64 {
+    let held: tuple<...Ts>? = null
+    let pair = (xs[0], 1.0)
+    return pair[1]
+}
+fn result_<...Ts>(xs: ...Ts) -> tuple<...Ts>? => null
+fn relay<...Ts>(xs: ...Ts) -> f64 => local(...xs)
+fn whole<...Ts>(xs: ...Ts) -> f64 => 1.0
+fn good(tick: signal, n: i64) -> f64 => whole(tick, n) + local(n, n) + both(n)
+fn a(tick: signal) -> f64 => local(tick)
+fn b(tick: signal, n: i64) -> f64 => local(n, tick)
+fn c(tick: signal) -> f64 => both(tick)
+fn d(tick: signal) -> bool => on(result_(tick))
+fn e(tick: signal) -> f64 => relay(tick)
+fn f1(tick: signal? = null) -> f64 => local(tick)
+"
+        ),
+        [
+            "15:30 type/signal.position",
+            "16:38 type/signal.position",
+            "17:30 type/signal.position",
+            "18:34 type/signal.position",
+            "19:30 type/signal.position",
+            "20:39 type/signal.position",
+        ]
+    );
+}
+
+/// GEN-10c: "An application that gives another number rejects", in a field
+/// of a struct whose pack is given to it, at any depth, where the type is
+/// written (#3113).
+#[test]
+fn a_struct_that_spreads_its_pack_counts_it_where_it_is_applied() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B> }
+struct Duo<...Us> { both: Pair<...Us> }
+struct Outer<...Ts> { pair: Pair<...Ts>? = null }
+struct Deep<...Ts> { held: list<Duo<...Ts>> }
+struct Wide<T> { held: Duo<T> }
+struct Tail<...Ts, const n: i64> { pair: Pair<...Ts>
+    sized: list<i64, n> }
+struct Again<...Ts> { pair: Pair<...Ts>
+    next: atomic<list<Again<...Ts>>> }
+const fn good(a: Duo<i64, str>, b: Outer<i64, i64>, c: Deep<i64, str>) -> bool => true
+const fn fine(a: Tail<i64, str, 3>, b: Again<i64, str>) -> bool => true
+const fn a(x: Duo<i64>) -> i64 => 1
+const fn b() -> Outer<i64>? => null
+const fn c(x: list<Deep<i64>>) -> i64 => 1
+const fn d(x: Wide<i64>) -> i64 => 1
+const fn e(x: Tail<i64, 3>) -> i64 => 1
+const fn f(x: Duo<i64, i64, i64>) -> i64 => 1
+const fn g(x: Again<i64>) -> i64 => 1
+const fn h() -> bool => Outer<i64>().pair == null
+struct Holds { duo: Duo<i64> }
+"
+        ),
+        [
+            "12:15 type/generic.argument_count",
+            "13:17 type/generic.argument_count",
+            "14:15 type/generic.argument_count",
+            "15:15 type/generic.argument_count",
+            "16:15 type/generic.argument_count",
+            "17:15 type/generic.argument_count",
+            "18:15 type/generic.argument_count",
+            "19:25 type/generic.argument_count",
+            "20:21 type/generic.argument_count",
+        ]
+    );
+}
+
+/// GEN-10c: so in the signature of a function, and through the fields of a
+/// struct a signature or a body applies (GEN-7 I10) (#3113).
+#[test]
+fn a_pack_spread_in_a_signature_is_counted_at_the_call() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B> }
+struct Duo<...Us> { both: Pair<...Us>? = null }
+struct Wide<T> { held: Duo<T>? = null }
+const fn given<...Ts>(xs: tuple<...Ts>) -> Pair<...Ts>? => null
+const fn taken<...Ts>(xs: tuple<...Ts>, p: Pair<...Ts>? = null) -> bool => true
+const fn local<...Ts>(xs: tuple<...Ts>) -> bool {
+    let p: Duo<...Ts>? = null
+    return true
+}
+const fn made<...Ts>(xs: tuple<...Ts>) -> bool => Duo<...Ts>().both == null
+const fn single<T>(x: T) -> bool {
+    let p: Wide<T>? = null
+    return true
+}
+const fn relay<...Ts>(xs: tuple<...Ts>) -> bool => taken(xs)
+const GOOD: bool = given((1, 2)) == null && taken((1, 2)) && local((1, 2)) && made((1, 2))
+const A: bool = given((1,)) == null
+const B: bool = taken((1,))
+const C: bool = local((1,))
+const D: bool = made((1,))
+const E: bool = single(1)
+const F: bool = relay((1, 2, 3))
+"
+        ),
+        [
+            "17:17 type/generic.argument_count",
+            "18:17 type/generic.argument_count",
+            "19:17 type/generic.argument_count",
+            "20:17 type/generic.argument_count",
+            "21:17 type/generic.argument_count",
+            "22:17 type/generic.argument_count",
+        ]
+    );
+}
+
 /// GEN-7 I9: a member read of a parameter `requires S in struct` is read
 /// in each instance, as `getattr_(p, "x")` is (#1452).
 #[test]
