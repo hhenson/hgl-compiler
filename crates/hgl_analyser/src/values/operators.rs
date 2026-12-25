@@ -120,7 +120,7 @@ struct PublicRequest<'c, 'a> {
     /// The type pack the call writes.
     pack: Option<hir::TypePackArgument>,
     /// The arguments as written, each with the reading it already has.
-    written: Vec<(Key, SourceUse, Option<Expr>)>,
+    operands: Vec<(Key, SourceUse, Option<Expr>)>,
     /// True where a named argument gives a generic parameter (GEN-8).
     named_generics: bool,
     /// The generic arguments the call writes.
@@ -467,7 +467,7 @@ impl<'a> Typer<'a> {
             signature: (operator, public, dependent_pack, candidate_evidence),
             lambda_kinds,
             pack,
-            written,
+            operands: written,
             named_generics,
             explicit,
             said_public,
@@ -558,7 +558,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(generic, given)| given.is_none().then_some(generic.at))
             .collect();
         if !unknown.is_empty()
-            && request.written.iter().any(|(key, _, _)| {
+            && request.operands.iter().any(|(key, _, _)| {
                 public_function(public, key).is_some_and(|ty| mentions(ty, &unknown))
             })
         {
@@ -570,7 +570,7 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let probe = self.read_operator_arguments(
                 request.signature,
-                request.written.iter().cloned(),
+                request.operands.iter().cloned(),
                 OperatorContext {
                     generics: Some(&inferred),
                     lambda_kinds: &request.lambda_kinds,
@@ -611,7 +611,7 @@ impl<'a> Typer<'a> {
     fn read_operator_operands(&mut self, request: &mut PublicRequest<'_, 'a>) -> Vec<Given> {
         let public = request.call.public;
         let (context, literal_only) = self.callback_context(request);
-        let written = std::mem::take(&mut request.written);
+        let written = std::mem::take(&mut request.operands);
         let operands: Vec<_> = written
             .iter()
             .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
