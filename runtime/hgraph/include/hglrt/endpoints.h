@@ -382,6 +382,7 @@ T read_bound_child(result<T> read, std::source_location where) {
     if (std::string_view{where.file_name()}.ends_with(".hgl")) {
         failure.message += std::format(", raised at {}:{}", where.file_name(), where.line());
     }
+    count_failure();
     throw hgraph::ExecutionFailure{std::move(failure)};
 }
 
