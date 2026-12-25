@@ -218,11 +218,13 @@ analyser: done
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
   not null where it holds, and an S where the type tested for is its own or
-  inherits from it: across `!` and the connectives, after a branch that
-  returns, and where the paths of an `if` or a `switch` meet, as the struct
-  that each has proved. A field, a `var`, a binding of a type parameter, a
+  inherits from it: across `!` and the connectives, after a block, a `while`
+  or a branch that returns, and where the paths of an `if` or a `switch`
+  meet, as the struct that each has proved. What a null test proves follows
+  the same paths. A field, a `var`, a binding of a type parameter, a
   connection and an endpoint of a struct are tested and not proved. A test
-  that can never hold is `type.mismatch`, and in an instance is false.
+  that can never hold is `type.mismatch`, and in an instance is false where
+  either type names a generic parameter.
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
