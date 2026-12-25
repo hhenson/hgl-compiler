@@ -425,7 +425,7 @@ impl<'a> Reader<'a> {
                         return Err(Unread);
                     };
                     let character = crate::hir::character_at(&text, position).ok_or(Unread)?;
-                    ExprKind::Literal(Value::Str(character.into()))
+                    ExprKind::Literal(Value::Str(character))
                 } else {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);

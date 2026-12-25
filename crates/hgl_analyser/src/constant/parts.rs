@@ -788,7 +788,7 @@ impl ConstantValue {
             },
             (ConstantValue::Str(text), ConstantValue::Int(index)) => {
                 match crate::hir::character_at(text, *index) {
-                    Some(character) => Selected::Value(ConstantValue::Str(character.into())),
+                    Some(character) => Selected::Value(ConstantValue::Str(character)),
                     None => Selected::Outside,
                 }
             }

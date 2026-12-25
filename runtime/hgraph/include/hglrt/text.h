@@ -38,7 +38,8 @@ str mul__str_i64(const str& lhs, i64 rhs, std::source_location where = std::sour
 /// from the end, and one outside the text fails with
 /// `value.index_out_of_range`. It walks the text, UTF-8, from the end that `key`
 /// counts from.
-str getitem__str_i64(const str& container, i64 key, std::source_location where = std::source_location::current());
+str getitem__str_i64(const str& container, i64 key,
+                     std::source_location where = std::source_location::current());
 
 /// `getitem_(container: bytes, key: i64) -> i64`, `data[key]` (IDX-3, EXPR-7):
 /// the octet at `key`, from 0 to 255, wherever a block ends (TYPE-24). `key` is

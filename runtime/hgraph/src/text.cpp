@@ -15,14 +15,17 @@ namespace hglrt {
 namespace {
 
 /// Whether `octet` begins a character of UTF-8, which every `str` is (TYPE-1).
-bool begins_character(char octet) { return (static_cast<unsigned char>(octet) & 0xc0) != 0x80; }
+bool begins_character(char octet) {
+    return (static_cast<unsigned char>(octet) & 0xc0) != 0x80;
+}
 
 /// Fails the read of an element at `key` of a value that has `size` of them, each a `what`.
 [[noreturn]] void no_element(i64 key, std::string_view type, std::size_t size, std::string_view what,
                              std::source_location where) {
-    fail(codes::index_out_of_range,
-         std::format("the index {} is outside a `{}` of {} {}{}", key, type, size, what, size == 1 ? "" : "s"),
-         where);
+    fail(
+        codes::index_out_of_range,
+        std::format("the index {} is outside a `{}` of {} {}{}", key, type, size, what, size == 1 ? "" : "s"),
+        where);
 }
 
 } // namespace

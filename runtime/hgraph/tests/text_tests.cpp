@@ -117,7 +117,8 @@ TEST_CASE("an index outside a text fails (IDX-3)") {
     for (const i64 outside : {i64{2}, i64{-3}, lowest, highest}) {
         const auto failed = raised([&] { (void)hglrt::getitem__str_i64("né", outside); });
         CHECK(failed.code == hglrt::codes::index_out_of_range);
-        CHECK(failed.message == "the index " + std::to_string(outside) + " is outside a `str` of 2 characters");
+        CHECK(failed.message ==
+              "the index " + std::to_string(outside) + " is outside a `str` of 2 characters");
     }
     for (const i64 any : {i64{0}, i64{-1}, lowest, highest}) {
         CHECK_THROWS(hglrt::getitem__str_i64("", any));
