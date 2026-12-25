@@ -3,7 +3,9 @@
 
 use crate::common;
 
-use common::module;
+use common::{body, module};
+use hgl_analyser::Type;
+use hgl_analyser::hir::{Node, walk_statement_nodes};
 
 /// EXPR-9: the type of a parameter or a field selects what brackets make,
 /// "whether or not its element types are bound", and "the entries say what
@@ -324,6 +326,87 @@ fn an_equality_carries_the_kind_of_a_parameter() {
         [
             "m.hgl:4:38 type/generic.kind_conflict GEN-13",
             "m.hgl:7:35 type/generic.argument_kind GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-11, ERR-14: the `atomic` in a `delta<atomic<V>>` is no payload a
+/// lifted function reads, so a window's `delta_value` given to a nullable
+/// parameter is read there as any other is, and one that is a value already
+/// is marked as taken where a `T?` is (TYPE-14).
+#[test]
+fn a_delta_of_an_atomic_is_given_as_any_delta() {
+    let checked = module(concat!(
+        "const fn optional(d: delta<atomic<list<i64>?>>?) -> i64 => 1\n",
+        "fn timed(w: rolling_window<list<i64>?, 3s, 1s>) -> i64 {\n",
+        "    when modified(w) { return optional(delta_value(w)) }\n",
+        "}\n",
+        "const fn relay(d: delta<atomic<list<i64>?>>) -> i64 => optional(d)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let mut widened = Vec::new();
+    walk_statement_nodes(&body(&checked, "relay").statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && matches!(value.ty, Type::Delta(_))
+        {
+            widened.push(value.widened);
+        }
+    });
+    assert_eq!(widened, [true]);
+}
+
+/// GEN-1a, TYPE-16: a parameter a struct has only inside a `delta`, through
+/// the argument of another struct too, takes an `atomic`. One it has outside
+/// as well, at any such depth, takes none.
+#[test]
+fn a_delta_in_a_nested_struct_takes_an_atomic() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Box<U> { value: U }\n",
+        "struct Only<U> { change: delta<U> }\n",
+        "struct Snap<T> { change: Box<delta<T>> }\n",
+        "struct Wrapped<T> { inner: Box<Only<T>> }\n",
+        "struct Chain<T> { change: delta<T>\n    next: Chain<T>? }\n",
+        "struct Deep<T> { inner: Box<Box<T>> }\n",
+        "struct Late<T> { next: Late<T>?\n    value: Box<T> }\n",
+        "const fn snap<T>(s: Snap<T>) -> i64 => 1\n",
+        "const fn wrapped<T>(s: Wrapped<T>) -> i64 => 1\n",
+        "const fn chain<T>(s: Chain<T>?) -> i64 => 1\n",
+        "const fn deep<T>(s: Deep<T>?) -> i64 => 1\n",
+        "const fn late<T>(s: Late<T>?) -> i64 => 1\n",
+        "fn a(s: Snap<atomic<Quote>>) -> i64 => snap<atomic<Quote>>(s)\n",
+        "fn b(s: Snap<atomic<Quote>>) -> i64 => snap(s)\n",
+        "fn c(s: Wrapped<atomic<Quote>>) -> i64 => wrapped<atomic<Quote>>(s)\n",
+        "fn d() -> i64 => chain<atomic<Quote>>(null)\n",
+        "fn e() -> i64 => deep<atomic<Quote>>(null)\n",
+        "fn f() -> i64 => late<atomic<Quote>>(null)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:21:18 type/type.not_ordinary FN-1",
+            "m.hgl:22:18 type/type.not_ordinary FN-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: constraints that make a parameter a value and a type conflict,
+/// whichever is written first.
+#[test]
+fn the_order_of_two_constraints_says_nothing() {
+    let checked = module(concat!(
+        "const fn a<N>() -> bool requires N in {1, 2} && N in {i64, f64} => true\n",
+        "const fn b<N>() -> bool requires N in {i64, f64} && N in {1, 2} => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:49 type/generic.kind_conflict GEN-13",
+            "m.hgl:3:53 type/generic.kind_conflict GEN-13",
         ],
         "{}",
         checked.report

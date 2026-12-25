@@ -925,6 +925,17 @@ impl Reader<'_> {
         }
         self.stated_types(clause);
         let mut named: Vec<Location> = self.named_generics(clause).collect();
+        // TYPE-18: a value can itself be a type, `U == i64` for the default
+        // `x: Type = U`, so an equality with one does not make a type of what
+        // the signature already has as a value. A list's size is a number.
+        // Read before the relations, whose order says nothing.
+        let values: Vec<Location> = self
+            .generics
+            .iter()
+            .zip(&self.evidence)
+            .filter(|(generic, said)| said.as_value.is_some() && !generic.inferred_list_size)
+            .map(|(generic, _)| generic.at)
+            .collect();
         // A relation can say the kind of a parameter that another, written
         // before it, compares: `U == T && T in {i64}`.
         let settled = |reader: &Self| {
@@ -934,7 +945,7 @@ impl Reader<'_> {
         loop {
             let before = settled(self);
             for relation in &written {
-                self.related_kinds(relation.term);
+                self.related_kinds(relation.term, &values);
             }
             if settled(self) == before {
                 break;
@@ -943,7 +954,7 @@ impl Reader<'_> {
         for relation in &written {
             // GEN-13a: `X == X` holds of a type and of a value alike, and
             // so says nothing of which X is.
-            if let Some(declared) = self.related_kinds(relation.term) {
+            if let Some(declared) = self.related_kinds(relation.term, &values) {
                 for _ in 0..2 {
                     if let Some(index) = named.iter().position(|at| *at == declared) {
                         named.swap_remove(index);
@@ -963,8 +974,9 @@ impl Reader<'_> {
     /// alone on a side of the membership or equality `relation`: `T in {i64,
     /// f64}` and `T == i64` make T a type, and `N in {1, 2}` makes N a
     /// value. A set of both says neither. Gives the parameter of a relation
-    /// of one with itself, `X == X`.
-    fn related_kinds(&mut self, relation: TermId) -> Option<Location> {
+    /// of one with itself, `X == X`. `values` are the parameters the signature
+    /// has as values.
+    fn related_kinds(&mut self, relation: TermId, values: &[Location]) -> Option<Location> {
         let body = self.body();
         let Term::Apply {
             head: Head::Primitive(Primitive::Predicate(predicate)),
@@ -985,8 +997,8 @@ impl Reader<'_> {
                 {
                     return Some(one);
                 }
-                self.note_related(sides.0, &[right]);
-                self.note_related(sides.1, &[left]);
+                self.note_related(sides.0, &[right], values);
+                self.note_related(sides.1, &[left], values);
             }
             Predicate::Membership => {
                 if let Term::Apply {
@@ -995,7 +1007,7 @@ impl Reader<'_> {
                 } = body.term(walk::own(body, right).term)
                 {
                     let members: Vec<Use> = inputs.iter().map(|input| input.value).collect();
-                    self.note_related(sides.0, &members);
+                    self.note_related(sides.0, &members, values);
                 }
             }
             _ => {}
@@ -1003,8 +1015,14 @@ impl Reader<'_> {
         None
     }
 
-    /// Notes that `generic`, where it is one, is of the kind of `others`.
-    fn note_related(&mut self, generic: Option<(Location, Location)>, others: &[Use]) {
+    /// Notes that `generic`, where it is one, is of the kind of `others`, but
+    /// not that one of `values` is a type.
+    fn note_related(
+        &mut self,
+        generic: Option<(Location, Location)>,
+        others: &[Use],
+        values: &[Location],
+    ) {
         let Some((declared, used)) = generic else {
             return;
         };
@@ -1012,17 +1030,8 @@ impl Reader<'_> {
             .iter()
             .map(|&other| self.written_kind(other))
             .collect();
-        // TYPE-18: a value can itself be a type, `U == i64` for the default
-        // `x: Type = U`. A list's size is a number.
-        let is_value = self
-            .generics
-            .iter()
-            .zip(&self.evidence)
-            .any(|(generic, said)| {
-                generic.at == declared && said.as_value.is_some() && !generic.inferred_list_size
-            });
         match (kinds.contains(&Kind::Type), kinds.contains(&Kind::Value)) {
-            (true, false) if is_value => {}
+            (true, false) if values.contains(&declared) => {}
             (true, false) => self.note_type(declared, used),
             (false, true) => self.note_value(declared, used),
             _ => {}
