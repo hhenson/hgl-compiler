@@ -21,7 +21,7 @@ fn a_call_takes_the_candidate_it_writes_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.contains("executable cases: 14 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run"),
         "{stdout}{}",
         text(&output.stderr)
     );

@@ -279,7 +279,7 @@ impl<'a> Typer<'a> {
                 written.iter().map(|(key, node, _)| (key, node)),
                 &mut explicit,
             );
-        written.extend(values_after_name(public, &sources, &explicit));
+        written.extend(self.values_after_name(public, &sources, &explicit));
         if replay.is_some() && named_generics {
             let map: Vec<_> = self
                 .env
@@ -1859,7 +1859,8 @@ impl<'a> Typer<'a> {
     /// arguments the call writes make its parameter one: the `7` of
     /// `pick<f64>(7)`, or of `pick<f64>({ 7 })`. It is typed before the
     /// candidates are ranked, so GEN-5 compares it as a typed value and not
-    /// as a literal (R3).
+    /// as a literal (R3). A parameter that names no generic the call writes
+    /// is not typed by one: its literal stays a literal (GEN-5h).
     fn type_written_literal(
         &mut self,
         public: &Signature,
@@ -1874,25 +1875,81 @@ impl<'a> Typer<'a> {
             return;
         };
         let parameter = &public.parameters[slot];
-        if parameter.pack.is_some() || !accepts_float(&substitute_within(&parameter.ty, written)) {
+        let places: Vec<_> = written.iter().map(|(at, _)| *at).collect();
+        if parameter.pack.is_some()
+            || !mentions(&parameter.ty, &places)
+            || !accepts_float(&substitute_within(&parameter.ty, written))
+        {
             return;
         }
         let float = Type::Scalar(Scalar::F64);
         if is_integer_literal(&argument.value) {
             let place = format!("the parameter `{}`", parameter.name);
             argument.value = self.fit_input(argument.value.clone(), &float, &place);
-        } else if argument.by_place && self.may_reread() {
+        } else if argument.by_place && argument.retried {
             // A block's or an `if`'s value takes its type from the place
-            // (CTRL-10). This reading is taken back, and the argument read
-            // again as the selected candidate's parameter.
+            // (CTRL-10). This reading is taken back, as the first was, and
+            // the argument read again as the selected candidate's parameter.
+            // Where one of its values is an `f64?` the whole is one, which
+            // GEN-5k ranks.
+            let nullable = Type::Nullable(Box::new(float.clone()));
             let mark = self.mark();
-            let value = self.read_source(argument.source(), Some(&float));
-            if self.take_back(mark, false) && value.ty == float {
+            let mut value = self.read_source(argument.source(), Some(&nullable));
+            let mut clean = self.take_back(mark, false);
+            let mut ty = &nullable;
+            if !clean || !may_be_null(&value) {
+                let mark = self.mark();
+                value = self.read_source(argument.source(), Some(&float));
+                clean = self.take_back(mark, false);
+                ty = &float;
+            }
+            if clean && value.ty == *ty {
                 argument.value = value;
                 argument.by_place = false;
-                argument.retried = true;
             }
         }
+    }
+
+    /// GEN-8c: the values a call writes after the operator's name, each as
+    /// the argument that gives it by name. A candidate then takes either
+    /// spelling before its own default (GEN-8d). `read` is what each came to:
+    /// one that is no value of its parameter was reported where it is written
+    /// (ERR-9). Each has the type the operator declares for it, so the `1` of
+    /// `score<1>(true)` is an `f64` where that is one (EXPR-5).
+    fn values_after_name(
+        &mut self,
+        public: &Signature,
+        sources: &[Option<super::Written<'_>>],
+        read: &[Option<Argument>],
+    ) -> Vec<(Key, SourceUse, Option<Expr>)> {
+        let bindings: Vec<_> = (public.generics.iter().zip(read))
+            .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
+            .collect();
+        let mut values = Vec::new();
+        for (index, source) in public.written_generics().into_iter().zip(sources) {
+            let generic = &public.generics[index];
+            let declared = match &generic.kind {
+                // A pack takes every argument written from its place on
+                // (GEN-8b).
+                GenericKind::Pack { .. } => break,
+                GenericKind::Value(declared) => declared,
+                _ => continue,
+            };
+            let (Some(source), Some(Argument::Constant(constant))) = (source, &read[index]) else {
+                continue;
+            };
+            if matches!(constant.value, ConstantValue::Unknown) {
+                continue;
+            }
+            let node = source.retain();
+            let ty = substitute_within(declared, &bindings);
+            let value = (whole(&ty) && !names_parameter(&ty)).then(|| {
+                let value = self.read_source(&node, Some(&ty));
+                self.fit_input(value, &ty, &format!("the parameter `{}`", generic.name))
+            });
+            values.push((Key::Generic(generic.name.clone()), node, value));
+        }
+        values
     }
 
     /// The type the call writes at `index` of an operator's type pack
@@ -2350,32 +2407,13 @@ fn with_operator_packs(
     (kind, ty)
 }
 
-/// GEN-8c: the values a call writes after the operator's name, each as the
-/// argument that gives it by name. A candidate then takes either spelling
-/// before its own default (GEN-8d). `read` is what each came to: one that
-/// is no value of its parameter was reported where it is written (ERR-9).
-fn values_after_name(
-    public: &Signature,
-    sources: &[Option<super::Written<'_>>],
-    read: &[Option<Argument>],
-) -> Vec<(Key, SourceUse, Option<Expr>)> {
-    public
-        .written_generics()
-        .into_iter()
-        // A pack takes every argument written from its place on (GEN-8b).
-        .take_while(|&index| !matches!(public.generics[index].kind, GenericKind::Pack { .. }))
-        .zip(sources)
-        .filter(|(index, _)| {
-            matches!(public.generics[*index].kind, GenericKind::Value(_))
-                && matches!(&read[*index], Some(Argument::Constant(constant))
-                    if !matches!(constant.value, ConstantValue::Unknown))
-        })
-        .filter_map(|(index, source)| {
-            let node = (*source)?.retain();
-            let name = public.generics[index].name.clone();
-            Some((Key::Generic(name), node, None))
-        })
-        .collect()
+/// True where a value of a block or an `if`, at any depth, is a `T?` or
+/// `null` (TYPE-14).
+fn may_be_null(value: &Expr) -> bool {
+    match value.kind.branch_values() {
+        Some(values) => values.into_iter().any(may_be_null),
+        None => matches!(value.ty, Type::Nullable(_)),
+    }
 }
 
 /// The names available before selection, across the operator and its candidates.

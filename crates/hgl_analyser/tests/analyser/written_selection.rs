@@ -225,6 +225,82 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// GEN-5h, GEN-6b.4: a written generic types no literal of a parameter that
+/// does not name it. The `any` takes the `i64` it is (R3).
+#[test]
+fn a_written_generic_types_no_literal_of_an_unrelated_parameter() {
+    let checked = accepted(
+        "operator tag<T>(flag: T, x: f64) -> i64
+impl const fn tag(flag: bool, x: any) -> i64 => 1
+impl const fn tag(flag: bool, x: f64) -> i64 => 2
+const fn written() -> i64 => tag<bool>(true, 7)
+const fn unwritten() -> i64 => tag(true, 7)",
+    );
+    assert_eq!(selected(&checked, "written"), ["tag(bool, any)"]);
+    assert_eq!(selected(&checked, "unwritten"), ["tag(bool, any)"]);
+}
+
+/// GEN-5k: a conditional with an `f64?` or a `null` among its values is an
+/// `f64?` beside a typed literal, as beside `7.0`, and is taken whole (R4).
+#[test]
+fn a_written_generic_keeps_a_conditional_nullable() {
+    for seven in ["7", "7.0"] {
+        let checked = accepted(&format!(
+            "operator pick<T>(x: T) -> i64
+impl const fn pick(x: f64?) -> i64 => 1
+impl const fn pick(x: f64) -> i64 => 2
+const fn nested(q: bool, r: bool, v: f64?) -> i64 =>
+    pick<f64?>(if q {{ v }} else {{ if r {{ {seven} }} else {{ 2.0 }} }})
+const fn null_branch(q: bool) -> i64 => pick<f64?>(if q {{ null }} else {{ {seven} }})
+const fn real(q: bool) -> i64 => pick<f64?>(if q {{ 1.0 }} else {{ {seven} }})"
+        ));
+        assert_eq!(selected(&checked, "nested"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "null_branch"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "real"), ["pick(f64)"], "{seven}");
+    }
+    // What its first reading rejects is reported once.
+    let checked = module(
+        "operator pick<T>(x: T) -> i64
+impl const fn pick(x: f64?) -> i64 => 1
+const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q { v } else { 7 })",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:4:71 type/type.mismatch CTRL-10"]);
+}
+
+/// EXPR-5, GEN-8c: a value after the operator's name has the type the
+/// operator declares for it, in a list too, so R3 counts no literal there.
+#[test]
+fn a_value_after_the_operators_name_has_its_declared_type() {
+    let checked = accepted(
+        "enum Side { buy, sell }
+operator score<const rate: f64>(x: bool) -> i64
+impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => 1
+impl const fn score(x: any) -> i64 => 2
+operator rates<const r: list<f64>>(x: bool) -> i64
+impl const fn rates<const r: list<f64> = [1.0]>(x: bool) -> i64 => 1
+impl const fn rates(x: any) -> i64 => 2
+operator side<const s: Side>(x: bool) -> i64
+impl const fn side<const s: Side = .buy>(x: bool) -> i64 => 1
+impl const fn side(x: any) -> i64 => 2
+operator typed<T, const v: T>(x: bool) -> i64
+impl const fn typed<T, const v: T>(x: bool) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+const fn whole() -> i64 => score<1>(true)
+const fn real() -> i64 => score<1.0>(true)
+const fn negative() -> i64 => score<-1>(true)
+const fn passed_on<const n: f64>() -> i64 => score<n>(true)
+const fn listed() -> i64 => rates<[1, 2]>(true)
+const fn member() -> i64 => side<.sell>(true)
+const fn dependent() -> i64 => typed<f64, 2>(true)",
+    );
+    for function in ["whole", "real", "negative", "passed_on"] {
+        assert_eq!(selected(&checked, function), ["score(bool)"], "{function}");
+    }
+    assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
+    assert_eq!(selected(&checked, "member"), ["side(bool)"]);
+    assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
+}
+
 /// The same with one candidate: an `f64` is no argument for the `i64` one, as
 /// a typed `i64` is none for `pick<f64>` (#975).
 #[test]

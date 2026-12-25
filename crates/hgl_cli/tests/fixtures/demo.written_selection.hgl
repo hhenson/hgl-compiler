@@ -1,4 +1,4 @@
-# eval-run: compiler, 14 tests: which candidate or definition this compiler emits for what a call writes
+# eval-run: compiler, 17 tests: which candidate or definition this compiler emits for what a call writes
 module demo.written_selection
 
 # GEN-7e, FN-17: each instance selects the candidate of an operator given by
@@ -151,4 +151,39 @@ test a_typed_argument_is_its_own {
     let value: f64 = 7
     assert pick<f64>(value) == 2
     assert pick(value) == 2
+}
+
+# GEN-5h, GEN-6b.4: it types no literal of a parameter that does not name it.
+
+operator tag<T>(flag: T, x: f64) -> i64
+impl const fn tag(flag: bool, x: any) -> i64 => 1
+impl const fn tag(flag: bool, x: f64) -> i64 => 2
+
+test an_unrelated_literal_stays_one {
+    assert tag<bool>(true, 7) == 1
+    assert tag(true, 7) == 1
+}
+
+# GEN-5k: a conditional with a nullable branch is taken whole.
+
+operator held<T>(x: T) -> i64
+impl const fn held(x: f64?) -> i64 => 1
+impl const fn held(x: f64) -> i64 => 2
+const fn probe(q: bool, r: bool, v: f64?) -> i64 =>
+    held<f64?>(if q { v } else { if r { 7 } else { 2.0 } })
+
+test a_nullable_branch_is_kept {
+    assert probe(true, false, null) == 1
+    assert probe(false, true, null) == 1
+}
+
+# EXPR-5, GEN-8c: a value after the name has the type the operator declares.
+
+operator score<const rate: f64>(x: bool) -> i64
+impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => 1
+impl const fn score(x: any) -> i64 => 2
+
+test a_value_after_the_name_has_its_declared_type {
+    assert score<1>(true) == 1
+    assert score<1.0>(true) == 1
 }
