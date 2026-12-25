@@ -312,14 +312,16 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
     assert!(unread("    bind fix", "quotes(s)").is_empty());
 }
 
-/// A module whose `N` is a constant that lowering does not work out, so a
-/// graph or an adaptor called with it has no instance (GEN-2, UNIT-13).
+/// A module whose `N` and `M` are constants that lowering does not work out.
+/// A graph or an adaptor called with `N` has an instance, which reads it, and
+/// one called with `N + 1` has none (GEN-2, UNIT-13).
 const UNMADE: &str = r#"module m
 const fn two(on: bool) -> i64 {
     if on { return 2 }
     return 3
 }
 const N: i64 = two(true)
+const M: i64 = two(false)
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
 channel wire(send: i64) -> i64
@@ -344,6 +346,7 @@ fn sum<T>(a: T, b: T) -> T {
 fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
 fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
 fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
+fn lot<const K: i64>(s: str) -> f64 => lots<K>(s)
 impl fn score<T>(value: T, s: str) -> f64 => 1.0
 struct Lot { size: f64 }
 publish audit(event: f64)
@@ -357,7 +360,7 @@ fn chosen<T, const K: i64>(value: T, s: str) -> f64 => score(pick(value), s) * K
 fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
 fn often<const K: i64>(f: fn(str) -> f64, s: str) -> f64 => f(s) * K
 fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)
-fn picked(on: bool, s: str) -> f64 => if on { times<N>(s) } else { 0.0 }
+fn picked(on: bool, s: str) -> f64 => if on { times<N + 1>(s) } else { 0.0 }
 adaptor fix serves quotes { quotes = all(quotes.keys) }
 adaptor log serves audit { }
 adaptor fix_lots<const K: i64> serves lots<K> { lots = all(lots.keys) }
@@ -392,24 +395,91 @@ fn unmade(binds: &str, entry: &str) -> Vec<String> {
     unmade_under(LIMITS, binds, entry)
 }
 
+/// GEN-2, UNIT-13, SVC-11 item 7: a constant is a generic value argument
+/// though the compiler does not work it out, so the graph has an instance and
+/// the run is held to what that calls.
+#[test]
+fn a_graph_for_a_constant_not_worked_out_says_what_it_calls() {
+    let not_bound = |at: &str| format!("admission.not_bound SVC-11 `{at}`");
+    for (entry, at) in [
+        ("times<N>(s)", "quotes(s)"),
+        ("outer<N>(s)", "quotes(s)"),
+        ("once(times<N>, s)", "quotes(s)"),
+        ("lot<N>(s)", "lots<K>(s)"),
+    ] {
+        assert_eq!(unmade("", entry), [not_bound(at)], "{entry}");
+    }
+    assert!(unmade("    bind fix", "outer<N>(s)").is_empty());
+    assert!(unmade("    bind fix_lots", "lot<N>(s)").is_empty());
+    assert_eq!(
+        unmade("    bind client<N>", "lot<N>(s)"),
+        [not_bound("quotes(\"a\")")]
+    );
+    assert!(unmade("    bind fix\n    bind client<N>", "lot<N>(s)").is_empty());
+}
+
+/// SVC-3b items 2, 5 and 6, SVC-11 item 8, UNIT-13: an instance is told from
+/// another by the value of its arguments. Where one is a constant that is not
+/// worked out, the two may be one, and the run fails: it does not take the
+/// generic binding where the one written for the value serves, nor two
+/// bindings of one instance.
+#[test]
+fn an_instance_that_may_be_another_fails() {
+    for (binds, entry, at) in [
+        ("bind fix_lots<2>", "lots<N>(s)", "lots<N>(s)"),
+        (
+            "bind fix_lots\n    bind fix_lots<2>",
+            "lots<N>(s)",
+            "lots<N>(s)",
+        ),
+        (
+            "bind fix_lots\n    bind fix_lots<2>",
+            "lot<N>(s)",
+            "lots<K>(s)",
+        ),
+        ("bind fix_lots", "lots<2>(s) + lots<N>(s)", "lots<N>(s)"),
+        ("bind fix_lots", "lots<N>(s) + lots<2>(s)", "lots<2>(s)"),
+        ("bind fix_lots<N>", "lots<M>(s)", "lots<M>(s)"),
+        (
+            "bind fix_lots<2>\n    bind fix_lots<N>",
+            "plain<2>(s)",
+            "bind fix_lots<N>",
+        ),
+        ("bind fix_lots<2>", "lots<N + 1>(s)", "lots<N + 1>(s)"),
+    ] {
+        let told = format!("admission.arguments_unread SVC-3b `{at}`");
+        assert_eq!(unmade(binds, entry), [told], "{binds}, {entry}");
+    }
+    // The same constant is the same as itself, and another path is another
+    // instance.
+    for (binds, entry) in [
+        ("bind fix_lots<N>", "lots<N>(s) + lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<N>", "lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<2> at \"a\"", "lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<2>", "lots<3>(s)"),
+    ] {
+        assert!(unmade(binds, entry).is_empty(), "{binds}, {entry}");
+    }
+}
+
 /// SVC-11 item 7, GEN-2, UNIT-13: a client in a graph that has no instance,
-/// as a value argument is not worked out, is not left out. The run fails,
+/// as a value argument is a sum that is not worked out, is not left out. The run fails,
 /// with a `bind` or with none, wherever the call stands.
 #[test]
 fn a_client_in_a_graph_with_no_instance_fails() {
     for (entry, at) in [
-        ("times<N>(s)", "times<N>(s)"),
-        ("outer<N>(s)", "outer<N>(s)"),
-        ("once(times<N>, s)", "times<N>"),
-        ("picked(true, s)", "times<N>(s)"),
-        ("scored<N>(s)", "scored<N>(s)"),
-        ("chosen<i64, N>(1, s)", "chosen<i64, N>(1, s)"),
+        ("times<N + 1>(s)", "times<N + 1>(s)"),
+        ("outer<N + 1>(s)", "outer<N + 1>(s)"),
+        ("once(times<N + 1>, s)", "times<N + 1>"),
+        ("picked(true, s)", "times<N + 1>(s)"),
+        ("scored<N + 1>(s)", "scored<N + 1>(s)"),
+        ("chosen<i64, N + 1>(1, s)", "chosen<i64, N + 1>(1, s)"),
     ] {
         let told = format!("admission.graph_unmade SVC-11 `{at}`");
         assert_eq!(unmade("", entry), [told], "{entry}");
     }
-    let told = "admission.graph_unmade SVC-11 `times<N>(s)`";
-    assert_eq!(unmade("    bind fix", "times<N>(s)"), [told]);
+    let told = "admission.graph_unmade SVC-11 `times<N + 1>(s)`";
+    assert_eq!(unmade("    bind fix", "times<N + 1>(s)"), [told]);
     assert_eq!(
         unmade("", "times<2>(s)"),
         ["admission.not_bound SVC-11 `quotes(s)`"],
@@ -421,10 +491,10 @@ fn a_client_in_a_graph_with_no_instance_fails() {
 /// and a service that it is given is a client of the body that gives it.
 #[test]
 fn a_graph_with_no_instance_and_no_client_is_admitted() {
-    assert!(unmade("", "plain<N>(s)").is_empty());
-    assert!(unmade("    bind fix", "often<N>(quotes, s)").is_empty());
+    assert!(unmade("", "plain<N + 1>(s)").is_empty());
+    assert!(unmade("    bind fix", "often<N + 1>(quotes, s)").is_empty());
     assert_eq!(
-        unmade("", "often<N>(quotes, s)"),
+        unmade("", "often<N + 1>(quotes, s)"),
         ["admission.not_bound SVC-11 `quotes`"]
     );
 }
@@ -435,24 +505,24 @@ fn a_graph_with_no_instance_and_no_client_is_admitted() {
 #[test]
 fn a_bound_adaptor_with_no_instance_fails() {
     for (bind, entry) in [
-        ("bind client<N>", "lots<N>(s)"),
-        ("bind client<N>", "plain<2>(s)"),
-        ("bind client", "lots<N>(s)"),
-        ("bind sent<N>", "lots<N>(s)"),
-        ("bind sent", "lots<N>(s)"),
+        ("bind client<N + 1>", "lots<N + 1>(s)"),
+        ("bind client<N + 1>", "plain<2>(s)"),
+        ("bind client", "lots<N + 1>(s)"),
+        ("bind sent<N + 1>", "lots<N + 1>(s)"),
+        ("bind sent", "lots<N + 1>(s)"),
     ] {
         let told = format!("admission.graph_unmade SVC-11 `{bind}`");
         assert_eq!(unmade(bind, entry), [told], "{bind}, {entry}");
     }
-    assert!(unmade("bind fix_lots<N>", "lots<N>(s)").is_empty());
-    assert!(unmade("bind fix_lots", "lots<N>(s)").is_empty());
+    assert!(unmade("bind fix_lots<N + 1>", "lots<N + 1>(s)").is_empty());
+    assert!(unmade("bind fix_lots", "lots<N + 1>(s)").is_empty());
 }
 
 /// GEN-7: a symbol that a declared body leaves to its instances is taken to be
 /// of each graph that implements its operator.
 #[test]
 fn a_symbol_in_a_graph_with_no_instance_may_call_a_service() {
-    for entry in ["summed<i64, N>(1)", "negated<i64, N>(1)"] {
+    for entry in ["summed<i64, N + 1>(1)", "negated<i64, N + 1>(1)"] {
         let told = format!("admission.graph_unmade SVC-11 `{entry}`");
         assert_eq!(unmade("", entry), [told]);
     }
@@ -463,11 +533,11 @@ fn a_symbol_in_a_graph_with_no_instance_may_call_a_service() {
 #[test]
 fn a_function_given_to_a_graph_with_no_instance_fails() {
     for given in ["times<2>", "fn(k: str) => times<2>(k)"] {
-        let entry = format!("often<N>({given}, s)");
+        let entry = format!("often<N + 1>({given}, s)");
         let told = format!("admission.graph_unmade SVC-11 `{entry}`");
         assert_eq!(unmade("", &entry), [told]);
     }
-    assert!(unmade("", "often<N>(plain<2>, s)").is_empty());
+    assert!(unmade("", "often<N + 1>(plain<2>, s)").is_empty());
 }
 
 /// CTRL-7: the pass asks for no instance of the child of a native `map` or

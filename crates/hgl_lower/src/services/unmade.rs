@@ -6,8 +6,9 @@
 //! ```
 //!
 //! A graph that is written by instance has none for a generic argument that
-//! is a constant the compiler does not work out (UNIT-13), nor past the
-//! target's limits (FN-17). What it calls is then not known by instance, so
+//! is worked out from a constant the compiler does not work out, `N + 1`
+//! (UNIT-13), nor past the target's limits (FN-17). One that is that
+//! constant itself, `N`, has an instance, which reads it (GEN-2). What it calls is then not known by instance, so
 //! its body is read as it is declared, only for whether it may call an
 //! interface: a run that reaches such a call is not admitted (SVC-11 item 7).
 //!

@@ -11,6 +11,7 @@ mod excluded;
 mod fields;
 mod finite;
 mod identity;
+pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
 mod of_callee;

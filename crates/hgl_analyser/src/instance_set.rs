@@ -411,7 +411,10 @@ impl ConstKey {
 /// struct or what a call computes (UNIT-13), or a field of one, is the
 /// declaration it is read from: "The constant has that one value wherever
 /// it is read", so one instance reads one value. Two names of equal values
-/// are two instances, which nothing a program does tells apart (GEN-2).
+/// are two instances of a function, and a program that calls both gets what
+/// it would of one (GEN-2). The instances of a service are not so: what
+/// serves each is chosen by its value (SVC-3b), so who compares those asks
+/// [`Program::arguments_may_be_one`] too.
 fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
     let all = |values: &[ConstantValue]| {
         values

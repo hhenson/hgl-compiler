@@ -10,9 +10,10 @@
 //! | A `max_burst` is above the `max_pending` its channel's binding writes | SVC-16 item 4 |
 //! | A run written `eval` binds a native adaptor | SVC-28 |
 //! | A `path` is a constant the compiler does not work out | SVC-3 item 2, UNIT-13 |
+//! | An instance may be another of the run, as an argument is such a constant | SVC-3b item 2, UNIT-13 |
 //! | A graph or an adaptor that has no instance may call a service | SVC-11 item 7 |
 //!
-//! The last two are limits of this compiler: the language takes the
+//! The last three are limits of this compiler: the language takes the
 //! constant, and the instance ([`super::unmade`]).
 //!
 //! What only evaluating an option shows is left in the plan for the
@@ -420,6 +421,9 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, one.interface, arguments, path.clone());
             let Some(instance) = number else { continue };
+            if !this.generic && self.may_be_another(instance, this.at) {
+                continue;
+            }
             let other = self.state.plan.serving.get(&instance).copied();
             let mut displaced = false;
             if let Some(other) = other {
@@ -625,11 +629,51 @@ impl Step<'_, '_, '_> {
         found
     }
 
+    /// Reports `instance`, called or bound at `at`, where it may be another
+    /// that the run has: the two are written with different generic
+    /// arguments, and one is a constant that is not worked out. Which
+    /// adaptor serves it, one written for the arguments or a generic one, is
+    /// then not known, nor whether two serve it (SVC-3b items 2, 5 and 6).
+    fn may_be_another(&mut self, instance: usize, at: Location) -> bool {
+        let all = &self.shared.table.all;
+        let this = &all[instance];
+        let mut serving = self.state.plan.serving.iter();
+        let Some((&other, served)) = serving.find(|&(&other, _)| {
+            let other = (other != instance).then(|| &all[other]);
+            other.is_some_and(|other| {
+                (other.interface, &other.path) == (this.interface, &this.path)
+                    && self.shared.bodies.program.arguments_may_be_one(
+                        (&this.generics, &this.type_packs),
+                        (&other.generics, &other.type_packs),
+                    )
+            })
+        }) else {
+            return false;
+        };
+        let binding = self.state.plan.bindings[self.state.plan.graphs[served.graph].binding];
+        let report = failure(
+            codes::local::ARGUMENTS_UNREAD,
+            at,
+            format!(
+                "{} may be {}, as a generic argument is a constant that the compiler does not \
+                 work out, so what serves it is not known",
+                self.describe(instance),
+                self.describe(other)
+            ),
+            "SVC-3b",
+        )
+        .with_related(binding.at, "this `bind` serves the other")
+        .with_related(self.run.at, "the run")
+        .with_note("write the value as a literal, or as a constant whose value is one");
+        self.fail(report);
+        true
+    }
+
     /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
     fn called(&mut self, instance: usize, at: Location, graph: Option<usize>) {
-        if self.state.unread_bind {
+        if self.state.unread_bind || self.may_be_another(instance, at) {
             return;
         }
         if !self.state.plan.serving.contains_key(&instance) && !self.instantiate(instance, at) {
