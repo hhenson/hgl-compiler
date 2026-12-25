@@ -3,6 +3,7 @@
 #include "nested.h"
 
 #include <hglrt/control.h>
+#include <hglrt/run_pools.h>
 #include <hglrt/testing.h>
 #include <hglrt/value_text.h>
 
@@ -419,6 +420,11 @@ hgraph::GlobalStateView Run::store() const {
 }
 
 Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
+    // TIME-13, condition 3: a run has its own pools. Where an option of a `bind` is one, they are open already.
+    std::optional<run_pools> pools;
+    if (run_pools::current() == nullptr) {
+        pools.emplace();
+    }
     const auto [start, given_end] = resolved(bounds, mode);
     // CRUN-3: "`forever` ... after every [evaluation time]: no cycle runs at
     // either": a run with no end ends at the latest end, which hgraph's own

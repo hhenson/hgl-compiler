@@ -33,6 +33,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/run_pools.h>
 #include <hglrt/services.h>
 #include <hglrt/structs.h>
 #include <hglrt/values.h>
@@ -300,6 +301,11 @@ class Linked : public Instance, public C {
         make_setting(Setting{channel_status::failed, std::move(failure)});
     }
     void end_failed(error failure) final { make_terminal(std::move(failure)); }
+    [[nodiscard]] BufferPool buffer_pool() const final { return pool_; }
+
+  private:
+    /// The instance is made as its run is, on the run's thread. An adaptor may ask on any.
+    const BufferPool pool_ = run_pools::own();
 };
 
 /// The arrivals of a channel whose result's delta is D, and its offers: the
@@ -525,6 +531,7 @@ class Crossing<connector<D>, To, Received> final : public connector<D> {
     void set_status(channel_status status) override { to_.set_status(status); }
     void set_failed(error failure) override { to_.set_failed(std::move(failure)); }
     void end_failed(error failure) override { to_.end_failed(std::move(failure)); }
+    [[nodiscard]] BufferPool buffer_pool() const override { return to_.buffer_pool(); }
     // `reset`, as a parameter may outlive the call until the caller's statement ends.
     [[nodiscard]] bool try_send(D delta, token with = {}) override {
         if (const auto opening = to_.opening(); opening.has_value()) {

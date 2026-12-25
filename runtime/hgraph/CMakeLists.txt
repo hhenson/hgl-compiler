@@ -233,6 +233,7 @@ include(GNUInstallDirs)
 
 add_library(hglrt SHARED
     src/application.cpp
+    src/buffer_pool.cpp
     src/bytes.cpp
     src/capabilities.cpp
     src/channels.cpp
@@ -388,6 +389,7 @@ if(BUILD_TESTING)
         tests/any_tests.cpp
         tests/application_tests.cpp
         tests/arrivals_tests.cpp
+        tests/buffer_pool_tests.cpp
         tests/bytes_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
