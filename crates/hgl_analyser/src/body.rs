@@ -5,7 +5,7 @@
 //! (parser) --> rowan trees --[body::build]--> file headers, owners, core terms, origins
 //!                                                   |
 //!                                                   v
-//!                            (assemble, declare, resolve, read, typing: slices 2 to 6)
+//!                            (assemble, declare, resolve, read, typing, instances)
 //! ```
 //!
 //! At entry to analysis, before assembly, the builder reads each parsed
@@ -28,15 +28,13 @@
 //! 1). It resolves no name and decides no type. The store is frozen once
 //! built: [`BodyStore`] is `Send + Sync`, and IDs are local to their owner.
 //!
-//! Assembly, declaration, imports, the documentation check and resolution
-//! read it (slice 2, #1438), and so do `forms`, `phases`, `laws` and
-//! `signatures` (slice 3, #1439), through `walk`, and the type reader
-//! `read` and the early constant reader `constant` (slice 4, #1440).
-//! Shared typing infrastructure uses origins for ordinary fuel and the
-//! index for HIR source lookups (slice 5, #1441). Instances project lexical
-//! facts by owner and term (slice 6, #1442). `boundary` checks the
-//! whole crate outside the builder. Debug builds verify the store against
-//! the parser's tree once per build, before TST-13 item checks reuse it.
+//! Every pass reads it: assembly, declaration, imports, the documentation
+//! check and resolution; `forms`, `phases`, `laws`, `signatures` and the
+//! type reader `read` through `walk`; the early constant reader
+//! `constant`; typing; and instance requests. A lexical fact is keyed by
+//! owner and term (`TermKey`). `boundary` checks the whole crate outside
+//! the builder. Debug builds verify the store against the parser's tree
+//! once per build, before TST-13 item checks reuse it.
 //! `dump` prints the store for goldens.
 
 #[cfg(test)]

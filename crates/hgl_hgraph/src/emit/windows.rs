@@ -178,7 +178,7 @@ fn window_type(
     local: usize,
 ) -> Option<Type> {
     let ty = match emitter.role(local) {
-        Role::Input => locals.get(local)?.ty.clone(),
+        Role::Input => locals.get(local)?.ty.omission_removed().clone(),
         Role::Out => emitter
             .temporal
             .as_ref()

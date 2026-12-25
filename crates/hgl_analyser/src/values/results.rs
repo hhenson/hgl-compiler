@@ -7,7 +7,7 @@ use super::Written;
 use super::forms::tagged_side;
 use crate::body::{
     Term, TokenSite,
-    terms::{Head, Literal, NameKey},
+    terms::{Literal, NameKey},
     walk,
 };
 use hgl_diagnostics::{Category, Location};
@@ -36,7 +36,7 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
             ExprKind::BoundChild(local) => Some(*local),
             _ => None,
         },
-        ExprKind::PresentChild(read) => proof_binding(read),
+        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_binding(read),
         _ => value.named_local(),
     }
 }
@@ -368,21 +368,7 @@ impl<'a> Typer<'a> {
     /// required string message and optional string code, each given by
     /// its name: `message` is a `str`, and `code` a `str?` that is null
     /// when omitted."
-    ///
-    /// The other calls of a type's name, `str(value)`, `bytes(value)`
-    /// and `any(value)`, are conversions, and are for a later part.
     pub(super) fn type_call(&mut self, node: Written<'a>) -> (ExprKind, Type) {
-        let Term::Apply {
-            head: Head::Callable(callee),
-            ..
-        } = node.term()
-        else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        if !matches!(node.to(*callee).term(), Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "error")
-        {
-            return self.unread_call(&node.retain());
-        }
         let Some(word) = walk::tokens(node.body(), node.used).next() else {
             return (ExprKind::Unread, Type::Unknown);
         };

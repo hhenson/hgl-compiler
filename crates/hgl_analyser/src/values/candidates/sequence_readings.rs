@@ -83,6 +83,7 @@ fn names_type(
 /// The type a candidate supplies to an actual sequence at its source
 /// location: values are a list or a set, pairs a list or a dictionary, and
 /// empty brackets any of the three (EXPR-9). A trace's holes have no choice.
+#[derive(Clone)]
 struct Reading {
     source: SourceUse,
     ty: Type,
@@ -114,6 +115,9 @@ impl Reading {
 pub(super) struct CandidateGroup<'g, 's> {
     pub(super) candidates: &'g [Candidate<'s>],
     required: &'g [Reading],
+    /// The readings of each candidate that R1 and R2 leave, apart. None
+    /// where a candidate that is not told could still be one (GEN-5i).
+    survivors: &'g [Vec<Reading>],
     /// The lists that brackets make at an `any`.
     lists: &'g [Reading],
 }
@@ -124,6 +128,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         Self {
             candidates,
             required: &[],
+            survivors: &[],
             lists: &[],
         }
     }
@@ -136,8 +141,50 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         CandidateGroup {
             candidates: std::slice::from_ref(candidate),
             required: self.required,
+            survivors: self.survivors,
             lists: self.lists,
         }
+    }
+
+    /// Whether the candidates are tried within one selected combination.
+    pub(super) fn requires_reading(&self) -> bool {
+        !self.required.is_empty()
+    }
+
+    /// Whether nothing shows that `ty` reads a sequence of `arg` otherwise
+    /// than the selected combination does (GEN-5i, condition 1).
+    pub(super) fn may_read_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
+        let mut supplied = Vec::new();
+        if let Some(node) = arg.operand(program) {
+            collect(node, ty, self.lists, &mut supplied);
+        }
+        compare(self.required, &supplied) == Specific::Same
+    }
+
+    /// Whether `ty` is known to read each sequence of `arg` as every
+    /// candidate that R1 and R2 leave does (GEN-5i, condition 1): each gives
+    /// every one written in it a reading, and the same. Brackets at an `any`
+    /// can be without one, which another candidate's does not make up for.
+    pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: Option<&Type>) -> bool {
+        // An argument that is not written has no sequence.
+        let Some(node) = arg.operand(program) else {
+            return true;
+        };
+        let mut supplied = Vec::new();
+        if let Some(ty) = ty.filter(|ty| whole(ty)) {
+            collect(node, ty, self.lists, &mut supplied);
+        }
+        node.retain().operations().all(|part| {
+            let part = part.view().ungrouped();
+            let at = |reading: &&Reading| reading.source.site() == part.site();
+            part.aggregate() != Some(Aggregate::Sequence)
+                || supplied.iter().find(at).is_some_and(|own| {
+                    let alike = |left: &Vec<Reading>| {
+                        (left.iter().find(at)).is_some_and(|other| own.alike(other))
+                    };
+                    !self.survivors.is_empty() && self.survivors.iter().all(alike)
+                })
+        })
     }
 
     /// Test the instantiated slots, including a generic supplied by a sibling,
@@ -150,7 +197,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         signature: &Signature,
         packs: &[TypePackArgument],
     ) -> bool {
-        self.required.is_empty()
+        !self.requires_reading()
             || compare(
                 self.required,
                 &readings(program, given, bound, signature, packs, self.lists),
@@ -442,10 +489,7 @@ impl<'a> Typer<'a> {
             .iter()
             .flat_map(|(_, literal)| literal.iter())
             .filter(|r| !r.list())
-            .map(|r| Reading {
-                source: r.source.clone(),
-                ty: r.ty.clone(),
-            })
+            .cloned()
             .collect();
         viable.retain(|(chosen, _)| !excluded.contains(&(chosen.module, chosen.declaration)));
         // Distinct surviving combinations are ambiguous even if ordinary
@@ -459,6 +503,12 @@ impl<'a> Typer<'a> {
             let choices = viable.into_iter().map(|(chosen, _)| chosen).collect();
             return Some(((choices, unknown), Default::default()));
         }
+        // Where the readings do not differ, `viable` still has candidates
+        // that take more results, which R1 discards.
+        let survivors: Vec<_> = (viable.iter())
+            .filter(|(chosen, _)| !unknown && chosen.result_reads == fewest)
+            .map(|(_, readings)| readings.clone())
+            .collect();
         // A declaration whose condition failed still settles numeric precision
         // when its parameter and result types fit the preferred reading.
         let required: Vec<_> = viable
@@ -476,6 +526,7 @@ impl<'a> Typer<'a> {
         let group = CandidateGroup {
             candidates: &candidates,
             required: &required,
+            survivors: &survivors,
             lists: &lists,
         };
         let ((mut selected, pending), diagnostics) =

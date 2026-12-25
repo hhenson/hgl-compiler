@@ -587,9 +587,8 @@ fn a_type_that_grows_at_every_parent_is_not_built() {
 }
 
 /// GEN-2: "A type pack is a sequence, not a singular source type." A
-/// parent's pack takes a sequence of arguments, which this pass does not
-/// put in place: a field whose type names the pack is not compared, and
-/// the parameters before the pack are.
+/// parent's pack takes the arguments its neighbours leave (GEN-10), and a
+/// field whose type names the pack is compared with them in place (TYPE-4).
 #[test]
 fn a_parents_pack_is_not_one_argument() {
     let checked = module(concat!(
@@ -597,10 +596,45 @@ fn a_parents_pack_is_not_one_argument() {
         "abstract struct Base<T, ...Ts> {\n    first: T\n    rest: Row<...Ts>\n}\n",
         "struct Child : Base<i64, str, f64> {\n    first: i64\n    rest: Row<str, f64>\n}\n",
         "struct Wrong : Base<i64, str> { first: str }\n",
+        "struct Other : Base<i64, str> { rest: Row<f64> }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:11:33 type/field.conflict TYPE-4"]
+        [
+            "m.hgl:11:33 type/field.conflict TYPE-4",
+            "m.hgl:12:33 type/field.conflict TYPE-4",
+        ]
+    );
+}
+
+/// TYPE-4: "A field a struct has from a generic parent has the type that
+/// parent's arguments give it", one after the parent's pack and one that
+/// names the pack among them (GEN-10).
+#[test]
+fn an_inherited_field_takes_its_type_beside_a_parents_pack() {
+    let checked = module(concat!(
+        "abstract struct Base<...Ts, U> {\n    items: tuple<...Ts>\n    last: U\n}\n",
+        "struct Child : Base<i64, str, f64> { }\n",
+        "struct Open<V> : Base<i64, str, V> { }\n",
+        "const fn made() -> Child => Child(items: (1, \"a\"), last: 1.0)\n",
+        "const fn open() -> Open<f64> => Open<f64>(items: (1, \"a\"), last: 1.0)\n",
+        "const fn last(c: Child) -> f64 => c.last\n",
+        "const fn second(c: Child) -> str => c.items[1]\n",
+        "const fn wrong_items() -> Child => Child(items: 5, last: 1.0)\n",
+        "const fn wrong_last() -> Child => Child(items: (1, \"a\"), last: \"b\")\n",
+        "const fn wrong_read(c: Child) -> f64 => c.items\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:49 type/type.mismatch EXPR-5",
+            "m.hgl:13:64 type/type.mismatch EXPR-5",
+            "m.hgl:14:41 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is `i64`, and the field `items` is `tuple<i64, str>`"
     );
 }
 
@@ -621,6 +655,48 @@ fn what_is_not_worked_out_is_no_conflict() {
     assert_eq!(
         checked.summary(),
         ["m.hgl:13:33 type/field.conflict TYPE-4"]
+    );
+}
+
+/// GEN-10, GEN-30: a type pack passed on wholly inside the parent's pack is
+/// part of what that pack takes, so the parent's fields have their types.
+/// One that can reach a parameter beside the pack leaves them not known.
+#[test]
+fn an_inherited_field_takes_its_type_from_a_pack_passed_on() {
+    let checked = module(concat!(
+        "abstract struct Base<...Ts, U> {\n    items: tuple<...Ts>\n    last: U\n}\n",
+        "struct Child<...Us> : Base<bool, ...Us, f64> { }\n",
+        "struct Split<...Us> : Base<...Us> { items: i64 }\n",
+        "struct Same<...Us> : Base<...Us, f64> { items: tuple<...Us> }\n",
+        "struct Wrong<...Us> : Base<...Us, f64> { items: i64 }\n",
+        "const fn made() -> Child<str> => Child<str>(items: (true, \"a\"), last: 1.0)\n",
+        "const fn wrong_items() -> Child<str> => Child<str>(items: 5, last: 1.0)\n",
+        "const fn wrong_last(c: Child<str>) -> str => c.last\n",
+        "abstract struct Lists<...Ts> { lists: tuple<...list<Ts>> }\n",
+        "struct Passed<...Us> : Lists<...Us> { }\n",
+        "const fn wrong_list(p: Passed<i64, str>) -> i64 => p.lists\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:42 type/field.conflict TYPE-4",
+            "m.hgl:11:59 type/type.mismatch EXPR-5",
+            "m.hgl:12:46 type/type.mismatch EXPR-5",
+            "m.hgl:15:52 type/type.mismatch EXPR-5",
+        ]
+    );
+    let messages: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect();
+    assert_eq!(
+        messages[1],
+        "this is `i64`, and the field `items` is `tuple<bool, str>`"
+    );
+    assert_eq!(
+        messages[3],
+        "this is `tuple<list<i64>, list<str>>`, and the function's result is `i64`"
     );
 }
 

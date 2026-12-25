@@ -290,28 +290,38 @@ runner: done
 
 ## TST-18
 
-runner: planned
+analyser: done
 
-- An annotation on a file's `module` line makes that file the owner of one rejection case, left out of surviving source and checked alongside it (#1594).
+- Checks an owner's file alongside the surviving source: its own declarations and `run` count are read, and the surviving modules and their importers stay as they are.
+
+runner: done
+
+- An annotation on a file's `module` line makes that file the owner of one rejection case, left out of the surviving source and checked alongside it. Every annotation and every lexical or syntax error in the file belongs to that case; its named tests are no executable cases.
 
 ## TST-19
 
-runner: planned
+runner: done
 
-- An annotated `application` line owns its file as a `module` line does (#1594).
+- An annotated `application` line owns its file as a `module` line does.
 
 ## TST-20
 
-analyser: planned
+analyser: done
 
-- Duplicate module, part or application-path errors involving a file-owned rejection case are reported once, at the owner's file (#1594).
+- `module.duplicate_unnamed`, `module.duplicate_part` and `application.duplicate_path` involving a file-owned rejection case are reported once, at the owner's file, whatever the order of the paths.
 
-runner: planned
+runner: done
 
-- Matches the single duplicate error on the file-owned rejection case (#1594).
+- Matches that one error on the file-owned case. Where every file of a path owns a case, none survives and each is checked without a duplicate.
 
 ## TST-21
 
-runner: planned
+runner: done
 
-- A file-owned rejection case is declaration-owned and identified by its file and module line (#1594).
+- A file-owned rejection case is declaration-owned, identified by its file and its `module` or `application` line. A `--test` selector still runs it, `--rejections-only` runs it and `--integration-only` leaves it out.
+
+## TST-22
+
+analyser: planned
+
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).

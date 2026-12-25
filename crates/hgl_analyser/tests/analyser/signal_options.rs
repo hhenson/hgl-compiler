@@ -33,7 +33,8 @@ fn a_signal_option_takes_a_connection_of_any_type() {
 }
 
 /// GEN-5: in a value function a call selects among the value candidates,
-/// none of which declares the option (FN-18, `argument.unknown`).
+/// none of which declares the option. A temporal one does, so the name is
+/// an option of the operator (GEN-7b, condition 5).
 #[test]
 fn a_signal_option_is_no_value_candidates() {
     let source =
@@ -41,7 +42,7 @@ fn a_signal_option_is_no_value_candidates() {
     let checked = check(&[("m.hgl", &source)]);
     assert!(checked.rejected, "{}", checked.report);
     assert!(
-        checked.report.contains("argument.unknown"),
+        checked.report.contains("operator.no_candidate"),
         "{}",
         checked.report
     );

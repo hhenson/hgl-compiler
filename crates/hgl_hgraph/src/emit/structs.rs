@@ -39,13 +39,13 @@
 //! A struct with no field and `tuple<>` are bundles with no child: valid once
 //! their one value is published, which ticks once (TIME-7, TIME-9).
 //!
-//! Not this family's, and reported: an abstract struct, a struct with an
-//! unsupported generic value argument kind (such as `str`, non-finite `f64`,
-//! or a pack beside a generic value), a tuple with an atomic position, a tuple
-//! as a list's or a window's element in a struct's bundle, a struct or a
-//! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
-//! list's, a window's, a set's, a dictionary's or another of this family's,
-//! and a read of a part of `out`.
+//! Not this family's, and reported: a plain (non-atomic) abstract struct, a
+//! struct with an unsupported generic value argument kind (such as `str`,
+//! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
+//! position, a tuple as a list's or a window's element in a struct's bundle, a
+//! struct or a tuple with a part whose form is not a scalar's, an enum's, a
+//! nullable's, a list's, a window's, a set's, a dictionary's or another of
+//! this family's, and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
@@ -86,6 +86,53 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
         return None;
     };
     bundles(program, ty, 0, &mut Vec::new()).then_some((*module, *declaration))
+}
+
+/// True where `ty` is an abstract struct that hgraph can hold whole as an
+/// atomic value (`TS<S>`, TYPE-3, TYPE-9): its C++ class and `type_named`
+/// are written, with every generic argument supported.
+pub(super) fn abstract_atomic(program: &Program, ty: &Type) -> bool {
+    abstract_atomic_in(program, ty, 0, &mut Vec::new())
+}
+
+/// [`abstract_atomic`], sharing the recursion `depth` and `checked` set with
+/// [`bundle_field`] when an abstract struct appears as a field or generic
+/// argument of a bundled struct.
+fn abstract_atomic_in(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    if !inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+        return false;
+    }
+    if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+        && !bundle_generics(&read.generics)
+    {
+        return false;
+    }
+    arguments.iter().all(|argument| match argument {
+        Argument::Type(ty) => bundle_field(program, ty, depth + 1, checked).is_some(),
+        Argument::Constant(constant) => {
+            bundle_value_argument(&constant.value)
+                || matches!(
+                    constant.value,
+                    ConstantValue::Str(_) | ConstantValue::Duration(_)
+                )
+        }
+        Argument::NoResult => false,
+    })
 }
 
 /// True where a concrete generic value argument can be encoded in a C++
@@ -182,9 +229,20 @@ fn bundle_field(
         Type::Scalar(Scalar::Any | Scalar::Timezone | Scalar::ZonedTime) => None,
         Type::Scalar(_) => cpp_type(program, ty),
         Type::Named {
+            module,
+            declaration,
             kind: NamedKind::Struct,
             ..
         } => {
+            // TYPE-3, TYPE-9: an abstract struct field is held as hgraph's
+            // registered atomic scalar of its class, so `atomic<Box>` works
+            // while a plain `Box` still declines a plain abstract field in
+            // `Structs::schema`.
+            if inherited(program, *module, *declaration) {
+                return abstract_atomic_in(program, ty, depth + 1, checked)
+                    .then(|| cpp_type(program, ty))
+                    .flatten();
+            }
             if !bundles(program, ty, depth + 1, checked) {
                 return None;
             }
@@ -505,7 +563,9 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
         // `UnNamedTSB` of no fields.
         Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
-            bundled(program, payload)?;
+            if bundled(program, payload).is_none() && !abstract_atomic(program, payload) {
+                return None;
+            }
             Some(Form::Atomic(emitter.named_type(payload)?))
         }
         _ => None,
@@ -697,16 +757,21 @@ impl Family for Structs {
     ) -> Option<String> {
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
-        let written = match form(emitter, ty)? {
-            Form::Struct(written) | Form::Tuple(written) => written,
+        let written = match form(emitter, ty) {
+            Some(Form::Struct(written) | Form::Tuple(written)) => written,
             // An atomic struct's cell is the whole struct, its delta.
-            Form::Atomic(written) => {
+            Some(Form::Atomic(written)) => {
                 let made = emitter.expression(scope, value);
                 return Some(format!(
                     "{testing}::Cell<::{}::atomic_trace<{written}>>{{{made}}}",
                     runtime::NAMESPACE
                 ));
             }
+            // TYPE-3, TST-5: a trace literal compared with `eval` of an
+            // `atomic<Shape>` has payload type `Shape`; its cells carry whole
+            // values in `Whole<Shape>`.
+            None if abstract_atomic(emitter.program, ty) => emitter.named_type(ty)?,
+            None => return None,
         };
         // TST-5, TYPE-11: a tuple's cell has the trace's delta
         // (`trace_types`), a window's position its arrival.
@@ -875,7 +940,10 @@ impl Family for Structs {
         }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
-        let written = emitter.admitted(&view, &written);
+        let written = match super::endpoints::constant_path(place) {
+            Some(path) => emitter.admitted_part(&view, &path, &written),
+            None => emitter.admitted(&view, &written),
+        };
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true
@@ -890,7 +958,7 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.clone()),
+        Role::Input => Some(locals[local].ty.omission_removed().clone()),
         Role::Out => emitter
             .temporal
             .as_ref()
@@ -973,7 +1041,7 @@ fn parent_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
 /// The type whose form the child `value` has: `atomic<S>` where it is
 /// declared so, one endpoint of the whole struct though it reads as an S
 /// and takes one (TYPE-9, TIME-7), and any other's as it is read.
-fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
+pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
     match declared_child(emitter, scope, value) {
         Some(declared @ Type::Atomic(_)) => declared,
         _ => value.ty.clone(),
@@ -1074,7 +1142,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index) || !bundle_generics(&read.generics) {
+        if !bundle_generics(&read.generics) {
             return String::new();
         }
         let generic = !parameters.is_empty();
@@ -1186,7 +1254,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if inherited(program, self.module, index) || !bundle_generics(&read.generics) {
+        if !bundle_generics(&read.generics) {
             return String::new();
         }
         let declaration = &declared.declarations[index];

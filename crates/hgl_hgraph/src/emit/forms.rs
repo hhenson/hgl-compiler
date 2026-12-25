@@ -185,7 +185,8 @@ impl Emitter<'_> {
         if self.refuses_native(ty, at) {
             return None;
         }
-        let found = self.temporal_schema_of(ty);
+        // TYPE-14: a `?` that says an input may be left out is no part of it.
+        let found = self.temporal_schema_of(ty.omission_removed());
         if found.is_none() {
             self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
         }
@@ -207,7 +208,7 @@ impl Emitter<'_> {
     pub(super) fn temporal_read(&mut self, ty: &Type, view: &str, at: Location) -> String {
         match FAMILIES
             .iter()
-            .find_map(|family| family.read(self, ty, view))
+            .find_map(|family| family.read(self, ty.omission_removed(), view))
         {
             Some(read) => read,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty])),
@@ -246,7 +247,7 @@ impl Emitter<'_> {
     ) -> String {
         match FAMILIES
             .iter()
-            .find_map(|family| family.delta(self, ty, view, checked))
+            .find_map(|family| family.delta(self, ty.omission_removed(), view, checked))
         {
             Some(delta) => delta,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_DELTA, &[&ty])),
@@ -351,6 +352,9 @@ impl Emitter<'_> {
                 value.at,
                 reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
             );
+        }
+        if super::losses::refuses_lost_field(self, ty, value) {
+            return "0".to_string();
         }
         match FAMILIES
             .iter()

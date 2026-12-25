@@ -414,9 +414,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
 fn an_omitted_default_rereads_a_pack_key_loop() {
     let checked = module(concat!(
         "const fn count<...Ps>{value: i64 = {\n",
-        "    var count = 0\n",
-        "    for key in arg_keys(Ps) { count += 1 }\n",
-        "    count\n",
+        "    var passes = 0\n",
+        "    for key in arg_keys(Ps) { passes += 1 }\n",
+        "    passes\n",
         "}}(items: ...Ps) -> i64 => value\n",
         "const fn zero() -> i64 => count()\n",
         "const fn two() -> i64 => count(10, 20)\n",
@@ -1221,7 +1221,7 @@ fn a_candidate_whose_default_fails_is_no_callback_or_witness() {
         "const fn good() -> i64 => apply(fine) + asks_fine(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:9:31 type/generic.argument_constant GEN-8",
             "m.hgl:10:25 constraint/requires.unmet GEN-3",

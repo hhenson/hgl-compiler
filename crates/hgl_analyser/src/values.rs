@@ -27,10 +27,9 @@
 //! * a test's `assert`, `eval` and `run` (TST-3, TST-4, TST-17).
 //!
 //! A form it does not read yet is left [`ExprKind::Unread`], with no
-//! type and no report: configuration given to `!`, `&&` or `||`, and a
-//! conversion written with a type's name, `str(value)`. A type that is
-//! not known is reported once, where
-//! it was found, and never again where it is used (ERR-9).
+//! type and no report: configuration given to `!`, `&&` or `||`. A type
+//! that is not known is reported once, where it was found, and never
+//! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
 use std::cell::{Cell, RefCell};
@@ -52,16 +51,17 @@ use env::{BodyKind, Env, InstanceInputs};
 use read_results::ResolvedWritten;
 use read_state::Anonymous;
 use selection::Candidate;
-pub(crate) use tables::pack_key_branches;
+pub(crate) use tables::selected_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::check_instance_switch_labels;
+pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
+    warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -206,6 +206,7 @@ pub(crate) use reports::TestEqualities;
 mod readings;
 mod requirement_solver;
 mod requirements;
+pub(crate) use requirements::types_may_meet;
 mod selection;
 pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;
@@ -215,6 +216,8 @@ mod requests;
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
 mod sizes;
+// What an instance judges of the types its body writes (GEN-7 I10, I11).
+mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).
 mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
@@ -597,6 +600,7 @@ pub(crate) fn check(
         // type, whatever its declaration is: a function, a candidate,
         // an operator, or the contract of a native one.
         let mut defaults = Vec::with_capacity(module.declarations.len());
+        let mut default_selected = Vec::with_capacity(module.declarations.len());
         selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
             if module.has_paired_default_names() {
@@ -641,10 +645,11 @@ pub(crate) fn check(
             defaults.push(read);
             let calls = selecting.take();
             if declaration.kind == DeclarationKind::Operator {
-                // The operator has no body. Its inherited defaults use
-                // this table when specialized in that scope (UNIT-7).
-                selected[position].extend(calls);
+                // The operator has no body: its defaults are what it
+                // selects (UNIT-7).
+                selected[position].extend(calls.iter().cloned());
             }
+            default_selected.push(calls);
         }
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
@@ -695,6 +700,7 @@ pub(crate) fn check(
         program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;
         program.modules[index].expect_selecting = expect_selected;
+        program.modules[index].default_selecting = default_selected;
         program.modules[index]
             .direct_anonymous
             .extend(direct.into_inner());
@@ -901,7 +907,6 @@ fn in_instance<R>(
 ) -> R {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    let store = &program.body_tree;
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -913,7 +918,7 @@ fn in_instance<R>(
     let branches: Vec<_> = if inputs.type_packs.is_empty() {
         Vec::new()
     } else {
-        pack_key_branches(store, declared.typing_owner())
+        selected_branches(program, declared.typing_owner())
     };
     let projected = tables::project_instance(
         program,
