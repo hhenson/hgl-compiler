@@ -1,0 +1,62 @@
+/** What every baseline program shares: generated input, and an end of run that records one value. */
+module bench.common
+
+/** 1, 2, ... n, one a cycle. */
+export fn ticks(const n: i64) -> i64 {
+    state at: i64 = 0
+    while at < n {
+        at += 1
+        yield 1us: at
+    }
+}
+
+/** `n` changes of one key at a time over `keys` keys, the first cycle giving them all. */
+export fn one_key(const n: i64, const keys: i64) -> dict<i64, i64> {
+    state at: i64 = 0
+    while at < n {
+        at += 1
+        yield 1us: if at == 1 { full(keys) } else {
+            delta<dict<i64, i64>>(updated: [(at * 7919) % keys: at])
+        }
+    }
+}
+
+/** `n` cycles that each change every one of `keys` keys. */
+export fn every_key(const n: i64, const keys: i64) -> dict<i64, i64> {
+    state at: i64 = 0
+    while at < n {
+        at += 1
+        yield 1us: whole(keys, at)
+    }
+}
+
+const fn full(keys: i64) -> delta<dict<i64, i64>> => whole(keys, 1)
+
+const fn whole(keys: i64, at: i64) -> delta<dict<i64, i64>> {
+    var all: dict<i64, i64> = {:}
+    for key in 0..<keys { all[key] = at + key }
+    return delta<dict<i64, i64>>(updated: all)
+}
+
+/** The checksum so far with one more value: order counts, and it never overflows. */
+export const fn mixed(sum: i64, value: i64) -> i64 => (sum * 31 + value) % 1000000007
+
+/** One value at cycle `n`: the checksum of all of `value`. */
+export fn check(value: i64, tick: i64, const n: i64) -> i64 {
+    state sum: i64 = 7
+    when valid(tick) {
+        if valid(value) && modified(value) { sum = mixed(sum, value) }
+        if tick == n { return sum }
+    }
+}
+
+/** The same of a dictionary's changes, where the order of the keys does not count. */
+export fn check_dict(value: dict<i64, i64>, tick: i64, const n: i64) -> i64 {
+    state sum: i64 = 7
+    when valid(tick) {
+        if valid(value) && modified(value) {
+            for key, item in delta_value(value).updated { sum = (sum + key * 31 + item) % 1000000007 }
+        }
+        if tick == n { return sum }
+    }
+}

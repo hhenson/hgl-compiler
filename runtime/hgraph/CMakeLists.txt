@@ -250,6 +250,7 @@ add_library(hglrt SHARED
     src/made.cpp
     src/map_entries.cpp
     src/output.cpp
+    src/record.cpp
     src/scalar.cpp
     src/service_channels.cpp
     src/services.cpp
@@ -392,6 +393,7 @@ if(BUILD_TESTING)
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp
+        tests/collection_operations_tests.cpp
         tests/collections_tests.cpp
         tests/composing_tests.cpp
         tests/control_tests.cpp
@@ -425,6 +427,7 @@ if(BUILD_TESTING)
         tests/publish_crossing_tuple_dicts_tests.cpp
         tests/publish_crossing_tuples_tests.cpp
         tests/publish_tests.cpp
+        tests/record_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp

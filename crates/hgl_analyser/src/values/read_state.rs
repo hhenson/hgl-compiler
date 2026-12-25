@@ -4,7 +4,7 @@
 //! fields. What fills them and decides from them stays with its reader,
 //! as an `impl` in its file or a function there: anonymous bodies in
 //! [`super::anonymous`], children in [`super::children`], pair phases in
-//! [`super::calls`], ties in [`super::nullable_ties`], and memoised
+//! [`super::call_reads`], ties in [`super::nullable_ties`], and memoised
 //! readings in [`super::readings`].
 
 use std::cell::OnceCell;

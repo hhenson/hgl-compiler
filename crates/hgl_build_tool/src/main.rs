@@ -9,10 +9,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 mod analyser_layers;
 mod core_gate;
+mod core_target;
 mod file_length;
 mod launch;
 mod list_checks;
+mod records;
 mod release;
+
+use core_target::CoreTarget;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -33,11 +37,6 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum CoreTarget {
-    Hgraph,
-}
-
 #[derive(Parser)]
 #[command(about = "Run the HGL workspace's build and release checks")]
 struct Arguments {
@@ -55,6 +54,19 @@ enum Mode {
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
+        /// Keep what each run of a test published, a file for each suite.
+        #[arg(long, value_name = "DIR")]
+        record: Option<PathBuf>,
+    },
+    /// Compare what each run of a test published in two records of `hgl test
+    /// --record`. Exits 0 where they are equal, 1 where they differ and 2
+    /// where a file cannot be read.
+    CompareRecords {
+        left: PathBuf,
+        right: PathBuf,
+        /// The differences that are right, each with its reason.
+        #[arg(long, value_name = "FILE")]
+        accepted: Option<PathBuf>,
     },
     /// Run every check of a hand-kept count or list (#2694).
     CheckLists {
@@ -161,11 +173,17 @@ fn run(mode: Mode) -> Result<bool> {
         Mode::CheckCore {
             hgl,
             core,
-            target: CoreTarget::Hgraph,
+            target,
             write_list,
+            record,
         } => {
-            return core_gate::check(&hgl, &core, write_list);
+            return core_gate::check(&hgl, &core, target, write_list, record.as_deref());
         }
+        Mode::CompareRecords {
+            left,
+            right,
+            accepted,
+        } => return records::check(&left, &right, accepted.as_deref()),
         Mode::CheckLists {
             pins,
             no_pins,
@@ -251,7 +269,11 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("hgl_build_tool: {error}");
-            ExitCode::FAILURE
+            if error.is::<records::Unreadable>() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

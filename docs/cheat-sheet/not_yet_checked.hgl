@@ -17,15 +17,10 @@ const fn doubled(sizes: list<i64>) -> list<i64> => map(mul_, sizes, 2)
 const fn total(sizes: list<i64>) -> i64 => reduce(add_, sizes, 0)
 
 fn third(value: f64) -> f64 => value / 3.0
-fn beats(beat: signal) -> i64 {
-    when { return 1 }
-}
 
 test traces {
     # expect-error(operator, "operator.no_candidate")
     assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
-    # expect-error(type, "type.mismatch")
-    assert eval beats(beat: [true]) == [1]
 }
 
 test assignments {
@@ -60,6 +55,9 @@ const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
 
+fn beats(beat: signal) -> i64 {
+    when { return 1 }
+}
 # ERR-8, agreed after the pinned specification: no new part after a failure.
 fn ended(value: i64) -> i64 {
     # expect-error(name, "argument.unknown")

@@ -149,3 +149,159 @@ For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
 documentation examples, then runs all semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+## The record of a run
+
+`hgl test --target hgraph --record FILE` writes what each run of a test
+published, so that two targets can be compared cell by cell. The help does
+not show it: it is for the compiler's own checks. The outcomes, what is
+printed and the exit status are those without it. `FILE` is made, or
+emptied, before anything is read, and written once the outcomes are known: a
+command that ends before then leaves it empty, which is no record. A record
+that cannot be written makes the status 1.
+
+The first line is `target NAME`, the word `--target` takes. Each executable
+case follows, in the order `hgl test` prints them. Each line ends with a line
+feed:
+
+| Line | Meaning |
+| --- | --- |
+| `test NAME` | The case, by its full name (TST-15). Its runs follow, in the order they began, then its outcome |
+| `eval LINE` | A run (CRUN-1) begins, made by the statement of the test's own body that starts at `LINE` of its source |
+| `cell TIME TEXT` | The result published (TST-5). `TIME` is whole microseconds after the run's start |
+| `ended` | The run stopped normally |
+| `broke CODE` | The run failed, with its execution code, or `-` where it has none |
+| `passed` | The test ran to its end |
+| `failed LINE` | It failed, in the statement that starts at `LINE`; 0 where that is not known |
+| `stopped` | Its process stopped while it ran |
+| `not run` | The target did not run it |
+
+- **The line of a run** is that of the outermost statement: an `eval` on line
+  48, within an `assert raises` that starts on line 47, is `eval 47`. So is
+  each run of an `if` or a `for`, by the line where that starts.
+- **Runs.** Every `eval` in simulation, one inside `assert raises` too. An
+  eval with no result has no cell. A run in real time is left out: its times
+  differ from run to run. A run whose graph is not built, for its bounds or
+  a failure of its wiring, is an `eval` and a `broke`. Where one run is made
+  as another's graph is built, its lines come whole before the other's.
+- **A run that broke** keeps the cells it published before that, the ones of
+  the cycle that failed among them where the target still has them. The hgraph
+  target has: hgraph stops a failed graph's nodes, core's `record` puts its
+  entries in the store as it stops, and the host reads the store after that.
+- **A run cut short**, as its process stopped or its test reached its time
+  limit (TST-17), has no `ended` or `broke`.
+- **A failure's message** is in no line: it names a target's nodes.
+
+`TEXT` is the value published, the delta, or the delta, `, holding ` and the
+value the result holds after its cycle. The result's type says which:
+
+| Result | `TEXT` | Example |
+| --- | --- | --- |
+| A type that is its own delta (TYPE-16): a scalar, an enum, a `result`, an `error`, a native type, an `any` | The value | `7`, `ok(7)` |
+| `P?`, where P is such a type | The value or `null`, not the delta | `7`, `null` |
+| `atomic<V>`, V not nullable | The value, once | `[1, 2]` |
+| `atomic<W?>`, where W is such a type | As `W?` | `7`, `null` |
+| `atomic<W?>`, any other W | The delta and the value held | `delta<atomic<list<i64>?>>(value: [2]), holding [2]`, `delta<atomic<list<i64>?>>(), holding null` |
+| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")` |
+| `rolling_window<V, ...>` | What arrived, as an `atomic<V>` has it, and never a value held | `7` |
+
+- A value held whose parts are not all valid is left out, `, holding ` with it:
+  `delta<demo::Quote>(bid: 2)`.
+- Within a delta each changed part is its own delta: a nullable one is
+  `delta<i64?>(value: 3)`, or `delta<i64?>()` for a null, and not `3`. An
+  atomic one is its value.
+- A window within a composite is named with no bounds, `rolling_window<i64, ...>`,
+  and held as the list of its samples:
+  `delta<tuple<rolling_window<i64, ...>, i64>>(updated: (1, 1)), holding ([2, 1], 1)`.
+
+A failed trace comparison prints the same, but for an `atomic<V>`, whose value
+it may print twice. In every text:
+
+- A value is written as the language writes it. An `f64` has the shortest
+  digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
+  From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
+- The members of a set and the entries of a dictionary are in the order of the
+  bytes of their text, unsigned, at any depth, so 10 comes before 9. An entry's
+  text is the whole of `KEY: VALUE`: `10: "a"` comes before `1: "b"`, as `0`
+  comes before `:`. The positions a list's
+  or a tuple's delta names are in the order of their numbers, and the fields of
+  a struct in the order of its declaration.
+- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
+- A `requestor_id` and a `request_id` are decimal numbers: the clients of a
+  run are 1, 2 and so on, and so are its requests, in the order they are made.
+  The rules give an id's text no form (CSVC-23): this one is the record's.
+- An `any` is the text of the value it holds, and `any()` where it holds none.
+  A value of an abstract struct is that of the struct it holds.
+- A native type's text is its author's (NATIVE-6). The one value with no text is
+  an error's context (ERR-4). A result whose type has a part with no text gives
+  one cell, `?`, where it first published. Where only the value has one, in an
+  `any` or an abstract struct, the cell of that publication is `?` and the
+  others are written.
+
+The test host writes the lines of the runs into its results file, between
+`start N` and the outcome, with the test's number after the first word and the
+line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
+driver writes the names and the lines of the source
+(`crates/hgl_hgraph_driver/src/hgraph/record.rs`). A target that writes a test
+host of its own may do otherwise: the file is what is compared.
+
+`hgl_build_tool compare-records LEFT RIGHT [--accepted FILE]` compares two:
+
+```text
+demo.recorded::a_lost_key: line 43, at 1us
+    left:  cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
+    right: cell 1 delta<dict<str, i64>>(updated: ["c": 4], removed: ["b"])
+tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accepted, 0 pending
+```
+
+It prints the first difference of each test, then the counts. A test that ran
+on one side alone differs too, unless the other side's target lists it as not
+run yet (its `unsupported_cases.toml`): it is then `pending`. A test that ran
+on a target whose list has it is a difference: it is to be taken off the list.
+One that ran on neither is not compared. The status is 0 where nothing
+differs, 1 where something does, and 2 where a file cannot be read or is no
+record.
+
+`--accepted` names a list of the differences that are right, each with its
+test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
+`hgraph-wrong`: hgraph is wrong by a rule), a reason and an issue:
+`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry for
+a test that does not differ fails the comparison, where either record has a
+test of the same module.
+
+### The baseline programs
+
+The Rust engine (`hgl_engine`) runs no HGL yet. Its record is made from graphs
+wired by hand, and compared with hgraph's in every `cargo test`:
+
+| File | Holds |
+| --- | --- |
+| `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
+| `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
+| `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
+| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, writes the record `target hgl-rust` and runs `compare-records` |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
+
+`check-core --target` does not offer `hgl-rust`: no suite runs on it.
+
+To add a program:
+
+1. Write it in a module of `baseline/`, with a line for each test:
+   `test chain_10 { eval chain(n: 1000, length: 10) }`. One that fails stands
+   in `assert raises("CODE") { ... }`.
+2. Write hgraph's record again, with `HGL_HGRAPH_SDK` set, and read what
+   changed in it:
+   `hgl test runtime/rust/tests/baseline --target hgraph --record runtime/rust/tests/baseline/hgraph.txt`.
+   An SDK test of `crates/hgl_cli/tests/hgraph/records.rs` makes the record too
+   and fails where the file differs.
+3. Write its nodes in `tests/common/` and its row in `baseline.rs`. Where the
+   engine cannot run it yet, name the test in the engine's
+   `unsupported_cases.toml` instead. Once it runs, the comparison fails until
+   the name is taken off.
+
+The test writes results of type `i64` only. A cell that differs is a fault of
+one side: `accepted_differences.toml` takes it only with a rule and an issue.
+
+`hgl_build_tool check-core ... --record DIR` keeps the record of each of core's
+suites, `DIR/MODULE.txt`. No CI step does: a second run of the packs would
+double the longest step.

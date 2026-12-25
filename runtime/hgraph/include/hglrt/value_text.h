@@ -16,6 +16,17 @@ struct is_variant : std::false_type {};
 template <class... T>
 struct is_variant<std::variant<T...>> : std::true_type {};
 
+/// `words`, written where a value has no text of its own. Each place that
+/// writes such words gives them here, so that a record of what a test
+/// published (record.h) can tell them from a text, however deep in an `any`
+/// or an abstract struct the value is: what those hold is known only as the
+/// program runs.
+std::string without_text(std::string words);
+
+/// Whether `without_text` was called on this thread since this was last
+/// called.
+bool text_was_missing() noexcept;
+
 /// The text of a scalar, as the language writes a literal of it.
 std::string scalar_text(i64 value);
 std::string scalar_text(f64 value);
@@ -108,7 +119,7 @@ std::string text_of(const T& value) {
     } else if constexpr (requires { detail::scalar_text(value); }) {
         return detail::scalar_text(value);
     } else {
-        return "a value of " + type_name<T>();
+        return hglrt::detail::without_text("a value of " + type_name<T>());
     }
 }
 

@@ -1,6 +1,9 @@
 //! The nodes and graphs of `scalar.hgl`, the baseline programs of
-//! hgl-compiler#2929, as the emitter will write them. They use the public part
-//! of the engine and no `unsafe`.
+//! hgl-compiler#2929 (`baseline/`), as the emitter will write them. They use the
+//! public part of the engine and no `unsafe`. [`timed`] has those of `timed.hgl`.
+//!
+//! The tests and the bench of the engine use them, and so does the comparison
+//! with hgraph's record, `crates/hgl_build_tool/tests/baseline.rs`.
 
 use std::sync::Arc;
 
@@ -12,6 +15,8 @@ use hgl_engine::{
 pub mod keyed;
 #[macro_use]
 pub mod members;
+pub mod said;
+pub mod timed;
 
 /// When every run starts. A source gives its first value 1 us later.
 pub const START: Time = 1_000_000;
@@ -45,7 +50,8 @@ pub fn step(value: i64, by: i64) -> Result<i64, Fault> {
 }
 
 stored! {
-    /// 1, 2, ... n, one a cycle. There is no timer yet: the test wakes it.
+    /// 1, 2, ... n, one a cycle. It has no timer: the test wakes it. See
+    /// [`Ticking`].
     pub struct Ticks { at: i64 }
 }
 impl Piece for Ticks {
@@ -322,55 +328,42 @@ impl Alone {
     }
 }
 
-/// A baseline program over `n` ticks: wires it, with its result, and gives its
-/// source.
-pub type Program = fn(&mut Wiring, n: i64) -> NodeId;
+/// A baseline program over `n` ticks: wires it, with its result, to the source
+/// that gives them.
+pub type Program = fn(&mut Wiring, tick: Wire<i64>, n: i64);
 
-/// Wires a program whose result is the checksum of what `made` gives.
-fn checked(
-    wiring: &mut Wiring,
-    n: i64,
-    made: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
-) -> NodeId {
-    let tick = wiring.node::<Ticks>(n, ());
-    let made = made(wiring, tick);
+/// Wires the checksum of what `made` gives as the result.
+fn checked(wiring: &mut Wiring, made: Wire<i64>, tick: Wire<i64>, n: i64) {
     let sum = wiring.node::<Check>(n, (made, tick));
     wiring.result(sum);
-    tick.node()
 }
 
-pub fn control(wiring: &mut Wiring, n: i64) -> NodeId {
-    checked(wiring, n, |_, tick| tick)
+pub fn control(wiring: &mut Wiring, tick: Wire<i64>, n: i64) {
+    checked(wiring, tick, tick, n);
 }
 
-pub fn chain<const LENGTH: i64>(wiring: &mut Wiring, n: i64) -> NodeId {
-    checked(wiring, n, |wiring, tick| chained(wiring, tick, LENGTH))
+pub fn chain<const LENGTH: i64>(wiring: &mut Wiring, tick: Wire<i64>, n: i64) {
+    let made = chained(wiring, tick, LENGTH);
+    checked(wiring, made, tick, n);
 }
 
-pub fn stateful(wiring: &mut Wiring, n: i64) -> NodeId {
-    checked(wiring, n, |wiring, tick| {
-        wiring.node::<Tracked>((), (tick,))
-    })
+pub fn stateful(wiring: &mut Wiring, tick: Wire<i64>, n: i64) {
+    let made = wiring.node::<Tracked>((), (tick,));
+    checked(wiring, made, tick, n);
 }
 
-pub fn fan_out(wiring: &mut Wiring, n: i64) -> NodeId {
-    let tick = wiring.node::<Ticks>(n, ());
+pub fn fan_out(wiring: &mut Wiring, tick: Wire<i64>, n: i64) {
     let fanned = std::array::from_fn(|by| wiring.node::<Step>(by as i64, (tick,)));
     let sum = wiring.node::<Gather>(n, (fanned, tick));
     wiring.result(sum);
-    tick.node()
 }
 
-pub fn chain_out(wiring: &mut Wiring, n: i64) -> NodeId {
-    let tick = wiring.node::<Ticks>(n, ());
+pub fn chain_out(wiring: &mut Wiring, tick: Wire<i64>, _: i64) {
     let made = chained(wiring, tick, 10);
     wiring.result(made);
-    tick.node()
 }
 
-pub fn stateful_out(wiring: &mut Wiring, n: i64) -> NodeId {
-    let tick = wiring.node::<Ticks>(n, ());
+pub fn stateful_out(wiring: &mut Wiring, tick: Wire<i64>, _: i64) {
     let made = wiring.node::<Tracked>((), (tick,));
     wiring.result(made);
-    tick.node()
 }

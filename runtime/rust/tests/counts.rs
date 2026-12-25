@@ -125,12 +125,13 @@ fn a_cycle_allocates_nothing() {
     let cycles = if cfg!(miri) { 3 } else { 1000 };
     for program in programs {
         let mut wiring = Wiring::new();
-        let source = program(&mut wiring, cycles);
+        let source = wiring.node::<Ticks>(cycles, ());
+        program(&mut wiring, source, cycles);
         let plan = Arc::new(wiring.plan());
         let mut run = Alone::start(&plan, START).expect("it starts");
         let ((), made) = counted(|| {
             for time in 1..=cycles {
-                run.wake(source);
+                run.wake(source.node());
                 run.cycle(START + time).expect("no node fails");
             }
         });

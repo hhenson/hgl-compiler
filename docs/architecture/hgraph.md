@@ -832,7 +832,11 @@ can fail only by its trace. Any other assertion or source
 failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
 writes the list from a run in place of checking it; read the difference
-before it is committed. Run the build tool's own tests with
+before it is committed. `--record DIR` keeps what each run of a test published,
+a file for each root ([the record of a run](runner.md#the-record-of-a-run)). What
+the checks know of a target, its word, its list and its report of a form not
+written, is `CoreTarget` (`crates/hgl_build_tool/src/core_target.rs`). Run the
+build tool's own tests with
 `cargo test --locked -p hgl_build_tool`.
 
 ## Pull request checks
@@ -927,6 +931,7 @@ Abseil of its own shares nothing with the library's.
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
+| `collection_operations.h` | `len` of a list (growing or fixed-size), a set, a dictionary, a `str` (UTF-8 code points) and a `bytes` (octets); `has` of a dictionary and of a set; `remove` of a dictionary key and of a set member | COLL-1 to COLL-5 |
 | `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
 | `key_forwards.h` | The nodes that copy a dictionary, or what holds one, to a result of a child graph's own and pass its keys on; `map_rows_split`, a map's split of a dictionary whose values hold dictionaries | SET-1, FN-9, MAP-2, MAP-8, MAP-10 |
 | `key_ticks.h` | `KeyTicks`, a connection that ticks as the keys of a dictionary in another change, at any depth, which a key with no value does with no other tick | SET-1 |
@@ -952,6 +957,7 @@ Abseil of its own shares nothing with the library's.
 | `host.h` | What the entry unit of a test executable needs, and no hgraph header: registration and `main`, which holds a test to its time limit | TST-14, TST-15, TST-17 |
 | `traces.h` | Traces, dense and timed, of scalars, nullables, tuples and lists, each cell whole or a delta, a whole one published as its change from what the cells before it left, each position of a list or a tuple followed at any depth (`detail::Publisher`), a list of lists among them; their comparison and where two first differ; replay items and what a `const fn` is given | TST-4 to TST-7, TST-9, TST-16, CEVAL-2 |
 | `testing.h` | The rest of the test host: `check`, `raises`, `expect_same`, a run in simulation or in real time, from no earlier than the earliest start to no later than the latest end (one with no end ends there), its recording, and the values its result held; `stop_run`, with which the provider of a test ends a run in real time by an event | TST-2 to TST-11, TST-17, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
+| `record.h` | The record of a test's runs ([runner.md](runner.md#the-record-of-a-run)): `RunRecord`, the lines of one run, which `evaluate` and `run` give, and `record_cells`, each publication as `published_text` writes it | TST-5, CEVAL-4 |
 | `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `token`, what may come with an offer and is let go once the program is done with it; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
 | `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. `Channel<P, Sent, R>` has the form R of a result type whose delta is a type of its own, and `Channel<P>` takes a delta to be its value: `take` does not compile where the two do not agree. `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
 | `arrivals.h` | What waits on a native adaptor's channel, as deltas of the form of its result: `Arrivals`, for the plain call and `burst`, where one joins the last (`Collapsing`); and `Conflated`, for `conflate`, the one arrival and what is held beside a cycle's candidate, each as the deltas to publish in order (`Merging`), which `publish_net` settles into one net change, of a set or a dictionary of the forms `KeyedEvaluation` models. Each holds the tokens of its offers, and hands over those that are due (`give_up`) for the instance to let go. It has no lock, bound or thread, which are the instance's (`channels.h`) | CSVC-2, CSVC-3, CSVC-11, CSVC-20, END-5, TYPE-16e, TYPE-16f |

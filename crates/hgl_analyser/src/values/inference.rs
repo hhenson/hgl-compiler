@@ -17,7 +17,7 @@ use super::fit::{
     display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
 };
 use super::forms::Taken;
-use super::held::{publications, trace_input_type, trace_pack_type};
+use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
@@ -3127,6 +3127,18 @@ impl<'a> Typer<'a> {
                         ) =>
             {
                 given(value)
+            }
+            // TST-5: read before its place was known to be a `signal`, and
+            // so no trace written out, which is read there again.
+            Some(value) if traced && takes_ticks(&slot.ty) => {
+                if !matches!(value.ty, Type::Unknown) {
+                    self.bound_ticks(node.at(), slot.name);
+                }
+                given(Expr {
+                    kind: hir::ExprKind::Unread,
+                    ty: Type::Unknown,
+                    ..value
+                })
             }
             value @ Some(_) if mentions(places.patterns[index], &placing.learned.reopened) => {
                 let place = (position, index);

@@ -1,0 +1,112 @@
+/** Chains, a fan-out, state and a switch: what one scalar node costs. */
+module bench.scalar
+
+use bench.common::{ticks, check}
+
+/** The control: input and record, no program. */
+export fn control(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(tick, tick, n)
+}
+
+const fn step(value: i64, by: i64) -> i64 => (value + by) % 1000003
+
+fn chained(value: i64, const length: i64) -> i64 {
+    var last = value
+    for k in 0..<length { last = step(last, k) }
+    return last
+}
+
+/** 1, 10 or 100 nodes in a row, every one active each cycle. */
+export fn chain(const n: i64, const length: i64) -> i64 {
+    let tick = ticks(n)
+    return check(chained(tick, length), tick, n)
+}
+export fn chain_out(const n: i64, const length: i64) -> i64 {
+    let made = chained(ticks(n), length)
+    return made
+}
+
+/** Reads its list only on the last cycle, so that the fan-out alone is measured. */
+fn gather(values: list<i64, 100>, tick: i64, const n: i64) -> i64 {
+    when tick == n {
+        if all_valid(values) {
+            var sum = 0
+            for value in values { sum += value }
+            return sum
+        }
+    }
+}
+fn fanned(value: i64) -> list<i64, 100> => [for k in 0..<100: step(value, k)]
+
+/** One output read by 100 nodes. */
+export fn fan_out(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return gather(fanned(tick), tick, n)
+}
+export fn fan_out_out(const n: i64) -> list<i64, 100> {
+    let made = fanned(ticks(n))
+    return made
+}
+
+/** Counts, and keeps a decaying mean and a high. */
+fn tracked(value: i64) -> i64 {
+    state count: i64 = 0
+    state mean: f64 = 0.0
+    state high: i64 = 0
+    when {
+        count += 1
+        mean = mean + (to_float(value % 1000) - mean) * 0.1
+        if value > high { high = value }
+        return if mean > 500.0 { high - count } else { count }
+    }
+}
+const fn to_float(value: i64) -> f64 => value * 1.0
+
+/** One node with `state`. */
+export fn stateful(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(tracked(tick), tick, n)
+}
+export fn stateful_out(const n: i64) -> i64 {
+    let made = tracked(ticks(n))
+    return made
+}
+
+fn flipped(value: i64) -> i64 {
+    switch value % 2 {
+        case 0: { return step(step(value, 1), 2) }
+        default: { return step(step(value, 3), 4) }
+    }
+}
+
+/** A `switch` that changes its branch every cycle: two nodes built and two dropped each time. */
+export fn flip(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(flipped(tick), tick, n)
+}
+export fn flip_out(const n: i64) -> i64 {
+    let made = flipped(ticks(n))
+    return made
+}
+
+fn held(value: i64) -> i64 {
+    switch value // 1000000000 {
+        case 0: { return step(step(value, 1), 2) }
+        default: { return step(step(value, 3), 4) }
+    }
+}
+/** The same `switch` with a branch that never changes. */
+export fn hold(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(held(tick), tick, n)
+}
+
+test control_1000 { eval control(n: 1000) }
+test chain_1 { eval chain(n: 1000, length: 1) }
+test chain_10 { eval chain(n: 1000, length: 10) }
+test chain_100 { eval chain(n: 1000, length: 100) }
+test stateful_1000 { eval stateful(n: 1000) }
+test fan_out_1000 { eval fan_out(n: 1000) }
+test chain_out_10 { eval chain_out(n: 1000, length: 10) }
+test stateful_out_1000 { eval stateful_out(n: 1000) }
