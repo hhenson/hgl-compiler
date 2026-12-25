@@ -10,7 +10,7 @@ use hgl_diagnostics::{Category, Location};
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
 use super::inference::pack_bounds;
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, must_be_given};
 use super::unification::type_pack;
 use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
@@ -305,7 +305,7 @@ fn admits((low, high): (u64, Option<u64>), count: u64) -> bool {
     count >= low && high.is_none_or(|high| count <= high)
 }
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// Read callback identity and dependent keys before fitting arguments
     /// whose written types themselves use a pack member (GEN-17). The
     /// flag is true when the arguments of a pack declared for the
@@ -562,6 +562,51 @@ impl Typer<'_> {
         }
         packs.sort_by_key(|pack| pack.parameter);
         (packs, rejected, (deferred, owned))
+    }
+
+    /// The names of the parameters that a call giving on a pack leaves with
+    /// nothing whatever the pack holds. FN-18: once the parentheses give the
+    /// function, all that follows, the pack's entries among them, is the
+    /// function's own, so what must be given and is not by then never is.
+    /// None where the call does not write the function: the pack may hold it.
+    pub(super) fn unreached_parameters(
+        &self,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) -> Vec<&'a str> {
+        let program = self.env.program;
+        let unit = &program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+            return Vec::new();
+        };
+        let Some((_, Some(function))) = pack_and_callback(unit, signature) else {
+            return Vec::new();
+        };
+        let parameters = &signature.parameters;
+        let mut filled = vec![false; parameters.len()];
+        for (brace, written, _) in self.call_entries(list) {
+            let slot = match &written {
+                Some(written) => parameters.iter().position(|parameter| {
+                    parameter.pack.is_none()
+                        && (brace || !parameter.configuration)
+                        && parameter.name == written.text.as_ref()
+                }),
+                None => signature
+                    .positional_parameters()
+                    .map(|(index, _)| index)
+                    .find(|&index| !filled[index]),
+            };
+            let Some(slot) = slot else { continue };
+            filled[slot] = true;
+            if !brace && slot == function {
+                return signature
+                    .positional_parameters()
+                    .filter(|&(index, parameter)| !filled[index] && must_be_given(parameter))
+                    .map(|(_, parameter)| parameter.name.as_str())
+                    .collect();
+            }
+        }
+        Vec::new()
     }
 
     /// FN-17e condition 2: as [`Self::read_forwarded_functions`], for the
