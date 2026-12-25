@@ -24,6 +24,10 @@
 //! Last the members that select from a dictionary around them, `d[k]`, with the
 //! nanoseconds of a cycle: with the `map` and without it, and the difference for
 //! each member that has something to do. `--keys N` is the most members and keys.
+//!
+//! Then the nodes that wait: the nanoseconds of a cycle in which one member of
+//! 100,000, or of `--keys N`, is woken and waits again, and of a call that moves a
+//! wake with a tag where so many are pending.
 
 #![forbid(unsafe_code)]
 
@@ -32,7 +36,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key};
+use common::members::{Act, dict, value};
 use common::selects::{Turn, chosen, churn};
+use common::waiting::{Alarmed, MOVES, Wait, Waiter, Waiting, waiting};
 use common::{Alone, Every, START, Ticking, Ticks};
 use hgl_engine::{
     Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
@@ -355,6 +361,69 @@ fn selects(keys: Option<i64>, rounds: i64) {
     row("one goes, one comes", (many, Turn::Moves), (many, quiet), 1);
 }
 
+/// The nanoseconds of a cycle in which one of so many members is woken.
+fn woken<P>(members: i64, wait: Wait) -> f64
+where
+    P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+{
+    let mut wiring = Wiring::new();
+    let acts = (0..members).map(|key| Act::Set(key, key)).collect();
+    let d = dict(&mut wiring, vec![(0, acts)]);
+    let made = waiting::<P>(&mut wiring, d, Waiting::new(wait, members, 0));
+    wiring.result(made);
+    // Once around, so that each has its room.
+    after(wiring, 1 + members, 200_000)
+}
+
+/// The nanoseconds of a call that moves one of so many wakes: those of a cycle with
+/// [`MOVES`] of them, less those of a cycle with none.
+fn moved(pending: i64) -> f64 {
+    let [with, without] = [Wait::Moves, Wait::Untagged].map(|wait| {
+        let mut wiring = Wiring::new();
+        let first = value(&mut wiring, vec![(0, 0)]);
+        let made = wiring.node::<Waiter>(Waiting::new(wait, 1, pending), (first,));
+        wiring.result(made);
+        after(wiring, 1000, 10_000)
+    });
+    (with - without) / MOVES as f64
+}
+
+/// The nanoseconds of each of `cycles`, after `before` others.
+fn after(wiring: Wiring, before: i64, cycles: i64) -> f64 {
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    let mut walk = |cycles| {
+        let begin = Instant::now();
+        for _ in 0..cycles {
+            let Next::Cycle(now) = run.next(Driver::Simulation) else {
+                unreachable!("they wait again");
+            };
+            run.cycle(now).expect("no node fails");
+        }
+        begin.elapsed().as_nanos() as f64 / cycles as f64
+    };
+    walk(before);
+    let time = walk(cycles);
+    run.end().expect("it stops");
+    time
+}
+
+/// Prints the rows of the nodes that wait.
+fn waits(keys: Option<i64>, rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let members = keys.unwrap_or(100_000);
+    println!("\none is woken\tmembers\tns/cycle");
+    for wait in [Wait::Untagged, Wait::Tag] {
+        let time = least(&|| woken::<Waiter>(members, wait));
+        println!("scheduler, {wait:?}\t{members}\t{time:.0}");
+    }
+    let time = least(&|| woken::<Alarmed>(members, Wait::Untagged));
+    println!("alarm\t{members}\t{time:.0}");
+    println!("\na tag moves\tpending\tns/call");
+    for pending in [1, 10, 10_000] {
+        println!("scheduler\t{pending}\t{:.1}", least(&|| moved(pending)));
+    }
+}
+
 fn main() {
     let mut rounds = 7;
     let mut timers = 100_000;
@@ -399,4 +468,5 @@ fn main() {
     }
     maps(keys, rounds);
     selects(keys, rounds);
+    waits(keys, rounds);
 }

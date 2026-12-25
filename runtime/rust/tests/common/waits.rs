@@ -21,7 +21,7 @@ use super::members::{Act, MAP, Shown, drive_to};
 use super::refs::{Item, keyed, row, words};
 
 /// A node of these programs.
-const fn desc(name: &'static str, line: u32) -> NodeDesc {
+pub(super) const fn desc(name: &'static str, line: u32) -> NodeDesc {
     let file = "waits.hgl";
     let at = Place { file, line };
     NodeDesc { name, at }
@@ -278,7 +278,7 @@ pub fn alarm_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
 // --- What a scheduler is asked for, as a script ---
 
 /// One call on a scheduler.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Ask {
     /// `schedule(scheduler, .., tag: ..)` with a duration.
     After(Time, Option<&'static str>),
@@ -290,7 +290,7 @@ pub enum Ask {
 use Ask::{After, At, Cancel, Reset};
 
 impl Ask {
-    fn of(self, scheduler: &mut Scheduler, cx: &Cx<'_>, at: Place) -> Result<(), Fault> {
+    pub(super) fn of(self, scheduler: &mut Scheduler, cx: &Cx<'_>, at: Place) -> Result<(), Fault> {
         match self {
             After(delay, tag) => scheduler.after(delay, tag, cx, at)?,
             At(after, tag) => scheduler.at(cx.now() + after, tag),
