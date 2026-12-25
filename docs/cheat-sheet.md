@@ -64,6 +64,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `adaptor desk{rate: i64} serves fee { fee = rate }` | An adaptor: its options, what it serves, and one graph that assigns it | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
 | `channel venue(symbols: atomic<set<str>>) -> f64`, `native adaptor socket{host: str} serves venue` | A channel served in C++: no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../examples/venue-link/README.md)) | [SVC-30][svc] |
+| `channel book(symbols: atomic<set<str>>) -> dict<str, f64>` | Of a dictionary, a set, a list, a struct or a nullable, the C++ offers what changed. Offers that wait and change different keys, members, positions or fields arrive as one | [SVC-16][svc], [SVC-30][svc] |
 | `bind office{prices: ["VOD.L": 71]} at "venue.b"` | The adaptor for that `path`; without `at`, for calls with none | [SVC-11][svc] |
 | `wire("go")` | One arrival a cycle, in order: 1, then 2, then 3 | [SVC-16][svc] |
 | `burst(wire("go"))` | All that wait, as one list of deltas: 1, 2, 3 | [SVC-16][svc] |

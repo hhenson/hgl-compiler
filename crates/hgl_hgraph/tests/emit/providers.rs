@@ -1132,12 +1132,17 @@ fn a_call_that_receives_deltas_is_written() {
             );
             let name = |_| "m.hgl".to_string();
             let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
-            assert!(diagnostics.as_slice().is_empty(), "{call} of {result}: {diagnostics:?}");
+            assert!(
+                diagnostics.as_slice().is_empty(),
+                "{call} of {result}: {diagnostics:?}"
+            );
             let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
             // What the call and the instance say of the result is one form.
             let called = format!("::hglrt::channels::Call<::hglrt::channels::Form::{form}, ");
             let (_, called) = text.split_once(&called).expect("the call is written");
-            let (types, _) = called.split_once(", void, false, false>{").expect("its types");
+            let (types, _) = called
+                .split_once(", void, false, false>{")
+                .expect("its types");
             let served = format!("::socket_hgl, {types}, void>(");
             assert!(text.contains(&served), "{served:?} in {text}");
         }
