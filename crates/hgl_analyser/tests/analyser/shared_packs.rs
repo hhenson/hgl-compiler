@@ -2545,3 +2545,23 @@ fn a_function_is_not_shown_to_take_the_types_of_a_forwarded_pack() {
         checked.report
     );
 }
+
+#[test]
+fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pack() {
+    // GEN-2b.2, GEN-17, ERR-9: `scaled` binds the pack, so `xs` alone is not
+    // shown to fit it. The function after both is held to `scaled`.
+    let source = |generics: &str, function: &str, third: &str| {
+        format!(
+            "{SCALED}{SECOND}const fn other(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, xs: tuple<...Ps>, h: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<{generics}>(xs: tuple<...Vs>, g: {function}) -> bool => sample({third})\n"
+        )
+    };
+    let empty_tail = "const fn(f64, i64, ...{Us}) -> f64";
+    let tuple = ("type/type.mismatch", "xs");
+    for call in ["scaled, xs, other", "g, xs, other", "scaled, xs, g"] {
+        expect(&source("...Us{0}, ...Vs{2}", empty_tail, call), &[tuple]);
+    }
+    expect(
+        &source("...Us{0}, ...Vs{2}", empty_tail, "scaled, xs, second"),
+        &[tuple, ("type/type.mismatch", "second")],
+    );
+}

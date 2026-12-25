@@ -891,9 +891,9 @@ impl Typer<'_> {
                     && !earlier.shape.exact()
                     && later.shape.exact();
                 // A tuple after the function that binds the pack is fitted
-                // to it, so a function after both is held to that function.
+                // to it, a forwarded one too, so a function after both is
+                // held to that function (GEN-2b.2, ERR-9).
                 let fitted = earlier.tuple
-                    && !earlier.shape.open
                     && sources[..index].iter().any(|binder| {
                         !binder.tuple && binder.shape.exact() && binder.order < earlier.order
                     });
