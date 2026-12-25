@@ -1,3 +1,4 @@
+# eval-run: compiler, 15 tests: Hgraph reads a written member as the dot, and holds the endpoint of a struct whose field names a loop takes (#2650)
 module demo.member_calls
 
 # Each producer leaves a field of its quote with no value (TIME-9).
