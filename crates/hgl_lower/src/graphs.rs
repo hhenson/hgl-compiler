@@ -498,7 +498,16 @@ pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
 
 /// True where `value`, a branch's value, returns from the graph inside.
 pub fn returning(value: Option<&Expr>) -> bool {
-    value.is_some_and(|value| may_return(&[Stmt::Expr(value.clone())]))
+    let mut found = false;
+    if let Some(value) = value {
+        value.walk_nodes(&mut |node| {
+            found |= matches!(
+                node,
+                hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
+            );
+        });
+    }
+    found
 }
 
 /// The statements that give what `value`, a block or an `if`, gives,

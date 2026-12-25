@@ -24,11 +24,13 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Raise, Tenor, UnaryOperator, Value,
+    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Node, Raise, Stmt, Tenor,
+    UnaryOperator, Value,
 };
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::graphs::{plain, value_statements};
+use hgl_lower::copies::changes_in;
+use hgl_lower::graphs::{plain, returning, value_statements};
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
@@ -338,7 +340,10 @@ impl Emitter<'_> {
                 then,
                 otherwise,
                 ..
-            } if plain(then) && otherwise.as_deref().is_none_or(plain) => {
+            } if plain(then)
+                && otherwise.as_deref().is_none_or(plain)
+                && !returning(Some(value)) =>
+            {
                 if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), condition) {
                     return "0".to_string();
                 }
@@ -553,15 +558,14 @@ impl Emitter<'_> {
     /// A block or an `if` that gives a value and has statements of its
     /// own, as a lambda called where it is written, which runs them and
     /// gives the value. One whose statements may return from the
-    /// function, or need what a `?` writes before them, is not written
-    /// yet.
+    /// function stands before the statement instead ([`Self::hoisted`]).
     fn evaluated(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if returning(Some(value)) {
+            return self.hoisted(scope, value);
+        }
         let Some(statements) = value_statements(value) else {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
-        if hgl_lower::graphs::returning(Some(value)) {
-            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
-        }
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
@@ -580,6 +584,34 @@ impl Emitter<'_> {
         text.push_str("}()");
         scope.acted = true;
         text
+    }
+
+    /// A block or an `if` that gives a value and may return from the
+    /// function (CTRL-10: a branch that returns "gives the `if` no value"):
+    /// its statements stand before the statement that uses it, in the
+    /// function's own body, and what a branch gives is held for it. It is
+    /// evaluated there, so one that runs only sometimes, or after something
+    /// that may fail, act or read what it changes (EXPR-2), is not written
+    /// yet, nor is a graph's, whose `return` is a connection.
+    fn hoisted(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if self.kind() == Some(super::nodes::Kind::Graph)
+            || scope.conditional > 0
+            || scope.acted
+            || (scope.read && assigns_outside(self.program, scope, value))
+        {
+            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
+        }
+        let Some(ty) = self.written_type(&value.ty, value.at) else {
+            return "0".to_string();
+        };
+        let held = names::temporary("chosen", self.temporary());
+        let mut text = format!("::std::optional<{ty}> {held};\n");
+        // The place an assignment writes is not what these statements write.
+        let assigning = scope.assigning.take();
+        self.settled(scope, value, (&ty, &held), 0, &mut text);
+        scope.assigning = assigning;
+        scope.before.push(text);
+        format!("{ty}(*::std::move({held}))")
     }
 
     /// A result's success, eventually yielding the recorded raise
@@ -1157,6 +1189,21 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
     era * 146_097 + of_cycle - 719_468
+}
+
+/// True where evaluating `value` assigns a place bound outside it (EXPR-3,
+/// FN-15), which something evaluated before it may have read.
+fn assigns_outside(program: &hgl_analyser::Program, scope: &Scope, value: &Expr) -> bool {
+    let mut inside = Vec::new();
+    value.walk_nodes(&mut |node| {
+        if let Node::Statement(Stmt::Declare { local, .. }) = node {
+            inside.push(*local);
+        }
+    });
+    let locals = &scope.body.locals;
+    (0..locals.len())
+        .filter(|local| !inside.contains(local))
+        .any(|local| changes_in(program, locals, value, local))
 }
 
 /// True for `null`, written as itself.

@@ -15,8 +15,9 @@ use super::lifting::ImmediateValues;
 use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
 use super::slots::{Slot, Takes};
 use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
-    LocalId, Node, PackKey, ValueCategory, walk_statement_nodes, walk_statements_mut,
+    AnonymousFunction, AnonymousSpecialization, Argument, BinaryOperator, Body, Callee,
+    EndpointOperation, Expr, ExprKind, Form, Hook, LocalId, Node, PackKey, Value, ValueCategory,
+    walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
 use crate::types::{FunctionParameter, FunctionType, Type};
@@ -315,7 +316,11 @@ impl Typer<'_> {
                         body,
                         (first_local, count),
                         &lifted,
-                        specialization != Some(true),
+                        Around {
+                            value: specialization != Some(true),
+                            out: typer.flow.out(),
+                            stopping: typer.modes.hook() == Some(Hook::Stop),
+                        },
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -501,13 +506,28 @@ fn typed(result: Option<&Type>, body: &Body) -> bool {
     result.is_none_or(whole) && body.locals.iter().all(|local| whole(&local.ty))
 }
 
+/// What an anonymous function is written in, as closing it reads it.
+#[derive(Clone, Copy)]
+struct Around {
+    /// It is a value function, and not a graph.
+    value: bool,
+    /// The enclosing node's `out`.
+    out: Option<LocalId>,
+    /// It stands in `stop`.
+    stopping: bool,
+}
+
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
 fn close(
     mut body: Body,
     (first, parameters): (LocalId, usize),
     lifted: &[LiftedChild],
-    value: bool,
+    Around {
+        value,
+        out,
+        stopping,
+    }: Around,
 ) -> AnonymousDefinition {
     let mut captures = Vec::new();
     let mut packed = Vec::new();
@@ -541,6 +561,12 @@ fn close(
                 ..
             } => {
                 locals.iter().copied().for_each(&mut captured);
+                // FN-14, TIME-9: an operation on a captured input asks its
+                // endpoint, and a read it guards waits for the answer.
+                if value {
+                    let inputs = locals.iter().filter(|&&local| Some(local) != out);
+                    endpoints.extend(inputs.filter(|&&local| local < first));
+                }
             }
             // ERR-14: a child bound in the helper needs the endpoint
             // of the captured parent. An ordinary snapshot loses validity.
@@ -575,12 +601,41 @@ fn close(
         }
     });
     if !endpoints.is_empty() {
+        let locals = &body.locals;
         walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
-                && endpoints.contains(&local)
-                && !matches!(expression.ty, Type::Endpoint(_))
+            if let ExprKind::Endpoint {
+                operation,
+                inputs: Some(inputs),
+            } = &expression.kind
+                && inputs.iter().any(|input| endpoints.contains(input))
             {
-                expression.kind = ExprKind::BoundChild(local);
+                *expression = if stopping && *operation == EndpointOperation::IsActive {
+                    // TIME-5: "Every input is passive in `stop`".
+                    Expr {
+                        kind: ExprKind::Literal(Value::Bool(false)),
+                        ..expression.clone()
+                    }
+                } else {
+                    captured_operation(locals, *operation, inputs, expression)
+                };
+            }
+            match expression.kind {
+                ExprKind::Local(local)
+                    if endpoints.contains(&local)
+                        && !matches!(expression.ty, Type::Endpoint(_)) =>
+                {
+                    expression.kind = ExprKind::BoundChild(local);
+                }
+                // ERR-12: the endpoint is read as it is declared, and then
+                // as the payload a test has proved there.
+                ExprKind::Narrowed(local)
+                    if endpoints.contains(&local)
+                        && !matches!(expression.ty, Type::Endpoint(_)) =>
+                {
+                    let read = bound(locals, local, expression);
+                    expression.kind = ExprKind::PresentChild(Box::new(read));
+                }
+                _ => {}
             }
         });
     }
@@ -613,6 +668,55 @@ fn close(
         pack_captures,
         lifted: lifted.to_vec(),
     }
+}
+
+/// The captured input `local`, bound in `locals`, read as an endpoint where
+/// `whole` stands (FN-14, ERR-14).
+fn bound(locals: &[crate::hir::Local], local: LocalId, whole: &Expr) -> Expr {
+    let ty = match &locals[local].ty {
+        Type::Endpoint(payload) => payload.as_ref().clone(),
+        ty => ty.clone(),
+    };
+    Expr {
+        kind: ExprKind::BoundChild(local),
+        ty,
+        ..whole.clone()
+    }
+}
+
+/// `operation` on `inputs`, some of them captured, as `whole` has it, asked of
+/// each endpoint in turn (FN-14, TIME-9). TIME-3: `modified(a, b)` is true
+/// where one of them is modified, and any other test where each one holds.
+fn captured_operation(
+    locals: &[crate::hir::Local],
+    operation: EndpointOperation,
+    inputs: &[LocalId],
+    whole: &Expr,
+) -> Expr {
+    let asked = |local: LocalId| Expr {
+        kind: ExprKind::ChildEndpoint {
+            operation,
+            child: Box::new(bound(locals, local, whole)),
+        },
+        ..whole.clone()
+    };
+    let joined = match operation {
+        EndpointOperation::Modified => BinaryOperator::Or,
+        _ => BinaryOperator::And,
+    };
+    inputs
+        .iter()
+        .map(|&local| asked(local))
+        .reduce(|left, right| Expr {
+            kind: ExprKind::Binary {
+                operator: joined,
+                left: Box::new(left),
+                right: Box::new(right),
+                test_candidates: Default::default(),
+            },
+            ..whole.clone()
+        })
+        .expect("an operation on a captured input names it")
 }
 
 /// Give each captured entry its own local inside the closed function, including

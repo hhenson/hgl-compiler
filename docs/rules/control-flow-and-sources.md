@@ -285,8 +285,11 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
-- Left: An early return inside a consumed conditional used as a call argument is
-  reported (#985).
+- A block or an `if` read as a value whose arm returns (CTRL-5) is written as
+  statements before the statement that reads it (#1585).
+- Left: one that returns is reported in the condition of a `while`, in an operand
+  that runs only sometimes (EXPR-6), after an operand that has acted, and where
+  it assigns a variable that an operand before it reads.
 
 ## CTRL-11
 

@@ -133,8 +133,8 @@ hgraph: partial
 - Every input is passive in `stop`: `is_active` there is `false`, for an input
   active by its handler, one activated in evaluation and one passivated, on the
   SDK (#1794).
-- Left: an endpoint query on a captured input in an anonymous function written
-  in `stop`, `is_active` among them, is reported as not written (#397).
+- An endpoint query on a captured input in an anonymous function written in
+  `stop` is written; `is_active` is `false` there too (#397).
 
 ## TIME-6
 
