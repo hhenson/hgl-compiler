@@ -645,43 +645,7 @@ fn close(
         }
     });
     if !endpoints.is_empty() {
-        let locals = &body.locals;
-        walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Endpoint {
-                operation,
-                inputs: Some(inputs),
-            } = &expression.kind
-                && inputs.iter().any(|input| endpoints.contains(input))
-            {
-                *expression = if stopping && *operation == EndpointOperation::IsActive {
-                    // TIME-5: "Every input is passive in `stop`".
-                    Expr {
-                        kind: ExprKind::Literal(Value::Bool(false)),
-                        ..expression.clone()
-                    }
-                } else {
-                    captured_operation(locals, *operation, inputs, expression)
-                };
-            }
-            match expression.kind {
-                ExprKind::Local(local)
-                    if endpoints.contains(&local)
-                        && !matches!(expression.ty, Type::Endpoint(_)) =>
-                {
-                    expression.kind = ExprKind::BoundChild(local);
-                }
-                // ERR-12: the endpoint is read as it is declared, and then
-                // as the payload a test has proved there.
-                ExprKind::Narrowed(local)
-                    if endpoints.contains(&local)
-                        && !matches!(expression.ty, Type::Endpoint(_)) =>
-                {
-                    let read = bound(locals, local, expression);
-                    expression.kind = ExprKind::PresentChild(Box::new(read));
-                }
-                _ => {}
-            }
-        });
+        read_as_endpoints(&mut body, &endpoints, stopping);
     }
     let ordinary_locals = body.locals.len();
     let ordinary_captures = captures.len();
@@ -712,6 +676,47 @@ fn close(
         pack_captures,
         lifted: lifted.to_vec(),
     }
+}
+
+/// Reads each captured input of `endpoints` in `body` as an endpoint: an
+/// operation on one asks it, and a read of its value waits until it is reached
+/// (FN-14, TIME-9, ERR-14). `stopping` says the function stands in `stop`.
+fn read_as_endpoints(body: &mut Body, endpoints: &HashSet<LocalId>, stopping: bool) {
+    let locals = &body.locals;
+    walk_statements_mut(&mut body.statements, &mut |expression| {
+        if let ExprKind::Endpoint {
+            operation,
+            inputs: Some(inputs),
+        } = &expression.kind
+            && inputs.iter().any(|input| endpoints.contains(input))
+        {
+            *expression = if stopping && *operation == EndpointOperation::IsActive {
+                // TIME-5: "Every input is passive in `stop`".
+                Expr {
+                    kind: ExprKind::Literal(Value::Bool(false)),
+                    ..expression.clone()
+                }
+            } else {
+                captured_operation(locals, *operation, inputs, expression)
+            };
+        }
+        match expression.kind {
+            ExprKind::Local(local)
+                if endpoints.contains(&local) && !matches!(expression.ty, Type::Endpoint(_)) =>
+            {
+                expression.kind = ExprKind::BoundChild(local);
+            }
+            // ERR-12: the endpoint is read as it is declared, and then
+            // as the payload a test has proved there.
+            ExprKind::Narrowed(local)
+                if endpoints.contains(&local) && !matches!(expression.ty, Type::Endpoint(_)) =>
+            {
+                let read = bound(locals, local, expression);
+                expression.kind = ExprKind::PresentChild(Box::new(read));
+            }
+            _ => {}
+        }
+    });
 }
 
 /// The captured input `local`, bound in `locals`, read as an endpoint where
