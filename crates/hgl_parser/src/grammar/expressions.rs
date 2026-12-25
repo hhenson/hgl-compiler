@@ -1168,7 +1168,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
-        let start = self.header_start();
+        let mut start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1187,6 +1187,9 @@ impl Parser<'_> {
                 if parser.goes_on("a condition") {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
+                }
+                if open == 1 {
+                    parser.header_read(&mut start);
                 }
                 parser.body_block();
                 // LEX-5: the matching `else` may start a line.

@@ -246,12 +246,13 @@ impl Parser<'_> {
     /// stands before it is the condition. So `when { ready } { step() }`
     /// has the body `{ ready }`, and a second statement on its line.
     fn conditional(&mut self, kind: SyntaxKind) {
-        let start = self.header_start();
+        let mut start = self.header_start();
         self.start(kind);
         self.bump();
         if !self.at(LBrace) && self.goes_on("a condition or `{`") {
             self.subject();
         }
+        self.header_read(&mut start);
         self.body_block();
         self.finish();
         self.drop_misread_header(&start);
@@ -280,7 +281,7 @@ impl Parser<'_> {
     /// iteration_pattern = IDENTIFIER, [ ",", IDENTIFIER ] ;
     /// ```
     fn for_stmt(&mut self) {
-        let start = self.header_start();
+        let mut start = self.header_start();
         self.start(ForStmt);
         self.bump();
         self.expect_name("a name");
@@ -296,6 +297,7 @@ impl Parser<'_> {
             };
             self.nested(context, Self::loop_iterable);
         }
+        self.header_read(&mut start);
         self.body_block();
         self.finish();
         self.drop_misread_header(&start);
@@ -437,13 +439,14 @@ impl Parser<'_> {
     /// switch_default = "default", ":", [ NL ], [ statement, { NL, statement } ] ;
     /// ```
     fn switch_stmt(&mut self) {
-        let start = self.header_start();
+        let mut start = self.header_start();
         self.start(SwitchStmt);
         self.bump();
         // LEX-5: a selector is required. CTRL-9: the first `{` opens the cases.
         if self.goes_on("an expression") {
             self.subject();
         }
+        self.header_read(&mut start);
         // A switch body holds statements, switches among them, without
         // going through `block`; `enter` bounds that nesting here.
         if !self.at(LBrace) || !self.enter() {

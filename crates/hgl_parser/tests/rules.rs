@@ -2867,6 +2867,12 @@ fn a_misread_header_leaves_no_statement() {
             "{text}: {outline}"
         );
     }
+    // An error in the header itself, or a body read whole, drops nothing.
+    let outcome = run(
+        Entry::Statements,
+        "let x = if type(delta<A>) == b { 1 } else { 2 } + 1",
+    );
+    assert!(outcome.outline().contains("IfExpr"), "{}", outcome.report);
     // A statement whose body goes on over lines keeps what was read.
     let outcome = run(
         Entry::Statements,

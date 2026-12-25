@@ -1226,6 +1226,12 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The header that began at `start` is read, up to the `{`. An error in it
+    /// is of the header itself, and does not say that the `{` was misread.
+    pub(crate) fn header_read(&self, start: &mut HeaderStart) {
+        start.errors = self.errors;
+    }
+
     /// CTRL-9: "the first `{` outside parentheses, brackets, and operator
     /// configuration (EXPR-10) opens the body". In `if f{by: 1}(x) { ... }`
     /// that is the brace of `f{by: 1}`, so the block does not parse and the
