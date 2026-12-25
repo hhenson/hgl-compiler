@@ -134,6 +134,16 @@ struct CallPacks {
     pending: bool,
 }
 
+/// GEN-18b, condition 5: the generic parameters of a call that are left to a
+/// law the body does not state, or have no value but one that follows it.
+#[derive(Default)]
+struct Unstated {
+    /// Nothing still to be known settles these: the call rejects (GEN-8).
+    left: Vec<usize>,
+    /// These wait: a default is last of all (GEN-8d).
+    waiting: Vec<usize>,
+}
+
 /// What a generic call has yet to wait for before it is judged.
 #[derive(Clone, Copy)]
 struct Waits {
@@ -668,7 +678,9 @@ impl<'a> Typer<'a> {
             let known = (&*read.read.found, &*read.inferred, resolved);
             let laws = (&*read.unstated, &*read.taken);
             let place = (read.late, true);
-            let left = self.unstated_left(callee, signature, &arguments, laws, known, place);
+            let left = self
+                .unstated_left(callee, signature, &arguments, laws, known, place)
+                .left;
             self.report_unstated_defaults(name, callee, signature, &arguments, &left);
         }
         (unread_call_kind(arguments), Type::Unknown)
@@ -685,8 +697,8 @@ impl<'a> Typer<'a> {
         let packs = self.call_type_packs(call, &mut read);
         let waits = self.settle_generic_values(call, &mut read, &packs);
         self.check_inferred_inputs(call, &read);
-        let left = self.settle_unstated(call, &mut read, waits);
-        let judgement = self.judge_unresolved(call, &read, &packs, (waits, &left));
+        let unstated = self.settle_unstated(call, &mut read, waits);
+        let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
         self.finish_function_call(call, read, packs, judgement)
     }
 
@@ -1041,15 +1053,14 @@ impl<'a> Typer<'a> {
     /// GEN-18b, condition 5: a law that an instance may yet settle keeps
     /// its default, whose value is not known, as the arguments read with it
     /// do. One that the place alone may settle has no value until it does.
-    /// Returns the defaults that are left unstated, and what has no value but
-    /// theirs.
+    /// What follows such a law does as the law does.
     fn settle_unstated(
         &self,
         call: FunctionCall<'_, 'a>,
         read: &mut ReadCall<'_>,
         waits: Waits,
-    ) -> Vec<usize> {
-        let left = |read: &ReadCall<'_>, late| {
+    ) -> Unstated {
+        let judged = |read: &ReadCall<'_>, late| {
             self.unstated_left(
                 call.callee,
                 call.signature,
@@ -1064,19 +1075,18 @@ impl<'a> Typer<'a> {
             )
         };
         if !read.unstated.is_empty() && !(waits.pack || waits.values) {
-            let without_place = left(read, false);
-            for &index in &read.unstated {
-                if read.read.found[index].is_none() && !without_place.contains(&index) {
+            for index in judged(read, false).waiting {
+                if read.read.found[index].is_none() {
                     read.read.found[index] = read.inferred[index].clone();
                 }
             }
         }
-        let left = left(read, read.late);
+        let unstated = judged(read, read.late);
         // GEN-8: what follows such a law is as unresolved as the law is.
-        for &index in &left {
+        for &index in &unstated.left {
             read.read.found[index] = None;
         }
-        left
+        unstated
     }
 
     /// GEN-8: "A call rejects when it leaves a generic parameter
@@ -1095,7 +1105,7 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         read: &ReadCall<'_>,
         packs: &CallPacks,
-        (waits, left): (Waits, &[usize]),
+        (waits, unstated): (Waits, &Unstated),
     ) -> Judgement {
         let FunctionCall {
             name,
@@ -1120,8 +1130,9 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
-            // GEN-3: nor a law that follows a parameter the place may settle.
-            .filter(|(index, _)| !read.unstated.contains(index) || left.contains(index))
+            // GEN-3, GEN-8d: nor a law that something may yet settle, nor what
+            // follows that law, by an equality or by its own default.
+            .filter(|(index, _)| !unstated.waiting.contains(index))
             .filter(|(_, generic)| {
                 !place_unknown
                     || !signature
@@ -1134,7 +1145,7 @@ impl<'a> Typer<'a> {
         let unreported = !read.faulty && self.results.diagnostics.len() == read.reported;
         let judged = unreported && !read.read.unknown && !waits.pack;
         if unreported && !judged {
-            self.report_unstated_defaults(name, callee, signature, arguments, left);
+            self.report_unstated_defaults(name, callee, signature, arguments, &unstated.left);
         }
         let at = Location::new(
             self.env.file,
@@ -2655,7 +2666,8 @@ impl<'a> Typer<'a> {
     ///
     /// With them is each parameter whose one value is such a law's: `k` of
     /// `law == k`, or of `const k: bool = law`. `resolved` is what the
-    /// `requires` and the defaults gave, not the call.
+    /// `requires` and the defaults gave, not the call. Those that something may
+    /// still settle, or that follow such a one, are [`Unstated::waiting`].
     fn unstated_left(
         &self,
         callee: (usize, usize),
@@ -2664,9 +2676,9 @@ impl<'a> Typer<'a> {
         (unstated, taken): (&[usize], &[usize]),
         (found, inferred, resolved): (&[Option<Argument>], &[Option<Argument>], &[bool]),
         (place_unknown, computed): (bool, bool),
-    ) -> Vec<usize> {
+    ) -> Unstated {
         if unstated.is_empty() {
-            return Vec::new();
+            return Unstated::default();
         }
         let generics = &signature.generics;
         let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
@@ -2736,9 +2748,10 @@ impl<'a> Typer<'a> {
                 unsettled[*follows] |= from.iter().any(|&source| unsettled[source]);
             }
         }
-        (0..generics.len())
-            .filter(|&index| valueless[index] && found[index].is_none() && !unsettled[index])
-            .collect()
+        let (left, waiting) = (0..generics.len())
+            .filter(|&index| valueless[index] || unstated.contains(&index))
+            .partition(|&index| valueless[index] && found[index].is_none() && !unsettled[index]);
+        Unstated { left, waiting }
     }
 
     /// GEN-18b, condition 5: a law the body does not state has no value,
