@@ -745,6 +745,13 @@ impl Parser<'_> {
             self.expected("a call");
             return;
         }
+        // The name goes on to the `(` of its call, so no `::` before that
+        // is a slice's.
+        self.nested(self.context.within_slice_part(), Self::run_call);
+    }
+
+    /// The call that is the target of a run, with the cursor on its name.
+    fn run_call(&mut self) {
         let mark = self.mark();
         // Where the name ends: after one token, or three when qualified.
         let qualified = self.qualified_ahead();
@@ -847,6 +854,18 @@ impl Parser<'_> {
         Verdict::Yes
     }
 
+    /// As [`Parser::name`], for the name of a type. A type is no value, so
+    /// no slice begins at one: `xs[x is a::T]` has a qualified name whatever
+    /// `a` is. `xs[x is T::2]` is a slice still, with no name after its
+    /// `::` (EXPR-35, condition 9).
+    pub(crate) fn type_name(&mut self) {
+        if self.nth(2) == Ident {
+            self.nested(self.context.within_slice_part(), Self::name);
+        } else {
+            self.name();
+        }
+    }
+
     /// Answers whether `name<...>(...)` starts at the cursor, and whether
     /// the same tokens also read as comparisons.
     ///
@@ -863,6 +882,8 @@ impl Parser<'_> {
     ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
+    /// * `xs[a<b::c>(d)]`, with `b` no import alias: the `::` is a
+    ///   slice's (EXPR-35), and `a` begins a comparison. `No`.
     fn probe_constructor(&mut self) -> Verdict {
         let start = self.position;
         let snapshot = self.snapshot();
@@ -920,6 +941,17 @@ impl Parser<'_> {
             self.bump();
         }
         self.expression();
+        if self.position < end && self.at(ColonColon) && self.context.slice {
+            // EXPR-35, condition 9: the constructor took `b::c` for a name
+            // and this reading did not. `xs[a<b::c>(d)]` is the slice from
+            // `a<b` on, every `c>(d)`-th, where that reads.
+            self.bump();
+            self.expression();
+            if self.position == end && !self.errors_between(first_report, end) {
+                return Verdict::No;
+            }
+            return Verdict::Yes;
+        }
         // Errors past `end` are in what follows, under either reading.
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {

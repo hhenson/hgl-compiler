@@ -278,7 +278,7 @@ impl Parser<'_> {
         let context = Context {
             no_brace: true,
             comma_list: false,
-            ..self.context
+            ..self.context.within_slice_part()
         };
         self.nested(context, |parser| parser.expression());
     }
@@ -370,17 +370,16 @@ impl Parser<'_> {
         if assignment == Verdict::Yes {
             // `assignment = place, assignment_operator, expression ;`
             let mark = self.mark();
-            let place = self.place();
-            self.bump();
-            self.expression();
-            if let Place::Slice(colon) = place {
+            let mut kind = AssignStmt;
+            if let Place::Slice(colon) = self.place() {
                 // EXPR-35, condition 7: the grammar of `place` has no
                 // slice. No later stage judges the statement.
                 self.expected_behind(colon, "`]`", "EXPR-35", SLICE_IS_NO_PLACE);
-                self.wrap(mark, Error);
-            } else {
-                self.wrap(mark, AssignStmt);
+                kind = Error;
             }
+            self.bump();
+            self.expression();
+            self.wrap(mark, kind);
         } else {
             self.expr_stmt();
         }

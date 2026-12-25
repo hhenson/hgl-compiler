@@ -100,6 +100,16 @@ impl Context {
         slice: false,
     };
 
+    /// This context where what is read must end before the brackets of a
+    /// slice can go on, as the condition of an `if` must at its `{`: no
+    /// `::` there is the slice's (EXPR-35).
+    pub(crate) fn within_slice_part(self) -> Context {
+        Context {
+            slice: false,
+            ..self
+        }
+    }
+
     /// The five answers packed into one number, for use in a lookup key.
     fn bits(self) -> u8 {
         u8::from(self.newlines)

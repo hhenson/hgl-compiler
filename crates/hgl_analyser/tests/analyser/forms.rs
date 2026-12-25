@@ -1544,11 +1544,12 @@ fn a_slice_of_an_undecided_run_is_reported_once() {
         "const fn built(c: list<i64>) -> bool => Box<Box>(c)[1:3] == c\n",
         "const fn compared(a: i64, b: i64, c: list<i64>) -> bool => a<b>(c)[1:3]\n",
         "const fn split(a: i64, b: i64, c: list<i64>) -> bool => a<c[1:3]>(b)\n",
+        "const fn unbound(b: i64, c: list<i64>) -> bool => nothing<b>(c)[1:3]\n",
     ));
     let slices: Vec<String> = checked
         .summary()
         .into_iter()
         .filter(|finding| finding.contains("slice.unsupported"))
         .collect();
-    assert_eq!(slices.len(), 3, "{}", checked.report);
+    assert_eq!(slices.len(), 4, "{}", checked.report);
 }

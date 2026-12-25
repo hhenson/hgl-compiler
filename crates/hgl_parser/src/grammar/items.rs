@@ -446,7 +446,8 @@ impl Parser<'_> {
                 self.expected("`{`");
             }
         } else if self.eat(KwAs) {
-            if self.at(Ident) {
+            // LEX-5: no name is taken across a blank line.
+            if self.at(Ident) && !self.cut() {
                 self.declare_alias();
             }
             self.expect_name("a name");
@@ -703,7 +704,8 @@ impl Parser<'_> {
     pub(crate) fn return_type(&mut self) {
         self.start(ReturnType);
         self.bump();
-        self.type_();
+        // A body or the end of the constraint follows, and no slice's `::`.
+        self.nested(self.context.within_slice_part(), Self::type_);
         self.finish();
     }
 
