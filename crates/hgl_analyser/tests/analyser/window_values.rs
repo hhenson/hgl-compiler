@@ -270,8 +270,9 @@ fn a_generic_struct_read_or_written_whole_holds_ordinary_arguments() {
 }
 
 /// TIME-7, TYPE-11: a local's written type makes no window of a held list
-/// it reads, so what the local gives is not published as one (#2528). An
-/// input and a child of one, named, are still passed on.
+/// it reads, so what the local gives is not published as one (#2528). Nor
+/// does a value written with the input inside it. An input and a child of
+/// one, named, are still passed on.
 #[test]
 fn a_typed_hook_local_publishes_no_held_list_as_a_window() {
     let checked = module(concat!(
@@ -291,6 +292,9 @@ fn a_typed_hook_local_publishes_no_held_list_as_a_window() {
         "fn child(d: list<dict<str, rolling_window<i64, 3>>>) -> dict<str, rolling_window<i64, 3>> { when valid(d[0]) { var v: dict<str, rolling_window<i64, 3>> = d[0]\n    return v } }\n",
         "fn listed(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { var v: dict<str, list<i64>> = d\n    return v } }\n",
         "fn field(d: dict<str, rolling_window<i64, 3>>) -> Outer { when { return Outer(books: d) } }\n",
+        "fn element(d: list<rolling_window<i64, 3>>) -> tuple<i64, list<rolling_window<i64, 3>>> { when { return (1, d) } }\n",
+        "fn entry(d: list<rolling_window<i64, 3>>) -> dict<str, list<rolling_window<i64, 3>>> { when { return {\"a\": d} } }\n",
+        "fn branch(d: list<rolling_window<i64, 3>>, c: bool) -> list<rolling_window<i64, 3>> { when { return if c { d } else { [] } } }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -301,6 +305,9 @@ fn a_typed_hook_local_publishes_no_held_list_as_a_window() {
             "m.hgl:10:155 type/type.mismatch EXPR-5",
             "m.hgl:13:12 type/type.mismatch EXPR-5",
             "m.hgl:14:86 type/type.mismatch EXPR-5",
+            "m.hgl:15:109 type/type.mismatch EXPR-5",
+            "m.hgl:16:108 type/type.mismatch EXPR-5",
+            "m.hgl:17:108 type/type.mismatch EXPR-5",
         ]
     );
 }

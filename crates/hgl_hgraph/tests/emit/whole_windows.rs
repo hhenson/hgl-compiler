@@ -67,8 +67,9 @@ fn a_window_given_whole_inside_any_form_is_refused() {
 }
 
 /// The other places that publish a value: a part of `out`, a branch of an
-/// `if`, a dictionary, a struct, a tuple or a comprehension written with a
-/// part read whole, a `yield`, and an instance of a generic node.
+/// `if`, a dictionary or a comprehension written with a part read whole, a
+/// `yield`, and an instance of a generic node. The analyser itself refuses a
+/// list of windows' values written inside another value (#2528).
 #[test]
 fn each_place_that_publishes_refuses_it() {
     for (code, place, ty) in [
@@ -91,16 +92,6 @@ fn each_place_that_publishes_refuses_it() {
             "fn on(const b: list<Held>) -> Held { for x in b {\nyield 1us: x\n} }",
             "14:12",
             "Held",
-        ),
-        (
-            "fn on(b: Rows) -> Rows { when all_valid(b) {\nreturn Rows(n: 1, rows: b.rows)\n} }",
-            "14:8",
-            "Rows",
-        ),
-        (
-            "fn on(b: Rows) -> tuple<i64, list<rolling_window<i64, 3, 1>>> { when all_valid(b) {\nreturn (1, b.rows)\n} }",
-            "14:8",
-            "tuple<i64, list<rolling_window<i64, 3, 1>>>",
         ),
         (
             "fn on(b: dict<str, Rows>) -> list<Rows> { when {\nreturn [for k, r in b: r]\n} }",
