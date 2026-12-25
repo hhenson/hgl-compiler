@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{PackTypes, Selecting, dependent_packs::MemberFault, read_results::ResolvedWritten};
+use super::{
+    PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
+};
 use crate::body::terms::{Head, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
 use crate::program::{Binding, Module, Program};
@@ -62,6 +64,23 @@ pub(super) struct BranchTypes<'p> {
     pub(super) types: Vec<(TermKey, &'p WrittenType)>,
     /// The explicit generic arguments it gives, by application (GEN-8).
     pub(super) given: Vec<(TermKey, &'p CallArguments)>,
+}
+
+impl<'p> BranchTypes<'p> {
+    /// Each type, where it is written: the annotations, then the generic
+    /// arguments of the applications.
+    pub(super) fn each(&self) -> impl Iterator<Item = (Location, &'p Type)> {
+        let arguments = (self.given.iter())
+            .flat_map(|(_, call)| &call.arguments)
+            .filter_map(|(at, argument)| match argument {
+                Argument::Type(ty) => Some((*at, ty)),
+                _ => None,
+            });
+        let written = self.types.iter();
+        written
+            .map(|(_, written)| (written.at, &written.ty))
+            .chain(arguments)
+    }
 }
 
 /// CTRL-16: faults held until the selected branch reads the type.
@@ -709,20 +728,22 @@ pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
     branches
 }
 
-/// GEN-7j, condition 2: tells the terms of `owner` that each instance judges,
-/// those in none of [`unjudged_branches`]. The branches are found once, for
-/// the first term asked of.
-pub(crate) fn judged_in_each_instance(
-    program: &Program,
-    owner: OwnerId,
-) -> impl Fn(TermKey) -> bool {
-    let branches = std::cell::OnceCell::new();
-    move |key| {
-        !(branches
-            .get_or_init(|| unjudged_branches(program, owner))
-            .iter())
-        .any(|&branch| program.body_tree.contains_term(branch, key))
-    }
+/// EXPR-34, CTRL-16: the conditionals written in `owner` whose condition holds a
+/// test of a type, in source order.
+pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    let body = program.body_tree.owner(owner);
+    walk::written(body, walk::roots(body))
+        .into_iter()
+        .filter(|node| body.origin(node.site).form == WrittenForm::If)
+        .map(|node| {
+            let used = Use {
+                term: node.term,
+                at: node.site,
+            };
+            program.operand_use(owner, used).retain()
+        })
+        .filter(|node| (node.guard()).is_some_and(|guard| tests_a_type(program, owner, guard.used)))
+        .collect()
 }
 
 /// The written branch sites of the conditionals in `owner` whose guard is one

@@ -71,6 +71,11 @@ const fn nested<T>() -> i64 {
     return 0
 }
 
+const fn sized<T, const N: i64>() -> i64 {
+    if T is Shape { let xs: list<i64, (N - 2)>? = null }
+    return 0
+}
+
 # GEN-16: a call of an operation that a `requires` states
 const fn requires_key<T>(x: T) -> i64 requires check_key(T) -> i64 => check_key(x)
 
@@ -123,6 +128,13 @@ const DEFAULT_NESTED: i64 = default_nested(SQUARE)
 
 # expect-error(type, "generic.argument_count")
 const DEFAULT_SPREAD: i64 = default_spread(ROUND)
+
+const fn default_size<T>(x: T, n: i64 = sized<T, 1>()) -> i64 => n
+
+const SIZE: i64 = default_size(1)
+
+# expect-error(type, "list.size")
+const DEFAULT_SIZE: i64 = default_size(ROUND)
 
 # TYPE-5: and in that of a field
 struct Kept<T> {

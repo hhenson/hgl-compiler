@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::body::{OwnerId, Slot, TermKey};
+use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
@@ -486,12 +486,12 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1). `judged` tells the terms of a
-/// callee that each instance judges; the rest are judged with the branch that
-/// the instance selects (GEN-7j).
-pub(crate) fn check_instantiations<J: Fn(TermKey) -> bool>(
+/// bodies and inferred key expressions (TYPE-1). `left_out` gives the branches
+/// of a callee that a test of a type does not select with the arguments and
+/// the packs of a request, which are not judged (GEN-7j).
+pub(crate) fn check_instantiations(
     program: &Program,
-    judged: impl Fn(OwnerId) -> J,
+    left_out: impl Fn(&Program, (usize, usize), &[(Location, &Argument)], &PackTypes<'_>) -> Vec<Site>,
     diagnostics: &mut Diagnostics,
 ) {
     for module in &program.modules {
@@ -540,11 +540,15 @@ pub(crate) fn check_instantiations<J: Fn(TermKey) -> bool>(
                 continue;
             }
             let packs = PackTypes::new(&signature.generics, &type_packs);
+            let left_out = left_out(program, check.callee, &map, &packs);
+            let judged = |key| {
+                !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
+            };
             let mut body_reports = Diagnostics::new();
             instance_key_types(
                 program,
                 check.callee,
-                judged(callee.typing_owner()),
+                judged,
                 |ty| packs.project(ty, &map).ok(),
                 true,
                 &mut body_reports,

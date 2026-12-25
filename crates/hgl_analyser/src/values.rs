@@ -52,8 +52,8 @@ use env::{BodyKind, Env, InstanceInputs};
 use read_results::{BranchRead, ResolvedWritten};
 use read_state::Anonymous;
 use selection::Candidate;
+pub(crate) use tables::selected_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
-pub(crate) use tables::{judged_in_each_instance, selected_branches};
 
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
@@ -61,8 +61,8 @@ pub(crate) use selected_calls::select_in_instance;
 pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::record;
 pub(crate) use requirements::{
-    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
-    warn_unmatched,
+    MakingCall, branches_left_out, default_arguments_settled, emit_labeled_instance_report,
+    instance_name, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
