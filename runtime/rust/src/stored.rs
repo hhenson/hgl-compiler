@@ -1,4 +1,4 @@
-//! [`stored!`](crate::stored): how generated code gets a struct that may lie in
+//! [`stored!`](crate::stored!): how generated code gets a struct that may lie in
 //! a frame. What it writes is the one use of `unsafe` outside `memory`.
 
 /// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses

@@ -1146,11 +1146,12 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+// TYPE-9: `Empty` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
 {
-    static constexpr bool is_concrete() noexcept { return true; }
-    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>(); }
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Empty", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>::members;
 };
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>

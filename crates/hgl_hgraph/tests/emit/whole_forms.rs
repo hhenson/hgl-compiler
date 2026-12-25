@@ -90,9 +90,10 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
     ] {
         assert!(unit.contains(&expected), "no `{expected}` in\n{unit}");
     }
+    // TYPE-9: a struct with no field is a bundle with no child (#2659).
     assert!(
-        !unit.contains(&format!("native_bundle<{low}>")),
-        "empty concrete descendant must not emit a nominal bundle:\n{unit}"
+        unit.contains(&format!("struct hgraph::native_bundle<{low}>")),
+        "an empty concrete descendant has its nominal bundle:\n{unit}"
     );
 
     let plain = emit(&[(

@@ -85,6 +85,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `quote: atomic<Quote>` | One connection: every tick is a whole quote | [TYPE-9][types] |
+| `sides: atomic<tuple<i64, i64>>`, `sides[0]` | One connection too: a position of it, or of an `atomic<list<T>>`, ticks with every whole | [TYPE-9][types], [EXPR-7][expr] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
@@ -154,8 +155,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 `let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
 `seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
 
-- **Decided for the coming Rust target, `hgl-rust`, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. By default a clean new instance starts when an input ticks again. A captured node is the same as a captured graph with only that node.
-- **On hgraph**, today's target, the part, node or graph, is not ended, and for now that stays so. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again. [ERR-8][err] still says this.
+- **Decided for the coming Rust target, `hgl-rust`, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. A clean new instance starts when an input ticks again; with `capture{restart: false}(f, x)` none does. A captured node is the same as a captured graph with only that node. [ERR-8][err] now says this ([spec 645][p645]).
+- **On hgraph**, today's target, the part, node or graph, is not ended, and for now that stays so. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again.
 
 As it runs on hgraph:
 
@@ -214,6 +215,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
+| `capture{restart: false}(beats, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. **Not yet**: decided for `hgl-rust`, and refused today | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
 | `ok(attempt)` | The value of a `result` | none | [ERR-2][err] |
@@ -366,4 +368,5 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [i2279]: https://github.com/hhenson/hgl-compiler/issues/2279
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
+[p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

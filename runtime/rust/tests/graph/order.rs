@@ -1,0 +1,96 @@
+//! The order of evaluation inside one graph (TIME-2, ERR-17).
+
+use std::sync::Arc;
+
+use hgl_engine::{Instance, Phase, Storage, Wiring};
+
+use crate::nodes::{Act, Join, Pass, Play, Run, TOLD, fail, log};
+
+/// The one of rank 3 is wired first and lies first in memory.
+#[test]
+fn the_failure_of_the_lower_rank_is_reported() {
+    for storage in [Storage::DepthFirst, Storage::Wired] {
+        let mut wiring = Wiring::new();
+        let source = wiring.node::<Play>(10, ());
+        let first = wiring.node::<Pass>(11, (source,));
+        let second = wiring.node::<Pass>(12, (first,));
+        let deep = wiring.node::<Pass>(13, (second,));
+        let near = wiring.node::<Pass>(21, (source,));
+        let made = wiring.node::<Join>(30, (deep, near));
+        wiring.result(made);
+        wiring.store(storage);
+        let mut run = Run::start(wiring.plan());
+        run.walk(10, &[source.node()], &[(10, Act::Write(1))]);
+
+        fail(&["run 13", "run 21"]);
+        run.0.wake(deep.node());
+        run.0.wake(near.node());
+        let failed = run.0.cycle(20).expect_err("two nodes fail");
+        assert_eq!((failed.fault.code, failed.fault.at.line), (TOLD, 21));
+        assert_eq!((failed.node.name, failed.phase), ("Pass", Phase::Run));
+        assert_eq!(
+            failed.to_string(),
+            "nodes.hgl:21: test.told_to_fail, in run of `Pass`"
+        );
+        // The other was not evaluated.
+        assert_eq!(log(), ["run 21 1"]);
+        fail(&[]);
+    }
+}
+
+#[test]
+fn the_last_node_of_a_diamond_runs_once() {
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<Play>(1, ());
+    let left = wiring.node::<Pass>(2, (source,));
+    let right = wiring.node::<Pass>(3, (left,));
+    let made = wiring.node::<Join>(4, (left, right));
+    let twice = wiring.node::<Join>(5, (made, made));
+    wiring.result(twice);
+    let mut run = Run::start(wiring.plan());
+    let said = run.walk(10, &[source.node()], &[(1, Act::Write(3))]);
+    let expected = [
+        "run 2 3 new",
+        "run 3 3 new",
+        "run 4 3 new 3 new",
+        "run 5 6 new 6 new",
+    ];
+    assert_eq!(said, expected);
+    assert_eq!(run.result(), Some((12, 10)));
+}
+
+/// What a `mesh` will do (#3022): walk on at the same time, from a node of a
+/// higher rank than all that ran.
+#[test]
+fn a_graph_is_walked_twice_at_one_time() {
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<Play>(1, ());
+    let near = wiring.node::<Pass>(2, (source,));
+    let other = wiring.node::<Play>(3, ());
+    let deep = (4..7).fold(other, |last, id| wiring.node::<Pass>(id, (last,)));
+    let after = wiring.node::<Pass>(7, (deep,));
+    let made = wiring.node::<Join>(8, (after, near));
+    wiring.result(made);
+    let mut run = Run::start(wiring.plan());
+    run.walk(10, &[other.node()], &[(3, Act::Write(5))]);
+
+    // `near` runs at rank 1 and wakes the last node, at rank 5. `after`, at
+    // rank 4, is not due.
+    let said = run.walk(20, &[source.node()], &[(1, Act::Write(1))]);
+    assert_eq!(said, ["run 2 1 new", "run 8 5 1 new"]);
+    assert_eq!(run.result(), Some((6, 20)));
+
+    // A second walk at 20 runs the woken node and its readers, and no other.
+    let said = run.walk(20, &[after.node()], &[]);
+    assert_eq!(said, ["run 7 5", "run 8 5 new 1 new"]);
+    assert_eq!(run.result(), Some((6, 20)));
+}
+
+#[test]
+#[should_panic(expected = "a cycle lies before the last one")]
+fn time_does_not_go_back() {
+    let mut wiring = Wiring::new();
+    wiring.node::<Play>(1, ());
+    let mut run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let _ = run.cycle(4);
+}

@@ -75,3 +75,55 @@
 //! struct Plain(i64);
 //! unsafe impl hgl_engine::memory::Stored for Plain {}
 //! ```
+//!
+//! The wiring. A wire of another type than the input's is refused.
+//!
+//! ```compile_fail,E0308
+//! use hgl_engine::{Piece, Wire, Wiring};
+//! fn wire<P: Piece<Consts = (), In = (i64,)>>(wiring: &mut Wiring, wire: Wire<f64>) {
+//!     wiring.node::<P>((), (wire,));
+//! }
+//! ```
+//!
+//! No view outlives the evaluation that it was made for.
+//!
+//! ```compile_fail,E0521
+//! use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Place, stored};
+//! use std::cell::Cell;
+//! thread_local! {
+//!     static KEPT: Cell<Option<In<'static, i64>>> = const { Cell::new(None) };
+//! }
+//! stored! { struct Keep {} }
+//! impl Piece for Keep {
+//!     const DESC: &'static NodeDesc =
+//!         &NodeDesc { name: "keep", at: Place { file: "keep.hgl", line: 1 } };
+//!     type Consts = ();
+//!     type In = (i64,);
+//!     type Out = ();
+//!     fn init(_: &()) -> Result<Self, Fault> {
+//!         Ok(Keep {})
+//!     }
+//!     fn run(
+//!         &mut self,
+//!         _: &(),
+//!         (value,): (In<'_, i64>,),
+//!         _: &mut Out<'_, ()>,
+//!         _: &mut Cx<'_>,
+//!     ) -> Result<(), Fault> {
+//!         KEPT.set(Some(value));
+//!         Ok(())
+//!     }
+//! }
+//! ```
+//!
+//! No other type is the inputs of a node, and what the engine hears from a
+//! node is its own.
+//!
+//! ```compile_fail,E0277
+//! fn inputs<T: hgl_engine::Inputs>() {}
+//! inputs::<i64>();
+//! ```
+//!
+//! ```compile_fail,E0603
+//! use hgl_engine::flow::Flow;
+//! ```

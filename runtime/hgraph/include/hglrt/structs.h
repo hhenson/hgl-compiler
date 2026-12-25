@@ -427,7 +427,7 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     using delta_type = tuple_delta_t<value_type, typename endpoint_read<typename F::schema>::delta_type...>;
 
     /// END-7: a tuple with no valid position has no value, and one with no
-    /// position is valid once published.
+    /// position is valid once `()` is published (TIME-7).
     template <class E>
     static bool valid(const E& view) {
         return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -579,7 +579,20 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
     using Read = endpoint_read<S>;
     using Whole = typename Read::value_type;
     constexpr std::size_t count = detail::field_count<S>;
-    if constexpr (std::is_same_v<V, Whole>) {
+    if constexpr (count == 0) {
+        // TIME-7: a struct or a tuple with no child is published as an empty
+        // collection is: its one value, or the delta that names no change,
+        // makes one that is not valid valid, and ticks. Given to a valid one
+        // it is no tick.
+        static_assert(std::is_same_v<V, Whole> || std::is_same_v<V, typename Read::delta_type>,
+                      "hglrt::publish: a whole value of the result's type, or its delta");
+        if constexpr (!std::is_same_v<V, Whole>) {
+            detail::check_removed(value, where);
+        }
+        if (!out.valid()) {
+            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
+        }
+    } else if constexpr (std::is_same_v<V, Whole>) {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             if constexpr (detail::is_tuple<Whole>::value) {
                 (detail::publish_part(child<I>(out), std::get<I>(value), where), ...);
@@ -893,7 +906,8 @@ struct extent_tally {
 /// The extent of `property`, a delta of a value of `F` that a struct's field
 /// or a tuple's position holds: a value that publishes whole, and an
 /// optional set or cleared, are given whole; a struct and a tuple as their
-/// parts are.
+/// parts are, and a struct with no field, which has no part to leave out, as
+/// given whole.
 template <class F, class P>
 delta_extent extent_of(const P& property) {
     if constexpr (std::is_same_v<F, P>) {
@@ -917,7 +931,7 @@ delta_extent extent_of(const P& property) {
                 ...);
         }(std::make_index_sequence<part_count<F>>{});
         tally.part = tally.part || removes_any(property);
-        return tally.extent();
+        return part_count<F> == 0 ? delta_extent::whole : tally.extent();
     } else {
         static_assert(std::is_same_v<F, P>, "hglrt: no extent of this delta");
     }
@@ -1106,7 +1120,9 @@ struct AtomicField {
 
     static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
         const S value = checked_value(whole);
-        if constexpr (abstract_value<S>) {
+        if constexpr (detail::is_tuple<S>::value) {
+            detail::publish_part(out, std::get<I>(value), std::source_location::current());
+        } else if constexpr (abstract_value<S>) {
             detail::publish_part(out, std::invoke(std::get<I>(abstract_fields<S>::members), value),
                                  std::source_location::current());
         } else {
@@ -1117,10 +1133,38 @@ struct AtomicField {
 };
 
 /// The connection of the `I`-th field of `whole`, a connection of an
-/// atomic struct (EXPR-7), whose form is `Field`.
+/// atomic struct or an atomic tuple (EXPR-7), whose form is `Field`.
 template <std::size_t I, class Field, class S>
 hgraph::Port<Field> atomic_field(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<S>>& whole) {
     return hgraph::wire<AtomicField<S, I, Field>>(wiring, whole);
+}
+
+/// The node of an element of an atomic list in a graph, `items[1]`: at each
+/// publication of the whole list `L` it publishes the element at `index`, the
+/// same value again included, as `AtomicField` does a field. An index below
+/// zero counts from the end, and one outside the list the cycle gave fails
+/// with `value.index_out_of_range` (EXPR-3, EXPR-7).
+template <class L, class Element>
+struct AtomicElement {
+    static constexpr auto name = "hgl.atomic_element";
+
+    static void eval(hgraph::In<"whole", hgraph::TS<L>> whole, hgraph::Scalar<"index", hgraph::Int> index,
+                     hgraph::Out<Element> out) {
+        const L value = checked_value(whole);
+        detail::publish_part(out, item(value, index.value()), std::source_location::current());
+    }
+};
+
+/// The connection of the element at `index` of `whole`, a connection of an
+/// atomic list (EXPR-7), whose form is `Element`. An index outside a fixed
+/// list fails as the graph is built (EXPR-3).
+template <class Element, class L>
+hgraph::Port<Element> atomic_element(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<L>>& whole, i64 index,
+                                     std::source_location where = std::source_location::current()) {
+    if constexpr (detail::is_fixed_list<L>::value) {
+        static_cast<void>(detail::list_position(index, std::tuple_size_v<L>, where));
+    }
+    return hgraph::wire<AtomicElement<L, Element>>(wiring, whole, index);
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

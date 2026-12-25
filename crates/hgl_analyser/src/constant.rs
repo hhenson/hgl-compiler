@@ -65,6 +65,7 @@ use hgl_lexer::literal::{
     decode_temporal, decode_tenor,
 };
 use hgl_source::FileId;
+use hgl_value_rules as rules;
 
 use crate::body::terms::{
     CoreName, Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
@@ -2764,8 +2765,8 @@ pub(crate) fn binary_type(
 /// `-value` or `!value`, worked out where it can be.
 pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> ConstantValue {
     use ConstantValue as V;
-    // `checked_` operations give `None` where the result does not fit:
-    // NUM-2, "An unrepresentable i64 result produces an HGL error".
+    // `None` where the result does not fit: NUM-2, "An unrepresentable
+    // i64 result produces an HGL error".
     let worked_out = match (operator, value) {
         (_, V::Unknown) => return V::Unknown,
         (
@@ -2781,7 +2782,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
         ) => {
             return V::Unary(operator, Box::new(value.clone()));
         }
-        (UnaryOperator::Negate, V::Int(value)) => value.checked_neg().map(V::Int),
+        (UnaryOperator::Negate, V::Int(value)) => rules::negate(*value).ok().map(V::Int),
         // NUM-1: "Unary negation preserves the numeric type."
         (UnaryOperator::Negate, V::Float(value)) => Some(V::Float(-value)),
         (UnaryOperator::Negate, V::Duration(value)) => value.checked_neg().map(V::Duration),
@@ -2903,40 +2904,24 @@ pub(crate) fn combined(
         // i64"; NUM-2: one that does not fit is an error, and no value.
         // "Integer floor division rounds toward negative infinity;
         // modulo has the divisor's sign when nonzero." A zero divisor of
-        // two `i64` fails under the default `.fail` (NUM-12): `checked_`
-        // gives `None` for it, and for `i64::MIN // -1`.
-        (Op::Add, V::Int(left), V::Int(right)) => left.checked_add(*right).map(V::Int),
-        (Op::Subtract, V::Int(left), V::Int(right)) => left.checked_sub(*right).map(V::Int),
-        (Op::Multiply, V::Int(left), V::Int(right)) => left.checked_mul(*right).map(V::Int),
-        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
-            left.checked_div(*right).map(|quotient| {
-                // `/` of Rust's rounds toward zero: one less where the
-                // operands' signs differ and something remains.
-                let remains = left % right != 0;
-                V::Int(if remains && ((*left < 0) != (*right < 0)) {
-                    quotient - 1
-                } else {
-                    quotient
-                })
-            })
+        // two `i64` fails under the default `.fail` (NUM-12). `ok` makes
+        // each fault a `None`: which one it was is not told here.
+        (Op::Add, V::Int(left), V::Int(right)) => rules::add(*left, *right).ok().map(V::Int),
+        (Op::Subtract, V::Int(left), V::Int(right)) => {
+            rules::subtract(*left, *right).ok().map(V::Int)
         }
-        // The one remainder `checked_rem` cannot give, of the least
-        // `i64` by -1, is 0, which is an `i64`.
-        (Op::Modulo, V::Int(_), V::Int(-1)) => Some(V::Int(0)),
-        (Op::Modulo, V::Int(left), V::Int(right)) => left.checked_rem(*right).map(|remainder| {
-            // `%` of Rust's has the dividend's sign: the divisor's is
-            // wanted.
-            V::Int(if remainder != 0 && ((remainder < 0) != (*right < 0)) {
-                remainder + right
-            } else {
-                remainder
-            })
-        }),
+        (Op::Multiply, V::Int(left), V::Int(right)) => {
+            rules::multiply(*left, *right).ok().map(V::Int)
+        }
+        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
+            rules::floor_divide(*left, *right).ok().map(V::Int)
+        }
+        (Op::Modulo, V::Int(left), V::Int(right)) => rules::modulo(*left, *right).ok().map(V::Int),
         // NUM-3: `/` of numbers is true division, an `f64`, under the
         // `ieee` zero policy by default: a finite nonzero numerator by a
         // zero is a signed infinity, and zero by zero a NaN, which is a
         // constant, the same as any NaN constant (UNIT-13).
-        (Op::Divide, V::Int(left), V::Int(right)) => float(divided(*left, *right)),
+        (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
         // NUM-1: "Unconfigured mixed i64/f64 and f64 arithmetic returns
         // f64": the `i64` as the `f64` nearest it.
         (
@@ -2959,10 +2944,9 @@ pub(crate) fn combined(
         (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right))
             if left.is_finite() && right.is_finite() && *right != 0.0 =>
         {
-            let (quotient, remainder) = floored(*left, *right);
             float(match operator {
-                Op::FloorDivide => quotient,
-                _ => remainder,
+                Op::FloorDivide => rules::floor_divide_f64(*left, *right),
+                _ => rules::modulo_f64(*left, *right),
             })
         }
         (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
@@ -2995,7 +2979,7 @@ pub(crate) fn combined(
         (Op::Divide, V::Duration(left), V::Float(right)) => {
             divided_duration(*left, *right).map(V::Duration)
         }
-        (Op::Divide, V::Duration(left), V::Duration(right)) => float(divided(*left, *right)),
+        (Op::Divide, V::Duration(left), V::Duration(right)) => float(rules::divide(*left, *right)),
         // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
         // "the duration left by the floor of their quotient" (OPS-13):
         // the count of microseconds two `i64` counts give.
@@ -3127,91 +3111,6 @@ fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
         return Some(0);
     }
     signed_quotient(negative, count, mantissa << exponent)
-}
-
-/// `left / right` of two `i64`, true division (NUM-3): the `f64`
-/// nearest the exact quotient, a tie to the even one. Each operand is
-/// not made an `f64` first, which for one past 2^53 would round it
-/// before the division does: `9007199254740993 / 3` is
-/// `3002399751580331.0`. A zero divisor gives what IEEE division of the
-/// operands does under the default `ieee` policy.
-fn divided(left: i64, right: i64) -> f64 {
-    const EXACT: u64 = 1 << 53;
-    if right == 0 || (left.unsigned_abs() <= EXACT && right.unsigned_abs() <= EXACT) {
-        // `as` is exact for an integer of at most 53 bits, and IEEE
-        // division rounds the exact quotient once.
-        return left as f64 / right as f64;
-    }
-    if left == 0 {
-        return if right < 0 { -0.0 } else { 0.0 };
-    }
-    let negative = (left < 0) != (right < 0);
-    let (numerator, denominator) = (
-        u128::from(left.unsigned_abs()),
-        u128::from(right.unsigned_abs()),
-    );
-    let bits = |value: u128| 128 - i32::try_from(value.leading_zeros()).unwrap_or(128);
-    // The quotient times 2^scale, to 53 bits: a scale that gives 53 or
-    // 54, and one less where it gave 54. Each shifted value fits a
-    // `u128`: the numerator is at most 64 + 64 bits wide.
-    let quotient = |scale: i32| {
-        let (numerator, denominator) = if scale >= 0 {
-            (numerator << scale, denominator)
-        } else {
-            (numerator, denominator << -scale)
-        };
-        (
-            numerator / denominator,
-            numerator % denominator,
-            denominator,
-        )
-    };
-    let mut scale = 53 - (bits(numerator) - bits(denominator));
-    let (mut whole, mut remainder, mut divisor) = quotient(scale);
-    if whole >= 1 << 53 {
-        scale -= 1;
-        (whole, remainder, divisor) = quotient(scale);
-    }
-    // Round to nearest, a tie to the even one.
-    if 2 * remainder > divisor || (2 * remainder == divisor && whole % 2 == 1) {
-        whole += 1;
-    }
-    // `whole` is at most 2^53 and so exact as an `f64`, and a power of
-    // two scales it exactly: the quotient of two `i64` is far from the
-    // bounds of an `f64`.
-    #[allow(clippy::cast_precision_loss)]
-    let magnitude = whole as f64 * 2f64.powi(-scale);
-    if negative { -magnitude } else { magnitude }
-}
-
-/// The floored quotient and the remainder of two finite `f64`, the
-/// divisor not zero: the remainder has the divisor's sign (NUM-1). It
-/// is worked out as the runtime library works it out
-/// (`runtime/hgraph/src/scalar.cpp`, after CPython's `float_floor_div`),
-/// from the IEEE remainder (`%` of Rust's `f64`), so a constant has the
-/// value its expression has when the program runs.
-fn floored(left: f64, right: f64) -> (f64, f64) {
-    let mut remainder = left % right;
-    let mut quotient = (left - remainder) / right;
-    if remainder != 0.0 {
-        if (right < 0.0) != (remainder < 0.0) {
-            remainder += right;
-            quotient -= 1.0;
-        }
-    } else {
-        remainder = 0.0_f64.copysign(right);
-    }
-    let floor = if quotient != 0.0 {
-        let floor = quotient.floor();
-        if quotient - floor > 0.5 {
-            floor + 1.0
-        } else {
-            floor
-        }
-    } else {
-        0.0_f64.copysign(left / right)
-    };
-    (floor, remainder)
 }
 
 /// An `f64` result as a constant: a NaN and an infinity too (UNIT-13:
@@ -3496,9 +3395,7 @@ impl ConstantValue {
             return if upper <= lower {
                 Self::Int(0)
             } else {
-                upper
-                    .checked_sub(*lower)
-                    .map_or(Self::Unevaluated, Self::Int)
+                rules::subtract(*upper, *lower).map_or(Self::Unevaluated, Self::Int)
             };
         }
         Self::RangeLength(Box::new(lower), Box::new(upper))
@@ -3668,22 +3565,6 @@ mod tests {
         assert_eq!(from_instant(instant(&first).unwrap()), first);
     }
 
-    /// NUM-1: `//` and `%` of `f64` round toward negative infinity and
-    /// take the divisor's sign, as Python's do: `-7.0 // 2.0` is `-4.0`
-    /// and `-7.0 % 2.0` is `1.0`.
-    #[test]
-    fn float_division_floors() {
-        assert_eq!(floored(-7.0, 2.0), (-4.0, 1.0));
-        assert_eq!(floored(7.0, -2.0), (-4.0, -1.0));
-        assert_eq!(floored(7.5, 2.0), (3.0, 1.5));
-        assert_eq!(
-            floored(9_007_199_254_740_992.0, 1.0),
-            (9_007_199_254_740_992.0, 0.0)
-        );
-        let (quotient, remainder) = floored(-0.0, 1.0);
-        assert!(quotient == 0.0 && quotient.is_sign_negative() && remainder == 0.0);
-    }
-
     /// NUM-2: "Mixed numeric comparison must not first round an i64
     /// operand to f64": 2^53 + 1 is more than the `f64` 2^53.
     #[test]
@@ -3733,31 +3614,6 @@ mod tests {
             ),
             no
         );
-    }
-
-    /// NUM-3: true division of two `i64` is the `f64` nearest the exact
-    /// quotient, for operands past 2^53 too.
-    #[test]
-    fn integer_true_division_rounds_once() {
-        assert_eq!(divided(9_007_199_254_740_993, 3), 3_002_399_751_580_331.0);
-        assert_eq!(divided(7, 2), 3.5);
-        assert_eq!(divided(-7, 2), -3.5);
-        assert_eq!(divided(i64::MAX, 1), 9_223_372_036_854_775_807.0);
-        assert_eq!(divided(1, i64::MIN), -(2f64.powi(-63)));
-        // 2^53 + 1 over 1 is a tie between 2^53 and 2^53 + 2: the even.
-        assert_eq!(divided(9_007_199_254_740_993, 1), 9_007_199_254_740_992.0);
-        assert_eq!(divided(9_007_199_254_740_995, 1), 9_007_199_254_740_996.0);
-        // Against the nearest `f64` to the exact quotient, worked out in
-        // `f64` where the operands are exact.
-        for (left, right) in [
-            (10_i64.pow(18) + 7, 9_007_199_254_740_993),
-            (-(10_i64.pow(17)), 3),
-        ] {
-            let exact = divided(left, right);
-            assert!((exact - left as f64 / right as f64).abs() <= exact.abs() * f64::EPSILON);
-        }
-        assert!(divided(1, 0).is_infinite());
-        assert!(divided(0, 0).is_nan());
     }
 
     /// OPS-10: a duration times or divided by an `f64` is the exact

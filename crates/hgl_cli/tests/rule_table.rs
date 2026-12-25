@@ -38,7 +38,7 @@ const STAGES: [(&str, &[&str]); 11] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
     ("formatter", &[]),
-    ("analyser", &["hgl_analyser"]),
+    ("analyser", &["hgl_analyser", "hgl_value_rules"]),
     ("optimiser", &["hgl_lower"]),
     ("lowering", &["hgl_lower"]),
     ("hgraph", &["hgl_hgraph"]),

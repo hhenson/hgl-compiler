@@ -59,3 +59,11 @@ const fn fewer(sizes: set<i64>, gone: set<i64>) -> set<i64> => sizes - gone
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
+
+# ERR-8, agreed after the pinned specification: no new part after a failure.
+fn ended(value: i64) -> i64 {
+    # expect-error(name, "argument.unknown")
+    # expect-error(name, "argument.unknown")
+    let seen = capture{restart: false}(beats, value)
+    return seen.value
+}

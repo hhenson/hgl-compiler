@@ -192,11 +192,11 @@ fn nullable_struct_field(
 /// than `timezone`, `zoned_time` and `any`, an enum, an optional of such a
 /// scalar or of an enum, a struct with a native bundle (`structs::bundled`, at every depth)
 /// whose fields a nullable struct may hold ([`nullable_struct_field`]), or a
-/// nested tuple of such positions. An empty tuple, whose endpoint is
-/// #1173's, is declined, as is a position that is a list, a set or a
-/// dictionary (`hglrt::detail::apply_part` applies no collection delta to a
-/// held value), and an atomic one, whose wrapper C++ erases, so that the
-/// library would derive a struct's delta where TYPE-16 has the whole value.
+/// nested tuple of such positions. An empty tuple is declined, as is one that
+/// is a list, a set or a dictionary (`hglrt::detail::apply_part`
+/// applies no collection delta to a held value), and an atomic one, whose
+/// wrapper C++ erases, so that the library would derive a struct's delta where
+/// TYPE-16 has the whole value.
 fn nullable_tuple_positions(program: &Program, ty: &Type) -> bool {
     nullable_tuple_positions_cached(program, ty, &mut Vec::new(), &mut 0)
 }

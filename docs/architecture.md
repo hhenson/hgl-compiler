@@ -42,6 +42,7 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens; literal text to values | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
+| `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12), with no dependency. The analyser's constant evaluator calls it; the Rust engine will (#2929). `runtime/hgraph/tests/scalar_cases.inc` checks it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`. See [CLI](architecture/cli.md) |
@@ -55,7 +56,7 @@ Rules for every stage:
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
 | `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
 | `hgl_hgraph_driver` | Drives the emitter and owns the SDK, native builds, cleanup, and execution | see [The build driver](architecture/hgraph.md#the-build-driver) |
-| `hgl_engine` | The engine that a generated Rust program will run on, in `runtime/rust`. It is no stage: no other crate uses it, and it uses none. The one crate with `unsafe`, in its module `memory` and in what its macro `stored!` writes | the values of a graph in one block of memory, and a node's views of them. It runs no node yet, and an installed `hgl` does not carry it. The [design](design/hgl-rust/DESIGN.md) |
+| `hgl_engine` | The engine that a generated Rust program will run on, in `runtime/rust`. It is no stage: no other crate uses it, and it uses none. The one crate with `unsafe`, in its module `memory` and in what its macro `stored!` writes | a graph of scalars, wired by hand in the calls that generated code will make: `Piece` is what a node implements, `Wiring` makes the `Plan` (used nodes, order, records), and an `Instance` starts, walks what is due and stops. A `Link` reads another node's output, and `Flow`, what a node answers, is the engine's own. No timers and no nested graphs yet, and an installed `hgl` does not carry it. The [design](design/hgl-rust/DESIGN.md) |
 
 A crate is created when its stage is built, not before.
 [rules.md](rules.md) lists each rule of the specification against the stage
