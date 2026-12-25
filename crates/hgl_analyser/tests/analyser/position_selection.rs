@@ -231,3 +231,71 @@ const fn run_it() -> str => show(["{}", "b"])
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// A core whose `at_position` takes a position of any type, and whose
+/// `under` gives each entry through it at `"x"`.
+const KEYED_CORE: &str = concat!(
+    "module core\n",
+    "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+    "export operator under<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+    "impl fn under<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>\n",
+    "    f(...{for arg in arg_keys(Ps): if arg in arg_keys(As) { at_position<Ps[arg]>(args[arg], \"x\") }})\n",
+);
+
+/// MAP-2, FN-17 (#2719): a whole argument, a function included, reads no
+/// entry, so a map by key selects it under its `str` key.
+#[test]
+fn a_whole_argument_is_selected_under_a_key() {
+    let checked = check(&[
+        ("core.hgl", KEYED_CORE),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn kept(member: i64, other: i64) -> i64 => member\n",
+                "fn stepped(member: i64, step: fn(i64) -> i64) -> i64 => step(member)\n",
+                "fn twice(x: i64) -> i64 => x\n",
+                "fn values() -> i64 => under(kept, 1, 2)\n",
+                "fn function() -> i64 => under(stepped, 1, twice)\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// MAP-2 (#2719): a split `list<P, N>` is read at an `i64`, whatever type
+/// core declares for the position. A whole argument is still held to a
+/// position declared `i64`.
+#[test]
+fn a_position_of_another_type_is_rejected() {
+    let split = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+            "fn entry(items: list<i64, 2>) -> i64 => at_position<i64>(items, 1)\n",
+            "fn keyed(items: list<i64, 2>) -> i64 => at_position<i64>(items, \"x\")\n",
+        ),
+    )]);
+    assert_eq!(
+        split.summary(),
+        ["core.hgl:4:65 type/type.mismatch EXPR-5"],
+        "{}",
+        split.report
+    );
+    let declared = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A>(arg: A, const at: i64) -> P\n",
+            "fn entry(item: i64) -> i64 => at_position<i64>(item, 1)\n",
+            "fn keyed(item: i64) -> i64 => at_position<i64>(item, \"x\")\n",
+        ),
+    )]);
+    assert_eq!(
+        declared.summary(),
+        ["core.hgl:4:54 type/type.mismatch EXPR-5"],
+        "{}",
+        declared.report
+    );
+}
