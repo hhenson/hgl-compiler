@@ -401,8 +401,8 @@ fn lengths_no_source_can_share_reject_whether_or_not_the_types_are_known() {
 
 #[test]
 fn functions_that_disagree_after_a_forwarded_tuple_are_rejected() {
-    // GEN-2, GEN-17, FN-17: `xs` fixes only a length, and the second
-    // function takes a `str` where the first takes an `i64`.
+    // GEN-2, GEN-7a.1, GEN-17, FN-17: `xs` binds a pack of two types that
+    // are not known, so neither function is shown to take them (#1776).
     let source = |generic: &str, arguments: &str| {
         format!(
             "{SCALED}{SECOND}const fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<{generic}>(xs: tuple<...Us>) -> bool => sample({arguments})\n"
@@ -410,9 +410,11 @@ fn functions_that_disagree_after_a_forwarded_tuple_are_rejected() {
     };
     expect(
         &source("...Us{2}", "xs, scaled, second"),
-        &[("type/type.mismatch", "second")],
+        &[
+            ("type/type.mismatch", "scaled"),
+            ("type/type.mismatch", "second"),
+        ],
     );
-    accepts(&source("...Us{2}", "xs, scaled, scaled"));
 }
 
 #[test]
@@ -525,11 +527,27 @@ fn an_ordinary_parameter_does_not_hide_a_fixed_type_in_a_tuple() {
         &source("...Vs{1}", spliced, "sample_first(scaled, xs)"),
         &[("type/type.mismatch", "xs")],
     );
-    accepts(&source(
-        "...Vs{1}",
-        &spliced.replace("str", "i64"),
-        "sample(xs, scaled)",
-    ));
+    // The `i64` has its place, but nothing shows the type before it to be
+    // an `f64` (GEN-7a.1, #1776). A function that forwards a pack of its own
+    // is held to the place alone.
+    let placed = spliced.replace("str", "i64");
+    expect(
+        &source("...Vs{1}", &placed, "sample(xs, scaled)"),
+        &[("type/type.mismatch", "scaled")],
+    );
+    let forwarding = "g: const fn(f64, i64, ...{Us}) -> f64";
+    for (tuple, accepted) in [(&*placed, true), (spliced, false)] {
+        let source = source(
+            "...Vs{1}, ...Us{0:1}",
+            &format!("{tuple}, {forwarding}"),
+            "sample(xs, g)",
+        );
+        if accepted {
+            accepts(&source);
+        } else {
+            expect(&source, &[("type/type.mismatch", "g")]);
+        }
+    }
 }
 
 #[test]
@@ -723,15 +741,15 @@ fn both_orders(
 #[test]
 fn a_forwarded_tuple_keeps_the_types_and_keys_of_the_function_it_follows() {
     // GEN-7, GEN-10, GEN-17, FN-17: a tuple written `tuple<...Vs>` with
-    // `Vs{2}` is not known to be `scaled`'s two types when `scaled` binds
-    // the pack first; when the tuple does, `scaled` is not ruled out.
+    // `Vs{2}` is not known to be `scaled`'s two types, whichever of the two
+    // binds the pack (GEN-7a.1, #1776).
     let [tuple_first, callback_first] = both_orders(
         "...Vs{2}",
         "xs: tuple<...Vs>",
         ["xs, scaled", "scaled, xs"],
         "",
     );
-    accepts(&tuple_first);
+    expect(&tuple_first, &[("type/type.mismatch", "scaled")]);
     expect(&callback_first, &[("type/type.mismatch", "xs")]);
     // Packs that are empty take no place: only `str` is left between them.
     let [tuple_first, callback_first] = both_orders(
@@ -943,7 +961,17 @@ fn a_type_between_packs_of_one_width_has_a_position() {
         &shared(false, "", generics, &parameters("str")),
         &[("type/type.mismatch", "g")],
     );
-    accepts(&shared(false, "", generics, &parameters("i64")));
+    // A function that forwards a pack of its own is held to the place of
+    // that type alone, the types around it not being known (#1776).
+    let forwarding = |middle: &str| {
+        format!("g: const fn(f64, i64, bool, ...{{Us}}) -> f64, x: tuple<...Vs, {middle}, ...Ws>")
+    };
+    let generics_with_own = "...Vs{1}, ...Ws{1}, ...Us{0:1}";
+    accepts(&shared(false, "", generics_with_own, &forwarding("i64")));
+    expect(
+        &shared(false, "", generics_with_own, &forwarding("str")),
+        &[("type/type.mismatch", "g")],
+    );
     // The function first binds the pack, and the tuple is held to it once.
     expect(
         &shared(true, "", generics, &parameters("str")),
@@ -971,8 +999,8 @@ fn a_type_between_packs_of_one_width_has_a_position() {
     accepts(&shared(
         false,
         "",
-        "...Vs{0:2}, ...Ws{1}",
-        "g: const fn(f64, str, bool) -> f64, x: tuple<...Vs, str, ...Ws>",
+        "...Vs{0:2}, ...Ws{1}, ...Us{0:1}",
+        "g: const fn(f64, str, ...{Us}) -> f64, x: tuple<...Vs, str, ...Ws>",
     ));
 }
 
@@ -2384,4 +2412,156 @@ export const fn probe<...Us>(g: const fn(a: i64?, ...{{Us}}) -> bool, xs: list<{
     };
     accepts(&source("i64"));
     accepts(&source("str"));
+}
+
+#[test]
+fn a_shared_bound_two_functions_break_is_reported_once() {
+    // GEN-10c, ERR-9 (#1766): `Ps{1}` is one fact, told at the first function
+    // that breaks it. The bound a function type writes is that input's own.
+    let source = |bound: &str, templates: [&str; 2]| {
+        let [f, h] = templates.map(|own| format!("const fn(...{{Ps}}{own}) -> R"));
+        format!(
+            "{SCALED}const fn other(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{bound}>(f: {f}, h: {h}, t: tuple<...Ps>) -> bool => true\nconst fn wrap() -> bool => sample(scaled, other, (2.0, 3))\n"
+        )
+    };
+    let cardinality = "type/pack.cardinality";
+    expect(&source("{1}", ["", ""]), &[(cardinality, "scaled")]);
+    expect(
+        &source("{1}", ["", "{1}"]),
+        &[(cardinality, "scaled"), (cardinality, "other")],
+    );
+    // The first function's own bound says nothing of the pack's, and a count
+    // that is too low is told at the closing parenthesis.
+    expect(
+        &source("{2}", ["{1}", "{3}"]),
+        &[(cardinality, "scaled"), (cardinality, ")")],
+    );
+    expect(&source("", ["", "{1}"]), &[(cardinality, "other")]);
+    accepts(&source("{2}", ["", "{2}"]));
+}
+
+#[test]
+fn a_whole_tuple_binds_the_pack_at_any_depth_and_however_often_it_is_written() {
+    // GEN-2b.4, GEN-10d (#1768): `([], 2)` is not whole, so `b` binds `Ps` to
+    // `(list<i64>, i64)`, and `lists` is held to it.
+    let source = |pattern: &str, argument: &str, count: &str| {
+        format!(
+            "module m\nconst fn lists(scale: list<i64>, count: {count}) -> f64 => 1.0\nconst fn sample<R, ...Ps>(a: tuple<...Ps>, b: {pattern}, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], 2), {argument}, lists)\n"
+        )
+    };
+    for (pattern, argument) in [
+        ("tuple<tuple<...Ps>>", "(([1], 2),)"),
+        ("tuple<bool, tuple<...Ps>>", "(true, ([1], 2))"),
+        ("tuple<...Ps, ...Ps>", "([1], 2, [1], 2)"),
+        ("list<tuple<...Ps>>", "[([1], 2)]"),
+    ] {
+        expect(
+            &source(pattern, argument, "f64"),
+            &[("type/type.mismatch", "lists")],
+        );
+        accepts(&source(pattern, argument, "i64"));
+    }
+}
+
+#[test]
+fn a_type_from_the_start_and_one_from_the_end_need_a_length_that_parts_them() {
+    // GEN-7, GEN-10d, FN-17b (#1769): the pack has two types or three. At two
+    // `str` stands where `g` takes an `f64`, at three where it takes an `i64`.
+    let tuple_first = "xs: tuple<...Ps>, f: const fn(...{Ps}) -> R";
+    let source = |bounds: [&str; 2], suffix: &str| {
+        let [us, vs] = bounds;
+        format!(
+            "const fn wrap<...Us{us}, ...Vs{vs}>(g: const fn(f64, i64, ...{{Us}}) -> f64, xs: tuple<...Vs, {suffix}>) -> bool => sample(xs, g)\n"
+        )
+    };
+    let function = format!("module m\nconst fn sample<R, ...Ps>({tuple_first}) -> bool => true\n");
+    let operator = format!(
+        "module m\noperator sample<R, ...Ps>({tuple_first}) -> bool\nimpl const fn sample<R, ...Ps>({tuple_first}) -> bool => true\n"
+    );
+    for head in [function, operator] {
+        let source = |bounds, suffix| format!("{head}{}", source(bounds, suffix));
+        for bounds in [["{0:1}", "{0:1}"], ["{0}", "{0:1}"], ["{0:1}", "{1}"]] {
+            expect(&source(bounds, "str, bool"), &[("type/type.mismatch", "g")]);
+        }
+        // At three the `i64` has its place, and at four `str` follows both.
+        accepts(&source(["{0:1}", "{0:1}"], "i64, bool"));
+        accepts(&source(["{0:2}", "{0:2}"], "str, bool"));
+        accepts(&source(["", ""], "str, bool"));
+    }
+}
+
+#[test]
+fn a_pack_the_place_or_the_call_gives_stands_though_a_tuple_decides_another_generic() {
+    // GEN-2b.1, GEN-8 (#1770): `xs` is read for `T` alone, so `scaled` is held
+    // to the `(i64, i64)` given before any argument, and reports once.
+    let source = |generics: &str, result: &str, call: &str| {
+        format!(
+            "{SCALED}const fn sample<{generics}>(f: const fn(...{{Ps}}) -> R, xs: tuple<T, ...Ps>, y: tuple<...Ps>) -> tuple<...Ps> => y\nconst fn probe(x: i64) -> {result} => {call}\n"
+        )
+    };
+    let arguments = "(scaled, (true, x, 3), (x, 3))";
+    let mismatch = [("type/type.mismatch", "scaled")];
+    let placed = |result: &str| source("T, R, ...Ps", result, &format!("sample{arguments}"));
+    expect(&placed("tuple<i64, i64>"), &mismatch);
+    expect(
+        &source(
+            "T, R, ...Ps",
+            "tuple<i64, i64>",
+            &format!("sample<bool, f64, i64, i64>{arguments}"),
+        ),
+        &mismatch,
+    );
+    // The place that `scaled` meets gives the tuples their types.
+    accepts(&source(
+        "T, R, ...Ps",
+        "tuple<f64, i64>",
+        "sample(scaled, (true, 2, 3), (2, 3))",
+    ));
+}
+
+#[test]
+fn a_function_is_not_shown_to_take_the_types_of_a_forwarded_pack() {
+    // GEN-7a.1, GEN-10d, FN-17b (#1776): `Vs{2}` says how many types there
+    // are, not which, so `scaled` rejects where `wrap` is declared, whatever a
+    // call would give, as `const fn keep<T>(a: T) -> i64 => a` does.
+    let source = |bound: &str, call: &str| {
+        format!(
+            "{SCALED}const fn sample<R, ...Ps>(xs: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Vs{bound}>(xs: tuple<...Vs>, g: const fn(...{{Vs}}) -> f64) -> bool => {call}\n"
+        )
+    };
+    for bound in ["{2}", "{0:4}", ""] {
+        for call in ["sample(xs, scaled)", "sample<f64, ...Vs>(xs, scaled)"] {
+            expect(&source(bound, call), &[("type/type.mismatch", "scaled")]);
+        }
+        // A function of the same pack takes them.
+        accepts(&source(bound, "sample(xs, g)"));
+    }
+    let checked = check(&[("m.hgl", &source("{2}", "sample(xs, scaled)"))]);
+    assert!(
+        checked
+            .report
+            .contains("are not known where it is forwarded"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pack() {
+    // GEN-2b.2, GEN-17, ERR-9: `scaled` binds the pack, so `xs` alone is not
+    // shown to fit it. The function after both is held to `scaled`.
+    let source = |generics: &str, function: &str, third: &str| {
+        format!(
+            "{SCALED}{SECOND}const fn other(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, xs: tuple<...Ps>, h: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<{generics}>(xs: tuple<...Vs>, g: {function}) -> bool => sample({third})\n"
+        )
+    };
+    let empty_tail = "const fn(f64, i64, ...{Us}) -> f64";
+    let tuple = ("type/type.mismatch", "xs");
+    for call in ["scaled, xs, other", "g, xs, other", "scaled, xs, g"] {
+        expect(&source("...Us{0}, ...Vs{2}", empty_tail, call), &[tuple]);
+    }
+    expect(
+        &source("...Us{0}, ...Vs{2}", empty_tail, "scaled, xs, second"),
+        &[tuple, ("type/type.mismatch", "second")],
+    );
 }

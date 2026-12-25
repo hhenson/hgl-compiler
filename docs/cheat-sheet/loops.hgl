@@ -25,6 +25,7 @@ fn total(base: i64, pair: list<i64, 2>) -> i64 {
     return total
 }
 fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes: size + offset]
+fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
 
 # In a graph, over members that change: a child for each is what `map` makes.
@@ -40,5 +41,6 @@ test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
+    assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
     assert eval doubled(prices: [["a": 1], ["b": 3]]) == [["a": 2], ["b": 6]]
 }

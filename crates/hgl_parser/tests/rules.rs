@@ -1801,6 +1801,72 @@ fn the_full_comparison_sits_with_the_comparisons() {
     );
 }
 
+// ---- EXPR-34 ----
+
+#[test]
+fn a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type() {
+    // EXPR-34: "It stands at the tier of a comparison (EXPR-1). S is a type
+    // written with its generic arguments".
+    assert_eq!(
+        statements("a is Round && b"),
+        "ExprStmt[BinaryExpr[IsExpr[NameExpr[\"a\"] \"is\" NamedType[\"Round\"]] \"&&\" \
+         NameExpr[\"b\"]]]"
+    );
+    assert_eq!(
+        statements("a + 1 is Round == c"),
+        "ExprStmt[BinaryExpr[IsExpr[BinaryExpr[NameExpr[\"a\"] \"+\" Literal[\"1\"]] \"is\" \
+         NamedType[\"Round\"]] \"==\" NameExpr[\"c\"]]]"
+    );
+    assert_eq!(
+        statements("a[0].b is m::Base<i64, 2>?"),
+        "ExprStmt[IsExpr[MemberExpr[IndexExpr[NameExpr[\"a\"] \"[\" Literal[\"0\"] \"]\"] \".\" \"b\"] \
+         \"is\" NullableType[NamedType[QualifiedName[\"m\" \"::\" \"Base\"] GenericArgs[\"<\" \
+         ScalarType[\"i64\"] \",\" Literal[\"2\"] \">\"]] \"?\"]]]"
+    );
+    // A type stands on the left too: a struct with its arguments, and a
+    // pack's member.
+    assert_eq!(
+        statements("Base<i64> is Shape"),
+        "ExprStmt[IsExpr[FunctionReference[\"Base\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"]] \
+         \"is\" NamedType[\"Shape\"]]]"
+    );
+    assert_eq!(
+        statements("Ps[k] is Ps[j]"),
+        "ExprStmt[IsExpr[IndexExpr[NameExpr[\"Ps\"] \"[\" NameExpr[\"k\"] \"]\"] \"is\" \
+         PackMemberType[\"Ps\" \"[\" \"j\" \"]\"]]]"
+    );
+    // The braces that follow open a body, and `is` first on its line goes
+    // on with the line before (LEX-5): it begins no statement.
+    assert!(statements("if a is Round { b }").contains("NamedType[\"Round\"]] Block["));
+    assert!(statements("a\nis Round").starts_with("ExprStmt[IsExpr["));
+    // Another comparison may follow the type, and arithmetic a test in
+    // parentheses.
+    assert!(statements("a is Round <= b").starts_with("ExprStmt[BinaryExpr[IsExpr["));
+    assert!(statements("(a is Round) + 1").starts_with("ExprStmt[BinaryExpr[ParenExpr["));
+}
+
+#[test]
+fn a_test_for_a_struct_takes_no_option_no_negated_form_and_no_value() {
+    for text in [
+        "a is {exact: true} Round",
+        "a is !Round",
+        "a is 1",
+        "a is",
+        "a !is Round",
+        // The grammar of a comparison has no arithmetic after the type.
+        "a is Round + 1",
+        "a == b is Round * 2",
+        "a && b is Round - 1",
+    ] {
+        let run = run(Entry::Statements, text);
+        assert!(
+            run.report.contains("syntax.expected_token"),
+            "{text}: {}",
+            run.report
+        );
+    }
+}
+
 // ---- EXPR-9 ----
 
 #[test]

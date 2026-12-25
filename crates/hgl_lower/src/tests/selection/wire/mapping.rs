@@ -353,3 +353,56 @@ fn folded(items: list<i64>, x: Pair, y: Pair, z: i64) -> i64 =>
     assert_eq!(routes.preserved, [given(1), given(2)].into());
     assert_eq!(routes.projected, [given(1)].into());
 }
+
+/// MAP-2, TYPE-14, FN-11: a member of `T` and a whole `T` reach a parameter of
+/// `T?`. The child's inputs are of the `T`: a lifted callback binds null for
+/// one that is not valid, and a node is given a view of it as a `T?`.
+#[test]
+fn a_nullable_parameter_takes_a_member_and_a_whole() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn first(member: i64?, whole: i64?) -> i64 => if member == null { 0 } else { member }
+fn seen(member: i64?, whole: i64?) -> i64 {
+    when valid(member) { return 1 }
+}
+fn lifted(xs: dict<str, i64>, base: i64) -> dict<str, i64> => map(first, xs, base)
+fn node(xs: list<i64>, base: i64) -> list<i64> => map(seen, xs, base)
+"#,
+    )]);
+    let whole = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
+    let mapped = |name: &str| {
+        let run = steps(&program, name);
+        let [Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        assert!(matches!(map.inputs[0].source, MapSource::Split(_)));
+        assert!(matches!(map.inputs[1].source, MapSource::Whole(_)));
+        assert!(map.inputs.iter().all(|input| input.ty == whole));
+        map.child.body[0].steps.clone()
+    };
+    let lifted = mapped("lifted");
+    let [Step::Wire(wire)] = lifted.as_slice() else {
+        panic!("{lifted:?}")
+    };
+    let Wired::Lifted { lifted } = &wire.what else {
+        panic!("{wire:?}")
+    };
+    for admit in &lifted.admits {
+        let admit = admit.as_ref().unwrap();
+        assert_eq!(admit.input, whole);
+        assert!(matches!(admit.fallback, Some(Operand::Null {})));
+    }
+    let node = mapped("node");
+    let [Step::Wire(member), Step::Wire(base), Step::Wire(call)] = node.as_slice() else {
+        panic!("{node:?}")
+    };
+    for (index, view) in [member, base].into_iter().enumerate() {
+        assert!(matches!(
+            &view.what,
+            Wired::View { of: Ok(Operand::Input { index: of }), ty: hgl_analyser::Type::Nullable(_) }
+                if *of == index
+        ));
+    }
+    assert!(matches!(call.what, Wired::Call { .. }));
+}

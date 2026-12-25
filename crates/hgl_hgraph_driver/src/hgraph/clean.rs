@@ -46,16 +46,29 @@ fn is_canonical_index(text: &str) -> bool {
             && text.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The part of `name` after the driver's object stem prefix in `dir`, if any.
+fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
+    match dir {
+        "obj/modules" => ["mod-", "test-mod-", "prov-", "check-"]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix)),
+        "obj/tests" => name.strip_prefix("test-"),
+        "obj/applications" => name.strip_prefix("app-"),
+        _ => None,
+    }
+}
+
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
-        "obj/modules" => {
-            ["mod-", "test-mod-", "prov-", "check-"]
-                .iter()
-                .any(|kind| name.starts_with(kind))
-                && name.ends_with(".o")
+        // Objects (`.o`) and any compiler side products (`-fdump-*`, `.dwo`,
+        // `.gcno`, etc.) recorded in the workspace stamps; clean() still
+        // requires an exact digest match in the stamps before deleting.
+        "obj/modules" | "obj/tests" | "obj/applications" => {
+            object_stem(dir, name).is_some_and(|rest| {
+                rest.split_once('.')
+                    .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+            })
         }
-        "obj/tests" => name.starts_with("test-") && name.ends_with(".o"),
-        "obj/applications" => name.starts_with("app-") && name.ends_with(".o"),
         "bin" => name.starts_with("test-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "run" => name.starts_with("app-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "results" => {
@@ -90,6 +103,11 @@ fn is_generated_source_name(dir: &str, name: &str) -> bool {
 
 /// Whether `path`, relative to a workspace, is where the driver or a tool
 /// it runs writes. Judged by name: the file need not be there yet.
+///
+/// Files under `obj/` are never excluded by name alone: `providers::written_by_hgl`
+/// matches them against the workspace stamps so actual compiler outputs (with
+/// any flag-dependent extension) are excluded while user headers or colliding
+/// names beside them stay provider inputs (#2800).
 pub(super) fn is_output(path: &Path) -> bool {
     let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
     let Some((&name, directories)) = parts.as_deref().and_then(<[_]>::split_last) else {
@@ -104,8 +122,7 @@ pub(super) fn is_output(path: &Path) -> bool {
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
-        // A compiler's flags may add files of their own beside an object.
-        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => true,
+        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => false,
         "debug-results" => name.ends_with(".txt"),
         _ => is_generated_source_name(dir, name) || is_recorded_product_name(dir, name),
     }

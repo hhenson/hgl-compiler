@@ -19,8 +19,14 @@ struct impl_
     // The body (SOURCE-1), given its configuration by value.
     static body_type_ body_()
     {
-        co_yield yielded_type_{::hgraph::TimeDelta{1000000}, ::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl{1.0, 2.0}};
-        co_yield yielded_type_{::hgraph::TimeDelta{2000000}, ::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl{2.0, 3.0}};
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, ::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl{1.0, 2.0}};
+            co_yield ::std::move(yielded_);
+        }
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{2000000}, ::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl{2.0, 3.0}};
+            co_yield ::std::move(yielded_);
+        }
         co_return;
     }
 

@@ -267,7 +267,10 @@ struct impl_
     {
         for (const ::hgraph::Int& value_hgl : values_hgl)
         {
-            co_yield yielded_type_{::hgraph::TimeDelta{1000000}, value_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, value_hgl};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }

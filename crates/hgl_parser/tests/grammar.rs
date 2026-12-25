@@ -340,6 +340,7 @@ fn body(
         case 1: return 1
         default: return 0
     }
+    if quote is Priced<f64> { return 2 }
     if x == null { return 0 } else { return 1 }
 }
 "#;

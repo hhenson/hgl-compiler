@@ -92,6 +92,10 @@ hgraph: partial
   an input, or a handler with no `modified` selector, leaves such an evaluation
   before either runs, unless an input it subscribes to lost its value
   (CTRL-2, FN-20, TIME-10, #2053, #2089).
+- A struct, a tuple or a list of them with no valid part has no value (END-7),
+  though hgraph reports one as modified, or as held before, once a write reached
+  it. Resizing a list in it, clearing it, or a switch from it to another with no
+  value wakes nothing and leaves a due alarm its cycle (TIME-11, #2899).
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.

@@ -430,4 +430,11 @@ test a_bare_return_skips_what_follows {
         assert eval guarded_rebound(skip: [true, false], input: [5, 5]) == [5, 5]
     }
 }
+
+# CTRL-14: in a graph with a result a bare `return` publishes nothing
+# while its path is selected.
+fn return_silent(skip: bool, input: i64) -> i64 {
+    if skip { return }
+    return input
+}
 # eval-run: compiler, 20 tests: baseline 2026-12-06; CTRL-5 returning argument and outputless return #1656
