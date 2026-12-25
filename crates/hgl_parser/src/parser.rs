@@ -227,6 +227,9 @@ pub(crate) struct Parser<'a> {
     /// GEN-14: resume both readings at this token, with the surrounding
     /// operators and suffixes still pending.
     pub(crate) comparison_end: Option<usize>,
+    /// Where the type of an `x is S` ends (EXPR-34): no operator that binds
+    /// tighter than a comparison goes on from there.
+    pub(crate) type_test_end: Option<usize>,
     /// The expression nodes and commas of successful comparison trials.
     comparisons: crate::angles::Trials,
     /// Answers already worked out, so that probes nested in probes do not
@@ -267,6 +270,7 @@ impl<'a> Parser<'a> {
             no_generic_at: None,
             decisions: HashMap::new(),
             comparison_end: None,
+            type_test_end: None,
             comparisons: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
@@ -850,6 +854,7 @@ impl<'a> Parser<'a> {
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
         let comparison_end = self.comparison_end;
+        let type_test_end = self.type_test_end;
         // Inside the probe every error counts, including one at a token
         // that already has a report.
         self.last_error_at = None;
@@ -859,6 +864,7 @@ impl<'a> Parser<'a> {
         self.rollback(&snapshot);
         self.no_generic_at = no_generic_at;
         self.comparison_end = comparison_end;
+        self.type_test_end = type_test_end;
         if shared {
             self.decisions.insert(key, verdict);
         }

@@ -52,7 +52,8 @@ function compares two values of any struct field by field.
   [TYPE-18][types], [FMT-5][core-formatting]).
 - A generic function over every struct that inherits from an abstract one,
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
-  [GEN-7][generics]).
+  [GEN-7][generics]), and one with a branch for one kind,
+  `if T is ForwardTrade` ([CTRL-16][control]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -568,6 +569,27 @@ test the_larger_trade_keeps_its_own_type {
 }
 ```
 
+`months_to_settle` tests the type itself, `if T is ForwardTrade`. Each
+type it is given has one branch, and only that branch is checked
+([CTRL-16][control]): a `SpotTrade` has no `months`, and its instance
+reads none:
+
+```hgl
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+```
+
+```hgl
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -589,8 +611,9 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 rejection cases: 1 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+executable cases: 15 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

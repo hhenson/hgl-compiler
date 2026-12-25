@@ -14,6 +14,12 @@ const fn sign(side: Side) -> i64 {
         case .sell: { return -1 }
     }
 }
+const fn flag_sign(b: bool) -> i64 {
+    switch b {
+        case true: return 1
+        case false: return -1
+    }
+}
 
 test in_value_code {
     assert price(true) == 100
@@ -21,10 +27,22 @@ test in_value_code {
     assert doubled(-1) == 0
     assert doubled(2) == 4
     assert sign(.sell) == -1
+    assert flag_sign(true) == 1
+    assert flag_sign(false) == -1
 }
 
 fn either(c: bool, a: i64, b: i64) -> i64 => if c { a } else { b }
 fn gated(c: bool, a: i64) -> i64 => if c { a }
+fn gated_return(open: bool, x: i64) -> i64 {
+    if open { return }
+    return x
+}
+fn live_flag(b: bool, a: i64, c: i64) -> i64 {
+    switch b {
+        case true: return a
+        case false: return c
+    }
+}
 fn routed(side: Side, a: i64, b: i64) -> i64 {
     switch side {
         case .buy: { return a }
@@ -42,6 +60,8 @@ test in_a_graph {
     assert eval gated(c: [true, false, _, true], a: [1, _, 3, _]) == [1, _, _, 3]
     assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]
     assert eval routed(side: [Side.buy, Side.sell], a: [1, _], b: [7, _]) == [1, 7]
+    assert eval gated_return(open: [true, false], x: [1, 2]) == [_, 2]
+    assert eval live_flag(b: [true, false], a: [1, _], c: [7, _]) == [1, 7]
 }
 
 struct Quote {

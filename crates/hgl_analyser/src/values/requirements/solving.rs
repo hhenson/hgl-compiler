@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
+        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         self.requires_for_trial(
@@ -232,6 +232,7 @@ impl<'a> Typer<'a> {
             TrialFacts {
                 laws,
                 options,
+                stated,
                 supplied_packs: true,
                 ..TrialFacts::default()
             },
@@ -808,7 +809,7 @@ impl<'a> Typer<'a> {
     /// `None` when it cannot be told.
     ///
     /// A requirement names a value operation, whatever declares it:
-    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`",
+    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`" (TADD-2),
     /// which a node's hook calls (FN-3), and a graph that states the
     /// same requirement may call that node's candidate. So it is tested
     /// against the operator's value candidates.

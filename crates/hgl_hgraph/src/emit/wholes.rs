@@ -30,7 +30,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::bundled;
+use super::structs::{abstract_atomic, bundled};
 use crate::runtime;
 
 /// The family of the atomics of collections.
@@ -55,7 +55,11 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                bundled(emitter.program, inner)?;
+                if bundled(emitter.program, inner).is_none()
+                    && !abstract_atomic(emitter.program, inner)
+                {
+                    return None;
+                }
                 emitter.named_type(payload)
             }
             _ => None,

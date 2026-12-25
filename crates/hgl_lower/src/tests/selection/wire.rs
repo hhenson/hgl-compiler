@@ -390,6 +390,83 @@ fn a_captured_graph_takes_its_configuration() {
     assert_eq!(capture.child.captures.configured, [1]);
 }
 
+/// ERR-7, FN-14, FN-17: an anonymous function has no declaration. What it
+/// captures crosses the boundary after the written argument, a connection
+/// as one and an ordinary value as a configuration (#2461).
+#[test]
+fn a_captured_anonymous_function_takes_its_captures() {
+    use crate::wire::CaptureSource;
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         fn node(n: i64) -> i64 { when { return n } }\n\
+         fn guarded(step: fn(i64) -> i64, n: i64) -> i64? => capture(step, n).value\n\
+         fn given(n: i64, by: i64, const k: i64) -> i64? => guarded(fn(x) => node(x) + by + k, n)\n",
+    )]);
+    let instances = crate::tests::typed(
+        &program,
+        crate::instances::CallableLimits {
+            size: 128,
+            depth: 16,
+            growth: 16,
+        },
+    );
+    let instance = (0..)
+        .map_while(|index| instances.at(index))
+        .find(|instance| {
+            let (module, declaration) = instance.key().declaration;
+            program.modules[module].declarations[declaration].name == "guarded"
+        })
+        .expect("`guarded` for the anonymous function");
+    let body = &instance.body;
+    let parameters = &instance.signature.parameters;
+    let readers = crate::wire::readers::Readers::of(&program, &instances);
+    let bound: Vec<_> = (0..parameters.len()).collect();
+    let site = crate::selection::Site {
+        program: &program,
+        instances: &instances,
+        locals: &body.locals,
+        statements: &body.statements,
+        hoisted: &[],
+        bound: &bound,
+        is_connection: &|local| parameters.get(local).is_some_and(|one| !one.constant),
+        readers: &readers,
+        unrolled: false,
+        result: instance.signature.result.as_ref(),
+        passes: crate::tests::PASSES,
+    };
+    let run = crate::tests::value(&site, returned(body)).unwrap();
+    let Step::Wire(Wire {
+        what: Wired::Capture { capture },
+        ..
+    }) = &run.steps[0]
+    else {
+        panic!("boundary")
+    };
+    assert!(capture.origin.is_none());
+    assert!(matches!(
+        capture.inputs.as_slice(),
+        [written, by, k]
+            if matches!(written.source, CaptureSource::Connection)
+                && matches!(by.source, CaptureSource::Connection)
+                && matches!(&k.source, CaptureSource::Configuration(name) if name == "k")
+    ));
+    assert!(capture.inputs.iter().all(|input| input.from.is_ok()));
+    assert_eq!(capture.child.captures.configured, [2]);
+    let [
+        Step::Wire(Wire {
+            what: Wired::Call { call },
+            ..
+        }),
+    ] = capture.child.body[0].steps.as_slice()
+    else {
+        panic!("the call inside")
+    };
+    for (index, input) in call.inputs.iter().enumerate() {
+        assert!(matches!(input.from, Ok(Operand::Input { index: given }) if given == index));
+    }
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]
@@ -529,4 +606,71 @@ fn a_constant_given_to_a_nullable_atomic_is_an_atomic_constant() {
         _ => None,
     });
     assert!(matches!(constant, Some(Type::Atomic(_))), "{constant:?}");
+}
+
+/// TYPE-3, TYPE-9, hgl-compiler#2778: a connection of `atomic<Round>` given
+/// where `atomic<Shape>` is expected emits a `Wired::View` converting each
+/// whole publication, in calls, returns, locals, branches and held inputs.
+#[test]
+fn atomic_child_connection_widens_to_abstract_parent() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         abstract struct Shape { name: str }\n\
+         struct Round : Shape { radius: f64 }\n\
+         fn names(shape: atomic<Shape>) -> str { when { return shape.name } }\n\
+         fn direct(r: atomic<Round>) -> str => names(r)\n\
+         fn returned(r: atomic<Round>) -> atomic<Shape> => r\n\
+         fn held(r: atomic<Round>) -> str => names(r)\n",
+    )]);
+    let run = steps(&program, "direct");
+    let widened = run.iter().any(|step| {
+        matches!(
+            step,
+            Step::Wire(Wire {
+                what: Wired::View {
+                    ty: Type::Atomic(inner),
+                    ..
+                },
+                ..
+            }) if matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        )
+    });
+    assert!(widened, "direct expected atomic parent view: {run:#?}");
+    let returned_at = At::new(&program, "returned", 0);
+    let returned_wire = last(&returned_at, 0);
+    assert!(
+        matches!(
+            returned_wire.what,
+            Wired::View {
+                of: Ok(Operand::Local { local }),
+                ty: Type::Atomic(ref inner),
+            } if local == returned_at.local("r")
+                && matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        ),
+        "returned expected atomic parent view: {returned_wire:#?}"
+    );
+    let at = At::new(&program, "held", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[0],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            run.steps.first(),
+            Some(Step::Wire(Wire {
+                what: Wired::View {
+                    of: Ok(Operand::Input { index: 0 }),
+                    ty: Type::Atomic(inner),
+                },
+                ..
+            })) if matches!(&**inner, Type::Named { name, .. } if name == "Shape")
+        ),
+        "{run:#?}"
+    );
 }

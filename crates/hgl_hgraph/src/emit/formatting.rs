@@ -3,6 +3,10 @@
 //! and typed values. Argument expressions run once in source order.
 //! Core's value `debug_print` calls this formatter and flushes the line
 //! through `write` (DBG-1, DBG-3, DBG-9).
+//! Its graph, trigger and start candidates are Core's HGL, written as any
+//! node is (DBG-2, DBG-4, DBG-7, DBG-8), and reach the graph renderer: an
+//! argument with no value is `<not valid>` (DBG-5), and a marked place
+//! shows what ticked (DBG-6).
 //! The graph renderer borrows its input views (TIME-9) and reads their
 //! state for the requested places. Lifted value calls retain whole-value
 //! rendering on each admitted tick (FMT-6, FMT-8, FN-11).

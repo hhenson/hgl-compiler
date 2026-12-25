@@ -2,11 +2,14 @@
 //! then lower its call in a separate graph with its own temporary names.
 
 use super::calls::Order;
-use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner, reader_operand};
+use super::{
+    Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
+    reader_inner, reader_operand,
+};
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
-use hgl_analyser::hir::{Expr, ExprKind};
+use hgl_analyser::hir::{Callee, Expr, ExprKind};
 use hgl_analyser::{DeclarationKind, Detail, Role, Type};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
@@ -15,8 +18,10 @@ use std::rc::Rc;
 #[derive(Debug, Clone)]
 pub struct Capture {
     /// The called declaration, including a native candidate (NATIVE-7).
-    pub origin: (usize, usize),
-    /// Inputs in source order.
+    /// An anonymous function has none (FN-17).
+    pub origin: Option<(usize, usize)>,
+    /// Inputs in source order, then what an anonymous function captures
+    /// (FN-14).
     pub inputs: Vec<CaptureInput>,
     /// The one call with its reads and omitted inputs.
     pub child: Graph,
@@ -57,18 +62,39 @@ impl Builder<'_, '_> {
         else {
             return Err(unknown());
         };
-        let origin = callee.declaration().ok_or_else(unknown)?;
         let site = self.site;
-        let unit = &site.program.modules[origin.0];
-        let Some(Detail::Callable(declared)) = unit.details.get(origin.1) else {
-            return Err(unknown());
+        let origin = callee.declaration();
+        let anonymous;
+        let bound;
+        // FN-14, FN-17: an anonymous function is its own signature, and what
+        // it captures crosses the boundary after the written arguments.
+        // `call` and `lift` bind the same ones at the same positions.
+        let (declared, arguments, temporal) = if let Callee::Anonymous(function) = callee {
+            anonymous = anonymous_signature(function);
+            bound = anonymous_arguments(site.locals, function, arguments)
+                .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+            (&anonymous, &bound, !function.template.value)
+        } else {
+            let (module, declaration) = origin.ok_or_else(unknown)?;
+            let unit = &site.program.modules[module];
+            let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
+                return Err(unknown());
+            };
+            let temporal = matches!(
+                unit.declarations[declaration].kind,
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Implementation(Role::Temporal, _)
+                    | DeclarationKind::NativeCandidate(Role::Temporal, _)
+            );
+            (declared, arguments, temporal)
         };
-        let concrete = if callee.test_candidates().is_some()
-            && site.instances.instanced_call(site.program, callee)
-            || declared
-                .parameters
-                .iter()
-                .any(|p| p.pack.is_some() || matches!(p.ty, Type::Function(_)))
+        let concrete = if origin.is_some()
+            && (callee.test_candidates().is_some()
+                && site.instances.instanced_call(site.program, callee)
+                || declared
+                    .parameters
+                    .iter()
+                    .any(|p| p.pack.is_some() || matches!(p.ty, Type::Function(_))))
         {
             Some(
                 site.instances
@@ -83,14 +109,7 @@ impl Builder<'_, '_> {
         };
         let signature = concrete.map_or(declared, |item| &item.signature);
         let lifted = call.is_lifted();
-        if !lifted
-            && !matches!(
-                unit.declarations[origin.1].kind,
-                DeclarationKind::Function(Role::Temporal)
-                    | DeclarationKind::Implementation(Role::Temporal, _)
-                    | DeclarationKind::NativeCandidate(Role::Temporal, _)
-            )
-        {
+        if !lifted && !temporal {
             return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
         }
         let mut order = Order::default();

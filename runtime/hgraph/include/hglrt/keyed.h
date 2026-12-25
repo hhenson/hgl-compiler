@@ -41,6 +41,8 @@
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
+#include <hglrt/key_forwards.h>
+#include <hglrt/key_ticks.h>
 #include <hglrt/structs.h>
 #include <hglrt/traces.h>
 #include <hglrt/value_text.h>
@@ -1161,22 +1163,28 @@ struct PublishedMapEntries {
 /// can write the element directly unless it owns its own endpoint topology.
 template <bool OwnTerminal, class V>
 hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> source) {
-    const auto* node = source.node();
-    if (node && source.path().empty()) {
-        // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
-        // Deferred maps require the declared schema even for a single split.
-        const auto* type = node->builder.type().schema();
-        if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
-            (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {
+    if constexpr (key_ticks::KeyTicks<V>::any && !keyed_detail::is_dictionary_form<V>::value) {
+        // SET-1: a list's own node, a positional map's among them, does not tell
+        // the enclosing map of a key without a value in a dictionary of it.
+        return keyed_detail::parts_result(wiring, source);
+    } else {
+        const auto* node = source.node();
+        if (node && source.path().empty()) {
+            // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
+            // Deferred maps require the declared schema even for a single split.
+            const auto* type = node->builder.type().schema();
+            if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
+                (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {
+                return source;
+            }
+        } else if (!OwnTerminal) {
             return source;
         }
-    } else if (!OwnTerminal) {
-        return source;
-    }
-    if constexpr (keyed_detail::is_dictionary_form<V>::value) {
-        return keyed_detail::dictionary_result(wiring, source);
-    } else {
-        return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+        if constexpr (keyed_detail::is_dictionary_form<V>::value) {
+            return keyed_detail::dictionary_result(wiring, source);
+        } else {
+            return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+        }
     }
 }
 

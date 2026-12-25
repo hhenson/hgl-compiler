@@ -68,7 +68,7 @@ impl Lower<'_> {
             K::FunctionType => self.function_type(node),
             K::ConstraintBinary => self.constraint_binary(node),
             K::ConstraintNot => self.predicate(node, Predicate::Not),
-            K::ConstraintRelation => self.relation(node),
+            K::ConstraintRelation | K::IsExpr => self.relation(node),
             K::ConstraintCall => self.constraint_call(node),
             K::ConstraintEach => self.quantifier(node, CollectionMode::All),
             K::ConstraintAny => self.quantifier(node, CollectionMode::Any),
@@ -491,7 +491,8 @@ impl Lower<'_> {
         self.finish(node, Use { term: id, at: site }, kids)
     }
 
-    /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15).
+    /// `T in {i64, f64}`, `N == 3`, `T is Shape` (GEN-3, GEN-15), and the test
+    /// `shape is Round` of an expression (EXPR-34).
     fn relation(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let mut predicate = Predicate::Equal;
