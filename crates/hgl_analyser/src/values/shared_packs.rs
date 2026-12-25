@@ -53,6 +53,9 @@ pub(super) struct SharedPack<'a> {
     pub(super) reflections: &'a [TypePackArgument],
     /// The width each other pack of the call settled on.
     pub(super) widths: Vec<(Location, usize)>,
+    /// Whether the call wrote each generic parameter, or its place gave
+    /// it, before any argument was read (GEN-2b.1).
+    pub(super) placed: &'a [bool],
 }
 
 /// The widths that meet both bounds (GEN-10).
@@ -197,7 +200,31 @@ impl Shape {
             left.iter()
                 .all(|(position, ty)| at(right, *position).is_none_or(|other| same(ty, other)))
         };
-        agree(&self.front, &other.front) && agree(&self.back, &other.back)
+        if !agree(&self.front, &other.front) || !agree(&self.back, &other.back) {
+            return false;
+        }
+        // A position from the start and one from the end are the same
+        // position at one length alone, which two types that differ there
+        // rule out. Some admitted length has to be left (#1769).
+        let Some(high) = high else {
+            return true;
+        };
+        let crossing = |front: &[(u64, Type)], back: &[(u64, Type)]| {
+            front
+                .iter()
+                .flat_map(|(position, left)| {
+                    back.iter()
+                        .filter(|(_, right)| !same(left, right))
+                        .filter_map(|(from_end, _)| position.checked_add(*from_end)?.checked_add(1))
+                })
+                .filter(|length| (low..=high).contains(length))
+                .collect::<Vec<_>>()
+        };
+        let ruled_out: HashSet<u64> = crossing(&self.front, &other.back)
+            .into_iter()
+            .chain(crossing(&other.front, &self.back))
+            .collect();
+        ruled_out.len() as u64 <= high - low
     }
 
     /// The type this source settles at `position` of a pack of `length`.
@@ -455,8 +482,15 @@ impl Typer<'_> {
             .iter()
             .filter(|(_, pattern, _)| mentions(pattern, &[at]))
             .collect();
-        let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
-        let (mut pack, tuple) = self.first_whole_tuple(shared, &evidence, pack, at, tuple);
+        // GEN-2b.1: a pack that the call wrote, or that its place gave, is
+        // decided before any tuple, though one was read to decide another
+        // generic (#1770).
+        let (mut pack, tuple) = if shared.placed[pack.parameter] {
+            (pack, None)
+        } else {
+            let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
+            self.first_whole_tuple(shared, &evidence, pack, tuple)
+        };
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let tuple_first = match (tuple, lead) {
             (Some(tuple), Some(lead)) => tuple < lead.slot,
@@ -698,7 +732,6 @@ impl Typer<'_> {
         shared: &SharedPack<'_>,
         evidence: &[&(usize, &Type, &Type)],
         pack: TypePackArgument,
-        at: Location,
         tuple: Option<usize>,
     ) -> (TypePackArgument, Option<usize>) {
         if pack.forwarded_from.is_some() || pack.types.iter().all(whole) {
@@ -707,12 +740,40 @@ impl Typer<'_> {
         evidence
             .iter()
             .find_map(|(slot, pattern, actual)| {
-                let types = pack_of(shared, pattern, actual, at)?;
+                let tuple = self.whole_capture(shared, pattern, actual, pack.parameter)?;
                 // A splice no length can fill takes no place there either.
-                let tuple = TypePackArgument::positional(pack.parameter, types);
                 Some((self.without_empty_splices(tuple), Some(*slot)))
             })
             .unwrap_or((pack, tuple))
+    }
+
+    /// GEN-2b.4, GEN-10: the pack at `parameter` as `actual`, given to a
+    /// place of type `pattern`, captures it at any depth and however often
+    /// `pattern` writes it. `None` where a part that names the pack is not
+    /// whole. The packs beside it have the widths the call settled.
+    fn whole_capture(
+        &self,
+        shared: &SharedPack<'_>,
+        pattern: &Type,
+        actual: &Type,
+        parameter: usize,
+    ) -> Option<TypePackArgument> {
+        let generics = shared.generics;
+        let at = generics[parameter].at;
+        let pattern = bind_packs(pattern, generics, &|index| {
+            let own = generics[index].at;
+            let (_, width) = shared.widths.iter().find(|(pack, _)| *pack == own)?;
+            (own != at).then(|| vec![Type::Unknown; *width])
+        });
+        if !supplies_pack(&pattern, actual, at, generics).whole {
+            return None;
+        }
+        let mut found = vec![None; generics.len()];
+        infer(&pattern, actual, generics, &mut found);
+        tuple_pack_bindings(generics, &mut found, &self.env.signature.generics)
+            .into_iter()
+            .find(|pack| pack.parameter == parameter)
+            .filter(|pack| pack.types.iter().all(whole))
     }
 
     /// What each argument that names the pack says of it, in declared order.
@@ -830,9 +891,9 @@ impl Typer<'_> {
                     && !earlier.shape.exact()
                     && later.shape.exact();
                 // A tuple after the function that binds the pack is fitted
-                // to it, so a function after both is held to that function.
+                // to it, a forwarded one too, so a function after both is
+                // held to that function (GEN-2b.2, ERR-9).
                 let fitted = earlier.tuple
-                    && !earlier.shape.open
                     && sources[..index].iter().any(|binder| {
                         !binder.tuple && binder.shape.exact() && binder.order < earlier.order
                     });
@@ -848,11 +909,15 @@ impl Typer<'_> {
                 } else {
                     earlier.shape.meets(&later.shape, Type::eq)
                 };
-                if meets {
+                // GEN-7a.1, FN-17b: nothing is known of the types in a pack
+                // the caller gives on, so none is shown to be the type a
+                // function takes, whatever the caller is given (#1776).
+                let unshown = earlier.tuple && earlier.shape.open && later.shape.exact();
+                if meets && !unshown {
                     continue;
                 }
                 reported.push(at);
-                self.results.diagnostics.emit(error(
+                let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
                     at,
@@ -862,7 +927,13 @@ impl Typer<'_> {
                         earlier.shape.describe()
                     ),
                     "GEN-17",
-                ));
+                );
+                if meets {
+                    report = report.with_note(
+                        "the types a forwarded pack holds are not known where it is forwarded",
+                    );
+                }
+                self.results.diagnostics.emit(report);
             }
         }
         reported
@@ -1145,60 +1216,6 @@ impl Typer<'_> {
         }
         tuple_conflict.map_or(Ok(()), Err)
     }
-}
-
-/// The types `pattern` leaves for the pack `at` in the tuple `actual`, when
-/// the pattern writes the pack once, beside types that do not name it and
-/// packs whose width the call settled, and the types it takes are whole
-/// (GEN-10).
-fn pack_of(
-    shared: &SharedPack<'_>,
-    pattern: &Type,
-    actual: &Type,
-    at: Location,
-) -> Option<Vec<Type>> {
-    let (Type::Tuple(elements), Type::Tuple(types)) = (pattern, actual) else {
-        return None;
-    };
-    let width = |element: &Type| -> Option<usize> {
-        match element {
-            Type::Parameter { at: named, .. } => {
-                let pack = shared.generics.iter().any(|generic| {
-                    generic.at == *named && matches!(generic.kind, GenericKind::Pack { .. })
-                });
-                if pack {
-                    shared
-                        .widths
-                        .iter()
-                        .find(|(pack, _)| pack == named)
-                        .map(|(_, width)| *width)
-                } else {
-                    Some(1)
-                }
-            }
-            other => (!mentions(other, &[at])).then_some(1),
-        }
-    };
-    let mut before = 0;
-    let mut after = 0;
-    let mut found = false;
-    for element in elements {
-        if matches!(element, Type::Parameter { at: named, .. } if *named == at) {
-            if found {
-                return None;
-            }
-            found = true;
-        } else if found {
-            after += width(element)?;
-        } else {
-            before += width(element)?;
-        }
-    }
-    if !found || types.len() < before + after {
-        return None;
-    }
-    let taken = types[before..types.len() - after].to_vec();
-    taken.iter().all(whole).then_some(taken)
 }
 
 /// GEN-2, GEN-17: the first forwarding callback to fix this position

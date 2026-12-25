@@ -21,14 +21,33 @@ namespace hglrt {
 
 // ---- What woke a node (TIME-3, TIME-9) --------------------------------------
 
+namespace detail {
+
+/// Whether `input` published in the cycle (END-2). A struct, a tuple or a list
+/// with no valid part has no value (END-7) and publishes nothing, as when a
+/// list in it is given another size, where hgraph reports a write that reached
+/// it. Any other form is asked by hgraph's own `modified`, and so is each
+/// first: the parts of a quiet input are not walked.
+template <class E>
+bool published(const E& input) {
+    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); }) {
+        return input.modified() && fn_valid(input);
+    } else {
+        return input.modified();
+    }
+}
+
+} // namespace detail
+
 /// TIME-3, TIME-11, END-4: an active input wakes the node on a
 /// publication or a transition to invalid. The caller checks activity
 /// separately since passive inputs can also report either event. hgraph's
 /// `invalidated` sees a scalar cleared in place alone, by the producer and
-/// not as the input saw it; `LossWatch` sees every loss of the input.
+/// not as the input saw it; `LossWatch` sees every loss of the input, and a
+/// struct's, a tuple's or a list's is seen by it alone.
 template <class E>
 bool ticked(const E& input) {
-    return input.modified() || input.invalidated();
+    return detail::published(input) || input.invalidated();
 }
 
 /// Whether an input that is not valid lost its value in the present cycle,
@@ -36,8 +55,10 @@ bool ticked(const E& input) {
 /// that moved: a value cleared, a list's last value cut off, a key gone. So
 /// it is right after a cycle in which another node's failure ended the pass
 /// before the input's node (ERR-8). Nothing where the data does not say, as
-/// of an old binding that published in this cycle too.
-[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input);
+/// of an old binding that published in this cycle too. The data of a list that
+/// had no positions and was given some is the same whether it was empty, a
+/// value, or had none: `empty` says which.
+[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
@@ -84,8 +105,15 @@ class [[nodiscard]] LossWatch {
   private:
     static bool loses(const E& input, const InputRecord& record, hgraph::DateTime started) {
         const auto& view = input.base();
-        return started != view.evaluation_time() &&
-               lost_in_cycle(view).value_or(record.valid || record.failures != failures_raised());
+        if (started == view.evaluation_time()) {
+            return false;
+        }
+        // After a failure the record may be old, and alone it is no sign that
+        // a list was empty. hgraph's `modified` answers there: a list with no
+        // value never sets it, and a struct does where a write reached it.
+        const bool failed = record.failures != failures_raised();
+        const bool empty = failed ? view.modified() : record.valid;
+        return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
 
     const E& input_;
@@ -97,7 +125,7 @@ class [[nodiscard]] LossWatch {
 /// the producer's, so it is not asked.
 template <class E>
 bool ticked(const E& input, const LossWatch<E>& watch) {
-    return input.modified() || watch.lost();
+    return detail::published(input) || watch.lost();
 }
 
 // ---- What a source's body reaches (SOURCE-1, TIME-8) ------------------------

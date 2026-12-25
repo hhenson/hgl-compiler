@@ -105,16 +105,16 @@ TEST_CASE("a delta is T for a scalar, and a value of its own for a nullable and 
     static_assert(std::is_same_v<hglrt::delta_t<i64>, i64>);
     static_assert(std::is_same_v<hglrt::delta_t<Maybe>, MaybeDelta>);
     static_assert(std::is_same_v<hglrt::delta_t<MaybeDelta>, MaybeDelta>);
-    static_assert(std::is_same_v<PairDelta, std::tuple<Maybe, Maybe>>);
+    static_assert(std::is_same_v<PairDelta::updated_type, std::tuple<Maybe, Maybe>>);
     static_assert(
-        std::is_same_v<hglrt::delta_t<std::tuple<Maybe, i64>>, std::tuple<std::optional<MaybeDelta>, Maybe>>);
+        std::is_same_v<hglrt::delta_t<std::tuple<Maybe, i64>>::updated_type, std::tuple<std::optional<MaybeDelta>, Maybe>>);
     static_assert(std::is_same_v<ValuesDelta, list_delta<Values>>);
     static_assert(!std::is_same_v<FlagsDelta, hglrt::delta_t<list<bool>>>);
     static_assert(hglrt::testing::publishes_whole<Maybe>);
     static_assert(!hglrt::testing::publishes_whole<Pair>);
     CHECK(hglrt::type_name<ValuesDelta>() == "delta<list<i64>>");
     CHECK(hglrt::type_name<FlagsDelta>() == "delta<list<bool, 2>>");
-    CHECK(hglrt::type_name<PairDelta>() == "tuple<i64?, i64?>");
+    CHECK(hglrt::type_name<PairDelta>() == "delta<tuple<i64, i64>>");
     // Two list deltas are equal where they name the same changes, and hash
     // alike then.
     const ValuesDelta one{.updated = {{0, 1}, {1, 2}}, .removed = {3}, .size_modified = 2};
@@ -151,21 +151,21 @@ TEST_CASE("a tuple's cells are its delta or a whole value (TST-5, TYPE-16)") {
     // core's set_one_part: position 0 on the second cycle, 1 on the fourth.
     const Recording<Pair> recorded{
         start,
-        {{start + 1us, PairDelta{3, std::nullopt}}, {start + 3us, PairDelta{std::nullopt, 8}}},
+        {{start + 1us, PairDelta{{3, std::nullopt}}}, {start + 3us, PairDelta{{std::nullopt, 8}}}},
         hglrt::testing::Held<Pair>{{start + 1us, std::nullopt}, {start + 3us, Pair{3, 8}}}};
     // Deltas are compared with the deltas published.
-    CHECK(hglrt::testing::same(recorded, Dense<Pair>{std::nullopt, PairDelta{3, std::nullopt}, std::nullopt,
-                                                     PairDelta{std::nullopt, 8}}));
+    CHECK(hglrt::testing::same(recorded, Dense<Pair>{std::nullopt, PairDelta{{3, std::nullopt}}, std::nullopt,
+                                                     PairDelta{{std::nullopt, 8}}}));
     // A whole value with the value the result held: none at the second
     // cycle, where a part was not valid, and (3, 8) at the fourth.
     CHECK(hglrt::testing::same(
-        recorded, Dense<Pair>{std::nullopt, PairDelta{3, std::nullopt}, std::nullopt, Whole<Pair>{{3, 8}}}));
+        recorded, Dense<Pair>{std::nullopt, PairDelta{{3, std::nullopt}}, std::nullopt, Whole<Pair>{{3, 8}}}));
     CHECK_FALSE(hglrt::testing::same(
         recorded, Dense<Pair>{std::nullopt, Whole<Pair>{{3, 0}}, std::nullopt, Whole<Pair>{{3, 8}}}));
     CHECK(said(recorded,
-               Dense<Pair>{std::nullopt, PairDelta{3, std::nullopt}, std::nullopt, Whole<Pair>{{3, 9}}}) ==
-          "the traces differ at 3us from the start: the eval has (null, 8), holding (3, 8), and the trace "
-          "written out has (3, 9)");
+               Dense<Pair>{std::nullopt, PairDelta{{3, std::nullopt}}, std::nullopt, Whole<Pair>{{3, 9}}}) ==
+          "the traces differ at 3us from the start: the eval has delta<tuple<i64, i64>>(updated: (null, 8)), "
+          "holding (3, 8), and the trace written out has (3, 9)");
     // A whole cell meets a recording that kept no value its result held: the
     // generated entry lacks what it needs, which is no HGL failure.
     const Recording<Pair> bare{start, recorded.entries};
@@ -174,14 +174,14 @@ TEST_CASE("a tuple's cells are its delta or a whole value (TST-5, TYPE-16)") {
     // Two cells written out are the same where both are whole or both
     // deltas, and equal.
     CHECK(hglrt::testing::same(Dense<Pair>{Whole<Pair>{{1, 2}}}, Timed<Pair>{{{0us, Whole<Pair>{{1, 2}}}}}));
-    CHECK_FALSE(hglrt::testing::same(Dense<Pair>{Whole<Pair>{{1, 2}}}, Dense<Pair>{PairDelta{1, 2}}));
+    CHECK_FALSE(hglrt::testing::same(Dense<Pair>{Whole<Pair>{{1, 2}}}, Dense<Pair>{PairDelta{{1, 2}}}));
     // A whole cell replays as each of its positions.
-    CHECK(hglrt::testing::replay_items(Dense<Pair>{Whole<Pair>{{1, 2}}, PairDelta{std::nullopt, 3}}, start) ==
-          Recorded<PairDelta>{{start, PairDelta{1, 2}}, {start + 1us, PairDelta{std::nullopt, 3}}});
+    CHECK(hglrt::testing::replay_items(Dense<Pair>{Whole<Pair>{{1, 2}}, PairDelta{{std::nullopt, 3}}}, start) ==
+          Recorded<PairDelta>{{start, PairDelta{{1, 2}}}, {start + 1us, PairDelta{{std::nullopt, 3}}}});
     // A nullable position written null in a whole value publishes a null.
     using Mixed = std::tuple<Maybe, i64>;
     CHECK(std::get<1>(hglrt::testing::replay_items(Dense<Mixed>{Whole<Mixed>{{Maybe{}, 4}}}, start)[0]) ==
-          hglrt::delta_t<Mixed>{hglrt::delta_t<Maybe>{}, 4});
+          hglrt::delta_t<Mixed>{{hglrt::delta_t<Maybe>{}, 4}});
 }
 
 TEST_CASE("a list's cells are its delta or a whole value, which replaces what it held (TST-5, TST-9)") {

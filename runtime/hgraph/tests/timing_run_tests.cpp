@@ -96,4 +96,64 @@ TEST_CASE("a node that starts as its input's producer clears lost nothing (CTRL-
           std::vector<Loss>{{start, true, true}, {start + 1us, false, false}, {start + 2us, false, false}});
 }
 
+/// A tuple of no position, hgraph's bundle of no field as a struct with no
+/// field is, and a growing list of them.
+using NoField = hgraph::UnNamedTSB<>;
+using NoFields = hgraph::TSL<NoField>;
+
+/// Publishes the first of a list's empty tuples for each command but 0, and
+/// loses it at a 0.
+struct ProduceNoField {
+    static constexpr auto name = "test::produce_no_field";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::DateTime now,
+                     hgraph::Out<NoFields> out) {
+        auto change = out[0].base().data_view().begin_mutation(now);
+        if (command.value() == 0) {
+            static_cast<void>(change.invalidate());
+        } else {
+            change.mark_empty_delta();
+        }
+    }
+};
+
+/// Watches the list, and whether its first tuple published.
+struct WatchNoField {
+    static constexpr auto name = "test::watch_no_field";
+    static inline hglrt::InputRecord record;
+    static inline std::vector<Loss> lists;
+    static inline std::vector<Loss> tuples;
+
+    static void eval(hgraph::In<"list", NoFields, hgraph::InputValidity::Unchecked> list,
+                     hgraph::In<"other", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                     hgraph::DateTime now) {
+        const hglrt::LossWatch loss{list, record, datetime{}};
+        lists.push_back(Loss{now, list.modified(), hglrt::ticked(list, loss)});
+        const auto first = list[0];
+        tuples.push_back(Loss{now, first.modified(), hglrt::detail::published(first)});
+    }
+};
+
+TEST_CASE("a published tuple of no position is a value: it wakes its reader, and so does its loss (END-7)") {
+    WatchNoField::record = {};
+    WatchNoField::lists.clear();
+    WatchNoField::tuples.clear();
+    (void)hglrt::testing::run(
+        [](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<WatchNoField>(wiring,
+                                       hgraph::wire<ProduceNoField>(wiring, hgraph::wire<Commands>(wiring)),
+                                       hgraph::wire<Later>(wiring));
+        },
+        {});
+    const auto watched_of = [](const std::vector<Loss>& all) {
+        std::vector<bool> watched;
+        for (const auto& one : all) {
+            watched.push_back(one.watched);
+        }
+        return watched;
+    };
+    CHECK(watched_of(WatchNoField::lists) == std::vector<bool>{true, true, false});
+    CHECK(watched_of(WatchNoField::tuples) == std::vector<bool>{true, false, false});
+}
+
 }  // namespace

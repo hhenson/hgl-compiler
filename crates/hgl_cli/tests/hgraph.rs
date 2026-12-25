@@ -37,6 +37,8 @@ mod captured_functions;
 mod captured_lists;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[path = "hgraph/checked_calls.rs"]
+mod checked_calls;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -83,6 +85,8 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[path = "hgraph/key_wakes.rs"]
+mod key_wakes;
 #[path = "hgraph/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
@@ -99,6 +103,8 @@ mod list_indices;
 mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
+#[path = "hgraph/lost_children.rs"]
+mod lost_children;
 #[path = "hgraph/made_of_connections.rs"]
 mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
@@ -147,6 +153,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/source_yields.rs"]
+mod source_yields;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
@@ -157,10 +165,14 @@ mod supplied_configuration;
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
+#[path = "hgraph/type_tests.rs"]
+mod type_tests;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]
 mod unbounded_source;
+#[path = "hgraph/value_code_forms.rs"]
+mod value_code_forms;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
 #[path = "hgraph/wake_guard.rs"]
@@ -7363,11 +7375,11 @@ fn atomic_nullable_composite_deltas_run_on_hgraph() {
             "    let p_bare = page_bare()\n",
             "    assert p_bare.lines == own_value()\n",
             "    assert p_bare.quote == delta<atomic<Quote?>>(value: Quote(bid: 7))\n",
-            "    assert tup_unchanged()[0] == null\n",
-            "    assert tup_null()[0] != null\n",
-            "    assert tup_null()[0] == own_null()\n",
-            "    assert tup_bare()[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
-            "    assert tup_bare()[1] == \"ok\"\n",
+            "    assert tup_unchanged().updated[0] == null\n",
+            "    assert tup_null().updated[0] != null\n",
+            "    assert tup_null().updated[0] == own_null()\n",
+            "    assert tup_bare().updated[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
+            "    assert tup_bare().updated[1] == \"ok\"\n",
             "    let pair_d: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (5, \"hi\"))\n",
             "    assert pair_d.value == (5, \"hi\")\n",
             "    assert delta<atomic<tuple<i64, str>?>>().value == null\n",

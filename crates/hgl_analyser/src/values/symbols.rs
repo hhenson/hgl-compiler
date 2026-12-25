@@ -1518,13 +1518,13 @@ impl<'a> Typer<'a> {
         if self.admits(left, right) || self.admits(right, left) {
             return true;
         }
-        let payload = |ty: &Type| match ty {
-            Type::Nullable(inner) => inner.as_ref().clone(),
-            other => other.clone(),
-        };
         for (node, other) in [(left_node, right), (right_node, left)] {
+            let beside = match other {
+                Type::Tuple(_) => Some(other.clone()),
+                _ => tuple_beside(other),
+            };
             if written_tuple(node)
-                && let tuple @ Type::Tuple(_) = payload(other)
+                && let Some(tuple) = beside
             {
                 return self.reads_as(node, &tuple);
             }
@@ -1588,6 +1588,12 @@ impl<'a> Typer<'a> {
             (true, false) => right,
             (false, true) => left,
             _ => return false,
+        };
+        // EXPR-34: a struct that is proved says nothing of null. The read
+        // inside says whether a test has refined a `T?`.
+        let operand = match &operand.kind {
+            ExprKind::ProvedStruct(read) => read,
+            _ => operand,
         };
         let refined = matches!(
             operand.kind,
@@ -1658,13 +1664,14 @@ impl<'a> Typer<'a> {
             if super::operands::takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
-            } else if let Some(Type::Nullable(payload)) = other
-                && operand.by_place
-                && whole(payload)
-                && !open(payload)
-                && (this.takes_shape(operand.source(), payload)
-                    || written_collection(operand.source(), payload))
-                && this.reads_as(operand.source(), payload)
+            } else if operand.by_place
+                && let Some(payload) =
+                    other.and_then(|other| written_beside(operand.source(), other))
+                && whole(&payload)
+                && !open(&payload)
+                && (!matches!(payload, Type::Tuple(_))
+                    || this.takes_shape(operand.source(), &payload))
+                && this.reads_as(operand.source(), &payload)
             {
                 // TYPE-14, EXPR-5, EXPR-8, EXPR-9: "A `T` is a value where
                 // a `T?` is expected", and `==` compares two values of one
@@ -1673,7 +1680,13 @@ impl<'a> Typer<'a> {
                 // entries are fitted to the positions (a `null` among
                 // them included). So is a list, a set or a dictionary
                 // written out beside a `T?` of its kind: `xs == []`.
-                this.read_source(operand.source(), Some(payload))
+                // Beside a tuple's delta a tuple is read as the delta's
+                // `updated`, which that takes (TYPE-16d).
+                let value = this.read_source(operand.source(), Some(&payload));
+                match other {
+                    Some(Type::Nullable(whole)) => super::fit::as_tuple_delta(value, whole),
+                    _ => value,
+                }
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(operand.source(), Some(&Type::Unknown))
             } else {
@@ -1722,6 +1735,10 @@ impl<'a> Typer<'a> {
         let node = node.ungrouped();
         if !written_tuple(&node) {
             return false;
+        }
+        // TYPE-16d: a tuple's delta takes the shape of its `updated`.
+        if let Some(payload) = super::fit::delta_payload(ty) {
+            return self.takes_shape(&node, &payload);
         }
         let Type::Tuple(positions) = ty else {
             return false;
@@ -2338,6 +2355,35 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
     } else {
         Type::Unknown
     }
+}
+
+/// The tuple that one written out beside an operand of type `other` is read
+/// as (TYPE-14): the payload of a `T?` of a tuple, and of a `T?` of a tuple's
+/// delta that delta's `updated` (TYPE-16d).
+fn tuple_beside(other: &Type) -> Option<Type> {
+    let Type::Nullable(payload) = other else {
+        return None;
+    };
+    match payload.as_ref() {
+        tuple @ Type::Tuple(_) => Some(tuple.clone()),
+        Type::Delta(of) => match of.as_ref() {
+            Type::Tuple(positions) => Some(Type::updated_positions(positions)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What `node`, written out beside an operand of type `other`, is read as:
+/// a tuple as [`tuple_beside`] says, and a list, a set or a dictionary as
+/// the payload of a `T?` of its kind (TYPE-14, EXPR-9).
+fn written_beside(node: &SourceUse, other: &Type) -> Option<Type> {
+    tuple_beside(other).or_else(|| match other {
+        Type::Nullable(payload) if written_collection(node, payload) => {
+            Some(payload.as_ref().clone())
+        }
+        _ => None,
+    })
 }
 
 /// The type an operand of `ty` beside one of `other` has once it is in

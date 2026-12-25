@@ -492,7 +492,7 @@ impl Emitter<'_> {
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
-                    scope.body.locals[*local].ty,
+                    scope.body.locals[*local].ty.omission_removed(),
                     Type::RollingWindow { .. } | Type::Atomic(_)
                 )
         });
@@ -535,7 +535,7 @@ impl Emitter<'_> {
     /// node's result for `out`.
     fn endpoint_type(&self, scope: &Scope, local: usize) -> Option<Type> {
         match self.role(local) {
-            Role::Input => Some(scope.body.locals[local].ty.clone()),
+            Role::Input => Some(scope.body.locals[local].ty.omission_removed().clone()),
             Role::Out => self
                 .temporal
                 .as_ref()
