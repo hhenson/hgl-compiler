@@ -9,6 +9,7 @@ mod categories;
 mod category_packs;
 mod fixed_list_candidates;
 mod function_specificity;
+mod generic_arguments;
 mod generic_instances;
 mod generic_results;
 mod generics;

@@ -2368,11 +2368,11 @@ impl<'a> Typer<'a> {
     /// TYPE-16: "One that is a type of its own is constructed by its
     /// properties, by name ... A property left out is empty, or null
     /// for a struct's field, a nullable's `value`, and a list's
-    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
-    /// written as one is."
+    /// `size_modified`. A tuple's `updated` left out is null at each
+    /// position."
     ///
     /// A delta that is another type the language has, a scalar's, a
-    /// tuple's or a window's, has no constructor: the owner on
+    /// `tuple<>`'s or a window's, has no constructor: the owner on
     /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
@@ -2474,6 +2474,8 @@ impl<'a> Typer<'a> {
             written.push((position, value, expected.clone()));
         }
         self.delta_overlap(&ty, &written);
+        self.delta_lost_fields(node, &ty, &written, &arguments);
+        self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);
         Some((ExprKind::Delta { arguments }, ty))
     }

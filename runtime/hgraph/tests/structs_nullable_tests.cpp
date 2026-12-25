@@ -5,7 +5,9 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -29,6 +31,7 @@ struct Tagged {
     std::optional<i64> bid{};
     std::optional<hglrt::delta_t<std::optional<i64>>> tag{};
     std::optional<hglrt::delta_t<std::optional<hglrt::str>>> label{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Tagged&, const Tagged&) = default;
 };
@@ -52,6 +55,7 @@ struct NestedTagged {
     std::optional<i64> id{};
     std::optional<d_::Tagged> inner{};
     std::optional<hglrt::delta_t<std::optional<hglrt::str>>> note{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const NestedTagged&, const NestedTagged&) = default;
 };
@@ -73,6 +77,12 @@ struct hglrt::fields<t::d_::Tagged> {
     static constexpr auto members = std::tuple{&t::d_::Tagged::bid, &t::d_::Tagged::tag, &t::d_::Tagged::label};
 };
 template <>
+struct hglrt::type_named<t::d_::Tagged> {
+    static constexpr std::string_view name = "delta<test::Tagged>";
+    static constexpr std::array<std::string_view, 3> fields{"bid", "tag", "label"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::Tagged> {
     using schema = NominalBundle<"test.structs", "Tagged", false, BundleParents<>, BundleArguments<>,
                                  Field<"bid", Int>, Field<"tag", Optional<Int>>, Field<"label", Optional<Str>>>;
@@ -92,6 +102,12 @@ template <>
 struct hglrt::fields<t::d_::NestedTagged> {
     static constexpr auto members =
         std::tuple{&t::d_::NestedTagged::id, &t::d_::NestedTagged::inner, &t::d_::NestedTagged::note};
+};
+template <>
+struct hglrt::type_named<t::d_::NestedTagged> {
+    static constexpr std::string_view name = "delta<test::NestedTagged>";
+    static constexpr std::array<std::string_view, 3> fields{"id", "inner", "note"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hgraph::native_bundle<t::NestedTagged> {
@@ -153,9 +169,9 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     // A position the delta leaves null stays as it was, a nested tuple's
     // among them.
     hglrt::detail::apply_whole_delta(
-        held, hglrt::delta_t<Pair>{std::nullopt, hglrt::delta_t<Inner>{std::nullopt, false}});
+        held, hglrt::delta_t<Pair>{{std::nullopt, hglrt::delta_t<Inner>{{std::nullopt, false}}}});
     CHECK(held == Pair{1, Inner{2, false}});
-    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{7, std::nullopt});
+    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{{7, std::nullopt}});
     CHECK(held == Pair{7, Inner{2, false}});
 
     // A nullable position's delta that sets no part of it leaves a null null,
@@ -164,10 +180,10 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     using InnerDelta = hglrt::delta_t<std::optional<Inner>>;
     Optional none{std::nullopt, 1};
     hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{std::nullopt, std::nullopt}}, 5});
+        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{std::nullopt, std::nullopt}}}, 5}});
     CHECK(none == Optional{std::nullopt, 5});
     hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{3, std::nullopt}}, std::nullopt});
+        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{3, std::nullopt}}}, std::nullopt}});
     CHECK(none == Optional{Inner{3, false}, 5});
 
     // A held tuple's position is the position itself; a made one's, a copy
@@ -183,16 +199,16 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     // every position, the whole value, or none, no tick (#1777 review).
     using hglrt::detail::delta_extent;
     using hglrt::detail::extent_of;
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{2, false}}) == delta_extent::whole);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, std::nullopt}) == delta_extent::none);
-    const hglrt::delta_t<Inner> unchanged{std::nullopt, std::nullopt};
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, unchanged}) == delta_extent::none);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{5, std::nullopt}) == delta_extent::part);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{std::nullopt, false}}) ==
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{2, false}}}}) == delta_extent::whole);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, std::nullopt}}) == delta_extent::none);
+    const hglrt::delta_t<Inner> unchanged{{std::nullopt, std::nullopt}};
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, unchanged}}) == delta_extent::none);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{5, std::nullopt}}) == delta_extent::part);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{std::nullopt, false}}}}) ==
           delta_extent::part);
     // A nullable position set to null is a whole change of it.
     using Maybe = std::tuple<std::optional<i64>, i64>;
-    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{hglrt::delta_t<std::optional<i64>>{}, 3}) ==
+    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{{hglrt::delta_t<std::optional<i64>>{}, 3}}) ==
           delta_extent::whole);
 }
 
@@ -448,6 +464,71 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
     CHECK(envelope_delta.value->quote == t::Quote{9, 10});
     CHECK(envelope_delta.value->size == 5);
     CHECK_FALSE(nullable_envelope_seen[2].second.value.has_value());
+}
+
+TEST_CASE("a removal from a nullable that has a value fails, and one from what is not there does nothing (TYPE-16i)") {
+    using Inner = std::tuple<i64, std::optional<i64>>;
+    using Held = std::tuple<hglrt::f64, std::optional<i64>, std::optional<Inner>>;
+    using Change = hglrt::delta_t<Held>;
+    using InnerChange = hglrt::delta_t<std::optional<Inner>>;
+    const Held start{1.0, 2, Inner{3, 4}};
+    Held held = start;
+    const auto code = [&](const Change& change, bool present = true) {
+        return hglrt_test::code_raised([&] { hglrt::detail::apply_whole_delta(held, change, present); });
+    };
+    const auto removing = [](i64 position) {
+        Change change;
+        change.removed = {position};
+        return change;
+    };
+    // TYPE-9: which part has no value is not kept, so the loss of an optional one
+    // cannot be told from a null, whether or not it holds one.
+    CHECK(code(removing(0)) == "(no code)");
+    CHECK(code(removing(1)) == "(no code)");
+    std::get<1>(held).reset();
+    CHECK(code(removing(1)) == "(no code)");
+    CHECK(code(removing(3)) == "value.index_out_of_range");
+    // One of a nullable part's own, which has a value, and then none (TYPE-16h.6).
+    Change nested;
+    hglrt::delta_t<Inner> inner;
+    inner.removed = {1};
+    std::get<2>(nested.updated) = InnerChange{inner};
+    CHECK(code(nested) == "(no code)");
+    std::get<2>(held).reset();
+    CHECK(code(nested) == std::nullopt);
+    CHECK_FALSE(std::get<2>(held).has_value());
+    CHECK(code(removing(0), false) == std::nullopt);
+}
+
+/// To a `NestedTagged?` that holds none: 0 removes a part that its inner struct
+/// has, 1 one that it does not.
+struct RemoveFromNull {
+    static constexpr auto name = "test::remove_from_null";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
+        t::d_::NestedTagged change;
+        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_value(step) == 0 ? "bid" : "missing"}}};
+        hglrt::publish_nullable(out, change);
+    }
+};
+
+TEST_CASE("TYPE-16i: a delta of a null names only what its types have, at any depth") {
+    const auto removed = [](i64 step) -> std::optional<std::string> {
+        nullable_nested_seen.clear();
+        try {
+            (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                hgraph::wire<WatchNullableNested>(
+                    wiring, hgraph::wire<RemoveFromNull>(wiring, replayed(wiring, Dense<i64>{step})));
+            });
+        } catch (const std::exception& failure) {
+            const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+            return carried.has_value() ? carried->code : std::nullopt;
+        }
+        return std::nullopt;
+    };
+    CHECK(removed(0) == std::nullopt);
+    CHECK(nullable_nested_seen.empty());
+    CHECK(removed(1) == hglrt::codes::no_field);
 }
 
 } // namespace

@@ -1038,9 +1038,11 @@ pub enum ExprKind {
     /// endpoint whether or not it is valid, and is named, not read:
     /// `child` is the [`ExprKind::Index`] or [`ExprKind::Field`] a read
     /// of it is written as, rooted at the input's [`ExprKind::Local`].
+    /// `invalidate(out.bid)` is one of a place in the node's own `out`
+    /// (END-11).
     ChildEndpoint {
         /// The operation: `valid`, `all_valid`, `modified`,
-        /// `delta_value` or `last_modified`.
+        /// `delta_value`, `last_modified` or `invalidate`.
         operation: EndpointOperation,
         /// The child.
         child: Box<Expr>,

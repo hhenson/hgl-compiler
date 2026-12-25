@@ -38,6 +38,7 @@ struct Quote_hgl
 {
     ::std::optional<::hgraph::Int> bid_hgl;
     ::std::optional<::hgraph::Int> ask_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Quote_hgl&, const struct Quote_hgl&) = default;
 };

@@ -121,6 +121,23 @@ test an_update_to_the_reference_pair_is_recognised {
     assert update.pair != (100.0, "XLON")
 }
 
+# TYPE-16c, TYPE-16i: a position is read under `updated`, and one that lost its value is in `removed`.
+/** What an update did to the previous close: its new value, or null where the feed withdrew it. */
+export fn close_update(reference: tuple<f64, str>) -> f64? {
+    when modified(reference) {
+        let change = delta_value(reference)
+        let close = change.updated[0]
+        if close != null { return close }
+        for position in change.removed { if position == 0 { return null } }
+    }
+}
+
+test a_withdrawn_close_is_told_from_one_left_alone {
+    assert eval close_update(reference: [(100.0, "XNYS"),
+                                         delta<tuple<f64, str>>(updated: (null, "XLON")),
+                                         delta<tuple<f64, str>>(removed: [0])]) == [100.0, _, null]
+}
+
 /** The latest of two marks supplied in chronological order. */
 export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
 

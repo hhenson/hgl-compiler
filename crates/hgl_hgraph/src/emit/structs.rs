@@ -940,7 +940,10 @@ impl Family for Structs {
         }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
-        let written = emitter.admitted(&view, &written);
+        let written = match super::endpoints::constant_path(place) {
+            Some(path) => emitter.admitted_part(&view, &path, &written),
+            None => emitter.admitted(&view, &written),
+        };
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true

@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::endpoint_argument;
 use super::control::ValueUse;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open, whole};
 use super::held::ordinary_place;
 use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
@@ -921,6 +921,9 @@ impl<'a> Typer<'a> {
                 return (value, Publication::Whole);
             }
             if given_delta {
+                // TYPE-16d: a held tuple of the type of `updated` is no
+                // tuple of the result, and is taken as its delta.
+                let value = as_tuple_delta(value, &delta);
                 let form = change(result, &value.ty);
                 return (value, form);
             }
