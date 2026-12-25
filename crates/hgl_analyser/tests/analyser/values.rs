@@ -6183,7 +6183,10 @@ fn running<...As>(at: i64, items: ...As) -> i64 {
 /// atomic entry has no child, so its element needs no guard of its own.
 #[test]
 fn a_guard_on_an_unfitted_child_is_accepted_with_and_without_a_call() {
-    let declared = r#"struct Quote { bid: i64, ask: i64 }
+    let declared = r#"struct Quote {
+    bid: i64
+    ask: i64
+}
 fn headed<...As>(items: ...As) -> i64 {
     when valid(items[0][0]) && valid([]) { return items[0][0] }
 }
