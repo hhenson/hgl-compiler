@@ -156,21 +156,26 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     }
 
     /// Whether `ty` is known to read each sequence of `arg` as the selected
-    /// combination does (GEN-5i, condition 1): both give every one of them a
-    /// reading, and the same. Brackets at an `any` can be without one.
-    pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
+    /// combination does (GEN-5i, condition 1): both give every one written in
+    /// it a reading, and the same. Brackets at an `any` can be
+    /// without one.
+    pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: Option<&Type>) -> bool {
+        // An argument that is not written has no sequence.
         let Some(node) = arg.operand(program) else {
-            return false;
+            return true;
         };
-        let (mut sources, mut supplied) = (Vec::new(), Vec::new());
-        sequences(node, &mut sources);
-        collect(node, ty, self.lists, &mut supplied);
-        sources.iter().all(|source| {
-            let at = |reading: &&Reading| reading.source.site() == source.site();
+        let mut supplied = Vec::new();
+        if let Some(ty) = ty.filter(|ty| whole(ty)) {
+            collect(node, ty, self.lists, &mut supplied);
+        }
+        node.retain().operations().all(|part| {
+            let part = part.view().ungrouped();
+            let at = |reading: &&Reading| reading.source.site() == part.site();
             let mut required = self.required.iter().filter(at).peekable();
-            supplied.iter().find(at).is_some_and(|own| {
-                required.peek().is_some() && required.all(|other| own.alike(other))
-            })
+            part.aggregate() != Some(Aggregate::Sequence)
+                || supplied.iter().find(at).is_some_and(|own| {
+                    required.peek().is_some() && required.all(|other| own.alike(other))
+                })
         })
     }
 
@@ -228,25 +233,6 @@ fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
     }
     for entry in node.entries() {
         unexpected(entry, out);
-    }
-}
-
-/// Every sequence of `node` that can take an expected reading, a tagged
-/// result's payload included.
-fn sequences(node: Written<'_>, out: &mut Vec<SourceUse>) {
-    let node = node.ungrouped();
-    if node.aggregate() == Some(Aggregate::Sequence) {
-        out.push(node.retain());
-    }
-    if node.aggregate().is_some() {
-        node.entries().for_each(|entry| sequences(entry, out));
-        return;
-    }
-    if let Some((_, payload)) = node.tagged_payload() {
-        sequences(payload, out);
-    }
-    for part in node.contextual_values() {
-        sequences(part, out);
     }
 }
 

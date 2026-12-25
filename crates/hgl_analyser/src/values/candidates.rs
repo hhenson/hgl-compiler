@@ -327,6 +327,30 @@ struct TakenCandidate<'a> {
     ambiguous_literal: Option<AmbiguousLiteral>,
 }
 
+impl TakenCandidate<'_> {
+    /// Put the members of the reflected packs in the parameters and the
+    /// result of `signature`, the declared one, that name them.
+    fn project_members(&mut self, signature: &Signature) {
+        let types = PackTypes::new(&signature.generics, &self.type_packs);
+        let own = signature.generics.iter().map(|generic| generic.at);
+        let map: Vec<_> = own.zip(&self.generics).collect();
+        let project = |ty: &Type| types.project(ty, &map).unwrap_or(Type::Unknown);
+        let names_member =
+            |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
+        let resolved = self.signature.to_mut();
+        for (parameter, original) in resolved.parameters.iter_mut().zip(&signature.parameters) {
+            if names_member(&original.ty) {
+                parameter.ty = project(&original.ty);
+            }
+        }
+        if let Some(result) = &signature.result
+            && names_member(result)
+        {
+            resolved.result = Some(project(result));
+        }
+    }
+}
+
 /// A reading of a candidate's arguments still to try.
 #[derive(Clone)]
 struct Trial {
@@ -1392,26 +1416,12 @@ impl<'a> Typer<'a> {
             return None;
         }
         taken.ambiguous_literal = fitted.ambiguous;
-        let types = PackTypes::new(&signature.generics, &taken.type_packs);
-        let map: Vec<_> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(&taken.generics)
-            .collect();
-        let project = |ty: &Type| types.project(ty, &map).unwrap_or(Type::Unknown);
-        let names_member =
-            |ty: &Type| ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
-        let resolved = taken.signature.to_mut();
-        for (parameter, original) in resolved.parameters.iter_mut().zip(&signature.parameters) {
-            if names_member(&original.ty) {
-                parameter.ty = project(&original.ty);
+        taken.project_members(signature);
+        if !fitted.unread_by_type.is_empty() && !self.call_counts_by_type(reading, tried, taken) {
+            for (slot, entry, ty) in fitted.unread_by_type {
+                taken.type_packs[slot].types[entry] = ty;
             }
-        }
-        if let Some(result) = &signature.result
-            && names_member(result)
-        {
-            resolved.result = Some(project(result));
+            taken.project_members(signature);
         }
         Some(())
     }
@@ -2117,7 +2127,16 @@ impl<'a> Typer<'a> {
                 }),
             _ => None,
         };
-        PackLiteralFit { ambiguous, misfit }
+        let mut unread_by_type = Vec::new();
+        if by_type && !found.spent && !found.readings.is_empty() {
+            let own = literals.iter().zip(own_readings);
+            unread_by_type.extend(own.map(|(literal, ty)| (literal.slot, literal.entry, ty)));
+        }
+        PackLiteralFit {
+            ambiguous,
+            misfit,
+            unread_by_type,
+        }
     }
 
     /// Search the literals' readings from the start, all of them unread.
@@ -2267,7 +2286,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if search.by_type.is_some() {
-            return self.types_told(search, type_packs) != literals::TypeCondition::Fails;
+            return self.search_told(search, type_packs) != literals::TypeCondition::Fails;
         }
         let holds = self
             .requires_told_with_laws(
@@ -3894,6 +3913,9 @@ struct PackLiteralFit {
     ambiguous: Option<AmbiguousLiteral>,
     /// A literal fits no admitted type at this precision.
     misfit: bool,
+    /// Where the literals are read by type (GEN-5i): the pack, the entry and
+    /// the type each has where the whole call does not show that this counts.
+    unread_by_type: Vec<(usize, usize, Type)>,
 }
 
 /// EXPR-9, GEN-3: a literal a candidate admits as two types. The

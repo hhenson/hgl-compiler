@@ -436,6 +436,66 @@ fn a_candidate_not_known_to_read_the_pairs_alike_does_not_keep_them() {
 }
 
 #[test]
+fn a_call_not_known_to_count_as_a_whole_does_not_keep_pairs() {
+    // Another argument, or the operator's own condition, can leave it untold
+    // or exclude the first candidate. The first is not compared then (GEN-5i,
+    // condition 1, GEN-5j), and the pairs of the pack are widened.
+    let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
+    // The operator's generics, parameters and condition, those of each
+    // candidate, and the arguments.
+    let source = |public: [&str; 3], first: [&str; 2], second: [&str; 2], call: &str| {
+        let rest = "f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64";
+        let [generics, parameters, requires] = public;
+        format!(
+            "module m\nstruct Row {{ a: f64 }}\n\
+             fn id(a: i64) -> i64 => a\n\
+             operator pick<{generics}, R, ...Ps, ...As>({parameters}, {rest} {requires}\n\
+             impl fn pick<{}R, ...Ps, ...As>({}, {rest}\n    requires {types} => 1\n\
+             impl fn pick<{}R, ...Ps, ...As>({}, {rest}\n    requires {other} => 2\n\
+             fn call() -> i64 => pick({call}, id, [\"x\": 1])\n",
+            first[0], first[1], second[0], second[1],
+        )
+    };
+    let block = "{\n    let j = \"x\"\n    [j: 1]\n}";
+    let equal = "requires !(T != U || any F in field_types(Row) { F == str })";
+    for source in [
+        source(
+            ["T", "x: T", ""],
+            ["", "x: any"],
+            ["", "x: dict<str, i64>"],
+            block,
+        ),
+        source(
+            ["T, U", "x: T, y: U", equal],
+            ["U, ", "x: any, y: U"],
+            ["U, ", "x: bool, y: U"],
+            "true, true",
+        ),
+    ] {
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+    // Controls: every other sequence is read alike, and the condition holds.
+    let alike = ["", "x: dict<str, i64>"];
+    for source in [
+        source(["T", "x: T", ""], alike, alike, "[\"y\": 2]"),
+        source(
+            ["T, U", "x: T, y: U", equal],
+            ["U, ", "x: bool, y: U"],
+            ["U, ", "x: bool, y: U"],
+            "true, true",
+        ),
+    ] {
+        assert_eq!(
+            codes(&source),
+            ["operator/operator.no_candidate"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
     // GEN-5j: `R != i64` is a condition on a type, so it counts with the
     // candidate's types, and it fails: the first candidate is not compared.

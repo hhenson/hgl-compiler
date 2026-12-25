@@ -45,6 +45,37 @@ pub(super) enum TypeCondition {
 }
 
 impl Typer<'_> {
+    /// Whether the whole call shows that a candidate counts at R3 with its
+    /// pack's literals read by type (GEN-5i, condition 1): it reads every
+    /// sequence of every argument as the group does, and the operator's own
+    /// conditions on types are told and do not fail (GEN-5j).
+    pub(super) fn call_counts_by_type(
+        &mut self,
+        reading: &AdmissionReading<'_, '_>,
+        tried: &BoundCandidate<'_, '_>,
+        taken: &TakenCandidate<'_>,
+    ) -> bool {
+        let program = self.env.program;
+        let (given, bound, packs) = (&*tried.given, &tried.bound[..], &taken.type_packs[..]);
+        let alike = given.iter().zip(bound).all(|(argument, &place)| {
+            let ty = parameter_type(&taken.signature, packs, place);
+            !argument.by_place || reading.group.reads_alike(program, argument, ty)
+        });
+        if !alike {
+            return false;
+        }
+        let (arguments, packs) = self.public_bindings(
+            reading.operator,
+            reading.public,
+            (&taken.signature, (packs, bound)),
+            (reading.wanted.place, reading.wanted.said),
+            given,
+        );
+        let operator = (reading.operator.module, reading.operator.declaration);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs));
+        matches!(told, TypeCondition::Holds | TypeCondition::Open)
+    }
+
     /// Whether the complete `reading` is shown to count at R3 though the
     /// `requires` fails with it (GEN-5i, condition 1): its conditions on
     /// types are told and do not fail, and it reads every sequence as the
@@ -63,34 +94,47 @@ impl Typer<'_> {
             found.spent = true;
             return false;
         }
-        let told = self.types_told(search, type_packs);
+        let told = self.search_told(search, type_packs);
         if told == TypeCondition::Fails {
             return false;
         }
         let shown = told != TypeCondition::Untold
             && search.literals.iter().zip(reading).all(|(literal, ty)| {
                 let argument = &search.given[literal.position];
-                whole(ty) && group.reads_alike(self.env.program, argument, ty)
+                group.reads_alike(self.env.program, argument, Some(ty))
             });
         found.unproven |= !shown;
         shown
     }
 
-    /// GEN-5j: what the conditions of the candidate's `requires` that count
-    /// with its types come to with the literals read so far. A quantifier,
-    /// and a condition on an option, a value parameter that no parameter's
-    /// type writes, do not count with them.
-    pub(super) fn types_told(
+    /// [`Typer::types_told`] of the candidate with the literals read so far.
+    pub(super) fn search_told(
         &mut self,
         search: &PackLiteralSearch<'_>,
         type_packs: &[hir::TypePackArgument],
     ) -> TypeCondition {
+        self.types_told(
+            (search.module, search.declaration),
+            search.signature,
+            (search.generics, type_packs),
+        )
+    }
+
+    /// GEN-5j: what the conditions of the `requires` of `callee` that count
+    /// with its types come to. A quantifier, and a condition on an option, a
+    /// value parameter that no parameter's type writes, do not count with
+    /// them.
+    fn types_told(
+        &mut self,
+        callee: (usize, usize),
+        signature: &Signature,
+        generics: (&[Argument], &[hir::TypePackArgument]),
+    ) -> TypeCondition {
         let program = self.env.program;
-        let candidate = &program.modules[search.module].declarations[search.declaration];
-        let Some(condition) = candidate.requirement(program) else {
+        let declaration = &program.modules[callee.0].declarations[callee.1];
+        let Some(condition) = declaration.requirement(program) else {
             return TypeCondition::Holds;
         };
-        let signature = search.signature;
         let options: Vec<_> = (signature.generics.iter())
             .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
             .filter(|generic| {
@@ -99,12 +143,7 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mark = self.mark();
-        let told = self.type_condition(
-            (search.module, search.declaration),
-            (search.generics, type_packs),
-            &condition,
-            &options,
-        );
+        let told = self.type_condition(callee, generics, &condition, &options);
         self.take_back(mark, false);
         told
     }
