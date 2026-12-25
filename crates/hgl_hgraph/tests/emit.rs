@@ -173,7 +173,7 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagno
     (sources, program, diagnostics)
 }
 
-/// Read a complete program, including the supplied Core declarations.
+/// Read a complete program with the supplied Core, marked as the driver marks it.
 fn read_program<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
@@ -192,10 +192,8 @@ fn read_program<'a>(
             Limits::default(),
             &mut diagnostics,
         );
-        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
-        // As the driver marks them: Core's own source is not warned of.
-        read.compiler_supplied = name.starts_with("<core>/");
-        parsed.push(read);
+        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        parsed.last_mut().unwrap().compiler_supplied = name.starts_with("<core>/");
     }
     let program = analyse(&parsed, &mut diagnostics);
     (sources, program, diagnostics)
