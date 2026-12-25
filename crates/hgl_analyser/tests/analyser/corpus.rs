@@ -591,41 +591,6 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 format!("{line} {}", finding.code)
             })
             .collect();
-        // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
-        if module == "examples.generic_argument_kinds" {
-            let in_gap = |entry: &str| in_declarations(&files, &["parameter", "local"], entry);
-            let mut omitted_expected = 0usize;
-            expected.retain(|entry| {
-                if in_gap(entry) {
-                    omitted_expected += 1;
-                    false
-                } else {
-                    true
-                }
-            });
-            assert_eq!(
-                omitted_expected, 2,
-                "{module}: expected #1622 lines in parameter and local"
-            );
-            let mut gap_findings = Vec::new();
-            found.retain(|entry| {
-                if in_gap(entry) {
-                    gap_findings.push(entry.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            assert!(
-                gap_findings
-                    .iter()
-                    .any(|e| e.ends_with(" type/generic.argument_constant"))
-                    && gap_findings
-                        .iter()
-                        .any(|e| e.ends_with(" type/type.not_a_type")),
-                "{module}: #1622 gap changed: {gap_findings:?}"
-            );
-        }
         // FN-7, FN-17: `examples.function_parameters` is checked except for
         // two rejections not built yet, each the only one its declaration
         // states: the connection a direct call gives a `const` parameter
