@@ -8,7 +8,8 @@
 
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
-    forwarded_parameter, guaranteed_member, pack_view, required, strip_null_where_resolved,
+    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    strip_null_where_resolved,
 };
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};

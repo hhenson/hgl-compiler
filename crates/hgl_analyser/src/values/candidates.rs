@@ -2814,7 +2814,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-7b: what the body states of its own parameters, `N != 0`,
         // holds of a candidate that asks the same of them (#778).
-        let stated = self.stated_parts((module, declaration), generics, &condition);
+        let stated = self.stated_parts((module, declaration), (generics, type_packs), &condition);
         let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {

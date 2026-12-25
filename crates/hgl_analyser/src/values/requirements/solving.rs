@@ -225,21 +225,11 @@ impl<'a> Typer<'a> {
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
-        // GEN-7b: a candidate whose condition on a pack the body states of
-        // the pack it gives on takes every pack that the body admits.
-        let callee = (module, declaration);
-        let stated = if packs_pass_on(type_packs, &self.env.generic_locations()) {
-            let (_, condition) = required(self.env.program, callee)?;
-            self.stated_parts(callee, (generics, type_packs), &condition)
-        } else {
-            Vec::new()
-        };
         self.requires_for_trial(
-            callee,
+            (module, declaration),
             (generics, type_packs),
             None,
             TrialFacts {
-                stated: &stated,
                 laws,
                 options,
                 stated,
