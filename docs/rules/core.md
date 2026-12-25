@@ -583,7 +583,8 @@ analyser: partial
 - A child's `delta_value` needs the child's admission (TIME-1)
 - A direct input's delta read needs its validity admission (TIME-1, TIME-4), as a child's does. This reads no whole collection payload, so it does not require every child to be valid.
 - An admitted result or nullable form needs no static proof of a tick; it handles a cycle with no delta (ERR-14, ERR-15).
-- Left: reject reads of the result's tick (TIME-9) and check struct and tuple removals (TYPE-16i).
+- A node's read of its own result's delta is `out.tick_read` (TIME-9).
+- Left: check struct and tuple removals (TYPE-16i).
 
 hgraph: partial
 
@@ -637,11 +638,12 @@ analyser: done
 
 - `last_modified` on an input or the node's output has type `datetime?`
 
-hgraph: partial
+hgraph: done
 
 - Reads the last valid publication timestamp of a supported endpoint. Null payload
   publications retain a timestamp, invalidated endpoints do not.
-- Left: preserve the pre-evaluation timestamp of `out` across writes.
+- `last_modified(out)` in a handler is read once, before any handler runs, so
+  that the node's own writes do not move it (TIME-9).
 
 ## END-7
 

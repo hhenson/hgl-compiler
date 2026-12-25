@@ -80,7 +80,6 @@ struct DictionaryReplay {
 
     template <class Out>
     static void publish(Out& out, const Step& step) {
-        const auto before = hglrt::fn_last_modified(out);
         for (const auto& write : step.writes) {
             if (const auto* delta = std::get_if<Delta>(&write)) {
                 hglrt::keyed_publish(out, *delta);
@@ -89,13 +88,16 @@ struct DictionaryReplay {
             } else {
                 hglrt::fn_invalidate(out);
                 CHECK_FALSE(hglrt::fn_valid(out));
-                CHECK_FALSE(hglrt::fn_modified(out));
-                CHECK_FALSE(hglrt::fn_delta_value_checked(out).has_value());
-                CHECK_FALSE(hglrt::fn_last_modified(out).has_value());
             }
         }
         CHECK(hglrt::fn_valid(out) == step.held.has_value());
         CHECK(hglrt::fn_all_valid(out) == step.held.has_value());
+    }
+
+    /// What the evaluation of `step` published to `out`, once it has ended;
+    /// `before` is the time of the change before it (END-6).
+    static void published(const hgraph::Out<Schema>& out, const Step& step,
+                          const std::optional<datetime>& before) {
         CHECK(hglrt::fn_modified(out) == step.delta.has_value());
         const auto change = hglrt::fn_delta_value_checked(out);
         CHECK(change.has_value() == step.delta.has_value());
@@ -114,12 +116,14 @@ struct DictionaryReplay {
         static void eval(hgraph::In<"index", hgraph::TS<i64>> index, hgraph::Out<Schema> out) {
             const auto i = index.value();
             CAPTURE(i);
+            const auto before = hglrt::fn_last_modified(out);
             if constexpr (Staged) {
                 hglrt::KeyedEvaluation<decltype(out)> staged{out};
                 staged.run([&](auto& pending) { publish(pending, script.at(i)); });
             } else {
                 publish(out, script.at(i));
             }
+            published(out, script.at(i), before);
         }
     };
 
