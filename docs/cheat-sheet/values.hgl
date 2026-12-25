@@ -224,7 +224,7 @@ struct Round : Shape { radius: f64 }
 
 const fn area_of(shape: Shape) -> f64 => shape.area
 const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
-    if area_of(a) < area_of(b) { b } else { a }
+    if a.area < area_of(b) { b } else { a }
 
 test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)

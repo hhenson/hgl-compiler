@@ -281,7 +281,8 @@ export struct ForwardTrade : Trade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
 export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>

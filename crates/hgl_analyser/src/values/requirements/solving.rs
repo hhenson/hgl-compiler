@@ -359,6 +359,7 @@ impl<'a> Typer<'a> {
             }
             held
         };
+        let caller_pack = |pack: Location| typer.borrow().stated_pack(pack);
         let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
@@ -377,6 +378,7 @@ impl<'a> Typer<'a> {
                 unvalued: &unvalued,
                 open_alternatives: false,
                 type_packs,
+                caller_pack: &caller_pack,
                 member_fault,
             },
         );

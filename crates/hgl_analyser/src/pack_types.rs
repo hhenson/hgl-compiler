@@ -76,6 +76,7 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
+                    pack.keys_forwarded &= given.keys_forwarded;
                     match (&pattern, source) {
                         (Some(pattern), Some(source)) => types.extend(
                             given

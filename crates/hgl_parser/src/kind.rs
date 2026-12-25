@@ -337,7 +337,7 @@ define_syntax_kinds! {
         FunctionReference,
         /// `delta<list<f64>>(added: values)`
         DeltaConstructor,
-        /// `str(value)`, `bytes(value)` or `any(value)`
+        /// `error(message: text)` (ERR-4)
         TypeCall,
         /// `type(expression)`: its statically known type (TYPE-18).
         TypeOfExpr,

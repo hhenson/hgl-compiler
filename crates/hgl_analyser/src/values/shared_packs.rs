@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 
 use super::call_terms::Place;
 use super::candidates::Given;
-use super::dependent_packs::{PackTypes, reflected_bounds};
+use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
 use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
@@ -29,7 +29,9 @@ use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack
 use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
 use crate::declared::mentions;
-use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
+use crate::hir::{
+    Callee, Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory,
+};
 use crate::program::{Program, Role};
 use crate::types::{
     Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
@@ -491,6 +493,7 @@ impl Typer<'_> {
             let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
             self.first_whole_tuple(shared, &evidence, pack, tuple)
         };
+        pack.keys_forwarded = self.forwards_keys(shared, &pack, callbacks);
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let tuple_first = match (tuple, lead) {
             (Some(tuple), Some(lead)) => tuple < lead.slot,
@@ -551,6 +554,45 @@ impl Typer<'_> {
             ),
             None => (pack, false, range),
         }
+    }
+
+    /// GEN-17a: whether `pack`, which a tuple gives, is one pack of the
+    /// body's own, whole, and its entries are named by the function that
+    /// names that one's. Of several functions that read a pack the first
+    /// gives it its names, here and at a call of the body's declaration.
+    fn forwards_keys(
+        &self,
+        shared: &SharedPack<'_>,
+        pack: &TypePackArgument,
+        callbacks: &[Callback<'_>],
+    ) -> bool {
+        let [Type::Parameter { at: source, .. }] = pack.types.as_slice() else {
+            return false;
+        };
+        let own = &self.env.signature.parameters;
+        let receiver = shared.generics[pack.parameter].at;
+        let naming = names_pack(shared.patterns.iter().copied(), receiver);
+        let named = names_pack(own.iter().map(|own| &own.ty), *source);
+        let (Some(callback), Some(named)) = (callbacks.first(), named) else {
+            return false;
+        };
+        // The function type of each takes as many fixed inputs, so that what
+        // is left of the function is the same.
+        let whole = callback.reflected.is_some_and(|reflected| {
+            reflected.types.is_empty()
+                && reflected.forwarded_from == Some(*source)
+                && (reflected.reflected.as_ref())
+                    .is_some_and(|inputs| inputs.prefix.len() == inputs.fixed)
+        });
+        // One left to its default gives no names at a call that omits it.
+        let given = (shared.assigned.iter().zip(shared.values))
+            .find(|(entry, _)| entry.slot == Some(callback.slot))
+            .and_then(|(_, value)| value.as_ref());
+        let passed = given.is_some_and(|value| {
+            matches!(&value.kind, ExprKind::StaticCallable(callee)
+                if matches!(**callee, Callee::Parameter { parameter, .. } if parameter == named))
+        });
+        whole && passed && naming == Some(callback.slot) && !own[named].has_default
     }
 
     /// GEN-10: no count of the other arguments can satisfy this callback.
