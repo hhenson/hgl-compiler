@@ -185,6 +185,7 @@ fn gives_value(body: &OwnerBody, used: Use) -> bool {
 
 /// True where a call, an assignment or a `return` stands in the term at any
 /// depth, or something the parser could not read, which may be one.
+/// `type(e)` calls nothing (UNIT-12) and evaluates nothing of `e` (TYPE-18).
 fn has_effect(body: &OwnerBody, used: Use) -> bool {
     reached(body, [used])
         .into_iter()
@@ -199,8 +200,7 @@ fn has_effect(body: &OwnerBody, used: Use) -> bool {
                 ..
             } => matches!(
                 primitive,
-                Primitive::TypeQuery
-                    | Primitive::Store
+                Primitive::Store
                     | Primitive::Capability
                     | Primitive::Hook(_)
                     | Primitive::Yield

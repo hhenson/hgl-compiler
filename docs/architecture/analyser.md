@@ -1100,8 +1100,9 @@ standing for a `default`; nothing a loop's body assigns; and a `var`
 written `T?` from its declaration, where it is null. A function that
 declares a result returns on every path, or is `return.missing`. The
 typed body keeps blocks, `if`, the loops and `switch` as they are
-written. Not read yet: whether a `switch` label is a constant, and the
-warning for a statement with no effect (ERR-10).
+written. Not read yet: whether a `switch` label is a constant. The warning
+for a statement with no effect (ERR-10) is given once the program is typed
+(`warnings.rs`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

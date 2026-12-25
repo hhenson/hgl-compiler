@@ -255,6 +255,9 @@ pub(crate) fn warn_hidden_callables(
             if let Some(Some(body)) = module.bodies.get(index) {
                 visit_body_bindings(body, &mut local);
             }
+            if let Some(expected) = module.expectations.get(index) {
+                visit_body_bindings(&expected.as_body(), &mut local);
+            }
             let defaults = module.defaults.get(index).into_iter().flatten().flatten();
             for written in defaults.chain(module.constants.get(index).and_then(Option::as_ref)) {
                 written.locals.iter().for_each(&mut local);

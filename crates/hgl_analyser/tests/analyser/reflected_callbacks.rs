@@ -707,3 +707,19 @@ test bad { assert invoke(identity<f64>, value: 1) == 1 }
         checked.report
     );
 }
+
+/// FN-8, ERR-9: nor is one whose callback is left without an argument it
+/// needs (#835).
+#[test]
+fn a_callback_left_without_an_argument_has_one_report() {
+    let checked = module(
+        r#"const fn relay_callback<...Ps, ...As>(
+    f: const fn(...{Ps}) -> i64, args: ...{As for f},
+) -> i64 => f(...args)
+const fn target(first: i64, last: i64) -> i64 => first + last
+test missing { assert relay_callback(target, 1) == 3 }
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/argument.missing");
+}

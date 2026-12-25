@@ -61,6 +61,7 @@ const fn dropped(value: i64, row: Row, items: list<i64>) -> i64 {
     value #! warning/statement.no_effect ERR-10
     row.qty #! warning/statement.no_effect ERR-10
     [value, 2] #! warning/statement.no_effect ERR-10
+    type(value) #! warning/statement.no_effect ERR-10
     if value > 1 { #! warning/statement.no_effect ERR-10
         value * 2
     }
@@ -220,6 +221,25 @@ const fn of_a_value(value: i64) -> i64 {
     let helper = value #! warning/name.hides_declaration UNIT-12
     return helper
 }
+"#,
+    );
+}
+
+/// UNIT-12, FN-20: so has a local of an `expect` condition's block, whether
+/// what it hides is a function or a constant.
+#[test]
+fn a_local_of_an_expected_condition_is_warned_of() {
+    lines(
+        r#"errors { "order.lot" }
+const fn helper(value: i64) -> i64 => value + 1
+const limit: i64 = 5
+const fn checked(x: i64) -> i64
+    expect ({
+        let helper = x #! warning/name.hides_declaration UNIT-12
+        let limit = 0 #! warning/name.hides_declaration UNIT-12
+        helper > limit
+    }) raises "order.lot"
+=> x
 "#,
     );
 }
