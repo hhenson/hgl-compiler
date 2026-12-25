@@ -1,0 +1,287 @@
+module demo.atomic_abstract
+
+# TYPE-3, TYPE-9, TYPE-16: temporal values of an abstract struct through
+# `atomic<Shape>`, alone, in a dictionary, in a list, as a nullable atomic,
+# and as a field of an atomic struct (`atomic<Box>`), plus converting an
+# `atomic<Round>` connection to `atomic<Shape>` (#2778 part 1).
+
+abstract struct Shape {
+    name: str
+}
+
+abstract struct Flat : Shape {
+    sides: i64
+}
+
+struct Round : Shape {
+    radius: f64
+}
+
+struct Square : Flat {
+    side: f64
+}
+
+abstract struct Leg {}
+
+struct Low : Leg {}
+
+struct High : Leg {}
+
+abstract struct Tagged<T> {
+    tag: T
+}
+
+struct Labeled<T> : Tagged<T> {
+    count: i64
+}
+
+struct Box {
+    label: str
+    shape: Shape
+}
+
+struct AtomicBox {
+    label: str
+    shape: atomic<Shape>
+}
+
+# 1. `atomic<Shape>` as a node input, given a Round and then a Square.
+fn names(shape: atomic<Shape>) -> str {
+    when { return shape.name }
+}
+
+test names_of_abstract_shapes {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", sides: 4, side: 3.0)
+    assert eval names(shape: [round, square]) == ["round", "square"]
+}
+
+# 2. A node returning a Round in one cycle and a Square in the next, traced whole.
+fn alternating(flag: bool) -> atomic<Shape> {
+    when {
+        if flag { return Round(name: "round", radius: 2.0) }
+        return Square(name: "square", sides: 4, side: 3.0)
+    }
+}
+
+test alternating_abstract_results_compared_whole {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", sides: 4, side: 3.0)
+    assert eval alternating(flag: [true, false, true]) == [round, square, round]
+    assert eval alternating(flag: [true]) != [Round(name: "round", radius: 99.0)]
+    assert eval alternating(flag: [true]) != [Square(name: "round", sides: 4, side: 2.0)]
+}
+
+# 3. A graph passing an `atomic<Round>` to an `atomic<Shape>` (call, return,
+#    local, runtime `if`, and multi-level inheritance `Square : Flat : Shape`).
+fn round_names(round: atomic<Round>) -> str => names(round)
+
+fn widened_round(round: atomic<Round>) -> atomic<Shape> {
+    let held: atomic<Shape> = round
+    return held
+}
+
+fn flat_to_shape(flat: atomic<Flat>) -> atomic<Shape> => flat
+
+fn square_through_flat(square: atomic<Square>) -> atomic<Shape> => flat_to_shape(square)
+
+fn choose_shape(flag: bool, round: atomic<Round>, square: atomic<Square>) -> atomic<Shape> {
+    if flag { return round } else { return square }
+}
+
+fn captured_round_names(round: atomic<Round>) -> str {
+    let seen = capture(names, round)
+    return seen.value
+}
+
+test graph_converts_atomic_child_to_parent {
+    let r1 = Round(name: "r1", radius: 1.0)
+    let r2 = Round(name: "r2", radius: 2.0)
+    let sq = Square(name: "sq", sides: 4, side: 5.0)
+    assert eval round_names(round: [r1, r2]) == ["r1", "r2"]
+    assert eval widened_round(round: [r1, r2]) == [r1, r2]
+    assert eval square_through_flat(square: [sq]) == [sq]
+    assert eval choose_shape(flag: [true, false], round: [r1, _], square: [_, sq]) == [r1, sq]
+    assert eval captured_round_names(round: [r1, r2]) == ["r1", "r2"]
+    # Replaying a recorded `trace<atomic<Shape>>` into `names`.
+    let recorded = eval widened_round(round: [r1, r2])
+    assert eval names(shape: recorded) == ["r1", "r2"]
+}
+
+# 4. Invalidation forwarding across `atomic<Round>` -> `atomic<Shape>` (END-4).
+fn maybe_round(step: i64) -> atomic<Round> {
+    inject out
+    when {
+        if step == 0 {
+            invalidate(out)
+        } else {
+            return Round(name: "r", radius: 1.0)
+        }
+    }
+}
+
+fn validity_of(shape: atomic<Shape>, probe: i64) -> bool {
+    when valid(probe) && modified(probe) { return valid(shape) }
+}
+
+fn round_validity(step: i64, probe: i64) -> bool => validity_of(maybe_round(step), probe)
+
+test atomic_parent_forwards_invalidation {
+    assert eval round_validity(step: [1, 0, 2], probe: [1, 2, 3]) == [true, false, true]
+}
+
+# 5. `dict<str, atomic<Shape>>`, updates, reads, delta, removals, and `map`.
+fn by_name(shape: atomic<Shape>) -> dict<str, atomic<Shape>> {
+    when {
+        if shape.name == "" { return delta<dict<str, atomic<Shape>>>(removed: ["r"]) }
+        return delta<dict<str, atomic<Shape>>>(updated: [shape.name: shape])
+    }
+}
+
+fn dict_summary(book: dict<str, atomic<Shape>>) -> str {
+    when modified(book) {
+        var out_text = ""
+        if valid(book["r"]) { out_text = out_text + book["r"].name }
+        if valid(book["s"]) { out_text = out_text + "," + book["s"].name }
+        return out_text
+    }
+}
+
+fn keyed_summary(shape: atomic<Shape>) -> str => dict_summary(by_name(shape))
+
+fn mapped_names(shapes: dict<str, atomic<Shape>>) -> dict<str, str> => map(names, shapes)
+
+fn mapped_shape_names(shape: atomic<Shape>) -> dict<str, str> => mapped_names(by_name(shape))
+
+test dictionary_of_atomic_shapes {
+    let r = Round(name: "r", radius: 1.0)
+    let s = Square(name: "s", sides: 4, side: 2.0)
+    let drop = Round(name: "", radius: 0.0)
+    assert eval keyed_summary(shape: [r, s, drop]) == ["r", "r,s", ",s"]
+    assert eval mapped_shape_names(shape: [r, s]) == [["r": "r"], ["r": "r", "s": "s"]]
+}
+
+# 6. `atomic<Box>` where `Box` has a field `shape: Shape`, and `Box` with
+#    an `atomic<Shape>` field.
+fn make_box(flag: bool) -> atomic<Box> {
+    when {
+        if flag { return Box(label: "one", shape: Round(name: "r", radius: 2.0)) }
+        return Box(label: "two", shape: Square(name: "s", sides: 4, side: 3.0))
+    }
+}
+
+fn box_info(box: atomic<Box>) -> str {
+    when { return box.label + ":" + box.shape.name }
+}
+
+fn boxed_info(flag: bool) -> str => box_info(make_box(flag))
+
+fn atomic_box_name(box: AtomicBox) -> str {
+    when valid(box.shape) { return box.shape.name }
+}
+
+fn make_atomic_box(label: str, round: atomic<Round>) -> str =>
+    atomic_box_name(AtomicBox(label: label, shape: round))
+
+test atomic_struct_with_abstract_field {
+    let r = Round(name: "r", radius: 2.0)
+    let s = Square(name: "s", sides: 4, side: 3.0)
+    assert eval make_box(flag: [true, false]) == [Box(label: "one", shape: r), Box(label: "two", shape: s)]
+    assert eval boxed_info(flag: [true, false]) == ["one:r", "two:s"]
+    assert eval make_atomic_box(label: ["k"], round: [r]) == ["r"]
+}
+
+# 7. `atomic<Shape?>`, `list<atomic<Shape>>`, graph field projection, lifted
+#    value function, empty abstract struct `Leg`, and generic abstract struct.
+fn opt_shape(step: i64) -> atomic<Shape?> {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return Round(name: "r", radius: 1.0) }
+        return Square(name: "s", sides: 4, side: 2.0)
+    }
+}
+
+fn opt_name(shape: atomic<Shape?>) -> str {
+    when {
+        if shape == null { return "none" }
+        return shape.name
+    }
+}
+
+fn opt_names(step: i64) -> str => opt_name(opt_shape(step))
+
+fn projected_name(shape: atomic<Shape>) -> str => shape.name
+
+const fn label_of(shape: Shape) -> str => shape.name
+
+fn lifted_label(shape: atomic<Shape>) -> str => label_of(shape)
+
+fn legs(flag: bool) -> atomic<Leg> {
+    when {
+        if flag { return Low() }
+        return High()
+    }
+}
+
+fn tagged_tag(item: atomic<Tagged<str>>) -> str {
+    when { return item.tag }
+}
+
+fn labeled_tag(item: atomic<Labeled<str>>) -> str => tagged_tag(item)
+
+fn pair_names(items: list<atomic<Shape>>) -> str {
+    when all_valid(items) { return items[0].name + ":" + items[1].name }
+}
+
+fn shape_pair_names(first: atomic<Shape>, second: atomic<Shape>) -> str =>
+    pair_names([first, second])
+
+test optional_projected_lifted_empty_and_generic_abstract_atomics {
+    let r = Round(name: "r", radius: 1.0)
+    let s = Square(name: "s", sides: 4, side: 2.0)
+    assert eval opt_shape(step: [1, 0, 2]) == [r, null, s]
+    assert eval opt_names(step: [1, 0, 2]) == ["r", "none", "s"]
+    assert eval projected_name(shape: [r, s]) == ["r", "s"]
+    assert eval lifted_label(shape: [r, s]) == ["r", "s"]
+    assert eval shape_pair_names(first: [r, s], second: [s, r]) == ["r:s", "s:r"]
+    assert eval legs(flag: [true, false]) == [Low(), High()]
+    assert eval labeled_tag(item: [Labeled<str>(tag: "hi", count: 1)]) == ["hi"]
+}
+
+# 8. Unbundled/empty fields inside abstract structs and generic descendants:
+#    `TaggedShape<Empty>` in value code (no `type_named<Empty>`), and whole
+#    trace comparisons of `atomic<Stamped>` and `atomic<StampedBox>` where
+#    `Stamped` carries an `Empty` field (#2778).
+struct Empty {}
+
+struct TaggedShape<T> : Shape {
+    tag: T
+}
+
+abstract struct Stamped {
+    marker: Empty
+}
+
+struct Dot : Stamped {
+    radius: f64
+}
+
+struct StampedBox {
+    stamped: Stamped
+}
+
+fn echo_stamped(stamped: atomic<Stamped>) -> atomic<Stamped> => stamped
+
+fn echo_stamped_box(box: atomic<StampedBox>) -> atomic<StampedBox> => box
+
+test empty_field_and_unbundled_abstract_traces {
+    let tagged = TaggedShape<Empty>(name: "ok", tag: Empty())
+    assert label_of(tagged) == "ok"
+    let d1 = Dot(marker: Empty(), radius: 1.0)
+    let d2 = Dot(marker: Empty(), radius: 2.0)
+    assert eval echo_stamped(stamped: [d1, d2]) == [d1, d2]
+    assert eval echo_stamped(stamped: [d1]) != [d2]
+    assert eval echo_stamped_box(box: [StampedBox(stamped: d1)]) == [StampedBox(stamped: d1)]
+}
+
+# eval-run: compiler, 8 tests: Hgraph target support for `atomic<Shape>`, `dict<K, atomic<Shape>>`, `list<atomic<Shape>>`, `atomic<Box>` with abstract fields, and `atomic<Child>` to `atomic<Parent>` conversion (#2778 part 1)

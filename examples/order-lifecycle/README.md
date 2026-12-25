@@ -25,7 +25,9 @@ is part filled, and its final status after that.
   ([TIME-8][temporal], [TIME-9][temporal], [CAP-4][core-capabilities]).
 - A `switch` over a connection in a graph, where each case is a child
   graph and only the selected one runs ([CTRL-2][control],
-  [CTRL-15][control]), and `format` in a graph
+  [CTRL-15][control]), a bare `return` in a graph with a result that
+  publishes nothing while its path is selected ([CTRL-14][control],
+  [FN-7][functions]), and `format` in a graph
   ([FMT-6][core-formatting]).
 - An ordinary struct given where a graph expects its atomic, wired as a
   constant ([FN-3][functions]).
@@ -249,6 +251,26 @@ test the_text_follows_the_status {
 }
 ```
 
+A bare `return` in a graph that declares a result ends its path without
+publishing while that branch is selected ([CTRL-14][control],
+[FN-7][functions]). `closing_note` stays silent until the order closes:
+
+```hgl
+export fn closing_note(status: Status, filled: i64) -> str {
+    if !is_closed(status) { return }
+    return describe(status, filled)
+}
+```
+
+```hgl
+test a_closing_note_waits_for_the_order_to_close {
+    assert eval closing_note(
+        status: [Status.open, Status.part_filled, Status.filled],
+        filled: [          0,                 40,           100],
+    ) ==        [          _,                  _,      "filled"]
+}
+```
+
 A source publishes values it makes itself. A body with a `yield` is one
 ([SOURCE-1][sources]). `yield time: value` publishes `value` at `time`.
 A duration is measured from the current evaluation
@@ -328,11 +350,12 @@ passed   executable  examples.order_lifecycle::an_order_with_no_event_expires
 passed   executable  examples.order_lifecycle::a_fill_as_the_order_expires_is_too_late
 passed   executable  examples.order_lifecycle::a_cancelled_order_does_not_expire
 passed   executable  examples.order_lifecycle::the_text_follows_the_status
+passed   executable  examples.order_lifecycle::a_closing_note_waits_for_the_order_to_close
 passed   executable  examples.order_lifecycle::each_event_plays_after_the_one_before
 passed   executable  examples.order_lifecycle::a_cancel_needs_no_fill
 passed   executable  examples.order_lifecycle::a_fill_the_graph_writes_is_filled_at_its_start
 rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 11 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

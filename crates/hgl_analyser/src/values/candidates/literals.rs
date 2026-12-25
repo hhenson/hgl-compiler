@@ -143,13 +143,13 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mark = self.mark();
-        let told = self.type_condition(callee, generics, &condition, &options);
+        let told = self.type_condition_part(callee, generics, &condition, &options);
         self.take_back(mark, false);
         told
     }
 
     /// [`Typer::types_told`] of one part of the condition (GEN-15).
-    fn type_condition(
+    fn type_condition_part(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
@@ -176,7 +176,7 @@ impl Typer<'_> {
                 let Some(side) = part.operand(Operand::Sole) else {
                     return Untold;
                 };
-                return match self.type_condition(callee, generics, &side, options) {
+                return match self.type_condition_part(callee, generics, &side, options) {
                     Holds => Fails,
                     Fails => Holds,
                     other => other,
@@ -187,7 +187,7 @@ impl Typer<'_> {
         let mut sides = [Untold; 2];
         for (told, slot) in sides.iter_mut().zip([Operand::Left, Operand::Right]) {
             if let Some(side) = part.operand(slot) {
-                *told = self.type_condition(callee, generics, &side, options);
+                *told = self.type_condition_part(callee, generics, &side, options);
             }
         }
         [settles, Untold, Open]

@@ -2130,10 +2130,17 @@ impl<'a> Typer<'a> {
                 };
             }
         }
-        // Named operator requirements over pack members still need to
-        // be resolved with the quantifier's binding (GEN-10, GEN-16).
+        // GEN-10, GEN-16: beside a type pack, once its types are settled
+        // and nothing was reported of the call (ERR-9).
         let requirements = if first_pack.is_none() {
             self.answers(module, declaration, &resolved)
+        } else if judged
+            && self.results.diagnostics.len() == reported
+            && unresolved.is_empty()
+            && type_packs.iter().all(|pack| !pack.infer_from_arguments)
+            && !defer_pack_members
+        {
+            self.scalar_answers((module, declaration), &resolved, &type_packs)
         } else {
             Vec::new()
         };
@@ -2678,6 +2685,7 @@ impl<'a> Typer<'a> {
             );
         } else if self.results.diagnostics.len() == before && !*defer_pack_members {
             // GEN-10: so with a type pack, once the graph settles it.
+            *requirements = self.scalar_answers(callee, &resolved, &packs);
             self.check_pack_call_parts(
                 call.at,
                 callee,

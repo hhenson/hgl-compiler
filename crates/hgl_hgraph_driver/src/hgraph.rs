@@ -378,6 +378,9 @@ impl BuildSession {
             return Err("a provider's files changed during the build: build again".to_string());
         }
         let retained = debug_tests.and(previous);
+        // Re-read `.hgl-previous-build.json` so compiler side products and
+        // debug copies recorded during this build carry into the saved stamp.
+        let history = PreviousBuild::read(&self.workspace);
         let stamp = Stamp::describe(
             &self.workspace,
             key,
@@ -385,7 +388,7 @@ impl BuildSession {
             program,
             debug_tests.is_some(),
             retained,
-            self.previous.as_ref(),
+            history.as_ref().or(self.previous.as_ref()),
         )?;
         interrupt.finish()?;
         Stamp::save(&self.workspace, &stamp)?;

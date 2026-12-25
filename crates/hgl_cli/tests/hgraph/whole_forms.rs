@@ -108,3 +108,16 @@ fn a_nullable_struct_refines_in_a_graph_on_the_sdk() {
         3,
     );
 }
+
+/// TYPE-3, TYPE-9, TYPE-16, hgl-compiler#2778 (part 1): `atomic<Shape>`,
+/// `dict<str, atomic<Shape>>`, `atomic<Box>` with an abstract field, and
+/// `atomic<Round>` converted to `atomic<Shape>`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_abstract_structs_run_on_the_sdk() {
+    runs(
+        "demo.atomic_abstract",
+        include_str!("../fixtures/demo.atomic_abstract.hgl"),
+        8,
+    );
+}
