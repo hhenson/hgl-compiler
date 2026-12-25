@@ -143,37 +143,43 @@ readers hold a bit a key, which cannot say that. The old target as it is now can
 
 What was never held is not named, even if the new target loses it in that cycle. A first selection, and one after a loss, removes nothing.
 
-### 4.2 What the runtime itself may hold
-An HGL program cannot store a `ref` (TYPE-12). The runtime's own code sometimes must keep track of an output outside a `ref` parameter or
-a `ref` result. hgraph's first runtime, in Python, did so in its global state: a context and a mesh each put an output there under a
-path at their start and took it out at their stop (`_context_wiring.py`, `_mesh_node.py`), and `_context_node.py` looked it up. The owner
-allows it with great care, and a weak pointer is the form (25 December). **One rule for all such code** (the mechanism [P], not built):
+### 4.2 The runtime's own code: fixed wiring first, a weak designation as the fallback
+An HGL program cannot store a `ref` (TYPE-12). hgraph's first runtime, in Python, kept outputs in its global state: a context and a mesh
+each put one there under a path at their start and took it out at their stop (`_context_wiring.py`, `_mesh_node.py`), and
+`_context_node.py` looked it up. The owner would allow that only with great care and by a weak pointer, and is open to doing without it
+(25 December). hgl-rust does without it wherever wiring can be fixed at assembly.
 
-1. **Weak only.** What is held is a place and its generations, never an address and never a count that keeps the endpoint alive. The
+**The rule.** The runtime's own code holds no designation of its own, and there is no registry of endpoints by name. Who reads what is
+linked at assembly, or is a selection `d[k]` like any other, with its resolver, watch and wanted key.
+
+| Looked at | How it does without |
+| --- | --- |
+| `feed`, `request`, `publish`, `channel` | Linked at assembly; nothing is looked up by name while the graph runs (services 1) |
+| `subscribe` | An ordinary `d[k]` on the adaptor's dictionary |
+| A link or an adaptor | A pair of adaptors over channels, bound by name when the graph is built; between processes only names, keys and values travel |
+| `record`, `replay` | A sink and a source, wired as any node. A recording holds names and values, never a place |
+
+**The fallback, where fixed wiring cannot do it.** Each such place is named here, with the reason:
+
+| Place | Why wiring cannot be fixed | Holds |
+| --- | --- | --- |
+| `mesh`, when it comes (dynamic-children 5) | Which member reads which is known only while the graph runs, and members come and go | Per edge the key of the member asked for, and its slot and generation |
+
+None is known in version 1. What such a place holds is a weak designation, and three things bind it (the mechanism [P], not built):
+1. **Checked at each use.** It is a place and its generations, never an address and never a count that keeps the endpoint alive. The
    interface has one door, which compares every generation on the way and gives the endpoint or nothing. The fields are private, so
    there is no use without the check. The one other door is that of 4.1, for the cycle of a move, and it checks too.
 2. **The holder is told when the endpoint goes.** A designation is taken together with its watch, and there is no way to take one
-   without it. In the epilogue in which the endpoint goes, a holder that is a piece is woken and an entry in a book of the run is
-   cleared, so nothing keeps an old entry. The watch lies at every step that can go, each table entry and each member: the outermost
-   that goes tells the holder, and a stop need not walk what lies inside.
-3. **A lookup by name or key keeps the name,** not the endpoint, wherever the endpoint may come back. That is the wanted key of
-   `d[k]`: while the name is absent the holder waits for it, and when it returns the holder takes the new endpoint. The old designation
-   does not come back to life.
+   without it. In the epilogue in which the endpoint goes the holder is woken or its entry is cleared, so nothing keeps an old entry.
+   The watch lies at every step that can go, each table entry and each member: the outermost that goes tells the holder, and a stop
+   need not walk what lies inside.
+3. **The key is kept, not the endpoint,** where the endpoint may come back: the wanted key of `d[k]`. The new endpoint is taken when the
+   key returns; the old designation does not come back to life.
 
-| Who holds one | Keeps | When the endpoint goes |
-| --- | --- | --- |
-| `subscribe`, a client's receive piece | Its key, and while the key is served the weak designation of the slot | Woken; the key stays as a wanted key |
-| The registry of a link or an adaptor: which endpoint is served under a name or a key | The name or key, and the weak designation beside it | The designation is cleared, the name stays while someone serves or asks for it |
-| `mesh`, when it comes: which member reads which | The key of the member asked for, and its slot and generation | The edge is cleared; the reader waits for the key, or the member is made again (dynamic-children 5) |
-| `record` and `replay`, where an output is found by its path at run time | The path, and the weak designation beside it | The recording notes the end; the path is looked up again. A recording holds paths, never a place or a generation |
-
-- **Not such a case:** a link fixed at assembly (a `feed`, a wired `record`), since both ends live and go together; and a watch, a hint
-  or a request book's client, which name a READER by its path (`NodeRef`). Those are checked by generation in the same way, and a stale
-  one is dropped when it is met.
-- Native code never gets a designation, only `&T` for the call (engine-core 6).
-- **Tests:** the endpoint goes while each holder of the table has it: told once, in that cycle, and the entry is empty. The key returns:
-  the holder has the new endpoint, and Miri shows that the old designation never reaches it. An outer member stops: the holder of an
-  endpoint inside it is told.
+A watch, a hint and a request book's client are no such case: they name a READER by its path (`NodeRef`), are checked by generation in
+the same way, and a stale one is dropped when it is met. Native code never gets a designation, only `&T` for the call (engine-core 6).
+**Tests:** with the first such place: the endpoint goes, and its holder is told once, in that cycle; the key returns, and Miri shows that
+the old designation never reaches the new endpoint; an outer member stops, and the holder of an endpoint inside it is told.
 
 ## 5. The prototype and its faults
 `ref-bench/src`: `store.rs` (slot table with `gen`, `pre`, late retire; watches by slot, wanted keys by key), `eng.rs` (designation,

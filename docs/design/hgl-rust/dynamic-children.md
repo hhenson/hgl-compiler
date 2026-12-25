@@ -149,7 +149,7 @@ What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothi
 | Part | What it is |
 | --- | --- |
 | Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
-| Who reads whom | Per member the slots that it reads and those that read it; a new edge raises the rank of the reader and of its readers, and an edge that closes a circle fails |
+| Who reads whom | Per member the keys and slots that it reads and those that read it, held as weak designations (`references.md` 4.2); a new edge raises the rank of the reader and of its readers, and an edge that closes a circle fails |
 | A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a member's selection gives it, and only the walk and the host read it, so generated code does not change |
 | A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
 | Two frames at once | The reader's frame exclusive, the other member's result shared: two slots, so two separate blocks of the slab. One new view of the unsafe core, with its own Miri tests |

@@ -2,9 +2,9 @@
 
 The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five that the owner has
 answered (25 December): what a program means, or how one works with the system; **B** eighteen, ruled by the architect (comment 170601 on
-hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14 and 16 to 18 are answered by the owner, the rest
-is taken as proposed, so that the owner can object. **D** is the list of differences from hgraph. No slice of PLAN.md
-waits for an answer.
+hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14 and 16 to 18 are answered by the owner, 19 to 42
+wait for an answer, the rest is taken as proposed, so that the owner can object. **D** is the list of differences from
+hgraph. PLAN.md goes by the proposals until an answer says otherwise.
 Settled and not asked again: the order by rank is promised (the owner, 21 December: "what is visible depends on rank
 ordering, anything at the same rank is non-deterministic"); inside a rank the order is the wiring's and no program may
 rely on it; between a `map`'s members it is the implementation's; no context; a panic fails the run and every `stop`
@@ -70,7 +70,7 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 4. Yes: a wiring loop that makes N equal bodies stays N sets of nodes for now. How a repeated body is stored is the implementation's own choice, never a rule (scale 2).
 5. The implementation's choice: removed keys stop before added ones start, and every start comes before the first evaluation of any. This engine may keep that order; no rule may demand it (dynamic-children 0).
 6. Yes: between a flip and the new branch's first publication the result of a `switch` has no value (dynamic-children 3).
-7. Withdrawn: nothing that a captured failure cut off runs later. The failure ends the captured part: it stops and its state is gone. A new part starts when an input ticks again, unless `restart: false` (hgl_spec#645, text `645.v1`, not landed; DESIGN.md 13).
+7. Withdrawn: nothing that a captured failure cut off runs later. The failure ends the captured part: it stops and its state is gone. A new part starts when an input ticks again, unless `restart: false` (ERR-8, hgl_spec#645, landed; DESIGN.md 13).
 8. Yes, and scheduled wakes and removed and invalidated items are events too: a node wakes when an active input is modified, an item of it removed or invalidated among that, or loses its value (`when valid([])` then runs; TIME-3, END-4), its scheduler fires or its instance starts. A wake that finds none of these runs no body (patterns 6).
 9. No: an unused node is wired out, as in hgraph; `null_sink` keeps one (hgl_spec#643, which replaces the answer of 21 December). The pruning is part of making the plan, at start (DESIGN.md 6).
 10. Yes: the result of `reduce` ticks in every cycle a member ticks, as a lifted call does (patterns 7). `drop_dups` stays the program's own choice; a property on an output that drops equal values may be considered later.
@@ -80,13 +80,15 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 14. Time is given at ingress, in the cycle that takes the value, and engine time never goes back. Back-pressure is the queue and its limits, by the engine's rules (DESIGN.md 14).
 
 ### Answered by the owner (25 December): 16 to 18, references and branches
+The answers are in comment 173181 on hgl-compiler#2929.
+
 16. Yes: a child that the new target lacks is removed in the delta, for a list, a tuple and a struct as for a `dict`, at every depth (hgl_spec#648). `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
-17. A designation is weak. When its endpoint goes away it designates nothing, and it never dangles. A key that comes back is a new endpoint and does not bring the reference back (END-10, and hgraph's TS-23, as they stand). A selection `d[k]` is no kept reference: it selects anew when the key returns (TIME-10).
+17. A designation is weak. When its endpoint goes away it designates nothing, and it never dangles. A key that comes back is a new endpoint and does not bring the reference back (END-10, and hgraph's TS-23, as they stand). A selection `d[k]` is no kept reference: it selects anew when the key returns (TIME-10). The runtime's own code holds no designation where fixed wiring can do it; a weak one is the fallback (references 4.2).
 18. Falls away: the option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (`648.v1` on hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
 
 ### 15 to 42: only where hgl-rust would differ from hgraph
-The text is that of comment 172630, for the owner; name a number to change it. 16 to 18 are answered above. The others
-are taken as proposed. Each has what hgraph does today (read at `2fbf6ec83`; the places in its source are in the comment),
+The text is that of comment 172630, for the owner; name a number to change it. 16 to 18 are answered above; **19 to 42
+wait for the owner's answer**. Each has what hgraph does today (read at `2fbf6ec83`; the places in its source are in the comment),
 the proposal and one example.
 
 **Names.** `dict` is TSD, `list<V, N>` is TSL, `ref` is REF. An *adaptor* is hgraph's `service_adaptor_impl` with its push source and sink. A *link* is new: an adaptor between two of our own processes. A *recording* is what `record` writes and `replay` reads.
@@ -218,7 +220,7 @@ of branch of 18; not at `2fbf6ec83` itself. All else about hgraph is read in its
 Each case where hgraph and a rule differ, with its program; the owner validates each one (C13). It grows with the slices that
 compare records (DESIGN.md 18).
 
-The program of the first three is `bill` of `645.v1` (hgl_spec#645), captured, with `x` = 2, 0, _, _, 3 and `n` = 1, 2, _, 3, _.
+The program of the first three is `bill` of `examples.captured_lifetimes` (ERR-8, hgl_spec#645), captured, with `x` = 2, 0, _, _, 3 and `n` = 1, 2, _, 3, _.
 
 | hgraph today | HGL's rule | State |
 | --- | --- | --- |
@@ -229,4 +231,4 @@ The program of the first three is `bill` of `645.v1` (hgl_spec#645), captured, w
 | A branch, a `map` or a `capture` that holds a sink is dropped where nothing reads its result, and the sink with it | It stays with its sink (FN-3, hgl_spec#643 item 2; hgl-compiler#3016) | To be validated |
 
 hgraph is not changed. For the hgraph target the compiler declines `restart: false` with a clear message; a plain `capture`
-there keeps today's behaviour until the compiler follows. No compiler work on it starts before the text has landed.
+there keeps today's behaviour until the compiler follows. The text has landed (hgl_spec#645).

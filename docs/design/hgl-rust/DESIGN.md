@@ -244,9 +244,9 @@ pack, record; Miri: a stale designation never reaches a new occupant.
   it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [P].
 - A watch belongs to a resolver or a host: a head a slot and wanted keys by key in Sched, fired from the owner's
   epilogue, 24 B, dropped by generation when met.
-- The runtime's own code may hold a designation outside a `ref` parameter or result only as a weak one: no use without the
-  generation check, the holder is told when the endpoint goes, and a lookup by name or key keeps the name. `subscribe`, an
-  adaptor's or link's registry, `mesh` when it comes, `record` and `replay` (`references.md` 4.2). HGL programs cannot store one.
+- The runtime's own code holds no designation of its own, and there is no registry of endpoints by name: services are linked
+  at assembly, and `subscribe` is a `d[k]`. Where fixed wiring cannot do it, the fallback is a weak designation: checked at
+  each use, its holder told when the endpoint goes. `mesh` is the one place expected (`references.md` 4.2).
 - One resolver [S]: 6.4 ns a reader with 1,000 readers against 10.5 to 13.8 where each resolves; flat with depth; its
   state is needed by rule (END-4 at a move). It is no node and has no rank of its own, so it moves no order.
 - Through a feedback the value crosses, not the designation: the far reader ticks one step later (CSVC-5) [S].
@@ -284,8 +284,8 @@ request of its own [S]. Text: up to 22 bytes in place; longer in one shared bloc
 first in evaluation order: within a body the order of its forms; between nodes of one graph `seq`; a member's nodes
 have their host's rank against nodes outside it; between two nodes of one rank and between members no order exists
 and either report is right (ERR-17). `capture` ends the captured part: it stops and its state is gone, earlier writes
-stay, and a new part starts when an input ticks again, unless `restart: false` (ERR-8 as hgl_spec#645 changes it, text
-`645.v1`; ruled by the owner [O C7]). `capture` of a node means `capture` of a graph with that node alone. The other members
+stay, and a new part starts when an input ticks again, unless `restart: false` (ERR-8, hgl_spec#645;
+ruled by the owner [O C7]). `capture` of a node means `capture` of a graph with that node alone. The other members
 due in that cycle may have run or not, and what they completed stands (MAP-12). Every node that started is stopped
 (CRUN-6, RUN-4). Test: pack (ERR, CRUN); a seeded wrong cell names the same cycle, node and line on both.
 **Mechanism.** `run` returns `Flow::Fail` with the place; value functions return it. A walk cut short is one routine:
