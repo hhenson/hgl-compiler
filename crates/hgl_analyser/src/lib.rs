@@ -381,6 +381,9 @@ pub mod codes {
     /// `out` used in `start` or written in `stop`, or a `return` with a
     /// value in either (TIME-7).
     pub const OUT_LIFECYCLE: &str = "out.lifecycle";
+    /// A read of what the node's own `out`, or a place in it, publishes in
+    /// the cycle: its `delta_value`, `modified` or `removed_value` (TIME-9).
+    pub const OUT_TICK_READ: &str = "out.tick_read";
     /// A write that gives `out` a value after `invalidate(out)` on every
     /// path to it (TIME-7).
     pub const OUT_WRITE_AFTER_INVALIDATE: &str = "out.write_after_invalidate";

@@ -17,19 +17,11 @@ fn tick_writer(reading: i64) -> rolling_window<i64, 2, 1> {
         out = first
         let observed: result<list<i64>, error> = out
         if !is_ok(observed) { return -1 }
-        if delta_value(out) != first { return -2 }
         let last = total(observed.value) + 10
         out = last
         let current: list<i64> = out
         if total(current) != total(observed.value) - first + last { return -3 }
-        if !valid(out) || !modified(out) || !all_valid(out) || last_modified(out) == null {
-            return -4
-        }
-        if reading == 3 {
-            let left: result<i64, error> = removed_value(out)
-            if !is_ok(left) { return -5 }
-            if left.value != 11 { return -6 }
-        }
+        if !valid(out) || !all_valid(out) { return -4 }
     }
     stop {
         let retained: list<i64> = out
@@ -71,9 +63,7 @@ fn duration_writer(reading: i64) -> rolling_window<i64, 3us, 0us> {
     when {
         out = reading
         let current: result<list<i64>, error> = out
-        let arrival: result<i64, error> = delta_value(out)
-        if !is_ok(current) || !is_ok(arrival) { return -2 }
-        if arrival.value != reading { return -3 }
+        if !is_ok(current) { return -2 }
         out = total(current.value) + 10
         let last: list<i64>? = out
         if last == null { return -4 }
@@ -172,25 +162,18 @@ test branch_window_history_starts_fresh {
         [[1], [1, 2], [103], [103, 104], [5], [5, 6]]
 }
 
-# END-1, END-2, END-3 and END-6: metadata follows the last pending arrival,
-# and the published endpoint supplies it in evaluations with no write.
+# END-1, END-6 and TIME-9: a pending arrival makes the window valid. It does not
+# move `last_modified(out)`, the time of the last change before the evaluation.
 fn metadata_writer(reading: i64) -> rolling_window<i64, 2, 1> {
     inject out, clock
     cache published: datetime? = null
     when {
-        if last_modified(out) != published || modified(out) { return -1 }
-        let before: i64? = delta_value(out)
-        if before != null { return -2 }
+        if last_modified(out) != published { return -1 }
         if reading > 0 {
             out = reading
-            if !valid(out) || !modified(out) || last_modified(out) != clock.evaluation_time {
-                return -3
-            }
-            let staged: result<i64, error> = delta_value(out)
-            if !is_ok(staged) || staged.value != reading { return -4 }
+            if !valid(out) || last_modified(out) != published { return -3 }
             out = reading + 10
-            let last: i64? = delta_value(out)
-            if last != reading + 10 { return -5 }
+            if last_modified(out) != published { return -5 }
             published = clock.evaluation_time
         }
     }
@@ -198,7 +181,7 @@ fn metadata_writer(reading: i64) -> rolling_window<i64, 2, 1> {
 
 fn metadata_arrivals(reading: i64) -> i64 => tick_observer(metadata_writer(reading))
 
-test metadata_follows_staged_arrivals_without_reading_the_window {
+test a_staged_arrival_does_not_move_the_last_change {
     assert eval metadata_arrivals([1, 0, 2, 0, 3]) == [11, _, 12, _, 13]
 }
-# eval-run: compiler, 6 tests: baseline 2026-12-06
+# eval-run: compiler, 6 tests: baseline 2026-12-24

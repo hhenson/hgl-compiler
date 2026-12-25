@@ -21,6 +21,7 @@ struct simulated_venue_hgl
     {
         ::hgraph::Float first_hgl;
         ::hgraph::Int quotes_hgl;
+        ::hgraph::Int max_ahead_hgl;
     };
     using connector = ::hglrt::connector<::hgl_native::examples_hgl::venue_link_hgl::n_::Quote_hgl>;
 

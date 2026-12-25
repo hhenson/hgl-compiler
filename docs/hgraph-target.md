@@ -78,7 +78,7 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
 | Abstract struct | A class that holds any struct that inherits from it, read through a function of each field's name |
 | `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h` |
-| Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate) where every field's form is the one hgraph's own mapping of the aggregate gives it: a `TS` of the field's C++ type, or a nested struct's `NativeTSB`. Otherwise it is the explicit `NominalTSB` of each field's own form: where a field is optional, atomic (its `TS<S>` written explicitly), a list, a tuple or a window, or a nested struct that is itself a `NominalTSB`, which so propagates to every struct that holds it (`structs.rs`, `Structs::schema`). A generic struct applied to an atomic struct, and a struct that holds one, is the `NominalTSB` of a `HeldNominalBundle` of its aggregate, since hgraph takes one set of field forms for a bundle's own name. A tuple is an `UnNamedTSB` of its positions, `atomic<S>` is a `TS<S>`, and a nullable is a `TS<Optional<T>>`. A structural field is a child endpoint (EXPR-7). A whole struct can carry lists as `list_value`, tuples as `tuple_value` (hgraph's structural bundle of the positions) and supported set and dictionary fields as hgraph's `Set` and `Map` value schemas (TYPE-9, `hglrt/structs.h`). |
+| Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate) where every field's form is the one hgraph's own mapping of the aggregate gives it: a `TS` of the field's C++ type, or a nested struct's `NativeTSB`. Otherwise it is the explicit `NominalTSB` of each field's own form: where a field is optional, atomic (its `TS<S>` written explicitly), a list, a tuple, a window, a set or a dictionary, or a nested struct that is itself a `NominalTSB`, which so propagates to every struct that holds it (`structs.rs`, `Structs::schema`). A generic struct applied to an atomic struct, and a struct that holds one, is the `NominalTSB` of a `HeldNominalBundle` of its aggregate, since hgraph takes one set of field forms for a bundle's own name. A tuple is an `UnNamedTSB` of its positions, `atomic<S>` is a `TS<S>`, and a nullable is a `TS<Optional<T>>`. A structural field is a child endpoint (EXPR-7). A whole struct can carry lists as `list_value`, tuples as `tuple_value` (hgraph's structural bundle of the positions) and set and dictionary fields as hgraph's `Set` and `Map` value schemas (TYPE-9, `hglrt/structs.h`). |
 | Temporal list, fixed list | hgraph's `TSL<S>` and `TSL<S, N>`, including `TSL<S, 0>`. The fixed-zero publisher marks an empty delta on the first write and after invalidation (`hglrt/list_endpoints.h`, TIME-7) |
 | Node | A struct with `eval`, `start` and `stop`, in its module's unit, and a wiring function, in its header, that wires it: other units call the wiring function and instantiate none of hgraph's templates of the node. A handler header is the input's declared activity and validity; handlers are tested in source order. State and cache are one generated struct for each node |
 | Graph | A struct with static `compose` over `Wiring&` and typed ports, calling the wiring functions of what it wires, and a wiring function as a node has. hgraph interns identical nodes and compares native Float zero signs directly and inside nominal bundles and native tuples and fixed lists. Nodes with opaque configurations that can hold a float use separate wiring (NUM-2) |
@@ -379,8 +379,8 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
-`hglrt/connector.h`, `hglrt/collections.h` and `hglrt/service_ids.h`, stay where
-they are. Native adaptors are of format 1: each release that wrote it without them
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
+`hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
@@ -541,9 +541,9 @@ interning, directly and inside nominal bundles
 tuples, fixed lists and their nullables
 ([hgraph 2000](https://github.com/hhenson/hgraph/issues/2000)).
 Opaque HGL configurations such as unsized lists, sets, dictionaries,
-nullable scalars and non-bundled structs can still hide their floats from
-that comparison, on their own or as a part of a tuple or fixed list, so
-their nodes use unique wiring.
+nullable scalars, non-bundled structs and structs with a `result` can
+still hide their floats from that comparison, on their own or as a part of
+a tuple or fixed list, so their nodes use unique wiring.
 
 | Issue | In hgraph | Here |
 | --- | --- | --- |

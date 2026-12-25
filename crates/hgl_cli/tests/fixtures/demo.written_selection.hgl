@@ -1,0 +1,189 @@
+# eval-run: compiler, 17 tests: which candidate or definition this compiler emits for what a call writes
+module demo.written_selection
+
+# GEN-7e, FN-17: each instance selects the candidate of an operator given by
+# name, bare and with its generic argument written (#464).
+
+operator helper<T>(value: T) -> i64
+impl const fn helper<T>(value: T) -> i64 => 5
+impl const fn helper(value: i64) -> i64 => 1
+
+const fn apply<T>(f: const fn(T) -> i64, v: T) -> i64 => f(v)
+fn wire<T>(f: fn(T) -> i64, v: T) -> i64 => f(v)
+
+const fn value_bare<T>(v: T) -> i64 => apply(helper, v)
+const fn value_written<T>(v: T) -> i64 => apply(helper<T>, v)
+fn node_bare<T>(v: T) -> i64 { when modified(v) { return apply(helper, v) } }
+fn node_written<T>(v: T) -> i64 { when modified(v) { return apply(helper<T>, v) } }
+fn graph_bare<T>(v: T) -> i64 => wire(helper, v)
+fn graph_written<T>(v: T) -> i64 => wire(helper<T>, v)
+
+test a_value_function_selects_for_its_instance {
+    assert value_bare(3) == 1
+    assert value_bare("s") == 5
+    assert value_written(3) == 1
+    assert value_written("s") == 5
+}
+test a_node_selects_for_its_instance {
+    assert eval node_bare(v: [3]) == [1]
+    assert eval node_bare(v: ["s"]) == [5]
+    assert eval node_written(v: [3]) == [1]
+    assert eval node_written(v: ["s"]) == [5]
+}
+test a_graph_selects_for_its_instance {
+    assert eval graph_bare(v: [3]) == [1]
+    assert eval graph_bare(v: ["s"]) == [5]
+    assert eval graph_written(v: [3]) == [1]
+    assert eval graph_written(v: ["s"]) == [5]
+}
+
+# FN-4: an operand whose type only its place says (#666).
+
+const fn doubled(value: i64) -> i64 => value * 2
+fn doubled(value: i64) -> i64 => value * 3
+const fn two(a: i64, b: i64) -> i64 => a + b
+fn two(a: i64, b: i64) -> i64 => a * 100 + b
+operator made<R>() -> R
+impl const fn made() -> i64 => 21
+impl const fn made() -> f64 => 2.5
+operator live<R>(t: i64) -> R
+impl fn live(t: i64) -> i64 => t
+impl fn live(t: i64) -> f64 => 2.5
+
+fn constant(t: i64) -> i64 => t + doubled(made())
+fn nested(t: i64) -> i64 => t + doubled(doubled(made()))
+fn connection(t: i64) -> i64 => doubled(live(t))
+fn beside(t: i64) -> i64 => two(made(), t)
+
+test an_all_scalar_call_takes_the_value_definition {
+    assert eval constant(t: [1]) == [43]
+    assert eval nested(t: [1]) == [85]
+}
+test a_connection_takes_the_temporal_definition {
+    assert eval connection(t: [1]) == [3]
+    assert eval beside(t: [1]) == [2101]
+}
+
+# FN-4, FN-17: only the value definition is called here, so the requirement in
+# the temporal one's body is not asked of a `str`.
+
+struct Only<T> requires T == i64 { x: i64 }
+const fn late<T>() -> i64 => Only<T>(x: 17).x
+const fn pair<T>(x: T, g: const fn(i64) -> i64) -> i64 => g(2)
+fn pair<T>(x: T, g: fn(i64) -> i64) -> i64 => late<T>()
+const fn text(n: i64) -> str => "value"
+fn receive(f: const fn(i64) -> str, t: i64) -> i64 => t + pair(f(1), fn(n) => n + 1)
+fn received(t: i64) -> i64 => receive(text, t)
+
+test a_callbacks_result_beside_an_anonymous_callback {
+    assert eval received(t: [2]) == [5]
+}
+
+# GEN-6g: the candidate's own default, and the operator's where it has none
+# (#1361).
+
+operator allowance{margin: i64 = 2}(base: i64) -> i64
+impl const fn allowance{margin: i64 = 5}(base: i64) -> i64 => base + margin
+operator inherited{margin: i64 = 2}(base: i64) -> i64
+impl const fn inherited{margin: i64}(base: i64) -> i64 => base + margin
+operator wired{margin: i64 = 2}(base: i64) -> i64
+impl fn wired{margin: i64 = 5}(base: i64) -> i64 => base + margin
+operator replaced<T>{fallback: T = 1}(value: T) -> T
+impl const fn replaced<T>{fallback: T = 4}(value: T) -> T requires T in {i64, f64} => fallback
+const fn inside<T>(v: T) -> T requires T in {i64, f64} => replaced(v)
+
+fn lifted_default(base: i64) -> i64 => allowance(base)
+fn wired_default(base: i64) -> i64 => wired(base)
+
+test a_candidates_default_is_its_own {
+    assert allowance(0) == 5
+    assert allowance{margin: 8}(0) == 8
+    assert inherited(0) == 2
+}
+test a_generic_candidates_default_is_its_own {
+    assert replaced(7) == 4
+    assert replaced(1.5) == 4.0
+    assert inside(1.5) == 4.0
+}
+test a_graph_takes_the_candidates_default {
+    assert eval lifted_default(base: [1, 2]) == [6, 7]
+    assert eval wired_default(base: [1]) == [6]
+}
+
+# GEN-8c, GEN-8d: a value written after the name (#1362).
+
+operator cost<const rate: i64>(spools: i64) -> i64
+impl const fn cost<const rate: i64 = 11>(spools: i64) -> i64 => spools * rate
+operator plain<const rate: i64>(spools: i64) -> i64
+impl const fn plain<const rate: i64>(spools: i64) -> i64 => spools * rate
+const fn passed_on<const n: i64>() -> i64 => cost<n>(5)
+fn priced(spools: i64) -> i64 => cost<3>(spools)
+
+test a_value_after_the_name_is_the_candidates {
+    assert cost<3>(5) == 15
+    assert cost(5, rate: 3) == 15
+    assert plain<3>(5) == 15
+    assert plain(5, rate: 3) == 15
+}
+test a_value_passed_on_is_the_candidates {
+    assert passed_on<3>() == 15
+    assert eval priced(spools: [5]) == [15]
+}
+
+# EXPR-5, GEN-8: a written generic types a literal before ranking (#974).
+
+operator pick<T>(value: T) -> i64
+impl const fn pick(value: i64) -> i64 => 1
+impl const fn pick(value: f64) -> i64 => 2
+const fn branch(q: bool) -> i64 => pick<f64>(if q { 1 } else { 2 })
+
+test a_written_generic_types_a_literal {
+    assert pick<f64>(7) == 2
+    assert pick<f64>(-7) == 2
+    assert pick<f64>({ 7 }) == 2
+    assert branch(true) == 2
+}
+test an_unwritten_generic_leaves_a_literal {
+    assert pick(7) == 1
+    assert pick<i64>(7) == 1
+}
+test a_typed_argument_is_its_own {
+    let value: f64 = 7
+    assert pick<f64>(value) == 2
+    assert pick(value) == 2
+}
+
+# GEN-5h, GEN-6b.4: it types no literal of a parameter that does not name it.
+
+operator tag<T>(flag: T, x: f64) -> i64
+impl const fn tag(flag: bool, x: any) -> i64 => 1
+impl const fn tag(flag: bool, x: f64) -> i64 => 2
+
+test an_unrelated_literal_stays_one {
+    assert tag<bool>(true, 7) == 1
+    assert tag(true, 7) == 1
+}
+
+# GEN-5k: a conditional with a nullable branch is taken whole.
+
+operator held<T>(x: T) -> i64
+impl const fn held(x: f64?) -> i64 => 1
+impl const fn held(x: f64) -> i64 => 2
+const fn probe(q: bool, r: bool, v: f64?) -> i64 =>
+    held<f64?>(if q { v } else { if r { 7 } else { 2.0 } })
+
+test a_nullable_branch_is_kept {
+    assert probe(true, false, null) == 1
+    assert probe(false, true, null) == 1
+}
+
+# EXPR-5, GEN-8c: a value after the name has the type the operator declares.
+
+operator score<const rate: f64>(x: bool) -> i64
+impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => 1
+impl const fn score(x: any) -> i64 => 2
+
+test a_value_after_the_name_has_its_declared_type {
+    assert score<1>(true) == 1
+    assert score<1.0>(true) == 1
+}

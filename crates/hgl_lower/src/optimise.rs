@@ -33,7 +33,7 @@ impl Optimisations {
 
     /// The pieces to append in place for a `str` variable's `+=` (TYPE-1,
     /// EXPR-3). More than one piece means the target can skip concatenation.
-    /// With no plan, the original compound assignment preserves its reads.
+    /// The target is read after every piece is evaluated (EXPR-18).
     pub fn text_append<'s>(&self, program: &Program, statement: &'s Stmt) -> Option<Vec<&'s Expr>> {
         let Stmt::Assign {
             local,
@@ -67,11 +67,10 @@ impl Optimisations {
                 parts.push(part);
             } else {
                 // Evaluate an alias or nontrivial expression as a single
-                // RHS before appending. A block can write the target itself,
-                // so keep the original read-before-RHS assignment there.
-                let mut has_statements = false;
-                rhs.walk_nodes(&mut |node| has_statements |= matches!(node, Node::Statement(_)));
-                return (!has_statements).then(|| vec![rhs]);
+                // RHS before appending. A block can write the target itself:
+                // the append is then to what the target holds after it
+                // (EXPR-18).
+                return Some(vec![rhs]);
             }
         }
         Some(parts)

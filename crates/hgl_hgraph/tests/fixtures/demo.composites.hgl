@@ -438,8 +438,9 @@ test a_failing_value_adds_no_key {
     assert rows == [["a": 1]]
 }
 
-# EXPR-2: a dictionary's place is checked before its key is evaluated.
-test a_dictionarys_place_comes_before_its_key {
+# GEN-20a, FN-15: a dictionary's place is looked up after its key and
+# the value.
+test a_dictionarys_place_comes_after_its_key {
     var rows: list<dict<str, i64>> = [["a": 1]]
     var seen = 0
     assert raises("value.index_out_of_range") {
@@ -448,13 +449,36 @@ test a_dictionarys_place_comes_before_its_key {
             "b"
         }] = 1
     }
-    assert seen == 0
+    assert seen == 1
     let names: dict<str, str> = ["a": "b"]
-    assert raises("value.index_out_of_range") {
+    assert raises("value.missing_key") {
         rows[5][names["missing"]] = 1
     }
     rows[0][names["a"]] = 2
     assert rows == [["a": 1, "b": 2]]
+    var shelves: dict<str, list<i64>> = []
+    shelves["q"][0] = {
+        shelves["q"] = [1, 2]
+        5
+    }
+    assert shelves == ["q": [5, 2]]
+}
+
+# EXPR-18: a compound assignment reads an entry after its right operand.
+test an_entry_is_read_after_the_right_operand {
+    var book: dict<str, i64> = ["a": 1]
+    let zero = 0
+    assert raises("numeric.division_by_zero") {
+        book["b"] += 10 // zero
+    }
+    assert raises("value.missing_key") {
+        book["b"] += 10 // 1
+    }
+    book["b"] += {
+        book["b"] = 3
+        4
+    }
+    assert book == ["a": 1, "b": 7]
 }
 
 test deltas_are_values {
@@ -505,7 +529,7 @@ test bits_are_held_as_they_were_read {
 
 test a_var_place_is_taken_where_the_call_is_made {
     assert bump_after_growth() == [1, 30]
-    # EXPR-2: the list's place is checked before a later index runs.
+    # FN-15: the list's place is looked up after a later index runs.
     var rows = [[1]]
     var seen = 0
     assert raises("value.index_out_of_range") {
@@ -514,7 +538,7 @@ test a_var_place_is_taken_where_the_call_is_made {
             0
         }], 1)
     }
-    assert seen == 0
+    assert seen == 1
 }
 
 test a_nullable_delta_is_no_nullable {
