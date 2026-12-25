@@ -18,6 +18,7 @@ use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
@@ -2269,13 +2270,14 @@ impl<'a> Typer<'a> {
     /// and each is known before any argument is held to its place. A pack
     /// that is settled only later is read again by the caller.
     fn settle_defaults(
-        &self,
+        &mut self,
         places: &Places,
         given: &GivenArguments,
         late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) -> Omitted {
-        let packs = self.read_packs(places, given, found);
+        let probed = self.probe_packs(places, given, found);
+        let packs = self.read_packs(places, given, &probed, found);
         let mut late = late.clone();
         // GEN-12: in a generic graph the instance settles the rest of an
         // argument that is not whole here, `ok(chosen)`, and that decides.
@@ -2300,12 +2302,63 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// Reads what is given to the packs of types, which no other argument
+    /// needs before its place, where an `any` may bind from it a parameter
+    /// that would otherwise take its default (GEN-2d, GEN-10b). Each reading
+    /// is taken back: only its type is used. One entry for each argument.
+    fn probe_packs(
+        &mut self,
+        places: &Places,
+        given: &GivenArguments,
+        found: &[Option<Argument>],
+    ) -> Vec<Option<Expr>> {
+        let mut probed = vec![None; given.assigned.len()];
+        let defaulting = (places.defaults.iter().zip(found))
+            .any(|(default, found)| default.is_some() && found.is_none());
+        if !defaulting || !quantifiers::may_bind(self.env.program, places.declaration) {
+            return probed;
+        }
+        for (position, entry) in given.assigned.iter().enumerate() {
+            let Some(index) = entry.slot else {
+                continue;
+            };
+            let slot = &places.slots[index];
+            if slot.type_pack.is_none()
+                || given.values[position].is_some()
+                || takes_its_type(&entry.value)
+                || !self.may_reread()
+            {
+                continue;
+            }
+            let mark = self.mark();
+            let value = if matches!(places.patterns[index], Type::Trace { .. }) {
+                let slot = Slot {
+                    ty: trace_input_type(Type::Unknown),
+                    ..*slot
+                };
+                let place = Some((&slot, true));
+                self.argument(Some(index), &entry.value, place, Takes::Parameters)
+                    .value
+            } else if matches!(slot.ty, Type::Endpoint(_)) {
+                let place = Type::Endpoint(Box::new(Type::Unknown));
+                self.read_at_place(places, &entry.value, &place)
+            } else {
+                self.read_source(&entry.value, None)
+            };
+            if self.take_back(mark, false) {
+                probed[position] = Some(value);
+            }
+        }
+        probed
+    }
+
     /// The packs whose every type the values read so far give, for a
     /// positive `any` to bind from before a default is taken (GEN-10b).
     fn read_packs(
         &self,
         places: &Places,
         given: &GivenArguments,
+        probed: &[Option<Expr>],
         found: &[Option<Argument>],
     ) -> Vec<hir::TypePackArgument> {
         let mut packs = Vec::new();
@@ -2313,28 +2366,41 @@ impl<'a> Typer<'a> {
             if !matches!(generic.kind, GenericKind::Pack { .. }) {
                 continue;
             }
+            // What a tuple given earlier says of the pack.
+            let captured = match &found[index] {
+                Some(Argument::Type(Type::Tuple(types))) => Some(types),
+                _ => None,
+            };
             let slot = (places.slots.iter()).position(|slot| slot.type_pack == Some(index));
             let entries: Option<Vec<_>> = if let Some(slot) = slot {
-                let of_pack = (given.assigned.iter().zip(&given.values))
-                    .filter(|(entry, _)| entry.slot == Some(slot));
-                of_pack
-                    .enumerate()
+                let values = (given.values.iter().zip(probed))
+                    .map(|(kept, probed)| kept.as_ref().or(probed.as_ref()));
+                let of_pack: Vec<_> = (given.assigned.iter().zip(values))
+                    .filter(|(entry, _)| entry.slot == Some(slot))
+                    .collect();
+                // GEN-2b: a tuple decides the width with the types.
+                let captured = captured.filter(|types| types.len() == of_pack.len());
+                (of_pack.into_iter().enumerate())
                     .map(|(position, (entry, value))| {
-                        let listed = places.slots[slot].listed;
-                        let ty = self.inferred_from(listed, value.as_ref()?, Takes::Parameters);
+                        let given = || {
+                            value.map(|value| {
+                                let evaluating = matches!(value.ty, Type::Trace { .. });
+                                self.pack_entry_type(&places.slots[slot], value, evaluating)
+                            })
+                        };
+                        // A list written out takes its size from the tuple.
+                        let captured = captured.map(|types| types[position].clone());
+                        let ty = captured.filter(whole).or_else(given)?;
                         let key = entry.pack.clone().map(|(_, key)| key);
                         Some((key.unwrap_or(hir::PackKey::Position(position)), ty))
                     })
                     .collect()
-            } else if let Some(Argument::Type(Type::Tuple(types))) = &found[index] {
-                let keyed = types.iter().enumerate();
-                Some(
-                    keyed
-                        .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
-                        .collect(),
-                )
             } else {
-                None
+                captured.map(|types| {
+                    (types.iter().enumerate())
+                        .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
+                        .collect()
+                })
             };
             if let Some(entries) = entries
                 && !given.computed
@@ -2344,6 +2410,22 @@ impl<'a> Typer<'a> {
             }
         }
         packs
+    }
+
+    /// The type that `value`, given to the pack declared at `slot`, adds to
+    /// it: what an endpoint carries, what a trace of an `eval` publishes, and
+    /// otherwise the type it is inferred from (FN-8, TST-5).
+    pub(super) fn pack_entry_type(&self, slot: &Slot, value: &Expr, evaluating: bool) -> Type {
+        if matches!(slot.ty, Type::Endpoint(_)) {
+            match &value.ty {
+                Type::Endpoint(payload) => payload.as_ref().clone(),
+                _ => Type::Unknown,
+            }
+        } else if evaluating {
+            trace_pack_type(&value.ty).cloned().unwrap_or(Type::Unknown)
+        } else {
+            self.inferred_from(slot.listed, value, Takes::Parameters)
+        }
     }
 
     /// Reads the callbacks whose parameters are a pack of the callable's,

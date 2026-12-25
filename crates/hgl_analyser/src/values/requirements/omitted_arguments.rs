@@ -65,19 +65,14 @@ impl Typer<'_> {
         (defaults, late): (&[Option<Constant>], &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
+        let held: Vec<Location> = generics
+            .iter()
+            .filter(|generic| !matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.at)
+            .filter(|at| late.contains(at))
+            .collect();
         let bind = |found: &mut [Option<Argument>]| {
-            let mut trial = found.to_vec();
-            self.bind_by_requirement(declaration, generics, packs, &mut trial);
-            let taken =
-                (generics.iter().zip(&*found).zip(&trial)).any(|((generic, found), trial)| {
-                    let ty = !matches!(generic.kind, GenericKind::Value(_));
-                    ty && late.contains(&generic.at) && found.is_none() && trial.is_some()
-                });
-            if taken {
-                self.generic_value_equalities(declaration, generics, found);
-            } else {
-                found.clone_from_slice(&trial);
-            }
+            self.bind_unheld(declaration, generics, (packs, &held), found);
         };
         let known: Vec<bool> = found.iter().map(Option::is_some).collect();
         bind(found);
@@ -139,6 +134,17 @@ impl Typer<'_> {
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
+        self.bind_unheld(declaration, generics, (packs, &[]), found);
+    }
+
+    /// [`Typer::bind_by_requirement`], but for the types at `held`.
+    fn bind_unheld(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        found: &mut [Option<Argument>],
+    ) {
         let unresolved = |found: &[Option<Argument>]| {
             let missing = found.iter().filter(|argument| argument.is_none());
             missing.count()
@@ -148,7 +154,7 @@ impl Typer<'_> {
             if before == 0 {
                 break;
             }
-            quantifiers::bind(self.env.program, declaration, generics, packs, found);
+            quantifiers::bind_except(self.env.program, declaration, generics, packs, held, found);
             self.generic_value_equalities(declaration, generics, found);
             if unresolved(found) == before {
                 break;

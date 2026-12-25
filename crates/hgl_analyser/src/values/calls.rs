@@ -20,14 +20,14 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
-use hgl_source::Span;
+use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::expressions::ExpressionFit;
 use super::fit::{
     display_sized_type, not_null, open, placed, removes, unsized_at_sized_pattern, whole,
 };
-use super::held::{trace_input_type, trace_pack_type};
+use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
     infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
@@ -1843,17 +1843,8 @@ impl<'a> Typer<'a> {
                                     });
                             let ty = if let Some(ty) = fixed {
                                 ty.clone()
-                            } else if matches!(parameter.ty, Type::Endpoint(_)) {
-                                match &argument.value.ty {
-                                    Type::Endpoint(payload) => payload.as_ref().clone(),
-                                    _ => Type::Unknown,
-                                }
-                            } else if evaluating {
-                                trace_pack_type(&argument.value.ty)
-                                    .cloned()
-                                    .unwrap_or(Type::Unknown)
                             } else {
-                                self.inferred_from(listed, &argument.value, Takes::Parameters)
+                                self.pack_entry_type(parameter, &argument.value, evaluating)
                             };
                             let key = argument
                                 .pack
@@ -1960,7 +1951,7 @@ impl<'a> Typer<'a> {
                 }
             }
             let omitted = settle(self, &mut found);
-            let defaulted = omitted.defaults();
+            let mut defaulted = omitted.defaults();
             self.function_law_defaults(
                 (module, declaration),
                 signature,
@@ -1968,7 +1959,19 @@ impl<'a> Typer<'a> {
                 &defaulted,
                 &mut found,
             );
-            self.bind_by_requirement(callee, generics, &known_packs, &mut found);
+            // GEN-18: a law that the function given answers may complete a
+            // binding or another default, which wait for its value.
+            for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
+                if resolved
+                    && matches!(value, Some(Argument::Constant(constant))
+                        if matches!(constant.value, ConstantValue::Unknown))
+                {
+                    *value = None;
+                }
+            }
+            defaulted.extend(settle(self, &mut found).defaults());
+            defaulted.sort_unstable();
+            defaulted.dedup();
             self.generic_values(name, callee, generics, (&[], &defaulted), &mut found);
         }
 
@@ -3854,6 +3857,15 @@ fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
         .collect()
 }
 
+/// Where a construction by `name` with the fields of `list` is written.
+fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location {
+    if list.view().keyed() {
+        list.list_at()
+    } else {
+        Location::new(file, Span::new(name.span.start, list.span().end))
+    }
+}
+
 impl<'a> Typer<'a> {
     /// Reports the parameters of a struct, of `generics`, that its
     /// constructor `name` leaves unresolved (GEN-2, GEN-2e): nothing is
@@ -4104,7 +4116,16 @@ impl<'a> Typer<'a> {
                     && reopened.is_empty()
                     && self.results.diagnostics.len() == before
                 {
-                    reported = self.report_unresolved_construction(name, &read.generics, &found);
+                    // GEN-10b, ERR-9: an `any` known to be false is why, as
+                    // at a call, and not the parameter it leaves unresolved.
+                    reported = found.iter().any(Option::is_none)
+                        && self.pack_requires_rejects(
+                            construction_at(self.env.file, name, list),
+                            (module, declaration),
+                            &found,
+                            &type_packs,
+                        )
+                        || self.report_unresolved_construction(name, &read.generics, &found);
                 }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its
@@ -4143,11 +4164,7 @@ impl<'a> Typer<'a> {
         } = &ty
             && self.results.diagnostics.len() == before
         {
-            let at = if list.view().keyed() {
-                list.list_at()
-            } else {
-                Location::new(self.env.file, Span::new(name.span.start, list.span().end))
-            };
+            let at = construction_at(self.env.file, name, list);
             if inferring
                 && crate::key_types::check_struct_application(
                     self.env.program,

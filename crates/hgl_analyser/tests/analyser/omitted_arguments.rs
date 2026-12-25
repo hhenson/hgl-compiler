@@ -387,3 +387,154 @@ fn an_equality_with_a_zero_admits_both_zeros() {
         checked.report
     );
 }
+
+/// GEN-10b, ERR-9: a construction whose `requires` has an `any` known to be
+/// false is refused for that, and not for the parameter it leaves
+/// unresolved, as a call is.
+#[test]
+fn a_construction_whose_any_is_false_is_unmet() {
+    assert_reports(
+        concat!(
+            "struct Other { x: i64 }\n",
+            "struct Seen<S, const N: i64> requires any T in field_types(S) { T == list<i64, N> } { value: S }\n",
+            "const fn number() -> i64 {\n",
+            "    let a = Seen(value: 1)\n",
+            "    let b = Seen(value: Empty())\n",
+            "    let c = Seen(value: Other(x: 1))\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "m.hgl:10:13 constraint/requires.unmet GEN-3",
+            "m.hgl:11:13 constraint/requires.unmet GEN-3",
+            "m.hgl:12:13 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-2d, GEN-18: a law default is known from the function given. What the
+/// `requires` binds from it, and a default that names that, or names the law
+/// default itself, follow.
+#[test]
+fn a_law_default_completes_a_binding_and_a_dependent_default() {
+    assert_locals(
+        concat!(
+            "struct Tag<const B: bool> { v: i64 }\n",
+            "operator plus<T>(a: T, b: T) -> T properties<i64> { associative, commutative }\n",
+            "impl const fn plus(a: i64, b: i64) -> i64 => a + b\n",
+            "const fn bound<const assoc: bool = associative(op), const K: bool, const M: bool = K>(\n",
+            "    op: const fn(i64, i64) -> i64\n",
+            ") -> Tag<M> requires K == assoc => Tag<M>(v: 1)\n",
+            "const fn through<const assoc: bool = associative(op), const X: bool = assoc, const K: bool>(\n",
+            "    op: const fn(i64, i64) -> i64\n",
+            ") -> Tag<K> requires K == X => Tag<K>(v: 1)\n",
+            "const fn f() -> i64 {\n",
+            "    let a = bound(plus)\n",
+            "    let b = through(plus)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &["a: Tag<true>", "b: Tag<true>"],
+    );
+}
+
+/// GEN-12, GEN-2d: an argument that the instance settles holds back only the
+/// binding of what it may decide. `N` is bound beside it before its default,
+/// and the list written out is fitted to 5.
+#[test]
+fn a_late_argument_holds_back_no_other_binding() {
+    assert_reports(
+        concat!(
+            "operator predicate<T>(input: T) -> bool\n",
+            "impl const fn predicate<T>(input: T) -> bool => true\n",
+            "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+            "const fn g<U, S, const N: i64 = 3>(extra: result<U, str>, xs: S, ys: dict<str, list<f64, N>>) -> i64\n",
+            "    requires U == str && S == list<i64, N> => N\n",
+            "fn wrapper<T>(const input: T, xs: list<i64, 5>) -> i64 {\n",
+            "    let chosen = if predicate(input) { \"a\" }\n",
+            "    return g(ok(chosen), xs, {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n",
+            "}\n",
+            "fn run_it(xs: list<i64, 5>) -> i64 => wrapper(1, xs)\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-10b, GEN-2b: a pack that a tuple decides binds before a default where
+/// an argument given to the pack has no type of its own.
+#[test]
+fn a_tuple_decides_the_pack_of_an_argument_without_a_type() {
+    assert_locals(
+        concat!(
+            "const fn beside<const N: i64 = 3, ...Ts>(tag: tuple<...Ts>, first: list<f64, N>?, values: ...Ts) -> list<f64, N>?\n",
+            "    requires any T in types(Ts) { T == list<i64, N>? } => first\n",
+            "const fn listed<const N: i64 = 3, ...Ts>(tag: tuple<...Ts>, first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)\n",
+            "const fn sized<const N: i64 = 3, ...Ts>(tag: tuple<...Ts>, first: Size<N>, values: ...Ts) -> Size<N>\n",
+            "    requires any T in types(Ts) { T == list<i64, N>? } => first\n",
+            "const fn f(tag: tuple<list<i64, 5>?>, xs: list<i64, 5>) -> i64 {\n",
+            "    let a = beside(tag, null, null)\n",
+            "    let b = beside(tag, [1.0, 2.0, 3.0, 4.0, 5.0], null)\n",
+            "    let c = listed((xs,), {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, [1, 2, 3, 4, 5])\n",
+            "    let d = sized(tag, Size(v: 1), null)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "tag: tuple<list<i64, 5>?>",
+            "xs: list<i64, 5>",
+            "a: list<f64, 5>?",
+            "b: list<f64, 5>?",
+            "c: Size<5>",
+            "d: Size<5>",
+        ],
+    );
+}
+
+/// GEN-10b: so does an argument given to a pack that no tuple captures.
+#[test]
+fn a_pack_written_out_binds_before_a_default() {
+    assert_locals(
+        concat!(
+            "const fn beside<const N: i64 = 3, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)\n",
+            "const fn f(xs: list<i64, 5>) -> i64 {\n",
+            "    let a = beside({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &["xs: list<i64, 5>", "a: Size<5>"],
+    );
+}
+
+/// GEN-10b, FN-8: so does an endpoint given to one.
+#[test]
+fn an_endpoint_given_to_a_pack_binds_before_a_default() {
+    assert_reports(
+        concat!(
+            "native const fn inspect<const N: i64 = 3, ...As>(first: dict<str, list<f64, N>>, args: ...endpoint<As>) -> i64\n",
+            "    requires any T in types(As) { T == list<i64, N> }\n",
+            "fn read(xs: list<i64, 5>) -> i64 {\n",
+            "    when valid([]) { return inspect({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs) }\n",
+            "}\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-10b, FN-8: the pack of a parameter that takes endpoints holds what
+/// each carries, before a default as after it.
+#[test]
+fn a_trace_given_to_a_pack_binds_before_a_default() {
+    assert_reports(
+        concat!(
+            "fn sized<const N: i64 = 3, ...Ts>(first: list<i64, N>, values: ...Ts) -> list<i64, N>\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => first\n",
+            "test traces {\n",
+            "    let xs: list<i64, 5> = [1, 2, 3, 4, 5]\n",
+            "    assert eval sized([[1, 2, 3, 4, 5]], [xs]) == [xs]\n",
+            "}\n",
+        ),
+        &[],
+    );
+}

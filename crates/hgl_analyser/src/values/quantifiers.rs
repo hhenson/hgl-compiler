@@ -25,17 +25,45 @@ pub(super) fn bind(
     packs: &[TypePackArgument],
     found: &mut [Option<Argument>],
 ) {
+    bind_except(program, declaration, generics, packs, &[], found);
+}
+
+/// Whether a positive `any` of the `requires` of `declaration` may bind one
+/// of its parameters (GEN-10b).
+pub(super) fn may_bind(program: &Program, declaration: &Declaration) -> bool {
+    let Some(condition) = declaration.written_condition(program) else {
+        return false;
+    };
+    let mut conjuncts = Vec::new();
+    positive(&condition, &mut conjuncts);
+    conjuncts
+        .iter()
+        .any(|condition| condition.quantifier_name().is_some())
+}
+
+/// [`bind`], which leaves each parameter at one of `held` unresolved: what an
+/// argument still to settle may say of it comes first (GEN-12). A conjunct
+/// that would bind one binds nothing, and every other binds as it does.
+pub(super) fn bind_except(
+    program: &Program,
+    declaration: &Declaration,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+    held: &[Location],
+    found: &mut [Option<Argument>],
+) {
     let Some(condition) = declaration.written_condition(program) else {
         return;
     };
     let mut conjuncts = Vec::new();
     positive(&condition, &mut conjuncts);
     let types = PackTypes::new(generics, packs);
+    let known = (&types, held);
     for _ in 0..=generics.len() {
         let before = found.iter().filter(|argument| argument.is_some()).count();
         for condition in &conjuncts {
             if condition.relation() {
-                equality(program, condition, generics, &types, &[], found);
+                equality(program, condition, generics, known, &[], found);
                 continue;
             }
             let (Some(view), Some(body)) =
@@ -54,8 +82,8 @@ pub(super) fn bind(
             for argument in &elements {
                 // GEN-10: the body of an `any` may be a membership in
                 // a set of types, which binds as an equality does.
-                if equality(program, &body, generics, &types, &[(at, argument)], found)
-                    || membership(program, &body, generics, &types, &[(at, argument)], found)
+                if equality(program, &body, generics, known, &[(at, argument)], found)
+                    || membership(program, &body, generics, known, &[(at, argument)], found)
                 {
                     break;
                 }
@@ -138,7 +166,7 @@ fn equality(
     program: &Program,
     relation: &SourceUse,
     generics: &[GenericParameter],
-    packs: &PackTypes<'_>,
+    (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
@@ -203,7 +231,10 @@ fn equality(
     if names_parameter(&left) || names_parameter(&right) || same_type(&left, &right) != Some(true) {
         return false;
     }
-    found.clone_from_slice(&trial);
+    // One that is held is decided here by no element, a later one included.
+    if !held.contains(&unresolved[0]) {
+        found.clone_from_slice(&trial);
+    }
     true
 }
 
@@ -217,7 +248,7 @@ fn membership(
     program: &Program,
     relation: &SourceUse,
     generics: &[GenericParameter],
-    packs: &PackTypes<'_>,
+    (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &mut [Option<Argument>],
 ) -> bool {
@@ -295,7 +326,9 @@ fn membership(
                 {
                     continue;
                 }
-                found.clone_from_slice(&trial);
+                if !held.contains(&unresolved[0]) {
+                    found.clone_from_slice(&trial);
+                }
                 return true;
             }
             _ => {}
