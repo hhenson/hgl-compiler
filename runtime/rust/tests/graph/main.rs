@@ -5,10 +5,14 @@
 #![forbid(unsafe_code)]
 
 #[path = "../common/mod.rs"]
+#[macro_use]
+#[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
 mod drivers;
 mod ending;
 mod hooks;
+mod map_ends;
+mod maps;
 mod misuse;
 mod nodes;
 mod order;

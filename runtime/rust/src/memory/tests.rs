@@ -12,16 +12,19 @@
 #![deny(unsafe_code)]
 
 use std::convert::Infallible;
-use std::num::NonZeroU8;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use super::{
-    Called, Frame, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Start, Stored, Time,
+    Called, Frame, In, Layout, Link, Lower, Node, Off, Out, Records, Room, Slab, Stamped, Start,
+    Stored, Time,
 };
+use crate::dict::Dict;
 use crate::flow::{Flow, Job};
+use crate::hints::Hints;
+use crate::outer::{ABSENT, GONE, MOST_SPLITS, Split, Splits, Up};
 use crate::piece::Cx;
-use crate::sched::{FOREVER, Sched};
+use crate::sched::InstanceId;
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
 /// Values that a test places. Each `Drop` tells the test's thread.
@@ -89,7 +92,7 @@ mod values {
 
 /// Starts a frame with `inits`, none of which fails.
 fn start(layout: &Arc<Layout>, inits: impl FnOnce(&mut Start)) -> Frame {
-    let made = Frame::start(layout, |start| {
+    let made = Frame::start(layout, 1, |start| {
         inits(start);
         Ok::<(), Infallible>(())
     });
@@ -157,21 +160,11 @@ fn values_of_many_sizes_are_each_read_back() {
     assert_eq!(dropped(), [0]);
 }
 
-/// S10. The sums of a layout do not wrap: past 4 GiB it fails.
+/// S10. The sums of a layout do not wrap: past 4 GiB it fails. The head of the
+/// frame leaves no room for the fourth.
 #[test]
 fn a_layout_past_4_gib_fails() {
     let mut layout = Layout::new();
-    for _ in 0..4 {
-        layout.place::<Gibibyte>();
-    }
-    let message = panic_of(|| layout.place::<bool>());
-    assert!(
-        message.starts_with("the layout passes 4 GiB with `bool`"),
-        "{message}"
-    );
-
-    let mut layout = Layout::new();
-    layout.place::<bool>();
     for _ in 0..3 {
         layout.place::<Gibibyte>();
     }
@@ -224,19 +217,16 @@ fn an_offset_of_another_layout_panics() {
     let (child, of_child) = holding(4.0);
     assert_eq!(*child.read().at(of_child), 4.0);
     assert_eq!(panic_of(|| *parent.read().at(of_child)), OTHER_LAYOUT);
-    assert_eq!(
-        panic_of(|| parent.split(of_child).1.own(of_child)),
-        OTHER_LAYOUT
-    );
+    assert_eq!(panic_of(|| parent.write().split(of_child).1), OTHER_LAYOUT);
 }
 
 /// Two graphs of one shape have two layouts all the same.
 #[test]
 fn an_offset_of_an_equal_layout_panics() {
-    let (mut one, of_one) = holding(1);
+    let (mut one, _) = holding(1);
     let (_, of_two) = holding(2);
     assert_eq!(panic_of(|| *one.read().at(of_two)), OTHER_LAYOUT);
-    assert_eq!(panic_of(|| *one.split(of_one).1.own(of_two)), OTHER_LAYOUT);
+    assert_eq!(panic_of(|| *one.write().split(of_two).1), OTHER_LAYOUT);
     let mut layout = Layout::new();
     layout.place::<i64>();
     let layout = Arc::new(layout);
@@ -291,7 +281,7 @@ fn a_frame_drops_each_value_once_last_first() {
 #[test]
 fn an_init_that_fails_drops_what_was_made() {
     let (layout, [a, b, _]) = loud();
-    let failed = Frame::start(&layout, |start| {
+    let failed = Frame::start(&layout, 1, |start: &mut Start| {
         start.make(a, Loud(1));
         start.make(b, Loud(2));
         Err("no third")
@@ -326,7 +316,7 @@ fn a_start_that_fails_drops_only_what_it_made() {
     );
     let layout = Arc::new(layout);
     let dropped_after = |made| {
-        let failed = Frame::start(&layout, |start| {
+        let failed = Frame::start(&layout, 1, |start: &mut Start| {
             let mut steps: [&mut dyn FnMut(&mut Start); 4] = [
                 &mut |start| start.make(a, 1_i64),
                 &mut |start| start.make(b, Loud(2)),
@@ -361,7 +351,7 @@ fn a_drop_that_panics_leaks_the_rest() {
     assert_eq!(dropped(), [3, -2]);
 
     let failed = || {
-        Frame::start(&layout, |start| {
+        Frame::start(&layout, 1, |start: &mut Start| {
             start.make(a, Loud(1));
             start.make(b, Loud(-2));
             Err(())
@@ -375,7 +365,7 @@ fn a_drop_that_panics_leaks_the_rest() {
 #[test]
 fn an_assignment_drops_the_old_value() {
     let (mut frame, off) = holding(Loud(1));
-    *frame.split(off).1.own(off) = Loud(2);
+    *frame.write().split(off).1 = Loud(2);
     assert_eq!(dropped(), [1]);
     drop(frame);
     assert_eq!(dropped(), [2]);
@@ -389,7 +379,7 @@ fn two_frames_of_a_layout_own_their_values() {
     let layout = Arc::new(layout);
     let [one, mut two] =
         ["one", "two"].map(|text| start(&layout, |start| start.make(name, Text(text.to_owned()))));
-    two.split(name).1.own(name).0.push('!');
+    two.write().split(name).1.0.push('!');
     assert_eq!(one.read().at(name).0, "one");
     drop(one);
     assert_eq!(two.read().at(name).0, "two!");
@@ -399,8 +389,7 @@ fn two_frames_of_a_layout_own_their_values() {
 
 /// Runs a node that adds its input to its sum.
 fn add(input: Off<Stamped<f64>>, node: Off<Sum>, frame: &mut Frame, now: Time) {
-    let (lower, upper) = frame.split(node);
-    let own = upper.own(node);
+    let (lower, own) = frame.write().split(node);
     // The input is held while the node writes: the two do not overlap.
     let input = In::new(lower.at(input), now);
     let mut out = Out::new(&mut own.out, now);
@@ -426,11 +415,11 @@ fn three_nodes_read_below_and_write_their_own() {
         start.make(seen, Stamped::never(0));
     });
     for (now, value) in [(10, 1.5), (20, 2.0)] {
-        Out::new(frame.split(source).1.own(source), now).write(value);
+        Out::new(frame.write().split(source).1, now).write(value);
         add(source, sum, &mut frame, now);
-        let (lower, upper) = frame.split(seen);
+        let (lower, upper) = frame.write().split(seen);
         if In::new(&lower.at(sum).out, now).modified() {
-            let mut out = Out::new(upper.own(seen), now);
+            let mut out = Out::new(upper, now);
             let before = out.value().copied().unwrap_or(0);
             out.write(before + 1);
         }
@@ -454,13 +443,12 @@ fn a_split_at_each_place_sees_what_is_below() {
         start.make(b, 5);
         start.make(c, false);
     });
-    *frame.split(a).1.own(a) = false;
-    let (lower, upper) = frame.split(b);
-    let (below, own) = (lower.at(a), upper.own(b));
+    *frame.write().split(a).1 = false;
+    let (lower, upper) = frame.write().split(b);
+    let (below, own) = (lower.at(a), upper);
     *own += 1;
     assert_eq!((*below, *own), (false, 6));
-    let (lower, upper) = frame.split(c);
-    let own = upper.own(c);
+    let (lower, own) = frame.write().split(c);
     *own = true;
     assert_eq!((*lower.at(a), *lower.at(b), *own), (false, 6, true));
 }
@@ -473,13 +461,10 @@ fn a_read_at_or_above_the_split_panics() {
             start.make(off, Loud(id));
         }
     });
-    let (lower, upper) = frame.split(second);
-    assert_eq!(lower.at(first).0, 1);
+    let (lower, own) = frame.write().split(second);
+    assert_eq!((lower.at(first).0, own.0), (1, 2));
     assert_eq!(panic_of(|| lower.at(second).0), NOT_BELOW);
     assert_eq!(panic_of(|| lower.at(third).0), NOT_BELOW);
-    let own_only = "a node may take its own struct only";
-    assert_eq!(panic_of(|| upper.own(first).0), own_only);
-    assert_eq!(panic_of(|| frame.split(second).1.own(third).0), own_only);
 }
 
 /// S7. Threads may share a frame: what is in it may be read from both.
@@ -492,8 +477,7 @@ fn two_threads_read_one_split() {
         start.make(name, Text("shared".to_owned()));
         start.make(node, 0);
     });
-    let (lower, upper) = frame.split(node);
-    let own = upper.own(node);
+    let (lower, own) = frame.write().split(node);
     std::thread::scope(|scope| {
         let other = scope.spawn(move || lower.at(name).0.len());
         *own = 1;
@@ -531,9 +515,9 @@ fn two_nodes() -> (Frame, Off<Node<i64, Text>>, Off<Node<bool, Loud>>) {
 fn a_link_reads_the_output_of_a_node_below() {
     let (mut frame, first, second) = two_nodes();
     let link: Link<i64> = first.link();
-    let (lower, upper) = frame.split(second);
+    let (lower, upper) = frame.write().split(second);
     let input = In::new(lower.output(link), 10);
-    let own = upper.own(second);
+    let own = upper;
     // The reader writes while it holds its input.
     Out::new(&mut own.out, 10).write(input.value() == Some(&7));
     own.own.0 += 1;
@@ -550,7 +534,7 @@ fn a_link_reads_the_output_of_a_node_below() {
 #[test]
 fn a_link_at_or_above_the_split_panics() {
     let (mut frame, first, second) = two_nodes();
-    let (lower, _) = frame.split(first);
+    let (lower, _) = frame.write().split(first);
     assert_eq!(
         panic_of(|| lower.output(first.link()).value_is_there()),
         NOT_BELOW
@@ -610,11 +594,11 @@ impl Called for Token {
 /// What a call answers with, for the job of `run`.
 fn readers_of<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'p [u32] {
     let mut frame = start(&Arc::new(Layout::new()), |_| {});
-    let mut sched = Sched::new(1, FOREVER);
-    let mut cx = Cx::new(1, sched.number(), &mut sched);
-    match call(Job::Run(&mut frame, &mut cx)) {
+    let mut hints = Hints::new();
+    let mut cx = Cx::new(1, InstanceId(1), &mut hints, true);
+    match call(Job::Run(frame.write(), &mut cx)) {
         Flow::Ran(readers) => readers,
-        Flow::Idle | Flow::Fail(..) => panic!("each of them answers with its readers"),
+        Flow::Idle | Flow::Fail(_) | Flow::Waits => panic!("each of them answers with its readers"),
     }
 }
 
@@ -691,61 +675,331 @@ fn the_room_of_records_past_4_gib_panics() {
     assert_eq!(message, "the records of a plan take less than 4 GiB");
 }
 
-// --- The frame of a host ---
+// --- The graphs around ---
 
-const ONE_UP: NonZeroU8 = NonZeroU8::MIN;
-const TWO_UP: NonZeroU8 = ONE_UP.saturating_add(1);
+const NO_SPLITS: Splits<'static> = [Split::NONE; MOST_SPLITS];
 
-/// A host's frame: an input, and the node that holds the graph below.
-fn host(input: i64) -> (Frame, Off<i64>, Off<Loud>) {
+/// What a member sees of a host that sees `host` and splits nothing.
+fn up(host: Lower<'_>) -> Up<'_> {
+    Up {
+        host,
+        splits: &NO_SPLITS,
+        slots: &[],
+        first: false,
+        stops: false,
+        others: None,
+    }
+}
+
+/// A frame of an input, published at 10, and the node that holds the graph
+/// below.
+fn host(input: i64) -> (Frame, Link<i64>, Off<Loud>) {
     let mut layout = Layout::new();
     let (value, node) = (layout.place(), layout.place());
     let frame = start(&Arc::new(layout), |start| {
-        start.make(value, input);
+        let out = published(input);
+        start.make(value, Node { out, own: () });
         start.make(node, Loud(0));
     });
-    (frame, value, node)
+    (frame, value.link(), node)
 }
 
+/// A reader sees an output further up. It is new to it where its own graph
+/// started in this cycle, whatever is around.
 #[test]
 fn a_node_reads_the_frames_of_its_hosts() {
     let (mut root, of_root, root_node) = host(100);
     let (mut middle, of_middle, middle_node) = host(20);
     let (mut leaf, of_leaf, leaf_node) = host(3);
-    let (root_lower, root_upper) = root.split(root_node);
-    let (middle_lower, _) = middle.split(middle_node);
-    let middle_lower = middle_lower.held_by(&root_lower);
-    let (leaf_lower, leaf_upper) = leaf.split(leaf_node);
-    let leaf_lower = leaf_lower.held_by(&middle_lower);
-
+    let (lower, root_upper) = root.write().split(root_node);
+    let in_root = up(lower);
+    let (lower, _) = middle.write().inside(&in_root).split(middle_node);
+    for first in [false, true] {
+        let in_middle = Up { first, ..up(lower) };
+        let (lower, leaf_upper) = leaf.write().inside(&in_middle).split(leaf_node);
+        let own = lower.input(of_leaf, 12);
+        let one_up = lower.input(of_middle.inner(), 12);
+        let two_up = lower.input(of_root.inner().inner(), 12);
+        for (input, modified) in [(own, false), (one_up, first), (two_up, first)] {
+            assert_eq!((input.modified(), input.lost()), (modified, false));
+            let since = if modified { 12 } else { 10 };
+            assert_eq!(input.last_modified(), Some(since));
+        }
+        let sum = [own, one_up, two_up]
+            .into_iter()
+            .filter_map(|input| input.value());
+        leaf_upper.0 = sum.sum();
+        assert_eq!(leaf.read().at(leaf_node).0, 123);
+    }
     // The host's own struct is in use while the graph it holds runs.
-    root_upper.own(root_node).0 = 1;
-    let one_up = leaf_lower.at_host(of_middle.outer(ONE_UP));
-    let two_up = leaf_lower.at_host(of_root.outer(TWO_UP));
-    leaf_upper.own(leaf_node).0 = leaf_lower.at(of_leaf) + one_up + two_up;
-    assert_eq!(leaf.read().at(leaf_node).0, 123);
+    root_upper.0 = 1;
 }
 
 #[test]
-fn an_outer_offset_at_the_wrong_level_panics() {
+fn a_link_at_the_wrong_level_panics() {
     let (mut root, of_root, root_node) = host(1);
-    let (leaf, of_leaf, _) = host(2);
-    let (root_lower, _) = root.split(root_node);
-    let leaf_lower = leaf.read().held_by(&root_lower);
-    assert_eq!(*leaf_lower.at_host(of_root.outer(ONE_UP)), 1);
-    assert_eq!(
-        panic_of(|| *leaf_lower.at_host(of_leaf.outer(ONE_UP))),
-        OTHER_LAYOUT
-    );
-    // The host's own struct is not below its split.
-    assert_eq!(
-        panic_of(|| leaf_lower.at_host(root_node.outer(ONE_UP)).0),
-        NOT_BELOW
-    );
+    let (mut leaf, of_leaf, _) = host(2);
+    let (lower, _) = root.write().split(root_node);
+    let in_root = up(lower);
+    let leaf = leaf.write().inside(&in_root);
+    let lower = leaf.read();
+    let at = |link: Link<i64>| panic_of(|| lower.input(link, 12).valid());
+    assert!(lower.input(of_root.inner(), 12).valid());
+    assert_eq!(at(of_leaf.inner()), OTHER_LAYOUT);
+    assert_eq!(at(of_root), OTHER_LAYOUT);
     let no_host = "there is no host so many levels up";
+    assert_eq!(at(of_root.inner().inner()), no_host);
+}
+
+/// A member reads the entry of its key in a dictionary that its host splits.
+#[test]
+fn a_node_reads_the_entry_of_its_key() {
+    let mut layout = Layout::new();
+    let (dict, node) = (layout.place(), layout.place());
+    let mut root = start(&Arc::new(layout), |start| {
+        let out = Stamped::never(Dict::default());
+        start.make(dict, Node { out, own: () });
+        start.make(node, Loud(0));
+    });
+    // Slot 0 is key 7, and slot 1 key 8, which leaves at 12.
+    let mut out = |now, set: &dyn Fn(&mut Out<'_, Dict<i64>>)| {
+        let mut frame = root.write();
+        let place = &mut frame.again().split(dict).1.out;
+        set(&mut Out::new(place, now));
+    };
+    out(10, &|out| {
+        out.set(7, 70);
+        out.set(8, 80);
+    });
+    out(12, &|out| out.remove(8));
+
+    let (host, _) = root.write().split(node);
+    let split = Split::of(host.input(dict.link(), 12));
+    let splits = [split, Split::NONE];
+    let (leaf, ..) = self::host(0);
+    let seen = |splits: &Splits<'_>, slot, (first, stops), split| {
+        let in_root = Up {
+            splits,
+            slots: &[slot, slot],
+            first,
+            stops,
+            ..up(host)
+        };
+        let lower = leaf.read();
+        let lower = Lower {
+            up: Some(&in_root),
+            ..lower
+        };
+        let input = lower.input(dict.link().entry(split), 12);
+        let value = input.value().copied();
+        let since = input.last_modified();
+        (value, input.modified(), input.lost(), since)
+    };
+    let (none, lost) = ((None, false, false, None), (None, false, true, None));
+    let (runs, first, stops) = ((false, false), (true, false), (false, true));
+    let old = (Some(70), false, false, Some(10));
+    assert_eq!(seen(&splits, 0, runs, 0), old);
+    assert_eq!(seen(&splits, 0, stops, 0), old);
     assert_eq!(
-        panic_of(|| *leaf_lower.at_host(of_root.outer(TWO_UP))),
-        no_host
+        seen(&splits, 0, first, 0),
+        (Some(70), true, false, Some(12))
+    );
+    assert_eq!(seen(&splits, ABSENT, runs, 0), none);
+    assert_eq!(seen(&splits, GONE, runs, 0), lost);
+    assert_eq!(seen(&splits, GONE, first, 0), none);
+    // Its host did not get to see that the key left.
+    assert_eq!(seen(&splits, 1, stops, 0), lost);
+    // The dictionary itself was an entry and has left.
+    assert_eq!(seen(&splits, 0, runs, 1), lost);
+    assert_eq!(seen(&splits, 0, first, 1), none);
+}
+
+// --- The members of a host ---
+
+/// A slab of members with a number, a text, a flag and two loud values.
+struct Members {
+    slab: Slab,
+    count: Off<i64>,
+    name: Off<Text>,
+    first: Off<Loud>,
+    flag: Off<bool>,
+    second: Off<Loud>,
+}
+
+impl Members {
+    fn new() -> Self {
+        let mut layout = Layout::new();
+        layout.begin(2, 5);
+        let (count, name) = (layout.place(), layout.place());
+        let (first, flag, second) = (layout.place(), layout.place(), layout.place());
+        assert_eq!(*layout.owners(), [1, 2, 4]);
+        Members {
+            slab: Slab::new(Arc::new(layout)),
+            count,
+            name,
+            first,
+            flag,
+            second,
+        }
+    }
+
+    /// Starts a member whose loud values are `id` and one more. It fails after
+    /// so many values that own memory. Gives whether it was a copy.
+    fn start(&mut self, slot: u32, now: Time, id: i64, owners: usize) -> Result<bool, ()> {
+        let Members {
+            count,
+            name,
+            first,
+            flag,
+            second,
+            ..
+        } = *self;
+        let mut copied = false;
+        self.slab.start(slot, now, |start| {
+            copied = start.copied();
+            let steps: [&mut dyn FnMut(&mut Start); 5] = [
+                &mut |start| start.make(name, Text(id.to_string())),
+                &mut |start| start.make(first, Loud(id)),
+                &mut |start| start.make(second, Loud(id + 1)),
+                &mut |start| start.make(count, 5),
+                &mut |start| start.make(flag, true),
+            ];
+            let order: &[usize] = if copied { &[0, 1, 2] } else { &[3, 0, 1, 4, 2] };
+            let mut made = 0;
+            for step in order {
+                if *step < 3 {
+                    if made == owners {
+                        return Err(());
+                    }
+                    made += 1;
+                }
+                steps[*step](start);
+            }
+            Ok(())
+        })?;
+        Ok(copied)
+    }
+
+    fn count(&mut self, slot: u32) -> &mut i64 {
+        self.slab.one(slot).0.split(self.count).1
+    }
+
+    /// What a member holds: its number, its text and its flag.
+    fn read(&self, slot: u32) -> (i64, &str, bool) {
+        let all = self.slab.read(slot);
+        (
+            *all.at(self.count),
+            &all.at(self.name).0,
+            *all.at(self.flag),
+        )
+    }
+}
+
+/// Any slot can come first. The first member is made whole, and what a member
+/// does later is not in the next one.
+#[test]
+fn members_start_in_any_slot() {
+    let mut members = Members::new();
+    assert_eq!(members.start(70, 10, 100, 3), Ok(false));
+    *members.count(70) = 6;
+    members.slab.one(70).0.due()[1] = 9;
+    for (slot, id) in [(3, 200), (0, 300), (200, 400)] {
+        assert_eq!(members.start(slot, 20, id, 3), Ok(true));
+        assert_eq!(members.read(slot), (5, &*id.to_string(), true));
+        let mut frame = members.slab.one(slot).0;
+        assert_eq!((frame.started(), &*frame.due()), (20, &[0, 0][..]));
+    }
+    // It did not move, nor change.
+    assert_eq!(members.read(70), (6, "100", true));
+    let mut frame = members.slab.one(70).0;
+    assert_eq!((frame.started(), &*frame.due()), (10, &[0, 9][..]));
+
+    assert_eq!(
+        [1, 71, 5000].map(|slot| members.slab.holds(slot)),
+        [false; 3]
+    );
+    let twice = panic_of(|| members.start(3, 20, 0, 3));
+    assert_eq!(twice, "a slot holds one frame");
+    let empty = "the slot holds no frame";
+    assert_eq!(panic_of(|| members.read(1).0), empty);
+    assert_eq!(panic_of(|| *members.count(1)), empty);
+    assert_eq!(panic_of(|| members.slab.clear(71)), empty);
+
+    assert_eq!(dropped(), []);
+    members.slab.clear(3);
+    assert_eq!(dropped(), [201, 200]);
+    // The slot is used again.
+    assert_eq!(members.start(3, 30, 500, 3), Ok(true));
+    assert_eq!(members.read(3), (5, "500", true));
+    drop(members);
+    assert_eq!(dropped(), [301, 300, 501, 500, 101, 100, 401, 400]);
+}
+
+/// A member that cannot be made leaves its slot empty, and drops what was made
+/// of it: the first one, of which there is no image then, and a copy.
+#[test]
+fn a_member_that_fails_drops_what_was_made() {
+    let mut members = Members::new();
+    for (owners, left) in [&[][..], &[], &[10]].into_iter().enumerate() {
+        assert_eq!(members.start(0, 10, 10, owners), Err(()));
+        assert_eq!(dropped(), left);
+        assert!(!members.slab.holds(0));
+    }
+    assert_eq!(members.start(1, 10, 20, 3), Ok(false));
+    for (owners, left) in [&[][..], &[], &[10]].into_iter().enumerate() {
+        assert_eq!(members.start(0, 10, 10, owners), Err(()));
+        assert_eq!(dropped(), left);
+        assert!(!members.slab.holds(0));
+    }
+    assert_eq!(members.start(0, 10, 10, 3), Ok(true));
+    assert_eq!(members.read(0), (5, "10", true));
+    drop(members);
+    assert_eq!(dropped(), [11, 10, 21, 20]);
+}
+
+/// While a member is written, the graphs in it read the other members, however
+/// far in they are. The one that is written is refused.
+#[test]
+fn one_member_is_written_while_others_are_read() {
+    let mut members = Members::new();
+    for slot in 0..70 {
+        members
+            .start(slot, 10, i64::from(slot), 3)
+            .expect("it starts");
+    }
+    let (count, flag) = (members.count, members.flag);
+    let (root, ..) = host(0);
+    let (mut inner, _, inner_node) = host(0);
+    let (mut leaf, _, leaf_node) = host(0);
+
+    let (frame, others) = members.slab.one(3);
+    let in_root = Up {
+        others: Some(others),
+        ..up(root.read())
+    };
+    let (lower, upper) = frame.inside(&in_root).split(flag);
+    let in_member = up(lower);
+    let (lower, _) = inner.write().inside(&in_member).split(inner_node);
+    let in_inner = up(lower);
+    let (lower, leaf_upper) = leaf.write().inside(&in_inner).split(leaf_node);
+
+    // From the leaf: its host, that one's host, and the member's host.
+    fn host_of<'c>(lower: &Lower<'c>) -> Lower<'c> {
+        lower.up.expect("a host").host
+    }
+    let around = host_of(&host_of(&lower)).up.expect("a host");
+    let others = around.others.expect("the other members");
+    let (flag, own) = (upper, leaf_upper);
+    for slot in [0, 2, 4, 69] {
+        *flag = !*flag;
+        own.0 += others.read(slot).at(count);
+    }
+    assert_eq!((*flag, own.0), (true, 20));
+    let refused = "no member reads the frame that runs";
+    assert_eq!(panic_of(|| *others.read(3).at(count)), refused);
+    assert_eq!(
+        panic_of(|| *others.read(70).at(count)),
+        "the slot holds no frame"
     );
 }
 

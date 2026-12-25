@@ -9,16 +9,22 @@
 //! It is made in two passes over the nodes, in the order of memory. The first
 //! places them and counts the bytes of their records. The second makes the
 //! records, in one block.
+//!
+//! The members of a `map` have a plan of their own, made with the record of
+//! the `map`. What such a graph reads of those around comes in at its ports.
 
 use std::any::Any;
 use std::sync::Arc;
 
+use crate::due::Levels;
+use crate::failure::{Failure, Phase};
 use crate::flow::{Flow, Job};
 use crate::memory::{
     Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time, Wakes,
 };
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
-use crate::wiring::{AnyLink, Edge, Graph, NodeId, Storage, Wiring};
+use crate::views::News;
+use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
 const UNUSED: u32 = u32::MAX;
@@ -28,12 +34,45 @@ pub struct Plan {
     pub(crate) layout: Arc<Layout>,
     /// One for each node, added in the order of memory and sorted by `seq`.
     pub(crate) records: Records,
+    /// How the due words of a frame lie.
+    pub(crate) levels: Levels,
+    /// The nodes whose value owns memory, by their place in memory. A frame
+    /// that is a copy of another has these alone made anew.
+    pub(crate) owners: Box<[u32]>,
     /// The nodes with a `start` and those with a `stop`, by `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
     result: Option<AnyLink>,
+    /// The readers of each port, in the order in which the ports were wired.
+    pub(crate) ports: Box<[Hearers]>,
+    /// The node that holds a member's key, if one reads it.
+    pub(crate) key: Option<KeyNode>,
+}
+
+/// The nodes that hear what happens at one port, by `seq`.
+pub(crate) struct Hearers {
+    all: Box<[u32]>,
+    /// How many of them, the first ones, hear also of keys without a value.
+    splitters: usize,
+}
+
+impl Hearers {
+    /// Those that such news wakes.
+    pub(crate) fn hearing(&self, news: News) -> &[u32] {
+        match news {
+            News::None => &[],
+            News::Keys => &self.all[..self.splitters],
+            News::Value => &self.all,
+        }
+    }
+}
+
+/// Where a member's key lies, and who reads it.
+pub(crate) struct KeyNode {
+    pub(crate) at: Off<Node<i64, ()>>,
+    pub(crate) readers: Box<[u32]>,
 }
 
 impl Plan {
@@ -86,22 +125,25 @@ impl<P: Piece> Record<P> {
 impl<P: Piece> Called for Record<P> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         let Record { at, links, consts } = self;
-        let mut changed = false;
+        let (mut changed, mut phase) = (false, Phase::Run);
         let done = match job {
-            Job::Init(start) => P::init(consts).map(|own| {
-                let out = Stamped::never(P::Out::default());
-                start.make(*at, Node { out, own });
-            }),
+            Job::Init(start) => {
+                phase = Phase::Init;
+                P::init(consts).map(|own| {
+                    let out = Stamped::never(P::Out::default());
+                    start.make(*at, Node { out, own });
+                })
+            }
             Job::Start(frame, cx) => {
-                let own = &mut frame.split(*at).1.own(*at).own;
+                let own = &mut frame.split(*at).1.own;
+                phase = Phase::Start;
                 let done = own.start(consts, cx);
                 // The start itself is a time to wake at (CAP-4). In the cycle
                 // that is under way it needs no hint: the node is due.
                 let now = cx.now();
                 let wakes = own.wakes();
-                cx.woken = done.is_ok()
-                    && cx.in_cycle()
-                    && wakes.is_some_and(|wakes| wakes.pending == now);
+                cx.woken =
+                    done.is_ok() && cx.in_cycle && wakes.is_some_and(|wakes| wakes.pending == now);
                 if !cx.woken {
                     after(own, &done, now, cx);
                 }
@@ -110,9 +152,8 @@ impl<P: Piece> Called for Record<P> {
             Job::Run(frame, cx) => {
                 // All that the node reads lies below it, and only its own
                 // struct is exclusive.
-                let (lower, upper) = frame.split(*at);
+                let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                let Node { out, own } = upper.own(*at);
                 let mut out = Out::new(out, cx.now());
                 if let Some(wakes) = own.wakes() {
                     wakes.before(cx.now());
@@ -123,9 +164,9 @@ impl<P: Piece> Called for Record<P> {
                 done
             }
             Job::Stop(frame, cx) => {
-                let (lower, upper) = frame.split(*at);
+                phase = Phase::Stop;
+                let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                let Node { out, own } = upper.own(*at);
                 if let Some(wakes) = own.wakes() {
                     // A panic may have left the mark of a delivery.
                     *wakes = Wakes::new();
@@ -133,7 +174,7 @@ impl<P: Piece> Called for Record<P> {
                 own.stop(consts, inputs, In::new(out, cx.now()), cx)
             }
             Job::Find(frame, hint, found) => {
-                if let Some(wakes) = frame.split(*at).1.own(*at).own.wakes() {
+                if let Some(wakes) = frame.split(*at).1.own.wakes() {
                     *found = wakes.find(hint);
                 }
                 Ok(())
@@ -144,7 +185,7 @@ impl<P: Piece> Called for Record<P> {
             }
         };
         match done {
-            Err(fault) => Flow::Fail(fault, P::DESC),
+            Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, phase))),
             Ok(()) if changed => Flow::Ran(readers),
             Ok(()) => Flow::Idle,
         }
@@ -173,9 +214,16 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         sinks,
         result,
         storage,
+        outer,
+        ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
-    let used = used(&graph, ends);
+    let mut used = used(&graph, ends);
+    let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
+    // They have readers and nothing else.
+    for port in ports {
+        used[port.node as usize] = false;
+    }
     let (seqs, count) = by_rank(&graph, &used);
     let readers = Readers::new(&graph, &used);
     let order = match storage {
@@ -185,7 +233,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     let (mut starts, mut stops) = (Vec::new(), Vec::new());
     let mut room = Room::default();
-    layout.reserve(count);
+    let levels = Levels::new(count);
+    layout.begin(levels.words(), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = readers.woken(node).count();
@@ -203,9 +252,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let mut places = vec![0; count];
     let mut woken = Vec::new();
     for (&node, place) in order.iter().zip(0..) {
-        woken.clear();
-        woken.extend(readers.woken(node).map(|reader| seqs[reader as usize]));
-        kinds.record(&graph, node, &woken, &mut records);
+        let heard = readers.hear(node, &seqs, &mut woken);
+        kinds.record(&graph, node, heard, &mut records);
         places[seqs[node as usize] as usize] = place;
     }
     records.sort(&places);
@@ -216,19 +264,37 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         let node = &graph.nodes[result.node as usize];
         (result.link)(&kinds, node)
     });
+    let ports = ports.iter().map(|port| {
+        let Heard { all, splitters } = readers.hear(port.node, &seqs, &mut woken);
+        let all = all.into();
+        Hearers { all, splitters }
+    });
+    let ports = ports.collect();
+    let key = outer.as_ref().and_then(|outer| outer.key);
+    let key = key
+        .map(|key| key.node().index)
+        .filter(|key| used[*key as usize]);
+    let key = key.map(|key| KeyNode {
+        at: kinds.key(),
+        readers: readers.hear(key, &seqs, &mut woken).all.into(),
+    });
     Plan {
+        owners: layout.owners(),
         layout: Arc::new(layout),
         records,
+        levels,
         starts: starts.into(),
         stops: stops.into(),
         seqs: seqs.into(),
         result,
+        ports,
+        key,
     }
 }
 
 /// Which nodes the graph uses: `ends`, and all that they read, directly or
 /// through others (FN-3). A passive input is read too.
-fn used(graph: &Graph, ends: impl Iterator<Item = u32>) -> Vec<bool> {
+pub(crate) fn used(graph: &Graph, ends: impl Iterator<Item = u32>) -> Vec<bool> {
     let mut used = vec![false; graph.nodes.len()];
     for end in ends {
         used[end as usize] = true;
@@ -245,7 +311,7 @@ fn used(graph: &Graph, ends: impl Iterator<Item = u32>) -> Vec<bool> {
 }
 
 /// The numbers of the used nodes, rising.
-fn numbers(used: &[bool]) -> impl DoubleEndedIterator<Item = u32> {
+pub(crate) fn numbers(used: &[bool]) -> impl DoubleEndedIterator<Item = u32> {
     let numbered = used.iter().enumerate();
     numbered.filter_map(|(node, used)| used.then_some(node as u32))
 }
@@ -299,11 +365,11 @@ impl Readers {
             }
         }
         let count = running_sum(&mut first);
-        let mut edges = vec![Edge::new(0, false); count as usize];
+        let mut edges = vec![Edge::new(0, 0); count as usize];
         for node in numbers(used) {
             for input in graph.inputs(node) {
                 let next = &mut first[input.node() as usize];
-                edges[*next as usize] = Edge::new(node, input.passive());
+                edges[*next as usize] = Edge::new(node, input.marks());
                 *next += 1;
             }
         }
@@ -320,19 +386,44 @@ impl Readers {
     }
 
     /// The nodes that a tick of `node` wakes, each once: those that read it
-    /// through an input that is not passive (END-11).
-    fn woken(&self, node: u32) -> impl Iterator<Item = u32> {
-        let active = self.of(node).iter().filter(|edge| !edge.passive());
-        let mut last = None;
-        active.filter_map(move |edge| {
-            // What one node reads twice, it finds here twice in a row.
-            let reader = Some(edge.node());
-            if last == reader {
-                return None;
+    /// through an input that is not passive (END-11). With each comes whether
+    /// it hears also of keys without a value.
+    fn woken(&self, node: u32) -> impl Iterator<Item = (u32, bool)> {
+        let mut edges = self.of(node);
+        std::iter::from_fn(move || {
+            loop {
+                // What one node reads twice lies here twice in a row.
+                let reader = edges.first()?.node();
+                let (mut active, mut keys) = (false, false);
+                while let Some((edge, rest)) = edges.split_first()
+                    && edge.node() == reader
+                {
+                    active |= !edge.passive();
+                    keys |= !edge.passive() && edge.keys();
+                    edges = rest;
+                }
+                if active {
+                    return Some((reader, keys));
+                }
             }
-            last = reader;
-            reader
         })
+    }
+
+    /// The same nodes by `seq`, those that hear of keys first. They are written
+    /// into `woken`.
+    fn hear<'w>(&self, node: u32, seqs: &[u32], woken: &'w mut Vec<u32>) -> Heard<'w> {
+        woken.clear();
+        let mut splitters = 0;
+        for (reader, keys) in self.woken(node) {
+            woken.push(seqs[reader as usize]);
+            if keys {
+                let last = woken.len() - 1;
+                woken.swap(splitters, last);
+                splitters += 1;
+            }
+        }
+        let all = woken;
+        Heard { all, splitters }
     }
 }
 
@@ -343,7 +434,9 @@ fn depth_first(graph: &Graph, used: &[bool], readers: &Readers, count: usize) ->
     // The nodes that can be placed, the next one last.
     let mut ready = Vec::new();
     for node in numbers(used).rev() {
-        let inputs = graph.inputs(node).len() as u32;
+        // A port has its place elsewhere, and none waits for it.
+        let inputs = graph.inputs(node).iter();
+        let inputs = inputs.filter(|input| used[input.node() as usize]).count() as u32;
         waits[node as usize] = inputs;
         if inputs == 0 {
             ready.push(node);

@@ -21,8 +21,13 @@
 //!   (`views`).
 //! - [`memory`] holds the values of an instance and the records of a plan.
 //!
-//! There are no nested graphs yet, nothing comes in from outside, and nothing
-//! waits: a caller that follows a clock gives its time.
+//! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
+//!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
+//!   and `outer` is what the inner ones see of those around.
+//!
+//! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
+//! stand-in for the engine's dictionary. Nothing comes in from outside, and
+//! nothing waits: a caller that follows a clock gives its time.
 //!
 //! A panic in a node ends the graph as a failure does, with every `stop`. So
 //! the engine needs `panic = "unwind"`, the default. It does not compile under
@@ -31,28 +36,46 @@
 //! `unsafe` stands in `memory` and in what [`stored!`] writes, and nowhere
 //! else. The crate denies it, and generated code forbids it.
 
+/// The programs of the tests in `tests/`, for those that need the engine's own
+/// [`trial`]. They name it as another crate does.
+#[cfg(test)]
+extern crate self as hgl_engine;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+#[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
+#[allow(dead_code, reason = "these tests take some of the programs")]
+mod common;
+mod dict;
 mod due;
 mod failure;
 mod flow;
+mod graph;
 mod hints;
+mod host;
 mod instance;
 #[allow(
     unsafe_code,
     reason = "the one module that sees bytes of a block as values"
 )]
 pub mod memory;
+mod outer;
 mod piece;
+mod places;
 mod plan;
 #[cfg(doctest)]
 mod refused;
 mod run;
 mod sched;
 mod stored;
+#[cfg(test)]
+mod trial;
 mod views;
 mod wakes;
 mod wiring;
 
-pub use failure::{Failure, Failures, Path, Phase};
+pub use dict::Dict;
+pub use failure::{Failure, Failures, Path, Phase, Step};
+pub use host::Join;
 pub use instance::Instance;
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
@@ -60,4 +83,4 @@ pub use plan::Plan;
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use views::{In, NEVER, Out, Time};
-pub use wiring::{NodeId, Storage, Wire, Wiring};
+pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};

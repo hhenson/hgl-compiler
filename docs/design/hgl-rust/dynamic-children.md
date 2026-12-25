@@ -51,6 +51,17 @@ Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
 delta names it removed (MAP-10), `gen` is not raised, so a designation rides through the gap (TIME-10). A key removed and
 restored in one evaluation of the source: neither list runs; the member is woken as for an update (END-5).
 
+**As built (R1b.1, hgl-compiler#3037), for `map`.** As above, with these answers:
+- Entering, 2: the slot is any free one. A hook sees its inputs as a member that started now does: what is valid is modified
+  (CTRL-2). An `init` or `start` that fails leaves no member, and the key is no key of the result; the others still start.
+- Leaving, 2: the host keeps the member's slot in each dictionary, so in `stop` an entry is invalid only where its own dictionary
+  lost the key. Where that dictionary was itself an entry and has left, its entries are invalid too. `gen` is raised at the end of the
+  turn; a slot that has had its last `gen` is not used again.
+- Leaving, 4: there are no designations yet. A hint of the member is refused by its `gen`.
+- Leaving, 5: there is no drain. The values are dropped at the host's next turn, before the slot can be taken.
+- Neither: as written. A key that leaves and had no value loses none: its member stops, and the result's entry does not tick.
+- Where the graph around ends, the host stops its members at its own place in the reverse order.
+
 **`gen` at the stop (engine-core v2 against my v1).** v1 raised it at the free and compared `stopped_at` beside it wherever a
 `gen` was compared: the same answers with two loads for one. Nothing needs the other reading: `stop` hooks and the delta's
 `removed` read the block directly, never through a designation. I take v2's rule; the prototype now raises at the stop.
@@ -73,8 +84,8 @@ restored in one evaluation of the source: neither list runs; the member is woken
   walked: nobody can restore it in this evaluation, since H1 runs once and its key table has netted. Engine-core's
   "removal walks the value" is for an entry of a plain dictionary, which its writer can restore. So a stop costs hooks, not
   size; memory goes at the drain.
-- **Timers.** A hint names a path; firing walks down, per level an index, a compare of `gen`, a bit. If the inner step fails
-  the outer member was woken for nothing: one wasted visit.
+- **Timers.** As built (R1b.1) each host has the queue of its members' hints, and its own wake is the first of them that still
+  counts. So a hint names no path, and one that a stopped member left wakes nobody above.
 - **The nested result** `dict<K1, dict<K2, R>>`: the entry of k1 is H2's table and slab. No copy; the delta is by change at
   each level (outer `touched`, then inner).
 

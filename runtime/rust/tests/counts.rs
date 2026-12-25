@@ -9,11 +9,12 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use common::keyed::{Load, checked, every_key, moving, one_key};
 use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
 use hgl_engine::{
-    Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Next, NodeDesc, Out, Piece,
-    Place, Plan, Run, Sched, Wiring, stored,
+    Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Join, Next, NodeDesc, Out,
+    Piece, Place, Plan, Run, Sched, Wiring, stored,
 };
 
 #[forbid(unsafe_code)]
@@ -142,7 +143,7 @@ fn a_cycle_allocates_nothing() {
     }
 }
 
-/// The frame and the due set, at every size.
+/// The frame, at every size.
 #[test]
 fn a_start_allocates_the_same_at_every_size() {
     let lengths: &[i64] = if cfg!(miri) {
@@ -153,10 +154,9 @@ fn a_start_allocates_the_same_at_every_size() {
     for &length in lengths {
         let plan = Arc::new(chain(length));
         let (run, made) = counted(|| Alone::start(&plan, START));
-        assert_eq!(made.allocations, 2, "of {length} steps");
-        let bytes = plan.frame_bytes() as i64 + plan.nodes() as i64 / 8;
-        // The due set has 1 word above 64, and each block may be padded.
-        assert!(made.bytes <= bytes + bytes / 64 + 64, "{made:?}");
+        assert_eq!(made.allocations, 1, "of {length} steps");
+        // It is a block of whole 16 bytes.
+        assert!(made.bytes < plan.frame_bytes() as i64 + 16, "{made:?}");
         run.expect("it starts").stop().expect("it stops");
     }
 }
@@ -176,10 +176,11 @@ fn a_plan_allocates_nothing_for_each_node() {
     assert!(many <= few + 7 * LISTS, "{few} and {many}");
 }
 
-/// A stamp and an `i64`. The source also has a number of its own.
+/// A stamp and an `i64`. The source also has a number of its own. Before them
+/// lie the time of the start and the due words: 16 for the nodes, and one above.
 #[test]
 fn a_node_without_state_takes_16_bytes_of_the_frame() {
-    assert_eq!(chain(1000).frame_bytes(), 16 * 1000 + 24);
+    assert_eq!(chain(1000).frame_bytes(), 8 * (1 + 17) + 16 * 1000 + 24);
 }
 
 #[test]
@@ -290,6 +291,145 @@ fn the_end_of_a_part_costs_the_same_among_many() {
     let few = ending(1);
     assert_eq!(few.0, NOTHING);
     assert_eq!(few, ending(many));
+}
+
+const MAP: &NodeDesc = &NodeDesc {
+    name: "map",
+    at: Place {
+        file: "counts.hgl",
+        line: 3,
+    },
+};
+
+/// Runs so many cycles.
+fn walk(run: &mut Run, cycles: i64) {
+    for _ in 0..cycles {
+        let Next::Cycle(now) = run.next(Driver::Simulation) else {
+            panic!("the run is over");
+        };
+        run.cycle(now).expect("no node fails");
+    }
+}
+
+/// A run of a `map` over a source, and what it holds after its first cycle.
+fn holding(load: Load, map: bool) -> (Run, Counts) {
+    let plan = Arc::new(checked(load, map).plan());
+    counted(|| {
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        walk(&mut run, 1);
+        run
+    })
+}
+
+/// A key that ticks, and one that leaves while another comes: a stop, and a
+/// start into a slab with room.
+#[test]
+fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
+    let (keys, cycles) = if cfg!(miri) { (3, 10) } else { (100, 1000) };
+    for load in [one_key, every_key, moving] {
+        let (mut run, _) = holding(load(i64::MAX, keys), true);
+        walk(&mut run, cycles);
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        run.end().expect("it stops");
+    }
+}
+
+/// Keys that come and go in one of two dictionaries, and never have a member. The
+/// host gives their places to the next ones.
+#[test]
+fn a_key_that_waits_for_the_other_dictionary_leaves_nothing() {
+    let (keys, cycles) = if cfg!(miri) { (3, 10) } else { (100, 1000) };
+    let mut wiring = Wiring::new();
+    let some = wiring.node::<common::keyed::Changes>(moving(i64::MAX, keys), ());
+    let one = wiring.node::<common::keyed::Changes>(one_key(1, 1), ());
+    let made = wiring.map(MAP, Join::Inner, (some, one), |inner, (some, one)| {
+        inner.node::<common::keyed::Sum>((), (some, one))
+    });
+    wiring.result(made);
+    let plan = Arc::new(wiring.plan());
+    let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+    walk(&mut run, cycles);
+    assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+    run.end().expect("it stops");
+}
+
+/// The frame of a member of [`mapped`]: the time of its start, one due word,
+/// two outputs, and one with a counter.
+const MEMBER: i64 = 8 + 8 + 2 * 16 + 24;
+
+/// A key and a frame of so many bytes, and at most 96 more. The lists of the
+/// host double, so the sizes are such that they are full, or half empty.
+#[test]
+fn a_member_takes_96_bytes_beside_its_key_and_frame() {
+    let sizes: &[i64] = if cfg!(miri) {
+        &[400]
+    } else {
+        &[
+            60_000, 70_000, 114_600, 114_700, 131_000, 132_000, 1_000_000,
+        ]
+    };
+    let frame = (MEMBER as u64).next_multiple_of(16) as i64;
+    for &keys in sizes {
+        let [without, with] = [false, true].map(|map| holding(one_key(2, keys), map).1);
+        let member = (with.bytes - without.bytes) as f64 / keys as f64;
+        let host = member - (frame + 8) as f64;
+        println!("{member:.1} bytes a member of {keys}, {host:.1} of them the host's");
+        let source = without.bytes as f64 / keys as f64;
+        println!("  beside {source:.1} for its entry in the source");
+        assert!(host <= 96.0, "{host} bytes for a member of {keys}");
+        // A block of the slab has 64 members, and no member has one of its own.
+        let made = with.allocations - without.allocations;
+        assert!(made <= keys as u64 / 64 + 200, "{made} for {keys} members");
+    }
+}
+
+/// The plan is made before there is a member, and no start adds to it: what a
+/// member starts with is one graph's plan, however many there are.
+#[test]
+fn the_plan_of_a_map_is_the_same_for_any_number_of_members() {
+    let [one, many] = [1, 100_000].map(|keys| counted(|| checked(one_key(2, keys), true).plan()).1);
+    assert_eq!(one, many);
+}
+
+/// What the members hold goes with them, and with the run.
+#[test]
+fn a_map_gives_back_what_it_holds() {
+    let (keys, cycles) = if cfg!(miri) { (3, 10) } else { (100, 300) };
+    let ((), made) = counted(|| {
+        let (mut run, _) = holding(moving(i64::MAX, keys), true);
+        walk(&mut run, cycles);
+        run.end().expect("it stops");
+    });
+    assert_eq!(made.bytes, 0);
+}
+
+/// A `map` whose members each have a timer.
+fn timed(load: Load) -> Plan {
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<common::keyed::Changes>(load, ());
+    let made = wiring.map(MAP, Join::Inner, (source,), |inner, _| {
+        inner.node::<Ticking>(every(7, i64::MAX), ())
+    });
+    wiring.result(made);
+    wiring.plan()
+}
+
+/// The queue of the run has one hint for the `map`, and one for the source.
+#[test]
+fn a_map_has_one_hint_in_the_queue_of_the_run() {
+    let cycles = if cfg!(miri) { 10 } else { 200 };
+    for keys in [1, if cfg!(miri) { 5 } else { 1000 }] {
+        let plan = Arc::new(timed(moving(i64::MAX, keys)));
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        for _ in 0..cycles {
+            walk(&mut run, 1);
+            assert_eq!(run.hints(), 2);
+        }
+        // The timers of the members, too, are set again without an allocation.
+        walk(&mut run, 2 * cycles);
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        run.end().expect("it stops");
+    }
 }
 
 thread_local! {

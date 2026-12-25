@@ -78,8 +78,8 @@ included; a change of C++ text is a pull request of its own. Test: C++ goldens, 
 pub type Time = i64;                                     // microseconds; 0 is core's `never`
 pub unsafe trait Stored: 'static + Send + Sync {}        // no reference, no inline cell; by the engine, or by its macro_rules! that checks each field
 pub struct Off<T> { layout: LayoutId, at: u32 }          // private; only Layout::place::<T>(): aligned, checked sums; makes and owns the value
-pub struct Link<T> { layout: LayoutId, at: u32 }         // private; the `out` in a placed Node; only reads: no start and no split takes one
-pub struct OuterOff<T> { levels: NonZeroU8, off: Off<T> }  // a link n hosts up; taken only by cx.outer
+pub struct Link<T> { layout: LayoutId, at: u32, levels: u8, split: u8 }  // private; the `out` in a placed Node; only reads: no start and no split
+                                                         // takes one. `levels` hosts up, and there an output, or by `split` the entry of the member's key
 #[repr(C)] pub struct Node<T, S> { out: Stamped<T>, own: S }  // what a node has in the frame; generated code writes only S, its `state`
 #[repr(C)] pub struct Stamped<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then; 0 never
 pub struct In<'c, T>;  pub struct Out<'c, T>;            // the only door of generated and native code to a value and its times
@@ -95,15 +95,19 @@ pub trait Piece: Stored { const DESC; const PASSIVE: u64; const STARTS: bool; co
                           type Consts: Stored; type In: Inputs; type Out: Stored + Default;    // In is a tuple: (i64, Parts<f64, 3>)
                           fn init(..); fn start(..); fn run(&mut self, &Consts, views of In, &mut Out<Self::Out>, &mut Cx) -> Result<(), Fault>; fn stop(..); }
 pub struct Record<P: Piece> { at: Off<Node<P::Out, P>>, links: links of P::In, consts: P::Consts }  // in the block of records: call, Record<P>, count, readers
-pub struct Plan { layout: Arc<Layout>, records: Records, starts: Box<[u32]>, stops: Box<[u32]>, seqs: Box<[u32]>, result: Option<Link<T>> }
-                                                         // Records: one block in storage order, and the offsets by seq; later: ports, image
-pub struct Header { start_no: u64, due: u64 }            // head of every frame; start_no says "started this cycle"; a longer due set follows
+pub struct Plan { layout: Arc<Layout>, records: Records, levels: Levels, owners: Box<[u32]>, starts: Box<[u32]>, stops: Box<[u32]>, seqs: Box<[u32]>,
+                  result: Option<Link<T>>, ports: Box<[Hearers]>, key: Option<KeyNode> }  // Records: one block in storage order, and the offsets by seq;
+                                                         // levels: how the due words lie; owners: the nodes that a copy of the image has to make; ports: their readers
+pub struct Header { started: Time, due: [u64] }          // head of every frame, the root's too; started == now says "started in this cycle"
+pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>, made: Vec<bool> }  // the frames of a host's members, by slot
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, node: u32, woken: bool, run: Option<(InstanceId, &'r mut Sched)> /* None in the end of an instance */ }  // later: first_start, outer
+pub struct Cx<'r> { now: Time, node: u32, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */ }
+                                                         // the Hints are the run's, or for a member its host's; later: first_start
 pub struct Wakes { pending: Time, hint: Time, delivered: bool }  // in the struct of a node with a timer, which gives it in Piece::wakes
-pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Fault, &'static NodeDesc) }  // the engine's own
+pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
-pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Path, panic: Option<String> }  // later: check_at
+pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
+                                                         // here a Step is a host's node and the key of its member, the outermost first
 pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one to report, and the first of a `stop` after it
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
@@ -117,13 +121,19 @@ pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image
 pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
 ```
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
-instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No global and no
-thread-local state. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (about 710 lines with its comments, one module of three files; Miri in CI): a word range seen as a `T`. Its rules
+instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and one
+global, the number of the next layout, on which nothing that a program can see depends. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
+**The unsafe core** (at most 950 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
-records of its own plan; a member frame is compared with its plan's id in every build; a link upward is `OuterOff`;
-values are made only by the start routine, whose guard counts them and drops exactly those on a failure or an unwind;
-native code gets `&T` and `&mut T`, never an offset.
+records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
+host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
+a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
+
+**As built (R1b.1, hgl-compiler#3037).** One type is the exclusive view of a frame, wherever it lies: in a block of its own (the
+root) or in a slab. A split at a node gives all below it, shared (`Lower`), and that node's struct, exclusive. `Slab::one` gives one
+slot to write and all others to read, and refuses to read that one; a `map` uses it for each member. `Table` is not built:
+`Dict<V>`, with keys of `i64`, stands in for it until slice 3, and a host asks it only for the keys touched now, or all, and
+by slot for the key, whether it is held, and what is new.
 
 ## 6. Assembly at start [D 6]
 **Behaviour.** `const` values are fixed when the graph is built and may come from the launch (FN-1); equal calls are one
@@ -152,11 +162,11 @@ checks it by layout id. A nested graph's plan is assembled once per call site; i
   `Parts<T, N>`: N links in the record and no place of its own (TYPE-5).
 - Nothing is placed before the wiring is complete. Then two passes in storage order: places and bytes first, records
   second. The nodes of one type wait in one array, so no node costs an allocation.
-- A record is called through the one function before it, which knows its type. 56 bytes of the plan for a node with one
-  input and one `const`: 40 in the block, 4 each for its place in the frame, its place in the block, the block's
+- A record is called through the one function before it, which knows its type. 64 bytes of the plan for a node with one
+  input and one `const`: 48 in the block, 4 each for its place in the frame, its place in the block, the block's
   order by `seq`, and the `seq` of its wire. `drop`s are a list of their own.
-- The due set is a block of its own beside the frame, a level of words above each 64. Set bits are the only record of what
-  is left, so an instance may be walked more than once at one `now`.
+- The due words lie in the head of the frame, a level of words above each 64 (R1b.1, hgl-compiler#3037). Set bits are the only
+  record of what is left, so an instance may be walked more than once at one `now`.
 
 ## 7. Values, validity, deltas
 **Behaviour.** A reader sees value, `valid`, `modified`, `last_modified`, and the NET change of the evaluation (END-3 to
@@ -198,9 +208,10 @@ each later than the last (CRUN-3, CRUN-5); an arrival never joins a cycle under 
 invalidated is a change of the input that holds it and wakes as any other [O C8]. Test: pack, record, count.
 **Mechanism.**
 - The walk takes pieces in `seq` order from the due word, calls `run` with the frame split at the piece's offset
-  (`Lower` shared, `Upper` its own struct), then ORs into due words the subscriber lists of the outputs in
+  (`Lower` shared, its own struct exclusive), then ORs into due words the subscriber lists of the outputs in
   `Flow::Ran`: those that ticked or lost their value. A write marks nothing itself. Why the borrows hold: storage
-  order is topological, so all a piece reads lies below it; a member reads its parent through `cx.outer`.
+  order is topological, so all a piece reads lies below it; a member reads the graphs around through a link that says how many hosts
+  up, and the host's own struct lies above all that it reads.
 - Activity is the reader's. Passive by declaration: in no list, costs nothing (17 ns a quote with 0 or 100 passive
   readers). Passivated at run time [S]: the reader's prologue filters first; later a list the reader leaves and
   rejoins (0 to 0.6 ns a passive reader a tick against 5 to 7; it wins once a reader stays passive for two ticks).
@@ -209,7 +220,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   the path down and stops at a set bit. A mark for a reader in another instance waits in Sched until the walk is back
   at the level that owns it.
 - Timers: one queue for the run in evaluation time, hints grouped by time, at most one a node (pushed when its
-  earliest wake moves earlier; an early hint pushes the true next time). Wall-clock wakes are a second kind.
+  earliest wake moves earlier; an early hint pushes the true next time). It has the nodes of the root; each host has such a
+  queue for its members, and asks for one wake itself. Wall-clock wakes are a second kind.
 - T: simulation, the first live hint; real time, hint h if h <= max(clock, last + 1 us), else that maximum when an
   arrival waits; stepped from outside, `step(to)` refuses to pass a hint. One cycle: choose T; fire hints; fix the
   arrivals pending and move them and fed-back deltas to their readers (the tap); walk; drain a slice of `retire`.
@@ -229,6 +241,18 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and
   makes no hint, so it runs in that cycle. A cycle lasts from `Sched::begin` until `Sched::next` is asked again.
 
+**As built (R1b.1, hgl-compiler#3037).**
+- **A host queues the hints of its members:** `(slot, generation, node)`. Its own wake is the first of them that still counts, so the run's
+  queue holds one hint for a `map`, at any number of members and any depth. A hint needs no path, a start registers nothing,
+  and what a member left behind goes with the host.
+- **`Flow::Waits`** is the fourth answer: the walk gives the node its due bit back and returns, the host does the same with the member,
+  and the caller walks again at the same `now`. Only a test makes one, at random at any depth, and every cell must stay the same.
+- What a member reads: started in this cycle, all that is valid is modified, nothing is lost, and `last_modified` is this
+  cycle (CTRL-2); its entry left one of two dictionaries now, `lost`, not valid, no `last_modified`; else as any reader. "Started
+  in this cycle" compares the frame's `started` with `now`, and never asks for the first walk.
+- Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
+  hears also of a key that comes or goes without a value.
+
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order
 between a `map`'s members is not promised and a runner may take them in parallel. A member starts in the cycle its key
@@ -245,8 +269,8 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
   inside the host's start; a later one (section 13) and a branch start in the host's turn.
   Dynamic members lie in a slab of equal frames that never move; generation and slot are the host's arrays.
 - Start: slot, copy of the image (which holds nothing that owns memory), the listed `init`s, the listed `start` hooks
-  in `seq` order, `start_no`, due bits. Nothing is bound or registered: links are relative, a capture is an
-  `OuterOff`. Stop: listed hooks in reverse, due bits cleared, the generation raised in the host's epilogue; drops
+  in `seq` order, `started`, due bits. Nothing is bound or registered: links are relative, a capture is a link that leads
+  up. Stop: due bits cleared, listed hooks in reverse, the generation raised in the host's epilogue; drops
   wait for the drain. The slot then goes on the free list and is taken again by its number, as in hgraph [O C3].
   Memory may grow and does not shrink; giving chunks back is not part of version 1.
 - A host's turn has three passes: update the count of sources holding each key from their `touched`; stop the
@@ -259,6 +283,25 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 - `reduce`, tree form: level arrays of pair results over slot numbers, nothing moves when it grows; `f` is called
   directly where it is a value function, a pair owns an instance where `f` has state; a pair holds two bits: "a
   valid member lies below", and "waits" apart from "ran and gave none" (RED-2). Ordered form: a chain over positions.
+
+**As built (R1b.1, hgl-compiler#3037): `map` over one or two dictionaries, `.inner` and `.outer`.**
+- `wiring.map(&MAP, Join::Inner, (prices,), |inner, (v,)| ..)` gives a `Wire<Dict<V>>`. `inner` is a `Wiring`: `inner.outer(wire)` takes a
+  connection of the graph around, `inner.key()` the key. The members' plan is made with the host's record, when all around has its place.
+- What a member reads from around is a *port*: a wire, a rank and readers in the inner graph, no place and no record. One
+  that no used node reads goes (FN-3); one that only passive inputs read wakes no member (END-11).
+- The host is a record of the engine's own and no `Piece`. Its turn is `gather` (who has which key, what is new for whom),
+  `replace` (stop, then start), `walk_next` (one due member) and `finish` (generations, the host's next wake). The first two run
+  once at one `now`, noted in the frame with all that a later step needs. `start_member` needs nothing of the others, and may be
+  called while another member waits in the middle of its walk.
+- "Has a live member" and "is a key of the result" are two facts. A slot is free where neither holds and no dictionary has
+  the key. One at its last generation gets no member again: the key takes another slot.
+- The first member is made value by value, and its bytes before any hook are the image. A later one copies it and makes
+  only the values that own memory, so `init` gives the same for the same `const`s. The slots are started in any order.
+- There is no drain yet: the values of a member that stopped are dropped at the host's next turn, or with the host.
+- A failure in a member leaves the host when its other due members have run (MAP-12); in a `stop` the others still stop; a panic
+  leaves at once. The report names the node inside, and for each host its node and the key.
+- One difference from hgraph: its `stop` still finds the entry of a key that left valid (hgl-compiler#2151). Here it is invalid (MAP-7).
+- Per member beside key and frame 46 to 86 bytes. A tick, a stop, and a start into a slab with room allocate nothing.
 
 ## 10. References [D 12]
 **Behaviour** (`references.md` section 1 is the table of rows). A reader of a reference observes the designated
@@ -449,8 +492,8 @@ with a stamp a child; (4) more than 16,777,216 members works or fails by name; (
 1. Lowering: `pick`'s template has ports key and three split inputs, each with facts value or designation; the
    `switch` is a host with fixed branches; each branch returns a port: the template's result is "returned".
 2. Start: the root plan holds the `map` host; `pick`'s plan is assembled once; the branches lie in the `switch`'s struct.
-3. Key "a" enters at T: pass 1 counts it; pass 2 takes slot s, copies the image, runs `init`s and hooks, `start_no`;
-   pass 3 walks the member. No bind: the split inputs are `OuterOff`s plus the slot number.
+3. Key "a" enters at T: pass 1 counts it; pass 2 takes slot s, copies the image, runs `init`s and hooks, `started`;
+   pass 3 walks the member. No bind: the split inputs are links that lead up, and the host knows the slot in each dictionary.
 4. The `switch` reads `side`, selects branch 0 (fresh, new generation) and publishes a `RefSlot` naming
    `bids` entry `(s', gen)`. The member's result is returned, so the `map` host is the resolver for entry s: it
    watches `bids` slot s', copies the `f64` into the result column, ticks entry s (sample).
@@ -472,7 +515,7 @@ some inside `map` members.
 3. Bytes arrive: the task offers `Data { bytes, last }`; the offer joins the pending arrival; the loop's wait returns.
 4. Cycle T: pending arrivals are fixed and moved into the channel's reader (lowest `seq`), which publishes the delta;
    the tap may log `(T, channel, count)`; framing and decoding (HGL in std) publish `Stamped<Tick>`.
-5. Clients: at the root an ordinary subscriber of the adaptor's endpoint; inside a member an `OuterOff` capture: the
+5. Clients: at the root an ordinary subscriber of the adaptor's endpoint; inside a member a capture, a link that leads up: the
    host is the subscriber and marks its members that read it; a late member samples it in its first cycle.
 6. A `subscribe quotes(symbol)` client in a member: its send piece appends its key; gather folds once; the adaptor's
    `keys` ticks one step later; the client reads its slot by a designation and a watch.

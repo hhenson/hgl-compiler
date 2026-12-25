@@ -45,7 +45,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | --- | --- |
 | Every effect of a piece goes through `Cx`; no global, no thread-local, no `static` in generated code | Several runs in one test, a parallel runner later |
 | A place (`at`) on every failing operation, kept through every lowering step | ERR-17: file and line equal on both targets |
-| Every graph is a template with ports; the root is one without; links are relative; upward only by `OuterOff` | Cost 2: a member's start binds nothing |
+| Every graph is a template with ports; the root is one without; links are relative; upward only by one that says how many hosts | Cost 2: a member's start binds nothing |
 | A holder keeps slot and generation or a path, never an address; nothing is freed inside a cycle | References; the unsafe core's proof |
 | `In<T>` and `Out<T>` are the only door to a value and its times | Stamp width, layout and values in shared memory can change in the emitter alone |
 | Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3, END-11; the trade acceptor's market data costs nothing |

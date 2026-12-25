@@ -33,13 +33,19 @@
 //! ```compile_fail,E0451
 //! use hgl_engine::memory::{In, Stamped};
 //! let place = Stamped::never(2.0);
-//! let forged = In { place: &place, now: 1 };
+//! let forged = In { place: Some(&place), tick: 1 };
 //! ```
 //!
 //! ```compile_fail,E0624
 //! use hgl_engine::memory::{Out, Stamped};
 //! let mut place = Stamped::never(2.0);
 //! let forged = Out::new(&mut place, 1);
+//! ```
+//!
+//! Nor does generated code reach the other members of a `map`.
+//!
+//! ```compile_fail,E0603
+//! use hgl_engine::memory::{Others, Slab};
 //! ```
 //!
 //! S6. What changes through a shared reference is not stored inline.
@@ -82,6 +88,15 @@
 //! use hgl_engine::{Piece, Wire, Wiring};
 //! fn wire<P: Piece<Consts = (), In = (i64,)>>(wiring: &mut Wiring, wire: Wire<f64>) {
 //!     wiring.node::<P>((), (wire,));
+//! }
+//! ```
+//!
+//! A `map` splits dictionaries and nothing else.
+//!
+//! ```compile_fail,E0277
+//! use hgl_engine::{Join, NodeDesc, Wire, Wiring};
+//! fn wire(wiring: &mut Wiring, map: &'static NodeDesc, wire: Wire<i64>) {
+//!     wiring.map(map, Join::Inner, (wire,), |inner, _| inner.key());
 //! }
 //! ```
 //!

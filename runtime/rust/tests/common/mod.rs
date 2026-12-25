@@ -9,6 +9,10 @@ use hgl_engine::{
     Sched, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
+pub mod keyed;
+#[macro_use]
+pub mod members;
+
 /// When every run starts. A source gives its first value 1 us later.
 pub const START: Time = 1_000_000;
 

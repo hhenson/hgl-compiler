@@ -7,9 +7,9 @@
 
 use std::marker::PhantomData;
 
-use crate::hints::Hint;
+use crate::hints::{Hint, Hints};
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
-use crate::sched::{InstanceId, Sched};
+use crate::sched::InstanceId;
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -54,47 +54,45 @@ pub struct Cx<'r> {
     pub(crate) node: u32,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
-    /// The number of the graph's instance and what it shares with others, or
+    /// Whether this is inside a cycle, and not between two.
+    pub(crate) in_cycle: bool,
+    /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
-    run: Option<(InstanceId, &'r mut Sched)>,
+    run: Option<(InstanceId, &'r mut Hints)>,
 }
 
 impl<'r> Cx<'r> {
     /// For the start and the walk of an instance.
-    pub(crate) fn new(now: Time, instance: InstanceId, sched: &'r mut Sched) -> Self {
-        let run = Some((instance, sched));
-        let (node, woken) = (0, false);
+    pub(crate) fn new(
+        now: Time,
+        instance: InstanceId,
+        hints: &'r mut Hints,
+        in_cycle: bool,
+    ) -> Self {
         Cx {
-            now,
-            node,
-            woken,
-            run,
+            in_cycle,
+            run: Some((instance, hints)),
+            ..Cx::ending(now)
         }
     }
 
     /// For the end of an instance.
     pub(crate) fn ending(now: Time) -> Self {
-        let (node, woken, run) = (0, false, None);
         Cx {
             now,
-            node,
-            woken,
-            run,
+            node: 0,
+            woken: false,
+            in_cycle: false,
+            run: None,
         }
-    }
-
-    /// Whether this is inside a cycle, and not between two.
-    pub(crate) fn in_cycle(&self) -> bool {
-        let sched = self.run.as_ref().map(|(_, sched)| sched);
-        sched.is_some_and(|sched| sched.began(self.now))
     }
 
     /// Adds a hint for the node whose body ran.
     pub(crate) fn hint(&mut self, at: Time) {
         let node = self.node;
-        if let Some((instance, sched)) = &mut self.run {
+        if let Some((instance, hints)) = &mut self.run {
             let instance = *instance;
-            sched.hint(at, Hint { instance, node });
+            hints.push(at, Hint { instance, node });
         }
     }
 
@@ -134,6 +132,10 @@ pub trait Piece: Stored + Sized {
     type Out: Stored + Default;
 
     /// Makes the node's state when an instance of the graph starts.
+    ///
+    /// It gives the same for the same `consts`, whenever it is called: the
+    /// members of a `map` get the state of the first one, by copy. Only a type
+    /// that needs a `drop` is made anew for each.
     fn init(consts: &Self::Consts) -> Result<Self, Fault>;
 
     /// The node's wake, if it has a timer: a field of the struct. The engine
@@ -218,7 +220,7 @@ impl<'a, 'c> Reader<'a, 'c> {
     }
 
     fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
-        In::new(self.lower.output(link), self.now)
+        self.lower.input(link, self.now)
     }
 }
 

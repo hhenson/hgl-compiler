@@ -2,7 +2,7 @@
 //! (`docs/design/hgl-rust/DESIGN.md`, 2).
 //!
 //! ```text
-//! cargo bench -p hgl_engine --bench graph -- [--rounds N] [--timers N] [NODES ...]
+//! cargo bench -p hgl_engine --bench graph -- [--rounds N] [--timers N] [--keys N] [NODES ...]
 //! ```
 //!
 //! For each number of nodes it gives the least time of the rounds, in
@@ -14,6 +14,12 @@
 //! again whenever it fires. It gives the nanoseconds for each hint that is
 //! pushed and fired, with the evaluation of its node and its part of a cycle,
 //! where all are due at one time, ten at a time, and each at its own.
+//!
+//! Last the graphs of a `map`, with three nodes a member, or the sizes of
+//! `--keys N`. It gives the nanoseconds of a cycle in which one key changes, of
+//! each key where all change, of one key that leaves while another comes, and of
+//! each key in the first cycle: once with the `map`, and once without it, for
+//! what the source, the check and a tick take in both.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +27,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
+use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key};
 use common::{Alone, Every, START, Ticking, Ticks};
 use hgl_engine::{
     Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
@@ -177,9 +184,69 @@ fn hints(timers: i64, share: i64) -> f64 {
     time
 }
 
+/// The nanoseconds of the first cycle and of a later one, of a `map` or of what
+/// is around it alone.
+fn cycles(load: Load, map: bool, cycles: i64) -> [f64; 2] {
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<Changes>(load, ());
+    let tick = wiring.node::<Ticks>(i64::MAX, ());
+    let dict = if map {
+        mapped(&mut wiring, source)
+    } else {
+        source
+    };
+    let sum = wiring.node::<CheckDict>(-1, (dict, tick));
+    wiring.result(sum);
+    let mut run = Alone::start(&Arc::new(wiring.plan()), START).expect("it starts");
+    let mut walk = |from, to| {
+        let begin = Instant::now();
+        for time in from..to {
+            run.wake(source.node());
+            run.wake(tick.node());
+            run.cycle(START + time).expect("no node fails");
+        }
+        begin.elapsed().as_nanos() as f64 / (to - from) as f64
+    };
+    let first = walk(1, 2);
+    // The lists grow in the cycles before.
+    let warm = 2 + cycles / 4;
+    walk(2, warm);
+    let later = walk(warm, warm + cycles);
+    black_box(run.stop()).expect("it stops");
+    [first, later]
+}
+
+/// Prints the rows of the `map`. `keys` replaces the sizes, for a short run.
+fn maps(keys: Option<i64>, rounds: i64) {
+    type Changing = fn(i64, i64) -> Load;
+    let row = |name: &str, load: Changing, keys: i64, count, part: usize, share: i64| {
+        let least = [false, true].map(|map| {
+            let times = (0..rounds).map(|_| cycles(load(i64::MAX, keys), map, count)[part]);
+            times.fold(f64::INFINITY, f64::min) / share as f64
+        });
+        println!("{name}\t{keys}\t{:.1}\t{:.1}", least[0], least[1]);
+    };
+    println!("\nmap\tkeys\twithout\twith");
+    let or = |size: i64| keys.unwrap_or(size);
+    for keys in [100, 10_000, 1_000_000] {
+        row("one changes", one_key, or(keys), 100_000, 1, 1);
+    }
+    row("all, a key", every_key, or(100), 10_000, 1, or(100));
+    row("one goes, one comes", moving, or(10_000), 100_000, 1, 1);
+    row(
+        "first cycle, a key",
+        one_key,
+        or(1_000_000),
+        1,
+        0,
+        or(1_000_000),
+    );
+}
+
 fn main() {
     let mut rounds = 7;
     let mut timers = 100_000;
+    let mut keys = None;
     let mut sizes = Vec::new();
     // `cargo bench` adds an option of its own, `--bench`.
     let mut words = std::env::args().skip(1).filter(|word| word != "--bench");
@@ -192,6 +259,8 @@ fn main() {
             rounds = number();
         } else if word == "--timers" {
             timers = number();
+        } else if word == "--keys" {
+            keys = Some(number());
         } else {
             sizes.push(word.parse().expect("a number of nodes"));
         }
@@ -216,4 +285,5 @@ fn main() {
         let times = (0..rounds).map(|_| hints(timers, share));
         println!("{name}\t{:.1}", times.fold(f64::INFINITY, f64::min));
     }
+    maps(keys, rounds);
 }

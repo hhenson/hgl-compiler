@@ -7,6 +7,9 @@
 //! The nodes of one type lie together, in an array of their own (`KindOf`).
 //! What the plan needs without knowing types lies beside them, as numbers. So
 //! no node costs an allocation.
+//!
+//! A `map` has a graph of its own, which is wired by a [`Wiring`] inside this
+//! one (`map`).
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
@@ -18,6 +21,11 @@ use std::slice;
 use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Plan, Record};
+
+mod map;
+
+use map::Outer;
+pub use map::Splits;
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///
@@ -52,6 +60,17 @@ pub struct NodeId {
     pub(crate) index: u32,
 }
 
+impl NodeId {
+    /// Its index, for the wiring of that number. Panics if it is of another.
+    fn of(self, wiring: LayoutId) -> u32 {
+        assert!(
+            self.wiring == wiring,
+            "a wire of one wiring used in another"
+        );
+        self.index
+    }
+}
+
 /// In which order the nodes lie in memory. No value, time or failure depends
 /// on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,20 +84,34 @@ pub enum Storage {
 }
 
 /// One connection, as the node at one end sees the other: that node's index,
-/// and whether the input is passive by declaration.
+/// and how the input hears of it.
 #[derive(Clone, Copy)]
 pub(crate) struct Edge(u32);
 
 impl Edge {
-    const PASSIVE: u32 = 1 << 31;
+    /// The input is passive by declaration.
+    pub(crate) const PASSIVE: u32 = 1 << 31;
+    /// It hears also of keys that come or go without a value: a `map` splits
+    /// the dictionary (MAP-10).
+    pub(crate) const KEYS: u32 = 1 << 30;
 
-    pub(crate) fn new(node: u32, passive: bool) -> Self {
-        assert!(node < Self::PASSIVE, "a graph has fewer than 2^31 nodes");
-        Edge(if passive { node | Self::PASSIVE } else { node })
+    /// The connection to `node`, with some of the marks above.
+    pub(crate) fn new(node: u32, marks: u32) -> Self {
+        assert!(node < Self::KEYS, "a graph has fewer than 2^30 nodes");
+        Edge(node | marks)
     }
 
     pub(crate) fn node(self) -> u32 {
-        self.0 & !Self::PASSIVE
+        self.0 & !(Self::PASSIVE | Self::KEYS)
+    }
+
+    /// The marks alone.
+    pub(crate) fn marks(self) -> u32 {
+        self.0 & (Self::PASSIVE | Self::KEYS)
+    }
+
+    pub(crate) fn keys(self) -> bool {
+        self.0 & Self::KEYS != 0
     }
 
     pub(crate) fn passive(self) -> bool {
@@ -129,16 +162,15 @@ pub struct Edges<'w> {
 
 impl Edges<'_> {
     pub(crate) fn add<T>(&mut self, wire: Wire<T>) {
-        let NodeId { wiring, index } = wire.node;
-        assert!(
-            wiring == self.wiring,
-            "a wire of one wiring used in another"
-        );
-        let rank = self.graph.nodes[index as usize].rank + 1;
+        let node = wire.node.of(self.wiring);
+        let passive = self.passive & 1 != 0;
+        self.add_edge(Edge::new(node, if passive { Edge::PASSIVE } else { 0 }));
+    }
+
+    fn add_edge(&mut self, edge: Edge) {
+        let rank = self.graph.nodes[edge.node() as usize].rank + 1;
         self.rank = self.rank.max(rank);
-        self.graph
-            .edges
-            .push(Edge::new(index, self.passive & 1 != 0));
+        self.graph.edges.push(edge);
     }
 
     pub(crate) fn next_input(&mut self) {
@@ -177,11 +209,11 @@ impl Hasher for TypeHasher {
 }
 
 impl Kinds {
-    /// The nodes of type `P`, and which kind that is.
-    fn of<P: Piece>(&mut self) -> (u32, &mut KindOf<P>) {
+    /// The nodes of kind `K`, and its number.
+    fn of<K: Kind + Default>(&mut self) -> (u32, &mut K) {
         let Kinds { all, by_type } = self;
-        let kind = *by_type.entry(TypeId::of::<P>()).or_insert_with(|| {
-            all.push(Box::new(KindOf::<P>(Vec::new())));
+        let kind = *by_type.entry(TypeId::of::<K>()).or_insert_with(|| {
+            all.push(Box::new(K::default()));
             u32::try_from(all.len() - 1).expect("a program has fewer than 2^32 types")
         });
         let nodes: &mut dyn Any = &mut *all[kind as usize];
@@ -210,7 +242,7 @@ impl Kinds {
     }
 
     /// Makes the record of a node. All that it reads was placed.
-    pub(crate) fn record(&self, graph: &Graph, node: u32, readers: &[u32], to: &mut Records) {
+    pub(crate) fn record(&self, graph: &Graph, node: u32, readers: Heard<'_>, to: &mut Records) {
         let Wired { kind, of_kind, .. } = graph.nodes[node as usize];
         let edges = graph.inputs(node).iter();
         let mut from = Sources {
@@ -220,6 +252,14 @@ impl Kinds {
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
+}
+
+/// The nodes that hear of an output, by `seq`. The first ones hear also of keys
+/// that come or go without a value.
+#[derive(Clone, Copy)]
+pub(crate) struct Heard<'a> {
+    pub(crate) all: &'a [u32],
+    pub(crate) splitters: usize,
 }
 
 /// Finds the places of one node's inputs, one after the other.
@@ -248,11 +288,18 @@ trait Kind: Any {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
     /// Sets `into`, if it is an `Option<Link<T>>` for the `T` that they give.
     fn link(&self, node: u32, into: &mut dyn Any);
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: &[u32], to: &mut Records);
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
 
 /// The nodes of type `P`.
 struct KindOf<P: Piece>(Vec<Typed<P>>);
+
+// By hand: `derive` would ask that `P` has it.
+impl<P: Piece> Default for KindOf<P> {
+    fn default() -> Self {
+        KindOf(Vec::new())
+    }
+}
 
 /// What only code that knows its type can hold of a node.
 struct Typed<P: Piece> {
@@ -279,12 +326,12 @@ impl<P: Piece> Kind for KindOf<P> {
         }
     }
 
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: &[u32], to: &mut Records) {
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         let node = &self.0[node as usize];
         let at = node.at.expect("every node was placed");
         let consts = node.consts.take().expect("a node has one record");
         let links = P::In::link(from);
-        to.push(Record::<P>::new(at, links, consts), readers);
+        to.push(Record::<P>::new(at, links, consts), readers.all);
     }
 }
 
@@ -354,6 +401,10 @@ pub struct Wiring {
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
     pub(crate) storage: Storage,
+    /// Whether a node has a `stop`. A `map` with this graph then has one too.
+    stops: bool,
+    /// What it has of the wiring around, if it is that of a `map`'s members.
+    pub(crate) outer: Option<Outer>,
 }
 
 impl Default for Wiring {
@@ -372,6 +423,8 @@ impl Wiring {
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),
+            stops: false,
+            outer: None,
         }
     }
 
@@ -382,21 +435,40 @@ impl Wiring {
         consts: P::Consts,
         inputs: <P::In as Inputs>::Wires,
     ) -> Wire<P::Out> {
-        let first = u32::try_from(self.graph.edges.len()).expect("fewer than 2^32 connections");
-        let mut edges = Edges {
-            wiring: self.layout.id(),
-            graph: &mut self.graph,
-            passive: P::PASSIVE,
-            rank: 0,
-        };
-        P::In::wire(inputs, &mut edges);
-        let rank = edges.rank;
-        let (kind, KindOf(nodes)) = self.kinds.of::<P>();
+        let (kind, KindOf(nodes)) = self.kinds.of::<KindOf<P>>();
         let of_kind = nodes.len() as u32;
         nodes.push(Typed {
             consts: Cell::new(Some(consts)),
             at: None,
         });
+        let wire = self.add(kind, of_kind, P::PASSIVE, |edges| {
+            P::In::wire(inputs, edges);
+        });
+        if P::SINK {
+            self.sinks.push(wire.node.index);
+        }
+        self.stops |= P::STOPS;
+        wire
+    }
+
+    /// Adds a node of a kind, which has it as `of_kind`. `wire` tells what it
+    /// reads.
+    fn add<T>(
+        &mut self,
+        kind: u32,
+        of_kind: u32,
+        passive: u64,
+        wire: impl FnOnce(&mut Edges<'_>),
+    ) -> Wire<T> {
+        let first = u32::try_from(self.graph.edges.len()).expect("fewer than 2^32 connections");
+        let mut edges = Edges {
+            wiring: self.layout.id(),
+            graph: &mut self.graph,
+            passive,
+            rank: 0,
+        };
+        wire(&mut edges);
+        let rank = edges.rank;
         // A number that is too high fails when the node is read or planned.
         let index = self.graph.nodes.len() as u32;
         self.graph.nodes.push(Wired {
@@ -405,9 +477,6 @@ impl Wiring {
             rank,
             edges: first,
         });
-        if P::SINK {
-            self.sinks.push(index);
-        }
         Wire {
             node: NodeId {
                 wiring: self.layout.id(),
@@ -420,20 +489,17 @@ impl Wiring {
     /// Makes `wire` the result of the run. Panics if there is one, or if the
     /// wire is of another `Wiring`.
     pub fn result<T: Stored>(&mut self, wire: Wire<T>) {
-        let NodeId { wiring, index } = wire.node;
-        assert!(
-            wiring == self.layout.id(),
-            "a wire of one wiring used in another"
-        );
+        let node = wire.node.of(self.layout.id());
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
-            node: index,
+            node,
             link: |kinds, node| Box::new(kinds.link::<T>(node)),
         });
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
-    /// that a program can see depends on it.
+    /// that a program can see depends on it. The `map`s that are wired after
+    /// this have the same for their members.
     pub fn store(&mut self, storage: Storage) {
         self.storage = storage;
     }
