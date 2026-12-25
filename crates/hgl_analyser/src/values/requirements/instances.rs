@@ -571,6 +571,8 @@ pub(in crate::values) fn instances_hold(
             if chain.rejects(program, &branch_reports, diagnostics) {
                 continue;
             }
+            // CTRL-16: a condition on the name of a field selects in a pass.
+            let recheck_told = recheck_told || branches.needs_reading();
             let recheck_endpoints = endpoint_reads.contains(&made.callee)
                 && matches!(
                     unit.details.get(made.callee.1),
@@ -602,7 +604,7 @@ pub(in crate::values) fn instances_hold(
                     &mut body_reports,
                 )
             } else if rechecked || read_for_keys {
-                read_instance(program, &made, &mut body_reports)
+                read_instance(program, &made, branches.needs_reading(), &mut body_reports)
             } else {
                 None
             };
@@ -719,12 +721,8 @@ pub(in crate::values) fn instances_hold(
             let declared_uses = instance.is_none() || read_for_keys;
             let paths = || chain.paths(program, &root_calls);
             store_keys.in_instance(program, made.callee, (checked, declared_uses), &map, &paths);
-            branches.applied(
-                program,
-                &made,
-                (&map, &enclosing_packs),
-                &mut instance_calls,
-            );
+            let given = (&map[..], &enclosing_packs);
+            branches.applied(program, &made, given, instance, &mut instance_calls);
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
             }
@@ -1733,17 +1731,23 @@ fn instance_key(program: &Program, made: &Made) -> InstanceKey {
 /// The instance `made` makes, read once ([`Program::make_instance`]),
 /// with what reading its body reported put in `body_reports` (GEN-7).
 /// Each instance is made once, by its key: the walk reads the table's
-/// entry (GEN-2).
+/// entry (GEN-2). `in_passes` asks for the reading of a body whose branches
+/// only a pass selects (CTRL-16), as of one that reads the entries of a pack.
 fn read_instance(
     program: &Program,
     made: &Made,
+    in_passes: bool,
     body_reports: &mut Diagnostics,
 ) -> Option<std::sync::Arc<crate::instance_set::Instance>> {
+    let inputs = crate::InstanceInputs {
+        pack_inputs: in_passes.then_some(&[]),
+        ..made_inputs(made)
+    };
     let instance = program.instance(program.make_instance(
         made.callee,
         &made.generics,
         &made.answers,
-        made_inputs(made),
+        inputs,
     )?);
     body_reports.clone_from(&instance.faults().body);
     Some(instance)

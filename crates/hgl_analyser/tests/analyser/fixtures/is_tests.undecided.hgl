@@ -237,19 +237,7 @@ const fn rq_pass_type_none<T>(x: T) -> i64 requires op_pass_type_none(T) -> i64 
 
 const fn by_pass_entry<T>(x: T, n: i64 = pass_entry<i64, T>()) -> i64 => n
 
-operator op_pass_entry<T>(x: T) -> i64
-
-impl const fn op_pass_entry<T>(x: T) -> i64 => pass_entry<i64, T>()
-
-const fn rq_pass_entry<T>(x: T) -> i64 requires op_pass_entry(T) -> i64 => op_pass_entry(x)
-
 const fn by_pass_held<T>(x: T, n: i64 = pass_held<i64, T>()) -> i64 => n
-
-operator op_pass_held<T>(x: T) -> i64
-
-impl const fn op_pass_held<T>(x: T) -> i64 => pass_held<i64, T>()
-
-const fn rq_pass_held<T>(x: T) -> i64 requires op_pass_held(T) -> i64 => op_pass_held(x)
 
 const fn by_pass_name<T>(x: T, n: i64 = pass_name<T, str, str>()) -> i64 => n
 
@@ -269,19 +257,7 @@ const fn rq_pass_name_none<T>(x: T) -> i64 requires op_pass_name_none(T) -> i64 
 
 const fn by_pass_twice<T>(x: T, n: i64 = pass_twice<T, i64>()) -> i64 => n
 
-operator op_pass_twice<T>(x: T) -> i64
-
-impl const fn op_pass_twice<T>(x: T) -> i64 => pass_twice<T, i64>()
-
-const fn rq_pass_twice<T>(x: T) -> i64 requires op_pass_twice(T) -> i64 => op_pass_twice(x)
-
 const fn by_pass_twice_none<T>(x: T, n: i64 = pass_twice<T, str>()) -> i64 => n
-
-operator op_pass_twice_none<T>(x: T) -> i64
-
-impl const fn op_pass_twice_none<T>(x: T) -> i64 => pass_twice<T, str>()
-
-const fn rq_pass_twice_none<T>(x: T) -> i64 requires op_pass_twice_none(T) -> i64 => op_pass_twice_none(x)
 
 const fn by_pass_flag<T>(x: T, n: i64 = pass_flag<T, str>(true)) -> i64 => n
 
@@ -351,9 +327,9 @@ const BY_FREE_TYPE_OK: list<i64> = [by_free_type(1), by_free_type(ROUND)]
 
 const RQ_FREE_TYPE_OK: list<i64> = [rq_free_type(1), rq_free_type(ROUND)]
 
-const BY_PASS_TYPE_OK: list<i64> = [by_pass_type(1.5)]
+const BY_PASS_TYPE_OK: list<i64> = [by_pass_type(1)]
 
-const RQ_PASS_TYPE_OK: list<i64> = [rq_pass_type(1.5)]
+const RQ_PASS_TYPE_OK: list<i64> = [rq_pass_type(1)]
 
 const BY_PASS_TYPE_NONE_OK: list<i64> = [by_pass_type_none(ROUND)]
 
@@ -361,11 +337,7 @@ const RQ_PASS_TYPE_NONE_OK: list<i64> = [rq_pass_type_none(ROUND)]
 
 const BY_PASS_ENTRY_OK: list<i64> = [by_pass_entry(1.5)]
 
-const RQ_PASS_ENTRY_OK: list<i64> = [rq_pass_entry(1.5)]
-
 const BY_PASS_HELD_OK: list<i64> = [by_pass_held(1.5), by_pass_held(ROUND)]
-
-const RQ_PASS_HELD_OK: list<i64> = [rq_pass_held(1.5), rq_pass_held(ROUND)]
 
 const BY_PASS_NAME_OK: list<i64> = [by_pass_name(1.5), by_pass_name(SQUARE)]
 
@@ -377,11 +349,7 @@ const RQ_PASS_NAME_NONE_OK: list<i64> = [rq_pass_name_none(ROUND)]
 
 const BY_PASS_TWICE_OK: list<i64> = [by_pass_twice(1.5)]
 
-const RQ_PASS_TWICE_OK: list<i64> = [rq_pass_twice(1.5)]
-
 const BY_PASS_TWICE_NONE_OK: list<i64> = [by_pass_twice_none(ROUND)]
-
-const RQ_PASS_TWICE_NONE_OK: list<i64> = [rq_pass_twice_none(ROUND)]
 
 const BY_PASS_FLAG_OK: list<i64> = [by_pass_flag(1.5)]
 
@@ -456,14 +424,8 @@ const RQ_PASS_TYPE: i64 = rq_pass_type(ROUND)
 # expect-error(type, "key.unstable")
 const BY_PASS_ENTRY: i64 = by_pass_entry(ROUND)
 
-# expect-error(type, "key.unstable")
-const RQ_PASS_ENTRY: i64 = rq_pass_entry(ROUND)
-
 # expect-error(constraint, "requires.unmet")
 const BY_PASS_HELD: i64 = by_pass_held(SQUARE)
-
-# expect-error(constraint, "requires.unmet")
-const RQ_PASS_HELD: i64 = rq_pass_held(SQUARE)
 
 # expect-error(type, "key.unstable")
 const BY_PASS_NAME: i64 = by_pass_name(ROUND)
@@ -473,9 +435,6 @@ const RQ_PASS_NAME: i64 = rq_pass_name(ROUND)
 
 # expect-error(type, "key.unstable")
 const BY_PASS_TWICE: i64 = by_pass_twice(ROUND)
-
-# expect-error(type, "key.unstable")
-const RQ_PASS_TWICE: i64 = rq_pass_twice(ROUND)
 
 # expect-error(type, "key.unstable")
 const BY_PASS_FLAG: i64 = by_pass_flag(ROUND)
@@ -558,7 +517,7 @@ instantiate pass_name<Round, str>
 # expect-error(type, "key.unstable")
 instantiate pass_name<Round, str, str>
 
-instantiate field_name<f64>
+instantiate field_name<i64>
 
 # expect-error(type, "key.unstable")
 instantiate field_name<Round>

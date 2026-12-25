@@ -728,18 +728,30 @@ pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
     branches
 }
 
+/// The loops and the comprehensions written in `owner`, in source order.
+pub(super) fn iterations(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    let body = program.body_tree.owner(owner);
+    walk::written(body, walk::roots(body))
+        .into_iter()
+        .filter(|node| matches!(body.term(node.term), Term::Iterate { .. }))
+        .map(|node| written_use(program, owner, &node))
+        .collect()
+}
+
+/// The operand of `node`, written in `owner`.
+fn written_use(program: &Program, owner: OwnerId, node: &walk::Written) -> SourceUse {
+    let used = Use {
+        term: node.term,
+        at: node.site,
+    };
+    program.operand_use(owner, used).retain()
+}
+
 /// EXPR-34, CTRL-16: the conditionals written in `owner` whose condition holds a
 /// test of a type, in source order.
 pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
-    let conditional = |node: walk::Written| {
-        let used = Use {
-            term: node.term,
-            at: node.site,
-        };
-        program.operand_use(owner, used).retain()
-    };
     conditionals_on(program, owner, tests_a_type)
-        .map(conditional)
+        .map(|node| written_use(program, owner, &node))
         .collect()
 }
 
