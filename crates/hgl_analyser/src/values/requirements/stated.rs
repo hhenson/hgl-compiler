@@ -387,14 +387,15 @@ impl Typer<'_> {
         let asked = read(callee, &|ty| {
             given.supplies(ty).then(|| given.placed(ty, generics))
         });
-        let (Some((operator, operands, result)), Some((stated, own_operands, own_result))) =
-            (asked, read(own, &|ty| Some(ty.clone())))
-        else {
+        let (Some(asked), Some(stated)) = (asked, read(own, &|ty| Some(ty.clone()))) else {
             return false;
         };
+        let (operator, operands, result, asking) = asked;
+        let (stated, own_operands, own_result, own_asking) = stated;
         let same =
             |(ty, own): (&Type, &Type)| whole(ty) && whole(own) && same_type(ty, own) == Some(true);
         operator == stated
+            && asking == own_asking
             && operands.len() == own_operands.len()
             && operands.iter().zip(&own_operands).all(same)
             && match (&result, &own_result) {

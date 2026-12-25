@@ -2334,11 +2334,12 @@ impl<'a> Typer<'a> {
                 found.extend(
                     stated
                         .into_iter()
-                        .map(|(operator, operands, result)| Requirement {
+                        .map(|(operator, operands, result, asking)| Requirement {
                             index: usize::MAX,
                             operator,
                             operands,
                             result,
+                            asking,
                         }),
                 );
             }
