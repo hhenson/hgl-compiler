@@ -326,12 +326,12 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.elements",
-        "EXPR-7: `x[i]` of a `str` and a `bytes` (#2935), and a position below zero of a tuple and a pack (#2934)",
+        "EXPR-7: `x[i]` of a `str` and a `bytes` (#2935)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.composition_elements",
-        "GEN-21a: `x[i]` in a graph of a `str` and a window (#2935), and a position below zero of a tuple (#2934)",
+        "GEN-21a: `x[i]` in a graph of a `str` and a window (#2935)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
