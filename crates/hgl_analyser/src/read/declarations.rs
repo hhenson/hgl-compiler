@@ -958,7 +958,7 @@ impl Reader<'_> {
         else {
             return None;
         };
-        let &[ref left, ref right] = inputs.as_slice() else {
+        let [left, right] = inputs.as_slice() else {
             return None;
         };
         let (left, right) = (left.value, right.value);
