@@ -318,7 +318,8 @@ fn a_refused_run_prints_its_reason() {
 
 /// TST-3, TST-8: a test that is `eval`s and nothing else gives their plans in
 /// the order it runs them, one written as another's trace not among them. Any
-/// other statement is named by its place.
+/// other statement is named by its place, and so is a `bind`, which the
+/// test's body does not hold (SVC-11).
 #[test]
 fn a_test_of_bare_evals_gives_their_plans_in_order() {
     let source = "module m
@@ -332,8 +333,18 @@ test asserts {
     eval kept([1])
     assert eval kept([1]) == [1]
 }
-test binds {
+test names {
     let seen = eval kept([1])
+}
+feed prices() -> i64
+adaptor still serves prices { prices = 0 }
+test binds {
+    bind still
+    eval kept([1])
+    assert true
+}
+test only {
+    bind still
 }
 ";
     let program = program(&[("m.hgl", source)]);
@@ -349,5 +360,7 @@ test binds {
     assert_eq!(lines("none"), Ok(vec![]));
     assert_eq!(lines("two"), Ok(vec![5, 6]));
     assert_eq!(lines("asserts"), Err(10));
-    assert_eq!(lines("binds"), Err(13));
+    assert_eq!(lines("names"), Err(13));
+    assert_eq!(lines("binds"), Err(18));
+    assert_eq!(lines("only"), Err(23));
 }

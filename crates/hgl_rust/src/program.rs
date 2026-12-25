@@ -30,9 +30,10 @@ use crate::{Crate, File, Output, PROGRAM, Test, directory};
 const HEADER: &str = "#![forbid(unsafe_code)]\n";
 
 /// What a program may write and `rustc` warns of: a name in another case
-/// (LEX-1), and a function, a parameter or a `let` that nothing uses.
-const ALLOWED: &str = "#![allow(\n    dead_code,\n    non_snake_case,\n    unused_assignments,\n    \
-                       unused_mut,\n    unused_variables\n)]\n";
+/// (LEX-1), a function, a parameter or a `let` that nothing uses, and what
+/// follows a `return`.
+const ALLOWED: &str = "#![allow(\n    dead_code,\n    non_snake_case,\n    unreachable_code,\n    \
+                       unused_assignments,\n    unused_mut,\n    unused_variables\n)]\n";
 
 /// The pieces of one module.
 #[derive(Default)]
@@ -204,7 +205,7 @@ fn written_test(
                 let made = match plan {
                     Ok(plan) => {
                         let place = place(lowered, module, file, *at);
-                        Writer::new(lowered, names, module).eval(plan, &place)
+                        Writer::new(lowered, names, module).eval(index, plan, &place)
                     }
                     Err(unwritten) => Piece::left_out(unwritten.at, refusal(unwritten)),
                 };

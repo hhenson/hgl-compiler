@@ -395,7 +395,7 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
         "which is a fault of hgl and not of the program. It is in ",
         &directory.path().display().to_string(),
         "error[E0308]: mismatched types",
-        "crates/bench_scalar/src/lib.rs:13",
+        "crates/bench_scalar/src/lib.rs:14",
     ] {
         assert!(reason.contains(part), "{part}\n{reason}");
     }

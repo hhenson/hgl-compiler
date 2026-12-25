@@ -94,6 +94,32 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
 }
 
+/// SVC-11: a test that binds an adaptor is not run without it, and does not
+/// pass.
+#[test]
+fn a_test_that_binds_is_not_run() {
+    let demo = Demo::new("binds");
+    let source = write(
+        &demo.directory,
+        "binds.hgl",
+        "module demo.binds\nfeed prices() -> i64\n\
+         adaptor still serves prices { prices = 0 }\nfn quiet(const n: i64) { }\n\
+         test runs {\n    bind still\n    eval quiet(1)\n}\n\
+         test only {\n    bind still\n}\n",
+    );
+    let output = demo.hgl(&["test", &source, "--target", "hgl-rust"]);
+    let said = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    for (name, line) in [("runs", 6), ("only", 10)] {
+        let report = format!(
+            "not run  executable  demo.binds::{name}\n    \
+             {source}:{line}:5: the hgl-rust target does not write a statement"
+        );
+        assert!(said.contains(&report), "{said}");
+    }
+    assert!(said.contains("executable cases: 0 passed, 0 failed, 2 not run\n"));
+}
+
 /// `emit` reports each form that is not written where it stands, and writes
 /// nothing.
 #[test]
