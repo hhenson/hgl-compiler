@@ -948,7 +948,13 @@ impl<'a> Typer<'a> {
         let operator_name =
             &program.modules[operator.module].declarations[operator.declaration].name;
         let unresolved = |typer: &Self| {
-            typer.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]))
+            let report =
+                typer.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]));
+            let operator = (operator.module, operator.declaration);
+            match typer.operator_law_note(operator, public, given) {
+                Some(note) => report.with_note(note),
+                None => report,
+            }
         };
         let unsettled = |typer: &Self| {
             let report = unresolved(typer).with_note(UNSETTLED);

@@ -558,6 +558,10 @@ pub(crate) struct Given {
     pub(crate) dependent_callback: Option<Box<DependentCallback>>,
     /// Its value, read with nothing expected of it.
     pub(crate) value: Expr,
+    /// GEN-18b: the function parameter of the enclosing body that this
+    /// argument gives on, where `value` is the function an instance has in
+    /// its place. Its laws are still those the body states.
+    pub(crate) gives_on: Option<usize>,
     /// An explicitly typed packed input or a known public collection
     /// pattern that constrains the reading of a contextual operand.
     pub(crate) explicit: Option<Type>,

@@ -5,6 +5,7 @@
 //! selected.
 
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
+use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
@@ -1310,20 +1311,25 @@ impl<'a> Typer<'a> {
     ) -> Option<(Constant, bool)> {
         let signature = tried.signature;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
+        let unstated = std::cell::Cell::new(false);
         if let Some(default) = generic_default(self.env.program, tried.candidate, generic)
-            && let Some(value) = self.law_call(
+            && let Some(value) = self.law_answer(
                 (tried.module, tried.declaration),
                 signature,
                 &default,
-                &|parameter| {
-                    let position = tried
-                        .bound
-                        .iter()
-                        .position(|place| place.parameter() == Some(parameter))?;
-                    Some(&tried.given[position].value)
+                &|typer, parameter, law| {
+                    let given = given_for(&tried.given, &tried.bound, parameter)?;
+                    let answer = typer.argument_law(law, given);
+                    unstated.set(answer.is_none() && given.function_parameter().is_some());
+                    answer
                 },
             )
         {
+            // GEN-18b, condition 5: the default has no value here, which
+            // leaves the candidate a parameter that nothing gives (GEN-2d).
+            if unstated.get() {
+                return None;
+            }
             let value = value.map_or(ConstantValue::Unknown, ConstantValue::Bool);
             return Some((
                 Constant {
@@ -2671,14 +2677,7 @@ impl<'a> Typer<'a> {
                     .generic_reads(self.env.program)
                     .any(|at| at == generic.at)
         });
-        let laws = super::law_calls::verdicts(&condition, &|node| {
-            self.law_call((module, declaration), signature, node, &|parameter| {
-                let position = bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(parameter))?;
-                Some(&given[position].value)
-            })
-        });
+        let laws = self.candidate_laws((module, declaration), signature, &condition, given, bound);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -2959,15 +2958,13 @@ impl<'a> Typer<'a> {
         let candidate = &program.modules[module].declarations[declaration];
         let operator =
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
-        let laws = super::law_calls::verdicts(condition, &|node| {
-            self.law_call(trial.candidate, trial.taken, node, &|parameter| {
-                let position = trial
-                    .bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(parameter))?;
-                Some(&trial.given[position].value)
-            })
-        });
+        let laws = self.candidate_laws(
+            trial.candidate,
+            trial.taken,
+            condition,
+            trial.given,
+            trial.bound,
+        );
         let mut options = Vec::new();
         for name in condition_option_names(program, condition, &trial.taken.parameters) {
             let Some(index) = trial
@@ -3545,6 +3542,7 @@ impl<'a> Typer<'a> {
                 given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
+                given.gives_on = given.function_parameter();
                 given.value = values
                     .as_mut()
                     .and_then(Iterator::next)
@@ -4128,6 +4126,18 @@ impl Given {
     /// Move the written operand into a fresh scalar or temporal reading.
     pub(super) fn into_source(self) -> SourceUse {
         self.node.expect("a written operator argument")
+    }
+
+    /// GEN-18b: the function parameter of the enclosing body this argument
+    /// gives on, if it is one.
+    pub(super) fn function_parameter(&self) -> Option<usize> {
+        self.gives_on.or(match &self.value.kind {
+            ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                Callee::Parameter { parameter, .. } => Some(*parameter),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {

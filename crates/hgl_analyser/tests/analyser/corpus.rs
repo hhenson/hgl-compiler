@@ -214,11 +214,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.law_passed_on",
-        "GEN-18b: reject a call that leaves a law the body does not state to its default (#2407)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_any_binds",
         "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
     ),

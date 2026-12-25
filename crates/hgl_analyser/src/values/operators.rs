@@ -819,6 +819,14 @@ impl<'a> Typer<'a> {
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
             );
+            let law = selected.is_empty().then(|| {
+                let operator = (operator.module, operator.declaration);
+                self.operator_law_note(operator, public, &given)
+            });
+            let diagnostic = match law.flatten() {
+                Some(note) => diagnostic.with_note(note),
+                None => diagnostic,
+            };
             self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -1179,6 +1187,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1349,6 +1358,7 @@ impl<'a> Typer<'a> {
                         by_place,
                         by_function,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: explicit.cloned(),
                         retried: by_place || by_function,
@@ -1362,6 +1372,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1405,6 +1416,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: by_function || open_callback,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: None,
                         retried: by_function,
@@ -1427,6 +1439,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: true,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: None,
                         retried: true,
@@ -1442,6 +1455,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: Some(ty.clone()),
                         retried: false,
@@ -1462,6 +1476,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1735,6 +1750,7 @@ impl<'a> Typer<'a> {
             by_place,
             by_function: false,
             type_evidence: true,
+            gives_on: None,
             dependent_callback: None,
             value,
             explicit: schema.cloned(),

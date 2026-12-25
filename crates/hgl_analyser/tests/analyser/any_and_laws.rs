@@ -267,6 +267,108 @@ fn a_law_is_asked_of_the_operands_and_not_of_the_configuration() {
 }
 
 #[test]
+fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
+    // GEN-7b condition 2, GEN-18b condition 1: a candidate that asks a law
+    // the body does not state, or its absence, is not admitted there, and
+    // one that takes every function is (#2274).
+    let generic = "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n";
+    let plain = "operator red(f: const fn(i64, i64) -> i64, a: i64) -> str\n";
+    let any = "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n";
+    let law = |asked: &str| {
+        format!(
+            "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires {asked} => \"law\"\n"
+        )
+    };
+    let relay = "const fn relay(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n";
+    let other =
+        "const fn relay<X>(f: const fn(i64, i64) -> i64, a: i64, x: X) -> str => red(f, a)\n";
+    for (operator, body) in [(generic, relay), (generic, other), (plain, relay)] {
+        for asked in ["associative(f)", "!associative(f)", "!(commutative(f))"] {
+            let source = format!("module m\n{operator}{any}{}{body}", law(asked));
+            let accepted = check(&[("m.hgl", &source)]);
+            assert!(!accepted.rejected, "{source}: {}", accepted.report);
+        }
+    }
+    // Between them the last two take every function, and neither takes
+    // every one (GEN-18b condition 3).
+    let both = law("associative(f)") + &law("!associative(f)");
+    for candidates in [law("associative(f)"), law("!associative(f)"), both] {
+        for body in [relay, other] {
+            let source = format!("module m\n{generic}{candidates}{body}");
+            let rejected = check(&[("m.hgl", &source)]);
+            assert!(
+                rejected
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "operator/operator.no_candidate"),
+                "{source}: {}",
+                rejected.report
+            );
+        }
+    }
+}
+
+#[test]
+fn a_law_default_has_no_value_where_the_body_states_no_law() {
+    // GEN-18b condition 5: an operator's call rejects, also where a
+    // candidate takes every value of the parameter, and so does a
+    // function's (#2407). The report names the ways out.
+    let declared = "module m\n\
+        operator red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str\n\
+        impl const fn red<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n\
+        impl const fn red<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, a: i64) -> str requires law => \"law\"\n\
+        const fn inner<T, const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool => law\n";
+    let no_candidate = "operator/operator.no_candidate";
+    let unresolved = "type/generic.unresolved";
+    let plain = "(f: const fn(i64, i64) -> i64, a: i64)";
+    let generic = "<T>(f: const fn(T, T) -> T, a: T)";
+    let pack = "<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let spread = "inner(f, a, ...{for k in arg_keys(Ts): xs[k]})";
+    for (head, result, call, code) in [
+        (plain, "str", "red(f, a)", no_candidate),
+        (generic, "str", "red(f, a)", no_candidate),
+        (plain, "bool", "inner(f, a)", unresolved),
+        (generic, "bool", "inner(f, a)", unresolved),
+        (pack, "bool", spread, unresolved),
+    ] {
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{declared}const fn bare{head} -> {result} => {call}\n"),
+        )]);
+        let codes: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{head} {call}: {}", rejected.report);
+        assert!(
+            rejected.report.contains("state the law or its absence"),
+            "{head} {call}: {}",
+            rejected.report
+        );
+        for stated in ["associative(f)", "!associative(f)"] {
+            let accepted = check(&[(
+                "m.hgl",
+                &format!("{declared}const fn told{head} -> {result} requires {stated} => {call}\n"),
+            )]);
+            assert!(
+                !accepted.rejected,
+                "{head} {stated}: {call}: {}",
+                accepted.report
+            );
+        }
+        let given = check(&[(
+            "m.hgl",
+            &format!(
+                "{declared}const fn gives{head} -> {result} => {}\n",
+                call.replacen('(', "{law: false}(", 1)
+            ),
+        )]);
+        assert!(!given.rejected, "{head} {call}: {}", given.report);
+    }
+}
+
+#[test]
 fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
     // GEN-9, GEN-18: one clause supplies both operand types. EXPR-5
     // admits the integer literal where the identity must be an f64.
