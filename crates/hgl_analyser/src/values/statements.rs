@@ -664,9 +664,11 @@ impl<'a> Typer<'a> {
     /// TYPE-12: a struct with a window in a field is no ordinary value, and
     /// "a place that requires its value rejects what it is given
     /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
-    /// the local's type is then not known.
-    fn ordinary_local(&mut self, ty: Type, at: Location) -> Type {
-        if self.modes.hook().is_none() {
+    /// the local's type is then not known. A `state` and a `cache` stand
+    /// outside the hooks, and hold values too (TIME-5, TIME-6).
+    fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
+        let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
+        if !kept && self.modes.hook().is_none() {
             return ty;
         }
         let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
@@ -776,6 +778,10 @@ impl<'a> Typer<'a> {
             (None, Some(value)) => value.ty.clone(),
             (None, None) => Type::Unknown,
         };
+        // CTRL-11: "A `var` whose type is written `T?` is null where it
+        // is declared with no value ... it is assigned from there". Asked of
+        // the type written, whether or not a local may have it.
+        let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
         // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
         let holds_value = annotation.is_some() || kind != LocalKind::Let;
         let ty = if holds_value {
@@ -784,14 +790,11 @@ impl<'a> Typer<'a> {
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
-            self.ordinary_local(ty, at.unwrap_or(node.at()))
+            self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
         } else {
             ty
         };
         let at = Location::new(self.env.file, name.span);
-        // CTRL-11: "A `var` whose type is written `T?` is null where it
-        // is declared with no value ... it is assigned from there".
-        let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()

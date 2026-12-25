@@ -387,3 +387,39 @@ fn a_generic_hook_local_publishes_no_window() {
         ]
     );
 }
+
+/// TYPE-12, TIME-5, TIME-6: a `state` and a `cache` stand outside the hooks
+/// and hold values too, in a node and in a source (#2528).
+#[test]
+fn a_state_and_a_cache_hold_no_struct_with_a_window() {
+    let checked = module(concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "fn a(d: Recent) -> Recent {\n    state kept: Recent? = null\n    when all_valid(d) { kept = d\n    return kept } }\n",
+        "fn b(d: Recent) -> Recent {\n    cache kept: list<Recent> = []\n    when all_valid(d) { kept = [d]\n    return kept[0] } }\n",
+        "fn c(const n: i64) -> i64 {\n    state kept: Recent? = null\n    cache more: list<Recent> = []\n    for x in [n] { yield 1us: x } }\n",
+        "fn e(d: Recent) -> i64 {\n    state kept: list<i64> = []\n    cache more: delta<Recent>? = null\n    when all_valid(d) { kept = d.w\n    return kept[0] } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:9:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:13:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:14:17 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// TYPE-12, CTRL-11: a refused `T?` local declared with no value is null as
+/// another is, so its read reports nothing more.
+#[test]
+fn a_refused_nullable_local_is_reported_once() {
+    let checked = module(concat!(
+        "struct Recent { tag: i64\n    w: rolling_window<i64, 3> }\n",
+        "fn a(d: Recent) -> bool { when all_valid(d) { var v: Recent?\n    return v == null } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:54 type/type.not_ordinary TYPE-12"]
+    );
+}
