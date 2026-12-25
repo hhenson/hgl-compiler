@@ -49,6 +49,7 @@ pub(super) fn function(
     check_form(signature)?;
     let mut types = Types::new(program, module, &shared.deltas, BTreeSet::new());
     let mut format = FIRST_FORMAT;
+    let mut natives = BTreeSet::new();
     let mut written = |ty: &Type| -> Result<String, String> {
         if let Some(needed) = headers(ty) {
             types.needed.extend(needed);
@@ -74,6 +75,7 @@ pub(super) fn function(
                 if kept.is_none() || kept != shared.root.as_ref() {
                     return Err(format!("{}, which has no provider", of(ty)));
                 }
+                natives.insert(*declaration);
                 Ok(declared_type(program, module, (module, *declaration)))
             }
             NamedKind::Enum => Err(of(ty)),
@@ -107,6 +109,7 @@ pub(super) fn function(
         declared,
         needed,
         format,
+        natives,
         deltas: BTreeSet::new(),
     })
 }
@@ -170,6 +173,7 @@ pub(super) fn native_type(
         declared,
         needed,
         format: THIRD_FORMAT,
+        natives: BTreeSet::new(),
         deltas: BTreeSet::new(),
     })
 }

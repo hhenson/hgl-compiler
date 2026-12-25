@@ -1137,7 +1137,7 @@ fn a_function_given_on_has_its_law_judged_where_its_parameter_is_bound() {
             &given_on(asked, &format!("const fn top() -> i64 => {call}")),
         )]);
         assert_eq!(
-            accepted.summary(),
+            accepted.judged(),
             NONE,
             "{asked}: {call}: {}",
             accepted.report
@@ -1373,6 +1373,10 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
         (takes, takes),
         (takes, "associative(f) && T in {i64, f64}"),
         (lacks, "associative(f) && T in {bool}"),
+        // GEN-7c, condition 6: the body states nothing of what the callee
+        // asks of an operator, which each instance judges (GEN-7r).
+        (takes, "associative(f)"),
+        (lacks, "associative(f)"),
     ] {
         let accepted = check(&[("m.hgl", &law_relay(asked, stated))]);
         assert!(
@@ -1381,14 +1385,9 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
             accepted.report
         );
     }
-    for (asked, stated) in [
-        (takes, "T in {i64, f64}"),
-        (takes, "associative(f)"),
-        (lacks, "associative(f)"),
-        (lacks, "associative(f) && T in {bool, i64}"),
-    ] {
+    for (asked, stated) in [(takes, "T in {i64, f64}"), (lacks, "T in {bool}")] {
         let rejected = check(&[("m.hgl", &law_relay(asked, stated))]);
-        let summary = rejected.summary();
+        let summary = rejected.judged();
         assert!(
             matches!(&summary[..], [report] if report.starts_with("m.hgl:3:")
                 && report.ends_with("constraint/requires.unmet GEN-7")),
@@ -1399,18 +1398,21 @@ fn a_law_and_an_operator_requirement_are_judged_together() {
 }
 
 #[test]
-fn a_negated_operator_requirement_is_not_met_beside_a_values_type() {
-    // GEN-7c, GEN-16: whether `add_` takes a bare `T` is not known, also
-    // where the body states the type of a value parameter (#2316).
+fn a_negated_operator_requirement_is_judged_in_each_instance() {
+    // GEN-7c, condition 6, GEN-7r: whether `add_` takes a `T` is asked of
+    // each instance, also where the body states the type of a value
+    // parameter (#2316, #2785).
     let rejected = check(&[(
         "m.hgl",
         "module m\n\
          const fn need<T, N>(v: T) -> i64 requires !(add_(T, T) -> T) && type(N) == i64 => 1\n\
-         const fn relay<T, N>(v: T) -> i64 requires type(N) == i64 => need<T, N>(v)\n",
+         const fn relay<T, const N: i64>(v: T) -> i64 requires type(N) == i64 => need<T, N>(v)\n\
+         const fn lacks() -> i64 => relay<bool, 1>(true)\n\
+         const fn takes() -> i64 => relay<i64, 1>(1)\n",
     )]);
     assert_eq!(
         rejected.summary(),
-        ["m.hgl:3:62 constraint/requires.unmet GEN-7"],
+        ["m.hgl:5:28 constraint/requires.unmet GEN-3"],
         "{}",
         rejected.report
     );

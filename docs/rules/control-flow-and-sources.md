@@ -265,6 +265,7 @@ hgraph: partial
 parser: done
 
 - The first `{` outside parentheses, brackets and configuration opens the body of an `if`, `for`, `switch`, `when` or `while`
+- Where the line goes on after that block, the statement read and the rest of the line are `Error` nodes: the syntax error is the line's one report (ERR-9)
 
 ## CTRL-10
 

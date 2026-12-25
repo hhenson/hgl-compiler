@@ -16,8 +16,10 @@ str add__str_str(const str& lhs, const str& rhs) {
 }
 
 bytes add__bytes_bytes(const bytes& lhs, const bytes& rhs) {
-    return bytes{add__str_str(lhs.data, rhs.data)};
+    return lhs + rhs;
 }
+
+bytes fn_contiguous(const bytes& data) { return data.in_one_block(); }
 
 str mul__str_i64(const str& lhs, i64 rhs, std::source_location where) {
     if (rhs < 0) {

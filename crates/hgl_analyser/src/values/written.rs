@@ -51,17 +51,17 @@ impl<'a> Typer<'a> {
             .filter(move |(_, value)| callable != Some(value.site()))
     }
 
-    /// Preserve equal-span wrappers (EXPR-2, CTRL-10) until the readers
-    /// distinguish them from the nested operation (#1617). In preorder,
-    /// a wrapper with the same extent immediately precedes its child.
+    /// The outermost site with the extent of `source`: the argument or the
+    /// statement an expression is the whole of (EXPR-2, CTRL-10). In
+    /// preorder it immediately precedes its child. A read of the
+    /// expression itself starts at its own site, [`Self::operation`].
     pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
         let root = self.env.read_root();
         source.map(|site| self.env.tree().outer_site(root, site))
     }
     /// The operation at an exact written occurrence, without unwrapping it.
-    /// ERR-7, TIME-1: only read children when the outermost occurrence
-    /// is the operation itself. An argument or statement can have exactly
-    /// the same span, but it has no argument list or base of its own.
+    /// ERR-7, TIME-1: an argument or statement can have exactly the same
+    /// span, but it has no argument list or base of its own.
     pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
         let value = self.env.program.at_site(site)?.own();
         (value.body().term_site(value.used.term) == site.origin).then_some(value)

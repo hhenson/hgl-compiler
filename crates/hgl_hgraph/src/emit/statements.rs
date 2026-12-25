@@ -23,7 +23,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
 use hgl_lower::graphs::{alternative_statements, switch_cases_cover};
-use hgl_lower::optimise::Optimisations;
+use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
@@ -361,6 +361,9 @@ impl Emitter<'_> {
                         let value = self.expression(scope, part);
                         text.push_str(&format!("{indent}{name}.append({value});\n"));
                     }
+                } else if let Some(append) = bytes_append(self.program, statement) {
+                    let written = self.appended(scope, &name, &append);
+                    text.push_str(&format!("{indent}{written};\n"));
                 } else {
                     let value = self.assigned_value(scope, *operator, value);
                     text.push_str(&format!("{indent}{name} = {value};\n"));
@@ -396,6 +399,12 @@ impl Emitter<'_> {
                     self.refuse(*at, &reasons::VALUE_ASSIGNMENT);
                     return;
                 };
+                if let Some(append) = bytes_append(self.program, statement) {
+                    scope.acted |= reads_an_element(place);
+                    let written = self.appended(scope, &written, &append);
+                    text.push_str(&format!("{indent}{written};\n"));
+                    return;
+                }
                 let outer = operator
                     .is_some()
                     .then(|| scope.read_as.replace((place.clone(), written.clone())));
@@ -567,6 +576,20 @@ impl Emitter<'_> {
                 self.refuse(*at, &reasons::VALUE_STATEMENT)
             }
         }
+    }
+
+    /// `place += value` of a `bytes`, which C++ too evaluates from the right
+    /// (EXPR-18).
+    fn appended(&mut self, scope: &mut Scope, place: &str, append: &BytesAppend) -> String {
+        let more = self.expression(scope, append.more);
+        scope.read = true;
+        let Some(at) = append.nullable else {
+            return format!("{place} += {more}");
+        };
+        scope.acted = true;
+        let at = self.source_location(at);
+        let library = crate::runtime::NAMESPACE;
+        format!("::{library}::non_null_place({place}, {at}) += {more}")
     }
 
     /// The value of an assignment. EXPR-18: that of a compound one is the
