@@ -861,4 +861,147 @@ TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it s
     CHECK(GivenOptional::of(none, OptionalDelta{t::d_::Quote{{}, 2}}));
 }
 
+/// `invalidate(out.bid)` and its neighbours: 0 publishes the quote whole, 1
+/// invalidates its ask, 2 its bid, 3 sets its bid alone, and 4 invalidates the
+/// ask and then tries each write that would give it a value.
+struct ClearField {
+    static constexpr auto name = "test::clear_field";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
+        using Change = t::d_::Quote;
+        const std::optional<i64> none;
+        switch (hglrt::checked_value(at)) {
+        case 0:
+            hglrt::publish(out, t::Quote{1, 2});
+            break;
+        case 1:
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 2:
+            hglrt::invalidate_part(out, {0});
+            break;
+        case 3:
+            hglrt::publish(out, Change{3, none});
+            break;
+        default: {
+            hglrt::Invalidation invalidated;
+            invalidated.part(out, {1});
+            const auto code = [](auto&& write) { return hglrt_test::code_raised(write); };
+            const auto refused = hglrt::codes::write_after_invalidate;
+            // END-4: the place itself, and a whole or a delta that gives it one.
+            CHECK(code([&] { (void)invalidated.admit<1>(hglrt::child<1>(out), i64{5}); }) == refused);
+            CHECK(code([&] { (void)invalidated.admit(out, t::Quote{1, 2}); }) == refused);
+            CHECK(code([&] { (void)invalidated.admit(out, Change{none, 2}); }) == refused);
+            // What does not: the other field, a delta without the field, and one that removes it.
+            CHECK_FALSE(code([&] { (void)invalidated.admit<0>(hglrt::child<0>(out), i64{5}); }).has_value());
+            CHECK_FALSE(code([&] { (void)invalidated.admit(out, Change{4, none}); }).has_value());
+            CHECK_FALSE(code([&] { (void)invalidated.admit(out, Change{none, none, {"ask"}}); }).has_value());
+            // FN-15: a call that is lent the result and gives the field a value.
+            CHECK_FALSE(code([&] { invalidated.lend(out, [&] { hglrt::child<0>(out).set(6); }); }).has_value());
+            CHECK(code([&] { invalidated.lend(out, [&] { hglrt::child<1>(out).set(7); }); }) == refused);
+            CHECK_FALSE(hglrt::fn_valid(hglrt::child<1>(out)));
+        }
+        }
+    }
+};
+
+TEST_CASE("END-11: a field invalidated alone is a removal, and the last one takes the struct with it (END-7)") {
+    using Change = t::d_::Quote;
+    const std::optional<i64> none;
+    quote_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        // The repeated 1 invalidates a field that is not valid, which is silent.
+        hgraph::wire<WatchQuote>(
+            wiring, hgraph::wire<ClearField>(wiring, replayed(wiring, Dense<i64>{0, 1, 1, 2, 3, 0, 4})));
+    });
+    REQUIRE(quote_seen.size() == 6);
+    CHECK(quote_seen[0] == QuoteSeen{start, true, true, true, Change{1, 2}, t::Quote{1, 2}, true});
+    CHECK(quote_seen[1] == QuoteSeen{start + 1us, true, false, true, Change{none, none, {"ask"}}, std::nullopt, false});
+    CHECK(quote_seen[2] == QuoteSeen{start + 3us, false, false, false, std::nullopt, std::nullopt, false});
+    CHECK(quote_seen[3] == QuoteSeen{start + 4us, true, false, true, Change{3, none}, std::nullopt, true});
+    CHECK(quote_seen[4] == QuoteSeen{start + 5us, true, true, true, Change{1, 2}, t::Quote{1, 2}, true});
+    CHECK(quote_seen[5] == QuoteSeen{start + 6us, true, false, true, Change{6, none, {"ask"}}, std::nullopt, true});
+}
+
+/// What was seen of a book: whether it and its `top` are valid, whether it was
+/// modified, and its delta where it was.
+struct BookSeen {
+    datetime at;
+    bool valid;
+    bool top_valid;
+    std::optional<t::d_::Book> delta;
+
+    friend bool operator==(const BookSeen&, const BookSeen&) = default;
+};
+
+std::vector<BookSeen> book_states;
+
+struct WatchBookStates {
+    static constexpr auto name = "test::watch_book_states";
+
+    static void eval(hgraph::In<"book", BookTS, hgraph::InputValidity::Unchecked> book, hgraph::DateTime now) {
+        book_states.push_back(
+            BookSeen{now, hglrt::fn_valid(book), hglrt::fn_valid(hglrt::child<0>(book)),
+                     hglrt::fn_modified(book) ? std::optional{hglrt::fn_delta_value(book)} : std::nullopt});
+    }
+};
+
+/// 0 publishes the book's `top` alone, 1 invalidates `top.bid`, 2 `top.ask`,
+/// 3 does the same by a delta, and 4 invalidates `top.ask` and then writes.
+struct ClearNested {
+    static constexpr auto name = "test::clear_nested";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<BookTS> out) {
+        using Change = t::d_::Book;
+        const std::optional<i64> none;
+        switch (hglrt::checked_value(at)) {
+        case 0:
+            hglrt::publish(out, Change{t::d_::Quote{1, 2}, none});
+            break;
+        case 1:
+            hglrt::invalidate_part(out, {0, 0});
+            break;
+        case 2:
+            hglrt::invalidate_part(out, {0, 1});
+            break;
+        case 3:
+            hglrt::publish(out, Change{t::d_::Quote{none, none, {"bid", "ask"}}, none});
+            break;
+        default: {
+            hglrt::Invalidation invalidated;
+            invalidated.part(out, {0, 1});
+            const auto code = [](auto&& write) { return hglrt_test::code_raised(write); };
+            const auto refused = hglrt::codes::write_after_invalidate;
+            const auto top = hglrt::child<0>(out);
+            CHECK(code([&] { (void)invalidated.admit<0>(top, t::Quote{1, 2}); }) == refused);
+            CHECK(code([&] { (void)invalidated.admit<0>(top, t::d_::Quote{none, 2}); }) == refused);
+            CHECK(code([&] { (void)invalidated.admit(out, Change{t::d_::Quote{none, 2}, none}); }) == refused);
+            CHECK(code([&] { (void)invalidated.admit(out, t::Book{t::Quote{1, 2}, 3}); }) == refused);
+            CHECK_FALSE(code([&] { (void)invalidated.admit(out, Change{t::d_::Quote{4, none}, 3}); }).has_value());
+            CHECK_FALSE(code([&] { (void)invalidated.admit<1>(hglrt::child<1>(out), i64{3}); }).has_value());
+        }
+        }
+    }
+};
+
+TEST_CASE("END-11: a part of a part, whose loss of its last value goes up to the result (END-7, TYPE-16i)") {
+    using Change = t::d_::Book;
+    const std::optional<i64> none;
+    book_states.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchBookStates>(
+            wiring, hgraph::wire<ClearNested>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 0, 3, 0, 4})));
+    });
+    REQUIRE(book_states.size() == 7);
+    const Change whole{t::d_::Quote{1, 2}, none};
+    CHECK(book_states[0] == BookSeen{start, true, true, whole});
+    CHECK(book_states[1] == BookSeen{start + 1us, true, true, Change{t::d_::Quote{none, none, {"bid"}}, none}});
+    CHECK(book_states[2] == BookSeen{start + 2us, false, false, std::nullopt});
+    CHECK(book_states[3] == BookSeen{start + 3us, true, true, whole});
+    // A delta that takes the last valid part, at any depth, does the same.
+    CHECK(book_states[4] == BookSeen{start + 4us, false, false, std::nullopt});
+    CHECK(book_states[5] == BookSeen{start + 5us, true, true, whole});
+    CHECK(book_states[6] == BookSeen{start + 6us, true, true, Change{t::d_::Quote{none, none, {"ask"}}, none}});
+}
+
 } // namespace

@@ -751,3 +751,132 @@ fn a_nullable_struct_is_given_a_value_by_a_field_or_a_null() {
     assert!(quote("delta<Quote>(bid: x)"));
     assert!(quote("delta<Quote?>()"));
 }
+
+/// END-4: "after `invalidate(out.b)`, `out.b = 2` ... `out = Pair(a: 1, b: 2)`,
+/// `out = delta<Pair>(b: 2)`" reject, and `out.a = 1` does not (#2024).
+#[test]
+fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
+    let after = |result: &str, part: &str, write: &str| {
+        let body = format!("invalidate({part})\n{write}");
+        in_handler("step: f64, at: i64, held: Quote", result, &body) == [6]
+    };
+    for write in [
+        "out.ask = step",
+        "out.ask += step",
+        "out = Quote(bid: 1.0, ask: 2.0)",
+        "return Quote(bid: 1.0, ask: 2.0)",
+        "out = delta<Quote>(ask: 2.0)",
+        "out = delta<Quote>(bid: 1.0, ask: 2.0)",
+        "out = if at > 1 { Quote(bid: 1.0, ask: 2.0) } else { Quote(bid: 3.0, ask: 4.0) }",
+    ] {
+        assert!(after("Quote", "out.ask", write), "{write}");
+    }
+    for write in [
+        "out.bid = step",
+        "out = delta<Quote>()",
+        "out = delta<Quote>(bid: 1.0)",
+        "out = delta<Quote>(removed: [\"ask\"])",
+        // An input passed on is left to the run, as after `invalidate(out)`.
+        "if all_valid(held) { out = held }",
+    ] {
+        assert!(!after("Quote", "out.ask", write), "{write}");
+    }
+    for (write, rejects) in [
+        ("out[1] = at", true),
+        ("out[-1] = at", true),
+        ("out = (1, 2)", true),
+        ("out = (null, 2)", true),
+        ("out = delta<tuple<i64, i64>>(updated: (null, 2))", true),
+        ("out[0] = at", false),
+        ("out = (1, null)", false),
+        (
+            "out = delta<tuple<i64, i64>>(updated: (1, null), removed: [1])",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            after("tuple<i64, i64>", "out[1]", write),
+            rejects,
+            "{write}"
+        );
+    }
+    for (write, rejects) in [
+        ("out = [1, 2]", true),
+        ("out = delta<list<i64, 2>>(updated: [1: 5])", true),
+        ("out = delta<list<i64, 2>>(updated: [0: 5])", false),
+        // Which position it writes, only the run says.
+        ("out = delta<list<i64, 2>>(updated: [at: 5])", false),
+    ] {
+        assert_eq!(after("list<i64, 2>", "out[1]", write), rejects, "{write}");
+    }
+}
+
+/// END-4: the place may be a part of a part, and what holds it, or is in it,
+/// is written too.
+#[test]
+fn an_invalidated_part_of_a_part_is_held_apart_from_its_siblings() {
+    let after = |part: &str, write: &str| {
+        !rejected(&format!(
+            "\nfn node(step: f64) -> Book {{ inject out\n when {{\ninvalidate({part})\n{write}\n}} }}\n\
+             struct Quote {{\n bid: f64\n ask: f64\n}}\n\
+             struct Book {{\n top: Quote\n low: Quote\n}}\n"
+        ))
+        .is_empty()
+    };
+    for (part, write, rejects) in [
+        ("out.top.ask", "out.top.ask = step", true),
+        ("out.top.ask", "out.top = Quote(bid: 1.0, ask: 2.0)", true),
+        (
+            "out.top.ask",
+            "out = delta<Book>(top: delta<Quote>(ask: 2.0))",
+            true,
+        ),
+        (
+            "out.top.ask",
+            "out = delta<Book>(top: delta<Quote>(bid: 2.0))",
+            false,
+        ),
+        (
+            "out.top.ask",
+            "out = delta<Book>(low: delta<Quote>(ask: 2.0))",
+            false,
+        ),
+        ("out.top.ask", "out.top.bid = step", false),
+        ("out.top.ask", "out.low.ask = step", false),
+        // A write inside a place that was invalidated gives it a value.
+        ("out.top", "out.top.ask = step", true),
+        ("out.top", "out.low.ask = step", false),
+    ] {
+        assert_eq!(after(part, write), rejects, "{part}: {write}");
+    }
+}
+
+/// TIME-7: a part invalidated on some paths alone, in an earlier handler, or at
+/// an index that only the run knows is left to the run.
+#[test]
+fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
+    for (result, body) in [
+        ("Quote", "if at > 1 { invalidate(out.ask) }\nout.ask = step"),
+        ("Quote", "out.ask = step\ninvalidate(out.ask)"),
+        ("list<f64, 2>", "invalidate(out[at])\nout = [1.0, 2.0]"),
+        // The program does not say how long the list is, nor so which is last.
+        (
+            "list<f64>",
+            "invalidate(out[-1])\nout = delta<list<f64>>(updated: [1: 2.0])",
+        ),
+    ] {
+        assert_eq!(
+            in_handler("step: f64, at: i64", result, body),
+            [0; 0],
+            "{body}"
+        );
+    }
+    assert_eq!(
+        in_handler(
+            "step: f64, at: i64",
+            "Quote",
+            "if at > 1 { invalidate(out.ask) } else { invalidate(out) }\nout.ask = step"
+        ),
+        [6]
+    );
+}

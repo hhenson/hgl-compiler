@@ -107,6 +107,116 @@ test positions {
 test nullable {
     assert eval note(x: [Note(id: 1, tag: 2), delta<Note?>(value: delta<Note>(removed: ["tag"])), delta<Note?>(value: delta<Note>(removed: ["tag"]))]) == [Note(id: 1, tag: 2), Note(id: 1, tag: null), _]
 }
+
+# END-11: a part of `out` invalidated alone.
+fn unset(tick: i64) -> Pair {
+    inject out
+    when {
+        if tick == 1 {
+            out = Pair(a: 9, b: 9)
+        } else {
+            out.a = 1
+            invalidate(out.b)
+        }
+    }
+}
+
+# A copy kept from the deltas alone: what it holds of `b`.
+fn kept_b(pair: Pair) -> i64 {
+    state b: i64? = null
+    when modified(pair) {
+        let change = delta_value(pair)
+        let set_b = change.b
+        if set_b != null { b = set_b }
+        for name in change.removed { if name == "b" { b = null } }
+        if b == null { return -1 } else { return b }
+    }
+}
+
+fn copied(tick: i64) -> i64 => kept_b(unset(tick))
+
+test unset_field {
+    assert eval unset(tick: [1, 2]) == [Pair(a: 9, b: 9), delta<Pair>(a: 1, removed: ["b"])]
+    assert eval copied(tick: [1, 2]) == [9, -1]
+}
+
+const fn gone_of(change: delta<tuple<f64, i64>>) -> set<i64> => change.removed
+
+const fn first_of(change: delta<tuple<f64, i64>>) -> f64? => change.updated[0]
+
+fn unset_position(tick: i64) -> tuple<f64, i64> {
+    inject out
+    when {
+        if tick == 1 {
+            out = (9.0, 9)
+        } else {
+            out[0] = 1.0
+            invalidate(out[1])
+        }
+    }
+}
+
+fn second_valid(pair: tuple<f64, i64>) -> bool {
+    when modified(pair) { return valid(pair[1]) }
+}
+
+fn second_trace(tick: i64) -> bool => second_valid(unset_position(tick))
+
+fn partial(tick: i64) -> tuple<f64, i64> {
+    inject out
+    when {
+        let half: tuple<f64?, i64?> = (1.0, null)
+        if tick == 1 { out = (9.0, 9) } else { out = half }
+    }
+}
+
+fn dropped_position(slot: i64) -> tuple<f64, i64> {
+    when modified(slot) { return delta<tuple<f64, i64>>(removed: [slot]) }
+}
+
+test tuples {
+    let gone: set<i64> = [1]
+    let none: set<i64> = []
+    assert gone_of(delta<tuple<f64, i64>>(updated: (1.0, null), removed: [1])) == gone
+    assert gone_of((1.0, null)) == none
+    assert first_of((1.0, null)) == 1.0
+    assert eval unset_position(tick: [1, 2]) == [(9.0, 9), delta<tuple<f64, i64>>(updated: (1.0, null), removed: [1])]
+    assert eval second_trace(tick: [1, 2]) == [true, false]
+    assert eval partial(tick: [1, 2]) == [(9.0, 9), (1.0, null)]
+    assert raises("value.index_out_of_range") {
+        let got = eval dropped_position(slot: [2])
+    }
+}
+
+fn unset_nested(tick: i64) -> Outer {
+    inject out
+    when {
+        if tick == 1 { out = Outer(pair: Pair(a: 1, b: 2), tag: 3) }
+        if tick == 2 { invalidate(out.pair.a) }
+        if tick == 3 { invalidate(out.tag) }
+        if tick == 4 { invalidate(out.pair.b) }
+    }
+}
+
+test nested {
+    # The last part of all takes the result with it (END-7), which is no tick.
+    assert eval unset_nested(tick: [1, 2, 3, 4]) == [Outer(pair: Pair(a: 1, b: 2), tag: 3), delta<Outer>(pair: delta<Pair>(removed: ["a"])), delta<Outer>(removed: ["tag"]), _]
+}
+
+fn unset_element(at: i64) -> list<i64> {
+    inject out
+    when {
+        if at == 9 { out = [1, 2, 3] } else { invalidate(out[at]) }
+    }
+}
+
+test elements {
+    # One past the end is not valid, so that is silent (END-4).
+    assert eval unset_element(at: [9, -1, 0, 7]) == [[1, 2, 3], delta<list<i64>>(removed: [2]), delta<list<i64>>(removed: [0]), _]
+    assert raises("value.index_out_of_range") {
+        let got = eval unset_element(at: [9, -4])
+    }
+}
 "#;
 
 #[test]
@@ -121,7 +231,7 @@ fn a_delta_names_the_children_that_lost_their_value_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

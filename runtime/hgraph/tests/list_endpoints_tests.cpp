@@ -378,4 +378,67 @@ TEST_CASE("which list writes give an invalid list a value (TIME-7, END-3)") {
     CHECK(Given::of(two, Delta{.updated = {{1, 5}}}));
 }
 
+/// `invalidate(out[i])`: 0 publishes `[1, 2, 3]`, 1 invalidates the last
+/// position, counted from the end, 2 the two others, 3 invalidates the last and
+/// then tries what would give it a value, 4 one past the end, and any other one
+/// before the first.
+struct ClearPosition {
+    static constexpr auto name = "test::clear_position";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<Growing> out) {
+        using Change = list_delta<list<i64>>;
+        switch (at.value()) {
+        case 0:
+            hglrt::publish(out, list<i64>{1, 2, 3});
+            break;
+        case 1:
+            hglrt::invalidate_part(out, {-1});
+            break;
+        case 2:
+            hglrt::invalidate_part(out, {0});
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 3: {
+            hglrt::Invalidation invalidated;
+            invalidated.part(out, {-1});
+            const auto refused = hglrt::codes::write_after_invalidate;
+            // END-4: it is position 2 that lost its value, wherever the end is later.
+            CHECK(code_raised([&] { (void)invalidated.admit(out, Change{.updated = {{2, 5}}}); }) == refused);
+            CHECK(code_raised([&] { (void)invalidated.admit(out, list<i64>{1, 2, 3}); }) == refused);
+            CHECK(code_raised([&] { (void)invalidated.admit(out, Change{.updated = {{3, 5}}}); }) == std::nullopt);
+            CHECK(code_raised([&] { (void)invalidated.admit(out, list<i64>{1, 2}); }) == std::nullopt);
+            break;
+        }
+        case 4:
+            hglrt::invalidate_part(out, {7});
+            break;
+        default:
+            hglrt::invalidate_part(out, {-9});
+        }
+    }
+};
+
+TEST_CASE("END-11: a list's position invalidated alone is a removal, and the size stays (TYPE-16)") {
+    using Change = list_delta<list<i64>>;
+    list_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ReadingsSeen>(
+            wiring, hgraph::wire<ClearPosition>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 0, 3, 4})));
+    });
+    // TYPE-16: one past the end is an endpoint that is not valid, so its
+    // invalidation is silent (END-4).
+    REQUIRE(list_seen.size() == 5);
+    CHECK(list_seen[1] == ListSeen{start + 1us, true, false, Change{.removed = {2}}});
+    CHECK(list_seen[2] == ListSeen{start + 2us, false, false, std::nullopt});
+    CHECK(list_seen[3] == ListSeen{start + 3us, true, true, Change{.updated = {{0, 1}, {1, 2}, {2, 3}}}});
+    CHECK(list_seen[4] == ListSeen{start + 4us, true, false, Change{.removed = {2}}});
+    // EXPR-3: an index before the first position fails.
+    CHECK(code_raised([] {
+              (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+                  hgraph::wire<ReadingsSeen>(
+                      wiring, hgraph::wire<ClearPosition>(wiring, replayed(wiring, Dense<i64>{0, 5})));
+              });
+          }) == "value.index_out_of_range");
+}
+
 } // namespace

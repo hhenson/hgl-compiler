@@ -70,6 +70,26 @@ fn priced(price: f64) -> f64 {
 fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
 fn has_price(price: f64) -> bool => known(priced(price))
 
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn one_side(price: f64) -> Quote {
+    inject out
+    when {
+        if price > 1.0 {
+            out = Quote(bid: price, ask: price)
+        } else {
+            out.bid = 1.0
+            invalidate(out.ask)
+        }
+    }
+}
+
+test clears_a_field {
+    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: ["ask"])]
+}
+
 fn cleared_first(price: f64) -> f64 {
     inject out
     when {
