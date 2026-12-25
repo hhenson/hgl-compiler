@@ -1,0 +1,196 @@
+//! An assignment to a part of `out` in a node that also invalidates a part of
+//! it (TIME-7, END-11), and one of a delta that the target does not write
+//! (TYPE-16). The programs run on the SDK in `hgl_cli`'s
+//! `write_after_invalidate`.
+
+use std::collections::VecDeque;
+
+use hgl_analyser::hir::{NodeMut, Stmt, walk_statement_nodes_mut};
+
+use super::{analysed, emit_with};
+use hgl_hgraph::{CALLABLE_LIMITS, runtime::provides, transpile_for};
+
+/// The C++ of the module `m`, whose text is `source`.
+#[track_caller]
+fn unit(source: &str) -> String {
+    let emitted = emit_with(&[("m.hgl", source)], &provides);
+    assert_eq!(emitted.reported, [""; 0]);
+    let files = &emitted.output.files;
+    let unit = files.iter().find(|file| file.path == "modules/mod-m.cpp");
+    unit.expect("the module's unit").text.clone()
+}
+
+/// The body `body` of a node of the result `result`, which may read `i`.
+fn node(result: &str, body: &str) -> String {
+    format!(
+        "module m\n\
+         struct Quote {{ bid: f64\n    ask: f64 }}\n\
+         struct Wide {{ rows: list<i64>\n    ask: i64\n    book: dict<str, i64>\n    \
+         books: list<dict<str, i64>, 2> }}\n\
+         const LAST: i64 = -1\n\
+         fn f(i: i64) -> {result} {{\n    inject out\n    when {{\n{body}\n    }}\n}}\n"
+    )
+}
+
+/// TIME-7, END-11: a write is held against what was invalidated by its own
+/// path, a position known here among it: one written out, by a constant's name,
+/// or from the end of a list of a fixed size (EXPR-7).
+#[test]
+fn a_known_position_is_admitted_at_its_path() {
+    for (result, taken, place, value, path) in [
+        ("list<i64, 2>", "out[0]", "out[1]", "5", "1"),
+        ("list<i64, 2>", "out[0]", "out[-1]", "5", "1"),
+        ("list<i64, 2>", "out[0]", "out[LAST]", "5", "1"),
+        ("list<i64>", "out[0]", "out[3]", "5", "3"),
+        ("Wide", "out.ask", "out.rows[0]", "5", "0, 0"),
+        ("list<Quote, 2>", "out[0].ask", "out[1].ask", "5.0", "1, 1"),
+        (
+            "tuple<i64, list<i64, 2>>",
+            "out[0]",
+            "out[1][0]",
+            "5",
+            "1, 0",
+        ),
+    ] {
+        let body = format!("        invalidate({taken})\n        {place} = {value}");
+        let unit = unit(&node(result, &body));
+        let admitted = format!("invalidated_.admit<{path}>(place_");
+        assert_eq!(unit.matches(&admitted).count(), 1, "{place}:\n{unit}");
+        assert!(!unit.contains("invalidated_.admit(place_"), "{unit}");
+        assert!(!unit.contains("invalidated_.lend("), "{unit}");
+    }
+}
+
+/// EXPR-3, END-7: an entry makes its dictionary valid whatever it is given, so
+/// the write is held against the dictionary, before the entry is added.
+#[test]
+fn an_entry_is_admitted_at_its_dictionary_before_it_is_added() {
+    for (result, place, value, path) in [
+        ("Wide", "out.book[\"a\"]", "5", "2"),
+        ("Wide", "out.books[1][\"a\"]", "5", "3, 1"),
+        ("dict<str, dict<str, i64>>", "out[\"a\"][\"b\"]", "5", ""),
+        ("dict<str, list<i64>>", "out[\"a\"][i]", "5", ""),
+    ] {
+        let taken = if result == "Wide" { "out.ask" } else { "out" };
+        let body =
+            format!("        if i == 1 {{ invalidate({taken}) }}\n        {place} = {value}");
+        let unit = unit(&node(result, &body));
+        let admitted = unit.find(&format!("invalidated_.admit<{path}>("));
+        let added = unit.find("::hglrt::out_entry(");
+        assert!(admitted.is_some() && admitted < added, "{place}:\n{unit}");
+        assert_eq!(unit.matches("invalidated_.admit").count(), 1, "{unit}");
+        assert!(!unit.contains("invalidated_.lend("), "{unit}");
+    }
+}
+
+/// END-11: a position that only the run gives, an index from the end of a list
+/// that grows among them, is looked at once the write is made.
+#[test]
+fn a_position_of_the_run_is_looked_at_once_written() {
+    for (result, taken, place, value) in [
+        ("list<i64, 2>", "out[0]", "out[i]", "5"),
+        ("list<i64>", "out[0]", "out[-1]", "5"),
+        ("list<Quote, 2>", "out[0].ask", "out[i].ask", "5.0"),
+        ("Wide", "out.ask", "out.books[i][\"a\"]", "5"),
+    ] {
+        let body = format!("        invalidate({taken})\n        {place} = {value}");
+        let unit = unit(&node(result, &body));
+        let lent = unit.find("invalidated_.lend(out_, [&] {");
+        let placed = unit.find("auto place_");
+        assert!(lent.is_some() && lent < placed, "{place}:\n{unit}");
+        assert!(!unit.contains("invalidated_.admit"), "{unit}");
+    }
+}
+
+/// TIME-7: a node that invalidates nothing writes the part alone.
+#[test]
+fn a_node_that_invalidates_nothing_asks_nothing() {
+    for (result, place) in [
+        ("list<i64, 2>", "out[0]"),
+        ("list<i64>", "out[i]"),
+        ("Wide", "out.book[\"a\"]"),
+        ("Wide", "out.ask"),
+    ] {
+        let unit = unit(&node(result, &format!("        {place} = 5")));
+        assert!(!unit.contains("invalidated_"), "{place}:\n{unit}");
+    }
+}
+
+/// TIME-7, TYPE-16i, TYPE-16c: a delta that takes a field from a nullable
+/// struct, or gives some positions of a nullable tuple, is reported where a part
+/// of `out` is given it, as where all of `out` is (`losses`).
+///
+/// The analyser takes no delta at such a place yet (EXPR-5), so the program
+/// gives each place a whole value, and the test exchanges it for the delta that
+/// the node before it returns.
+#[test]
+fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
+    let source = "module m\n\
+        struct Pair { a: i64 = 1\n    b: i64 = 2 }\n\
+        struct Own { note: Pair?\n    plain: Pair }\n\
+        fn lost(x: i64) -> Pair? { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn field(x: i64) -> Own { inject out\n    when { out.note = Pair() } }\n\
+        fn inside(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn index(x: i64) -> list<Own, 1> { inject out\n    when { out[0] = Own(note: null, plain: Pair()) } }\n\
+        fn again(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn key(x: i64) -> dict<str, Own> { inject out\n    when { out[\"k\"] = Own(note: null, plain: Pair()) } }\n\
+        fn some(x: i64) -> tuple<i64, i64>? { when { return delta<tuple<i64, i64>>(updated: (1, null)) } }\n\
+        fn position(x: i64) -> tuple<tuple<i64, i64>?, i64> { inject out\n    when { out[0] = (1, 2) } }\n\
+        fn kept(x: i64) -> Pair { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn own(x: i64) -> Own { inject out\n    when { out.plain = Pair() } }\n";
+    let (sources, mut program, mut diagnostics) = analysed(&[("m.hgl", source)]);
+    let module = program.modules.iter_mut().find(|module| module.path == "m");
+    let bodies = &mut module.expect("the module").bodies;
+    let (mut deltas, mut wholes) = (VecDeque::new(), VecDeque::new());
+    // Take each delta and give it to the place in the node after, then give the
+    // whole value that stood there to the node that returned the delta.
+    for body in bodies.iter_mut().flatten() {
+        walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
+            NodeMut::Statement(Stmt::Return {
+                value: Some(value), ..
+            }) => deltas.push_back(value.clone()),
+            NodeMut::Statement(Stmt::AssignPlace { value, .. }) => {
+                let delta = deltas.pop_front().expect("a node that returns a delta");
+                wholes.push_back(std::mem::replace(value, delta));
+            }
+            _ => {}
+        });
+    }
+    assert_eq!((deltas.len(), wholes.len()), (0, 5));
+    for body in bodies.iter_mut().flatten() {
+        walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+            if let NodeMut::Statement(Stmt::Return {
+                value: Some(value), ..
+            }) = node
+            {
+                *value = wholes.pop_front().expect("a whole value for each delta");
+            }
+        });
+    }
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    transpile_for(&lowered, &provides, None, &mut diagnostics);
+    // A delta keeps the place that it was written at.
+    let reported: Vec<String> = diagnostics
+        .as_slice()
+        .iter()
+        .map(|diagnostic| {
+            let source = sources.file(diagnostic.primary.file);
+            let line = source.line_col(diagnostic.primary.span.start).line;
+            format!("{line} {}", diagnostic.message)
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "6 the hgraph target does not write a delta that removes a field, inside `Pair?` yet",
+            "9 the hgraph target does not write a delta that removes a field, inside `Own` yet",
+            "12 the hgraph target does not write a delta that removes a field, inside `Own` yet",
+            "15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+        ]
+    );
+}

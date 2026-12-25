@@ -275,6 +275,7 @@ impl Reader<'_> {
             Detail::Callable(signature) => {
                 signature.generics = self.generics.clone();
                 self.result_only_parameters(signature);
+                Self::mark_named_packs(signature);
             }
             Detail::Struct(read) => read.generics = self.generics.clone(),
             _ => {}
@@ -320,6 +321,7 @@ impl Reader<'_> {
                 inferred_list_size: false,
                 stated_types: None,
                 result_only: false,
+                keyed_by_name: false,
             })
             .collect();
         self.evidence = vec![Evidence::default(); self.generics.len()];
@@ -638,6 +640,34 @@ impl Reader<'_> {
                 template.result_admits_none = matches!(template.result.as_ref(),
                     Some(Type::Parameter { at, .. }) if signature.generics.iter().any(|generic| generic.at == *at && generic.result_only));
             }
+        }
+    }
+
+    /// GEN-17a: mark type packs declared with braces (`...{As}`) or
+    /// reflected from a function type's named pack (`fn(...{Ps})`).
+    fn mark_named_packs(signature: &mut Signature) {
+        let reflects = |ty: &Type, at: Location| {
+            ty.any_part(
+                &|part| {
+                    matches!(part, Type::Function(function)
+                        if function.named_pack.as_ref().is_some_and(|pack| pack.at == at))
+                },
+                &|_| false,
+            )
+        };
+        for generic in &mut signature.generics {
+            if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                continue;
+            }
+            let at = generic.at;
+            generic.keyed_by_name = signature.parameters.iter().any(|parameter| {
+                parameter.pack == Some(Pack::Named)
+                    && crate::declared::mentions(&parameter.ty, &[at])
+                    || reflects(&parameter.ty, at)
+            }) || signature
+                .result
+                .as_ref()
+                .is_some_and(|result| reflects(result, at));
         }
     }
 

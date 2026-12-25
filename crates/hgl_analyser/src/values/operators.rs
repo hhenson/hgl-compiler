@@ -581,23 +581,42 @@ impl<'a> Typer<'a> {
                 &[],
             );
             self.take_back(mark, false);
-            // GEN-2, EXPR-5: an integer literal takes the type its
-            // candidate's place gives it, so it decides a generic of
-            // the operator only where no other argument does, and then
-            // for this first reading alone (#823).
-            let mut supplied = public_inputs(public, &probe);
+            // GEN-2b, EXPR-5, EXPR-9: an integer literal — directly or
+            // inside an aggregate literal — takes the type its candidate's
+            // place gives it, so it decides a generic of the operator only
+            // where no other argument does, and then for this first reading
+            // alone (#823, #3065).
+            let supplied = public_inputs(public, &probe);
             let mut by_literal = inferred.clone();
             self.infer_operator_inputs(public, &mut by_literal, &supplied);
+            let mut non_literal: Vec<Option<Type>> = vec![None; public.parameters.len()];
             for argument in &probe {
-                if is_integer_literal(&argument.value)
-                    && let Some(index) = argument.key.public_parameter(public)
-                {
-                    supplied[index] = None;
+                if let Some(index) = argument.key.public_parameter(public) {
+                    let ty = if argument.explicit.is_some() {
+                        argument.ty().clone()
+                    } else {
+                        non_literal_type(&argument.value)
+                    };
+                    non_literal[index] = Some(ty);
                 }
             }
-            self.infer_operator_inputs(public, &mut inferred, &supplied);
+            let non_literal_refs: Vec<Option<&Type>> =
+                non_literal.iter().map(Option::as_ref).collect();
+            self.infer_operator_inputs(public, &mut inferred, &non_literal_refs);
             for (index, literal) in by_literal.into_iter().enumerate() {
-                if inferred[index].is_none() && literal.is_some() {
+                // GEN-2b: a later argument types the integer literals of
+                // an earlier one, and nothing else that one says: its `?`
+                // stands, so `if c { 1 } else { null }` beside an `i64`
+                // is still an `i64?`.
+                let unresolved = match (&inferred[index], &literal) {
+                    (None, _) => true,
+                    (Some(Argument::Type(ty)), Some(Argument::Type(literal))) => {
+                        !whole(ty) || !types_literals(ty, literal)
+                    }
+                    (Some(Argument::Type(ty)), _) => !whole(ty),
+                    _ => false,
+                };
+                if unresolved && literal.is_some() {
                     inferred[index] = literal;
                     literal_only.push(public.generics[index].at);
                 }
@@ -2824,6 +2843,145 @@ fn may_be_null(value: &Expr) -> bool {
         Some(values) => values.into_iter().any(may_be_null),
         None => matches!(value.ty, Type::Nullable(_)),
     }
+}
+
+/// GEN-2b, EXPR-5, EXPR-9: `value`'s analysed type with every part that
+/// comes solely from untyped integer literals (directly or inside an
+/// aggregate, block, or conditional) replaced by `Type::Unknown`. All else
+/// is kept, so it still constrains callbacks normally (#3065): a string key,
+/// a typed variable, or the `T?` of an `if` with no `else` (CTRL-10).
+fn non_literal_type(value: &Expr) -> Type {
+    mask_literals(&value.ty, &[value])
+}
+
+/// [`non_literal_type`] of one part of a type: `ty` is what the analyser
+/// joined that part to, and `values` are the expressions it was joined from.
+fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
+    let mut leaves = Vec::new();
+    for value in values {
+        value_leaves(value, &mut leaves);
+    }
+    // `null` alone, `[]`: no literal gave this part its type.
+    if leaves.is_empty() {
+        return ty.clone();
+    }
+    if let Type::Nullable(inner) = ty {
+        return Type::Nullable(Box::new(mask_literals(inner, &leaves)));
+    }
+    if leaves.iter().all(|leaf| is_integer_literal(leaf)) {
+        return Type::Unknown;
+    }
+    // A part is masked only where every leaf is written out in the type's own
+    // form. Any other leaf, such as a variable, gives the whole type.
+    let masked = match ty {
+        Type::Tuple(types) => tuple_entries(&leaves, types.len()).map(|entries| {
+            let parts = types.iter().enumerate().map(|(index, ty)| {
+                let part: Vec<_> = entries.iter().map(|entries| &entries[index]).collect();
+                mask_literals(ty, &part)
+            });
+            Type::Tuple(parts.collect())
+        }),
+        Type::List { element, size } => sequence_entries(&leaves).map(|entries| Type::List {
+            element: Box::new(mask_literals(element, &entries)),
+            size: size.clone(),
+        }),
+        Type::Set(element) => sequence_entries(&leaves)
+            .map(|entries| Type::Set(Box::new(mask_literals(element, &entries)))),
+        Type::Dict { key, value } => pair_entries(&leaves).map(|(keys, values)| Type::Dict {
+            key: Box::new(mask_literals(key, &keys)),
+            value: Box::new(mask_literals(value, &values)),
+        }),
+        _ => None,
+    };
+    masked.unwrap_or_else(|| ty.clone())
+}
+
+/// GEN-2b, EXPR-5: true where `decided` is `literal`, an argument's type with
+/// its integer literals read as `i64`, but for what those literals are typed
+/// as. A `T` widens to a decided `T?` (TYPE-14); a `T?` is no decided `T`.
+fn types_literals(decided: &Type, literal: &Type) -> bool {
+    match (decided, literal) {
+        (_, Type::Scalar(Scalar::I64)) => true,
+        (Type::Nullable(decided), Type::Nullable(literal)) => types_literals(decided, literal),
+        (Type::Nullable(decided), literal) => types_literals(decided, literal),
+        (Type::Tuple(decided), Type::Tuple(literal)) => {
+            decided.len() == literal.len()
+                && decided
+                    .iter()
+                    .zip(literal)
+                    .all(|(decided, literal)| types_literals(decided, literal))
+        }
+        (
+            Type::List { element, size },
+            Type::List {
+                element: literal,
+                size: literal_size,
+            },
+        ) => size == literal_size && types_literals(element, literal),
+        (Type::Set(decided), Type::Set(literal)) => types_literals(decided, literal),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: literal_key,
+                value: literal_value,
+            },
+        ) => types_literals(key, literal_key) && types_literals(value, literal_value),
+        _ => decided == literal,
+    }
+}
+
+/// CTRL-10: the expressions `value` may come to, looking through blocks and
+/// each branch of an `if`. A `null` gives no type but the `?` its join has.
+fn value_leaves<'e>(value: &'e Expr, leaves: &mut Vec<&'e Expr>) {
+    match value.kind.branch_values() {
+        Some(values) => {
+            for value in values {
+                value_leaves(value, leaves);
+            }
+        }
+        None if matches!(value.kind, ExprKind::Literal(hir::Value::Null)) => {}
+        None => leaves.push(value),
+    }
+}
+
+/// The entries of each of `leaves`, where all are tuples of `count` written out.
+fn tuple_entries<'e>(leaves: &[&'e Expr], count: usize) -> Option<Vec<&'e [Expr]>> {
+    // `collect` into an `Option` is `None` as soon as one leaf is.
+    leaves
+        .iter()
+        .map(|leaf| match &leaf.kind {
+            ExprKind::Tuple(entries) if entries.len() == count => Some(entries.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The entries of all of `leaves` together, where all are sequences written out.
+fn sequence_entries<'e>(leaves: &[&'e Expr]) -> Option<Vec<&'e Expr>> {
+    let mut all = Vec::new();
+    for leaf in leaves {
+        let ExprKind::Sequence(entries) = &leaf.kind else {
+            return None;
+        };
+        all.extend(entries);
+    }
+    Some(all)
+}
+
+/// The keys and the values of all of `leaves` together, where all are pairs
+/// written out.
+fn pair_entries<'e>(leaves: &[&'e Expr]) -> Option<(Vec<&'e Expr>, Vec<&'e Expr>)> {
+    let (mut keys, mut values) = (Vec::new(), Vec::new());
+    for leaf in leaves {
+        let ExprKind::Pairs(pairs) = &leaf.kind else {
+            return None;
+        };
+        for (key, value) in pairs {
+            keys.push(key);
+            values.push(value);
+        }
+    }
+    Some((keys, values))
 }
 
 /// An inherited configuration default can read the operator's generic

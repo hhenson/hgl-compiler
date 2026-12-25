@@ -96,6 +96,8 @@ impl Lower<'_> {
             K::RunExpr => self.run_form(node, Primitive::Run),
             K::CallExpr => self.call(node),
             K::IndexExpr => self.index(node),
+            // EXPR-35: no term yet; `forms::check` reports it (#2936).
+            K::SliceExpr => self.gap(node),
             K::MemberExpr => self.projection_member(node),
             K::UnaryExpr => self.unary(node),
             K::BinaryExpr => self.binary(node),

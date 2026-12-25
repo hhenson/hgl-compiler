@@ -120,6 +120,7 @@ impl Given<'_> {
                     text: key.text.clone(),
                     value: key.value.substituted(&constant_at),
                 }),
+                by_position: false,
             })
         };
         substitute_with_members(ty, &map, &member, 1)
@@ -1092,14 +1093,14 @@ impl Subject<'_> {
     /// GEN-17: whether every instance has the member of `pack` at `key`: a
     /// position below its minimum, or a key that the `requires` says it has,
     /// `k in arg_keys(Ps)`.
-    fn present(&self, pack: Location, key: &Constant) -> bool {
+    fn present(&self, pack: Location, key: &Constant, by_position: bool) -> bool {
         let local = |name: &SourceUse| match self.program.binding_of(name.owner, name.used) {
             Some(Binding::Local { at, .. }) => Some(*at),
             _ => None,
         };
         let mut relations = Vec::new();
         conjoined_terms(self.condition, &SourceUse::relation, &mut relations);
-        guaranteed_member(self.program, pack, key)
+        guaranteed_member(self.program, pack, key, by_position)
             || relations.iter().any(|relation| {
                 let ConstantValue::Parameter { at, .. } = &key.value else {
                     return false;
@@ -1150,12 +1151,13 @@ impl Subject<'_> {
             pack: of,
             key,
             name,
+            by_position,
         } = self.ty
         else {
             return None;
         };
         // An `each` says nothing of a member the pack may not have.
-        if of != pack || !self.present(*pack, key) {
+        if of != pack || !self.present(*pack, key, *by_position) {
             return None;
         }
         let ty = if view.bare_name() == Some("arg_keys") {
@@ -1169,6 +1171,7 @@ impl Subject<'_> {
                         at,
                     },
                 },
+                by_position: false,
             }
         } else {
             one

@@ -107,7 +107,7 @@ impl Comparisons {
             let tier = match parent.kind() {
                 K::BinaryExpr | K::IsExpr => precedence(&parent)?,
                 K::UnaryExpr => u8::MAX,
-                K::CallExpr | K::MemberExpr | K::IndexExpr if left => u8::MAX,
+                K::CallExpr | K::MemberExpr | K::IndexExpr | K::SliceExpr if left => u8::MAX,
                 _ => break,
             };
             // A suffix continues the last operand. A prefix or pending
@@ -211,7 +211,7 @@ fn in_comma_list(run: &SyntaxNode) -> bool {
     while let Some(parent) = slot.parent() {
         match parent.kind() {
             K::BinaryExpr | K::IsExpr | K::UnaryExpr | K::ArrowBody | K::FnExpr => {}
-            K::CallExpr | K::IndexExpr | K::MemberExpr => {
+            K::CallExpr | K::IndexExpr | K::SliceExpr | K::MemberExpr => {
                 if parent.first_child().as_ref() != Some(&slot) {
                     return false;
                 }
