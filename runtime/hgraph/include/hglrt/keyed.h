@@ -907,6 +907,14 @@ void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type
 
 } // namespace keyed_detail
 
+/// `out[key]` as the place that an assignment writes, or that holds the one it
+/// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
+/// key (EXPR-3).
+template <class O>
+auto out_entry(const O& out, const typename O::key_type& key) {
+    return keyed_detail::added_entry(out, key);
+}
+
 /// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
 /// change", through hgraph's write of a delta, or through each entry's own
 /// publisher where the entries publish by their parts.

@@ -717,6 +717,33 @@ struct publisher<hgraph::TSL<C, N>> {
     }
 };
 
+/// `out[index]` as the place that an assignment writes, or that holds the one
+/// it writes (TIME-7, GEN-20). A negative index counts from the end (EXPR-7).
+/// One at or past the end of a list that grows extends it, as the delta that
+/// sets the position does, and leaves the positions between not valid
+/// (TYPE-16). Any other index outside the list fails with
+/// `value.index_out_of_range` (EXPR-3).
+template <class O>
+auto out_position(const O& out, i64 index, std::source_location where = std::source_location::current()) {
+    using Shape = detail::list_schema<schema_of<O>>;
+    if constexpr (Shape::growing) {
+        const std::size_t held = out.size();
+        if (index >= 0 && static_cast<std::uint64_t>(index) >= held) {
+            const auto position = static_cast<std::size_t>(index);
+            detail::resized(out, position + 1);
+            for (std::size_t added = held; added <= position; ++added) {
+                if (out[added].valid()) {
+                    detail::invalidated(out[added]);
+                }
+            }
+            return out[position];
+        }
+        return out[detail::list_position(index, held, where)];
+    } else {
+        return out[detail::list_position(index, Shape::size, where)];
+    }
+}
+
 /// A list's delta gives a list that is not valid a value where it leaves the
 /// list with no position, valid and empty, or gives a position one. One that
 /// leaves positions and a value in none of them does not (TIME-7). The size it
