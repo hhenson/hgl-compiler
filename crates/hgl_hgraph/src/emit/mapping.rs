@@ -253,7 +253,7 @@ impl Emitter<'_> {
         // MAP-6, MAP-10: hgraph's list map publishes each position's child
         // as a list element, with no key set for SET-1 to read.
         let publish = if map.positional {
-            format!("{name}children_")
+            format!("::hglrt::published_map_positions({WIRING}, {name}children_)")
         } else {
             format!("::hglrt::published_map_entries({WIRING}, {name}children_)")
         };

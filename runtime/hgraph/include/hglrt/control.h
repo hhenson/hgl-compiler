@@ -16,6 +16,7 @@
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
 #include <hglrt/key_sets.h>
+#include <hglrt/list_endpoints.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 
@@ -101,6 +102,7 @@ struct SelectedChildForward {
             }
         }();
         if (source.valid()) {
+            withdraw_lost(output, source.base());
             hgraph::forward_delta(output, source.base());
         } else if (output.valid()) {
             static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());

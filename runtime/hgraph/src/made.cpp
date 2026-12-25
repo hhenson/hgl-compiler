@@ -7,6 +7,7 @@
 
 #include <hgraph/types/subgraph_wiring.h>
 
+#include <algorithm>
 #include <cstddef>
 
 namespace hglrt::detail {
@@ -76,7 +77,63 @@ struct MadeListKeyed {
     }
 };
 
+/// MAP-6, MAP-10: bring `target` in step with a map's result over positions.
+void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInputView& children) {
+    const auto size = children.data_view().indexed_child_count();
+    if (children.valid() || size == 0) {
+        keyed_detail::forward_map_entry(target, children);
+    } else {
+        // TYPE-16: a list keeps its positions where every one lost its value.
+        if (size < target.data_view().indexed_child_count()) {
+            withdraw_tail(target, size);
+            target.as_list().resize(size);
+        }
+        const auto held = target.data_view().indexed_child_count();
+        for (std::size_t at = 0; at < held; ++at) {
+            keyed_detail::forward_map_entry(target.indexed_child_at(at), children.indexed_child_at(at));
+        }
+    }
+    const auto held = std::min(size, target.data_view().indexed_child_count());
+    for (std::size_t at = 0; at < held; ++at) {
+        follow_keys(target.indexed_child_at(at), children.indexed_child_at(at));
+    }
+}
+
+/// The node of a map's result over positions ([`published_map_positions`]).
+struct CopiedPositions {
+    using Element = hgraph::TsVar<"C">;
+    static constexpr auto name = "hgl.published_map_positions";
+
+    static void eval(hgraph::In<"children", hgraph::TSL<Element>, hgraph::InputValidity::Unchecked> children,
+                     hgraph::Out<hgraph::TSL<Element>> out) {
+        publish_positions(out.base(), children.base());
+    }
+};
+
+/// [`CopiedPositions`] of elements with a dictionary in them, whose keys
+/// `moved` ticks for (SET-1).
+struct CopiedPositionsKeyed {
+    using Element = hgraph::TsVar<"C">;
+    static constexpr auto name = "hgl.published_map_positions_keyed";
+
+    static void eval(hgraph::In<"children", hgraph::TSL<Element>, hgraph::InputValidity::Unchecked> children,
+                     hgraph::In<"moved", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<hgraph::TSL<Element>> out) {
+        publish_positions(out.base(), children.base());
+    }
+};
+
 } // namespace
+
+hgraph::WiringPortRef copied_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                       const hgraph::WiringPortRef* keys) {
+    if (keys == nullptr) {
+        return hgraph::wire<CopiedPositions>(wiring, hgraph::Port<void>{wiring, children}).erased();
+    }
+    return hgraph::wire<CopiedPositionsKeyed>(wiring, hgraph::Port<void>{wiring, children},
+                                              hgraph::Port<void>{wiring, *keys})
+        .erased();
+}
 
 hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts,
                                  const hgraph::WiringPortRef* keys) {
