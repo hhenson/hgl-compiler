@@ -59,6 +59,14 @@ pub(in crate::emit) struct Keeps {
     /// Applications currently on the recursion stack, mapped to their stack
     /// depth, grouped by struct declaration.
     active: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    /// Tentative `true` results that assumed an active ancestor at the stored
+    /// depth (`dep < depth_when_checked`), reused within the cycle and either
+    /// promoted to `results` if the ancestor closes cleanly or discarded if it
+    /// fails.
+    tentative: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    /// Insertion order of `tentative` entries by declaration, so a frame can
+    /// promote or discard the suffix created inside its subtree in O(1) each.
+    tentative_stack: Vec<Decl>,
     /// Current recursion depth in `active`.
     depth: usize,
     /// Shallowest active depth depended on by the current frame (including
@@ -71,6 +79,8 @@ impl Default for Keeps {
         Self {
             results: HashMap::new(),
             active: HashMap::new(),
+            tentative: HashMap::new(),
+            tentative_stack: Vec::new(),
             depth: 0,
             dep_depth: usize::MAX,
         }
@@ -304,8 +314,22 @@ fn template_keeps(
         keeps.dep_depth = keeps.dep_depth.min(depth);
         return true;
     }
+    if let Some(dep) = keeps
+        .tentative
+        .get(&struct_of)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(given, _)| given.as_slice() == arguments)
+        })
+        .map(|(_, dep)| *dep)
+    {
+        keeps.dep_depth = keeps.dep_depth.min(dep);
+        return true;
+    }
     let my_depth = keeps.depth;
     let outer_dep = keeps.dep_depth;
+    let tentative_start = keeps.tentative_stack.len();
     keeps.depth += 1;
     keeps.dep_depth = usize::MAX;
     keeps
@@ -322,6 +346,13 @@ fn template_keeps(
     keeps.depth -= 1;
     let my_dep = keeps.dep_depth;
     if !kept {
+        // Discard tentative `true` entries created inside this failing frame:
+        // they may have assumed this frame succeeded.
+        for decl in keeps.tentative_stack.drain(tentative_start..).rev() {
+            if let Some(entries) = keeps.tentative.get_mut(&decl) {
+                entries.pop();
+            }
+        }
         keeps
             .results
             .entry(struct_of)
@@ -329,7 +360,15 @@ fn template_keeps(
             .push((arguments.to_vec(), false));
         keeps.dep_depth = outer_dep;
     } else if my_dep >= my_depth {
-        // No strict ancestor was assumed: this `true` answer is final.
+        // No strict ancestor was assumed: this frame and every tentative entry
+        // created inside its closed subgraph are finally `true`.
+        for decl in keeps.tentative_stack.drain(tentative_start..).rev() {
+            if let Some(entries) = keeps.tentative.get_mut(&decl)
+                && let Some((args, _)) = entries.pop()
+            {
+                keeps.results.entry(decl).or_default().push((args, true));
+            }
+        }
         keeps
             .results
             .entry(struct_of)
@@ -337,8 +376,14 @@ fn template_keeps(
             .push((arguments.to_vec(), true));
         keeps.dep_depth = outer_dep;
     } else {
-        // This `true` depended on an unresolved ancestor at `my_dep`; pass
-        // that dependency up without caching a tentative answer.
+        // Retain this tentative `true` while the ancestor at `my_dep` remains
+        // active so siblings in the same cycle reuse it in O(1).
+        keeps
+            .tentative
+            .entry(struct_of)
+            .or_default()
+            .push((arguments.to_vec(), my_dep));
+        keeps.tentative_stack.push(struct_of);
         keeps.dep_depth = outer_dep.min(my_dep);
     }
     kept
@@ -1578,5 +1623,75 @@ mod tests {
         let mut keeps = Keeps::default();
         assert!(!template_keeps(&program, a, &args, &mut keeps));
         assert!(!template_keeps(&program, b, &args, &mut keeps));
+    }
+
+    /// #2800: a valid TYPE-6 cycle with a 2-way diamond reuses tentative
+    /// successes while the cycle root is active and promotes them once the
+    /// root closes, instead of repeating the walk exponentially.
+    #[test]
+    fn a_valid_type_6_cycle_reuses_tentative_results() {
+        let depth = 36;
+        let mut source = format!(
+            "module m\n\
+             struct S0<T> {{\n\
+             \x20   value: T\n\
+             \x20   back: S{depth}<T>?\n\
+             }}\n"
+        );
+        for level in 1..=depth {
+            let prev = level - 1;
+            source.push_str(&format!(
+                "struct S{level}<T> {{\n\
+                 \x20   a: S{prev}<T>?\n\
+                 \x20   b: S{prev}<T>?\n\
+                 }}\n"
+            ));
+        }
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
+            let file = sources.add(name, text).expect("add a file");
+            let tokens = lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+        }
+        let parsed: Vec<ParsedFile> = trees
+            .iter()
+            .map(|(file, tree)| {
+                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("module m");
+        let top = (
+            module,
+            program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == format!("S{depth}"))
+                .expect("top struct"),
+        );
+        let args = [Argument::Type(Type::Scalar(Scalar::I64))];
+        let mut keeps = Keeps::default();
+        assert!(template_keeps(&program, top, &args, &mut keeps));
+        assert!(keeps.tentative_stack.is_empty());
+        assert_eq!(keeps.results.len(), depth + 1);
     }
 }

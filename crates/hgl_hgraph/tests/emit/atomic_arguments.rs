@@ -213,3 +213,29 @@ fn cyclic_generic_structs_do_not_cache_tentative_cycle_members() {
         ]
     );
 }
+
+/// #2800: a valid TYPE-6 cycle with two nullable fields per level reuses
+/// tentative cycle successes instead of repeating the walk 2^36 times.
+#[test]
+fn valid_deep_type_6_cycle_emits_without_exponential_work() {
+    let depth = 36;
+    let mut source = format!(
+        "module demo.cycle_diamond\n\
+         struct S0<T> {{\n\
+         \x20   value: T\n\
+         \x20   back: S{depth}<T>?\n\
+         }}\n"
+    );
+    for level in 1..=depth {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct S{level}<T> {{\n\
+             \x20   a: S{prev}<T>?\n\
+             \x20   b: S{prev}<T>?\n\
+             }}\n"
+        ));
+    }
+    source.push_str(&format!("const fn top(x: S{depth}<i64>) -> i64 => 1\n"));
+    let emitted = emit_with(&[("demo.cycle_diamond.hgl", source.as_str())], &|_| true);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}
