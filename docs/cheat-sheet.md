@@ -1,7 +1,7 @@
 # HGL cheat sheet
 
 For somebody who has forgotten the spelling. The code is in [tested sources](cheat-sheet/).
-**Not yet** is what the present release refuses, with its issue.
+**Not yet** is what the present release refuses, with its issue. **In hgraph** is the name there, in Python unless it says C++; "none" where it has no such form.
 
 ## Which spelling
 
@@ -149,6 +149,82 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 
+## When something fails
+
+`let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
+`seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
+
+- **Decided for the coming Rust target, `hgl-rust`, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. By default a clean new instance starts when an input ticks again. A captured node is the same as a captured graph with only that node.
+- **On hgraph**, today's target, the part, node or graph, is not ended, and for now that stays so. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again. [ERR-8][err] still says this.
+
+As it runs on hgraph:
+
+```hgl
+const fn checked(value: i64, attempt: i64) -> result<i64, error> {
+    if value < 0 { return err(error(message: "negative input", code: "lots.negative")) }
+    return ok(attempt)
+}
+
+# A node that counts its evaluations. It fails where `checked` gives an `err`,
+# as its own result is an `i64`.
+fn attempt_number(value: i64) -> i64 {
+    state attempt: i64 = 0
+    when {
+        attempt += 1
+        return checked(value, attempt)
+    }
+}
+
+fn values(value: i64) -> i64 {
+    let seen = capture(attempt_number, value)
+    return seen.value
+}
+fn failures(value: i64) -> error {
+    let seen = capture(attempt_number, value)
+    return seen.error
+}
+
+test a_captured_failure {
+    let negative = error(message: "negative input", code: "lots.negative")
+    assert eval values(value: [8, -1, _, 9]) == [1, _, _, 3]
+    assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
+}
+```
+
+| Cycle | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| `value` | 8 | -1 | no tick | 9 |
+| `seen.value` | 1 | no tick | no tick | 3 |
+| `seen.error` | no tick | `"negative input"` | no tick | no tick |
+
+The 3 shows the count going on through the failure. On `hgl-rust` a clean new instance is to give 1 there. After cycle 2 `seen.error` stays valid, with its last error.
+
+| Not captured | What happens | Rule |
+| --- | --- | --- |
+| `start { share = 100 // divisor }` | A failure at start-up leaves every `capture` and ends the run | [ERR-8][err] |
+| `stop {` | So does a failure at stop | [ERR-8][err] |
+| `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |
+
+| With a `map` | What a failure ends on `hgl-rust`, once built | What it stops on hgraph | hgraph's form |
+| --- | --- | --- | --- |
+| `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member's evaluation alone; its state stays | `map_` of a graph with a `try_except` |
+| `capture(attempts, book)`, a `map` in `attempts` | The whole `map`, with the state of every member. One error, with no key | That cycle's evaluation of the whole `map`, so other members too; the state of each stays | `try_except` round the `map_` |
+| `map(guarded_error, book)` | As the first, and it gives the errors by key | As the first | `exception_time_series` of a `map_` |
+
+| Write | Get | In hgraph | Rule |
+| --- | --- | --- | --- |
+| `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
+| `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
+| `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
+| `ok(attempt)` | The value of a `result` | none | [ERR-2][err] |
+| `err(error(message: "negative input", code: "lots.negative"))` | The failure of one. By itself it stops nothing | none | [ERR-2][err], [ERR-4][err] |
+| `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
+| `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
+| `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code | an `if` and a `raise` | [FN-20][fn] |
+| `errors { "lots.negative" }` | The codes of a module's own failures | none | [ERR-16][err] |
+| `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
+| `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
+
 ## Tests
 
 | Write | Get | Rule |
@@ -163,6 +239,71 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval beats(beat: [true])` | A tick of a `signal`; **not yet** ([1286][i1286]) | [TST-5][tst] |
 
+## In a node
+
+| Write | Get | In hgraph | Rule |
+| --- | --- | --- | --- |
+| `fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)` | A graph: no `when`, `state` or `yield` | `@graph` | [FN-2][fn] |
+| `when modified(price) && valid(lots) { return price * lots }` | A node: a tick of `price` alone wakes it | `@compute_node`, `active=`, `valid=` | [TIME-3][time] |
+| `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
+| `fn told(price: i64)` | A node with no result | `@sink_node` | [FN-2][fn] |
+| `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
+| `start { append(seen, 0) }`, `stop { write("done\n", .err) }` | Run once, as the node starts and as it stops | `@f.start`, `@f.stop` | [TIME-5][time] |
+| `cache seen: list<i64> = []` | As `state`, but made anew at each start and never recorded | `STATE`; for `state`, `RECORDABLE_STATE` | [TIME-6][time] |
+| `append(seen, price)`, `extend(seen, [price, price])` | One entry, or each of a list, put at the end of a `var`, `state` or `cache` | none | [LIST-1][list], [LIST-2][list] |
+| `inject scheduler`, `schedule(scheduler, 2us, tag: "poll")` | A wake after a duration or at a `datetime`; the tag's last one replaces it | `SCHEDULER`, `.schedule` | [CAP-4][cap] |
+| `when scheduled() { return "woken" }` | The handler for that wake | `.is_scheduled_now` | [TIME-9][time] |
+| `un_schedule(scheduler, tag: "poll")`, `reset(scheduler)` | One wake cancelled, or all | `.un_schedule`, `.reset` | [CAP-4][cap] |
+| `inject alarm` | A cheaper scheduler: the earliest wake alone, no tag and no cancelling | none; `SCHEDULER` | [CAP-5][cap], [TIME-11][time] |
+| `inject clock`, `clock.evaluation_time` | This cycle's time; also `.now`, `.cycle_time` and `.next_cycle_evaluation_time` | `CLOCK`, `EvaluationClock` | [CAP-3][cap] |
+| `inject logger`, `log_info(logger, format("price {}", price))` | The run's log; also `log_debug`, `log_warning`, `log_error` | `LOGGER` | [CAP-2][cap] |
+| `log_message(logger, .warning, "seen")` | The same at a `LogLevel` you give | `LOGGER.log` | [CAP-2][cap] |
+| `inject global_state`, `put(global_state, "count", 0)` | One store for the run. `get<i64>(global_state, "count")` gives a `result`, `has` asks | `GlobalState` | [CAP-6][cap], [TIME-12][time] |
+| `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
+| `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
+| `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time] |
+| `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
+| `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added | `print_` | [OUT-1][out], [OUT-2][out] |
+| `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change | `keys_`, `.key_set` | [SET-1][map] |
+
+## Other forms
+
+| Write | Get | In hgraph | Rule |
+| --- | --- | --- | --- |
+| `module sheet.nodes part capabilities` | A second file of one module | none | [UNIT-1][unit] |
+| `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
+| `application sheet.backtest` | A file that is a program: a run statement at its end, before it `bind`, `inject run_config` and `put` | `evaluate_graph` | [UNIT-14][unit] |
+| `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
+| `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
+| `requires associative(f) && T in {i64, f64}` | What a generic asks of its types; also `==`, `is`, `!` and <code>&#124;&#124;</code>, and `strip_null(T)`, the T of a `T?` | `requires=` | [GEN-3][gen], [GEN-18][gen] |
+| `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
+| `values: ...i64`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type | `*args` | [FN-8][fn] |
+| `requires each arg in arg_keys(As) { As[arg] in {i64, str} }` | The same asked of each in a pack; `any` asks it of one | `requires=` | [GEN-10][gen] |
+| `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
+| `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
+| `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
+| `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
+| `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
+| `all_(true, 1 < 2)`, `any_(false, true)` | `&&` or <code>&#124;&#124;</code> of any number | `all_`, `any_` | [EXPR-20][expr] |
+| `make_set_(1, 2)`, `make_dict_(("a", 1))` | The set or the dictionary of its arguments, `{1, 2}` and `{"a": 1}` | none | [COLL-7][coll] |
+| `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
+| `let boxed: any = 3` | A value of any type, which it keeps | `object` | [TYPE-8][types] |
+| `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
+| `@08:00[Europe/London]`, `@[Europe/London]` | `zoned_time`, `timezone` | `ZonedTime`, `ZoneId` | [LEX-11][lex], [TYPE-2][types] |
+| `0xFF`, `1_000_000`, `"\u{e9}"` | A number in hexadecimal, `0b11` in binary; one with its digits in groups; a character by its number | as in Python, but `"\u00e9"` | [LEX-22][lex], [LEX-23][lex], [LEX-24][lex] |
+| `const poem: str = """` | A text of several lines, less the indentation of the closing `"""` | `"""` | [LEX-25][lex] |
+| `day_of_week(day)` | `DayOfWeek.friday` | `weekday`, a number | [TEN-11][ten], [TEN-12][ten] |
+| `business_day(Weekdays(), day)` | Whether it is one; your own calendar has a candidate of this | none | [TEN-5][ten] |
+| `roll(Rolling.following, Weekdays(), @2026-07-25)` | The day moved to a business day | none | [TEN-7][ten] |
+| `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
+| `6.0 /{zero: ZeroPolicy.fail} 2.0` | An option's enum in full: `ZeroPolicy`, `Rounding`, `InvalidPolicy`, `InvalidInputPolicy`, `Join`; for `write`, `Stream` | `DivideByZero`, for `ZeroPolicy` | [NUM-3][num], [TYPE-7][types] |
+| `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
+| `status: channel_status`, `events: dict<requestor_id, Event>` | `.not_connected`, `.connecting`, `.connected` or `.failed`; the client that published. A `request_id` is one request | none | [CSVC-4][csvc], [CSVC-6][csvc] |
+| `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
+| `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
+| `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |
+| `integration_test live {`, `@timeout(5s)` | A test in real time, run when asked for, and its limit | none | [TST-17][tst] |
+
 ## Also not yet
 
 | Write | What is missing | Rule |
@@ -172,8 +313,16 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
+| `len(sizes)` | How many; hgraph's `len_`. **Not yet** ([1337][i1337]) | [COLL-1][coll] |
+| `has(book, "a")`, `remove(next, "a")` | Of a dictionary or a set; `has` is hgraph's `contains_`. **Not yet** ([1337][i1337]) | [COLL-2][coll], [COLL-4][coll] |
+| `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
+| `sizes + more`, `sizes - gone` | Of lists, sets and dictionaries; hgraph's `add_`, `sub_`. **Not yet** ([core 751][c751]) | [COLL-8][coll], [COLL-9][coll] |
+| `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
+| `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md
+[cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
+[coll]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [csvc]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
@@ -187,9 +336,11 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
 [lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
+[list]: https://github.com/hhenson/hgl_core/blob/main/spec/list-operations.md
 [map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [num]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
+[out]: https://github.com/hhenson/hgl_core/blob/main/spec/output.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [tadd]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-arithmetic.md
@@ -197,14 +348,20 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [native]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
+[unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [c187]: https://github.com/hhenson/hgl_core/issues/187
 [c423]: https://github.com/hhenson/hgl_core/issues/423
 [c718]: https://github.com/hhenson/hgl_core/issues/718
+[c744]: https://github.com/hhenson/hgl_core/issues/744
+[c745]: https://github.com/hhenson/hgl_core/issues/745
+[c751]: https://github.com/hhenson/hgl_core/issues/751
 [c752]: https://github.com/hhenson/hgl_core/issues/752
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1286]: https://github.com/hhenson/hgl-compiler/issues/1286
+[i1337]: https://github.com/hhenson/hgl-compiler/issues/1337
+[i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2279]: https://github.com/hhenson/hgl-compiler/issues/2279
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
