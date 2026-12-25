@@ -25,6 +25,7 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 mod literals;
+mod public_conditions;
 mod report;
 mod sequence_readings;
 mod success;
@@ -1546,32 +1547,6 @@ impl<'a> Typer<'a> {
         Some(admits)
     }
 
-    /// GEN-18, GEN-3: what this call answers to each law the operator's
-    /// own `requires` asks of one of its function parameters.
-    fn public_laws(
-        &self,
-        reading: &AdmissionReading<'_, 'a>,
-        tried: &BoundCandidate<'_, 'a>,
-    ) -> Vec<(crate::body::Site, Option<bool>)> {
-        let Some(condition) = reading.operator_declaration.requirement(self.env.program) else {
-            return Vec::new();
-        };
-        let operator = (reading.operator.module, reading.operator.declaration);
-        super::law_calls::verdicts(&condition, &|node| {
-            self.law_call(operator, reading.public, node, &|parameter| {
-                let slot = reading
-                    .public
-                    .candidate_parameters(tried.signature)
-                    .nth(parameter)??;
-                let position = tried
-                    .bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(slot))?;
-                Some(&tried.given[position].value)
-            })
-        })
-    }
-
     /// Whether a candidate as `taken` gives what the call asks: a success it
     /// guarantees, the group's reading, and the callback's signature.
     fn fits_request(
@@ -1853,37 +1828,6 @@ impl<'a> Typer<'a> {
         );
         self.take_back(mark, false);
         refuses
-    }
-
-    /// True when `part` of the `requires` of `callee` is false whatever
-    /// its quantifiers come to, each being left untold (GEN-15).
-    pub(super) fn condition_refuses(
-        &mut self,
-        callee: (usize, usize),
-        generics: (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
-        part: &SourceUse,
-    ) -> bool {
-        let part = part.condition_term();
-        // A part with no quantifier is judged as it is written.
-        if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (laws, &[]), &part) == Some(false);
-        }
-        let both = match part.predicate() {
-            Some(Predicate::And) => true,
-            Some(Predicate::Or) => false,
-            // A quantifier, or the negation of a part that has one.
-            _ => return false,
-        };
-        let mut sides = [Operand::Left, Operand::Right]
-            .into_iter()
-            .filter_map(|slot| part.operand(slot));
-        // A conjunction is refused by either side, a disjunction by both.
-        if both {
-            sides.any(|side| self.condition_refuses(callee, generics, laws, &side))
-        } else {
-            sides.all(|side| self.condition_refuses(callee, generics, laws, &side))
-        }
     }
 
     /// [`Typer::public_arguments`], with the operator's type packs: each
