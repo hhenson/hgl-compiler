@@ -47,10 +47,10 @@ fn both(x: i64) -> tuple<str, str> => (display(\"USD {}\", x), display(\"{} kg\"
         &hgl_hgraph::runtime::provides,
     ));
     let calls: std::collections::BTreeSet<_> = text
-        .match_indices("m_::display_hgl")
+        .match_indices("i_::display_hgl::of_")
         .map(|(at, _)| text[at..].split('(').next().unwrap())
         .collect();
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.len(), 2, "{text}");
 }
 
 /// GEN-10, GEN-16: an operation required beside a type pack has the candidate

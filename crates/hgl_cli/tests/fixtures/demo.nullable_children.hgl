@@ -1,4 +1,5 @@
 module demo.nullable_children
+# eval-run: compiler, 5 tests: the view the emitter writes where a map child takes `T?` (MAP-2, #1562)
 
 # MAP-2: a parameter of `T?` takes a `T` whole, and splits a collection of `T`.
 const fn or_zero(member: i64?) -> i64 {

@@ -387,12 +387,11 @@ pub fn keyed_map_call<'e>(
                 } else if widens(whole) {
                     widened = Some(whole.clone());
                     (KeyedMapInput::Whole(source), None)
-                } else if let Some(member) = member.filter(|member| widens(member)) {
+                } else {
+                    let member = member.filter(|member| widens(member))?;
                     widened = Some(member.clone());
                     splits += 1;
                     (KeyedMapInput::Split(source), None)
-                } else {
-                    return None;
                 }
             }
         };

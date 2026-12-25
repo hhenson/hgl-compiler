@@ -1,4 +1,5 @@
 module demo.checked_calls
+# eval-run: compiler, 4 tests: calls that check clean and that the hgraph emitter once declined, in the forms it writes (#2660)
 
 struct Grade {
     rank: i64

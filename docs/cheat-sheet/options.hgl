@@ -13,7 +13,7 @@ fn sum(bid: i64, ask: i64) -> i64 {
 }
 
 # A value function takes null for a side with no entry.
-const fn either(bid: i64?, ask: i64?) -> i64 {
+const fn first_of(bid: i64?, ask: i64?) -> i64 {
     if bid != null { return bid }
     if ask != null { return ask }
     return 0
@@ -23,7 +23,7 @@ const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
 
 fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(sum, bids, asks)
 fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
-fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(either, bids, asks)
+fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(first_of, bids, asks)
 fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
 fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
 fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
