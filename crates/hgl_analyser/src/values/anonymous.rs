@@ -671,12 +671,38 @@ fn close(
     let ordinary_locals = body.locals.len();
     let ordinary_captures = captures.len();
     let pack_captures = materialize_pack_captures(&mut body, &mut captures, &packed);
+    inputs_first(
+        &mut body,
+        (first, parameters, ordinary_locals),
+        lifted,
+        &captures[..ordinary_captures],
+        &endpoints,
+    );
+    AnonymousDefinition {
+        body,
+        captures,
+        pack_captures,
+        lifted: lifted.to_vec(),
+    }
+}
+
+/// Orders the locals of `body` as its callers give them: the `parameters`
+/// from `first`, the children `lifted`, the captures of whole bindings and
+/// those of pack entries, whose locals start at `ordinary_locals`, and then
+/// its own. A capture in `endpoints` is declared as one (FN-14, TIME-1).
+fn inputs_first(
+    body: &mut Body,
+    (first, parameters, ordinary_locals): (LocalId, usize, usize),
+    lifted: &[LiftedChild],
+    captures: &[LocalId],
+    endpoints: &HashSet<LocalId>,
+) {
     let mut remapped = vec![0; body.locals.len()];
     // TIME-1: the children a direct call is given follow its parameters.
     let given = |local: &LocalId| lifted.iter().any(|child| child.input == *local);
     let order = (first..first + parameters)
         .chain(lifted.iter().map(|child| child.input))
-        .chain(captures[..ordinary_captures].iter().copied())
+        .chain(captures.iter().copied())
         .chain(ordinary_locals..body.locals.len())
         .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
     body.locals = order
@@ -690,13 +716,7 @@ fn close(
             local
         })
         .collect();
-    remap_locals(&mut body, &remapped);
-    AnonymousDefinition {
-        body,
-        captures,
-        pack_captures,
-        lifted: lifted.to_vec(),
-    }
+    remap_locals(body, &remapped);
 }
 
 /// Reads each captured input of `endpoints` in `body` as an endpoint: an
