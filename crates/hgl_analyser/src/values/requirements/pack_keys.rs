@@ -1,0 +1,205 @@
+//! Whether a type pack has a key, `1 in arg_keys(Ts)` (GEN-17c). Part of
+//! the `requires` checks ([`super`]): what is known of the keys of a pack
+//! that holds a pack of the caller's, by its bounds and by what the
+//! caller's own `requires` states (GEN-7c, GEN-10).
+
+use super::{conjoined_terms, pack_view, type_pack_bounds};
+use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::hir::{PackKey, TypePackArgument};
+use crate::program::Binding;
+use crate::types::{ConstantValue, Pack, Signature, Type};
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
+
+/// What a declaration says of the entries of a type pack of its own.
+#[derive(Default)]
+pub(super) struct StatedPack {
+    /// The fewest types it takes.
+    fewest: u64,
+    /// The most it takes, where there is a most.
+    most: Option<u64>,
+    /// Whether an entry may be under a name.
+    named: bool,
+    /// Each constant key the `requires` states, and whether it has it.
+    keys: Vec<(PackKey, bool)>,
+}
+
+/// The key that a constant is: a `str`, or an `i64` that is no less than 0
+/// (GEN-17a).
+fn pack_key(value: &ConstantValue) -> Option<PackKey> {
+    match value {
+        ConstantValue::Str(name) => Some(PackKey::Name(name.clone())),
+        ConstantValue::Int(position) => usize::try_from(*position).ok().map(PackKey::Position),
+        _ => None,
+    }
+}
+
+/// The bounds that a parameter's function type gives `pack`, which it reads
+/// as its named pack, `const fn(...{Us}{1:*})` (GEN-10, GEN-17).
+fn reflected_bounds(ty: &Type, pack: Location) -> Option<(u64, Option<u64>)> {
+    let Type::Function(function) = ty else {
+        return None;
+    };
+    let named = function.named_pack.as_ref()?;
+    (named.at == pack).then_some(named.bounds)
+}
+
+/// GEN-17a: whether a call of `signature` may give the type pack at `pack`
+/// entries under names: a named pack takes it, or a function type reads it.
+pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
+    signature.parameters.iter().any(|parameter| {
+        parameter.pack == Some(Pack::Named)
+            && matches!(parameter.ty, Type::Parameter { at, .. } if at == pack)
+            || parameter
+                .ty
+                .any_part(&|part| reflected_bounds(part, pack).is_some(), &|_| false)
+    })
+}
+
+/// Whether no entry of `pack` stands for a pack of the caller's.
+pub(super) fn exact(pack: &TypePackArgument) -> bool {
+    pack.types
+        .iter()
+        .all(|ty| pack.element_source(ty).0.is_none())
+}
+
+/// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack
+/// of the caller's stands for as many types as that one takes, which `caller`
+/// says: a position that only some of those lengths reach is not told
+/// (GEN-10). `names` is whether the pack's entries may be under names that a
+/// function or a named pack of the call gives.
+pub(super) fn has_key(
+    pack: &TypePackArgument,
+    key: &ConstantValue,
+    names: bool,
+    caller: &dyn Fn(Location) -> StatedPack,
+) -> Option<bool> {
+    if exact(pack) {
+        return Some(pack.member(key).is_some());
+    }
+    let Some(key) = pack_key(key) else {
+        return Some(false);
+    };
+    let (mut fewest, mut most) = (0u64, Some(0u64));
+    for ty in &pack.types {
+        let (low, high) = match pack.element_source(ty).0 {
+            Some(source) => {
+                let source = caller(source);
+                (source.fewest, source.most)
+            }
+            None => (1, Some(1)),
+        };
+        fewest = fewest.saturating_add(low);
+        most = most.zip(high).map(|(most, high)| most.saturating_add(high));
+    }
+    // GEN-32 (proposed): the call gave each of the types its key.
+    let given = pack.keys.iter().any(|key| matches!(key, PackKey::Name(_)));
+    if given && fewest == pack.keys.len() as u64 && most == Some(fewest) {
+        return Some(pack.keys.contains(&key));
+    }
+    if let PackKey::Position(position) = key
+        && most.is_some_and(|most| position as u64 >= most)
+    {
+        return Some(false);
+    }
+    if !names {
+        return match key {
+            PackKey::Position(position) => ((position as u64) < fewest).then_some(true),
+            PackKey::Name(_) => Some(false),
+        };
+    }
+    // The caller's pack whole, given on with its names: `need(rest, f)`.
+    let [Type::Parameter { at, .. }] = pack.types.as_slice() else {
+        return None;
+    };
+    let source = caller(*at);
+    let mut stated = source.keys.iter().filter(|_| source.named);
+    stated
+        .find(|(stated, _)| *stated == key)
+        .map(|(_, has)| *has)
+}
+
+impl Typer<'_> {
+    /// What the declaration of the body says of `pack`, a type pack of its
+    /// own: its bounds (GEN-10), those of a function type that reads it
+    /// (GEN-17), and the keys that the `requires` states it has or has not
+    /// (GEN-7c, GEN-17c).
+    pub(super) fn stated_pack(&self, pack: Location) -> StatedPack {
+        let program = self.env.program;
+        let signature = self.env.signature;
+        let (fewest, most) = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let mut stated = StatedPack {
+            fewest,
+            most,
+            named: takes_names(signature, pack),
+            keys: Vec::new(),
+        };
+        let parameters = signature.parameters.iter();
+        for (low, high) in parameters.filter_map(|given| reflected_bounds(&given.ty, pack)) {
+            stated.fewest = stated.fewest.max(low);
+            stated.most = stated.most.into_iter().chain(high).min();
+        }
+        let Some(own) = self.env.declaration.written_condition(program) else {
+            return stated;
+        };
+        let mut conjuncts = Vec::new();
+        conjoined_terms(
+            &own,
+            &|node| node.predicate() != Some(Predicate::And),
+            &mut conjuncts,
+        );
+        for node in &conjuncts {
+            // GEN-10: an `any` over no entry does not hold.
+            if node.quantifier() == Some(CollectionMode::Any)
+                && let Some(domain) = node.iteration_domain()
+                && self.view_of(domain, pack).is_some()
+            {
+                stated.fewest = stated.fewest.max(1);
+            } else if node.predicate() == Some(Predicate::Not) {
+                let absent = node.operand(Operand::Sole);
+                let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
+                stated.keys.extend(key.map(|key| (key, false)));
+            } else if let Some(key) = self.stated_key(node, pack) {
+                stated.keys.push((key, true));
+            }
+        }
+        // Each name is an entry of its own beside those at positions.
+        let mut names: Vec<&str> = Vec::new();
+        let mut positions = 0u64;
+        for (key, has) in &stated.keys {
+            match key {
+                PackKey::Name(name) if *has && !names.contains(&name.as_str()) => names.push(name),
+                PackKey::Position(at) if *has => positions = positions.max(*at as u64 + 1),
+                // An entry under a name has no position, so a pack that may
+                // have one can be longer than its positions.
+                PackKey::Position(at) if !stated.named => {
+                    stated.most = stated.most.into_iter().chain([*at as u64]).min();
+                }
+                _ => {}
+            }
+        }
+        let entries = positions.saturating_add(names.len() as u64);
+        stated.fewest = stated.fewest.max(entries);
+        stated
+    }
+
+    /// The key that `node` says is in `arg_keys` of the pack at `pack`.
+    fn stated_key(&self, node: &SourceUse, pack: Location) -> Option<PackKey> {
+        if node.predicate() != Some(Predicate::Membership) {
+            return None;
+        }
+        let (key, domain) = node.predicate_pair()?;
+        if self.view_of(domain, pack)?.bare_name() != Some("arg_keys") {
+            return None;
+        }
+        pack_key(&self.source_constant(&key.ungrouped(), None).ok()?)
+    }
+
+    /// The view that `domain` is of the pack at `pack`: `types(Us)` or
+    /// `arg_keys(Us)`.
+    fn view_of(&self, domain: SourceUse, pack: Location) -> Option<SourceUse> {
+        let (view, name) = pack_view(domain)?;
+        let binding = self.env.program.binding_of(name.owner, name.used)?;
+        matches!(binding, Binding::Local { at, .. } if *at == pack).then_some(view)
+    }
+}

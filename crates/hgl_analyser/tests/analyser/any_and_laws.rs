@@ -1541,3 +1541,157 @@ fn a_position_a_named_pack_has_not_bounds_no_length() {
         rejected.report
     );
 }
+
+/// Holds each program to the codes it is refused with, none where accepted.
+#[track_caller]
+fn each_is(programs: &[(String, bool)]) {
+    for (source, accepted) in programs {
+        let checked = check(&[("m.hgl", source)]);
+        let expected: &[&str] = if *accepted {
+            &[]
+        } else {
+            &["constraint/requires.unmet"]
+        };
+        assert_eq!(codes(&checked), expected, "{source}\n{}", checked.report);
+    }
+}
+
+#[test]
+fn a_named_pack_a_tuple_given_on_decides_has_the_keys_of_the_call() {
+    // GEN-17c, GEN-32: the call gives each of the types its key, so the keys
+    // are known though the types are the caller's.
+    let program = |length: &str, given: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{{Ks}}) -> bool requires {asked} => true\n\
+             const fn f<...Us{{{length}}}>(xs: tuple<...Us>) -> bool => named(xs, {given})\n"
+        )
+    };
+    let two = "size: xs[0], side: xs[1]";
+    each_is(&[
+        (
+            program("1", "side: xs[0]", "\"side\" in arg_keys(Ks)"),
+            true,
+        ),
+        (
+            program("1", "side: xs[0]", "!(\"other\" in arg_keys(Ks))"),
+            true,
+        ),
+        (program("1", "side: xs[0]", "!(0 in arg_keys(Ks))"), true),
+        (
+            program("1", "side: xs[0]", "\"other\" in arg_keys(Ks)"),
+            false,
+        ),
+        (program("1", "side: xs[0]", "0 in arg_keys(Ks)"), false),
+        (program("2", two, "\"size\" in arg_keys(Ks)"), true),
+        (program("2", two, "\"side\" in arg_keys(Ks)"), true),
+        (program("2", two, "!(\"other\" in arg_keys(Ks))"), true),
+        (program("2", two, "1 in arg_keys(Ks)"), false),
+    ]);
+}
+
+#[test]
+fn a_length_proves_no_position_where_a_function_may_name_the_entries() {
+    // GEN-7c, GEN-17a, GEN-17c: `f` gives the entries of `Ts` its names.
+    let program = |pack: &str, asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<{pack}>(rest: tuple<...Us>, f: const fn(...{{Us}}) -> i64) -> i64 {stated} => need(rest, f)\n"
+        )
+    };
+    let at_least = "...Us{2:*}";
+    let named = "\"a\" in arg_keys(Ts)";
+    each_is(&[
+        (program(at_least, "1 in arg_keys(Ts)", ""), false),
+        (program(at_least, named, ""), false),
+        (program(at_least, "!(\"a\" in arg_keys(Ts))", ""), false),
+        // What the body states of its own keys holds of the pack given on.
+        (
+            program("...Us", "0 in arg_keys(Ts)", "requires 0 in arg_keys(Us)"),
+            true,
+        ),
+        (
+            program("...Us", named, "requires \"a\" in arg_keys(Us)"),
+            true,
+        ),
+        (
+            program(
+                "...Us",
+                "!(0 in arg_keys(Ts))",
+                "requires !(0 in arg_keys(Us))",
+            ),
+            true,
+        ),
+        (
+            program("...Us", named, "requires !(\"a\" in arg_keys(Us))"),
+            false,
+        ),
+        // No name makes a position past the most entries.
+        (program("...Us{1:2}", "!(2 in arg_keys(Ts))", ""), true),
+    ]);
+}
+
+#[test]
+fn a_length_is_known_by_a_function_type_and_by_the_keys_stated() {
+    // GEN-7c, GEN-10, GEN-17: what gives `Us` a least or a most length.
+    let program = |inputs: &str, stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {inputs}) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    let reflected = |bounds: &str| format!("f: const fn(...{{Us}}{bounds}) -> i64");
+    let named = "named: ...{Us}";
+    let (first, second) = ("0 in arg_keys(Ts)", "1 in arg_keys(Ts)");
+    let a = "requires \"a\" in arg_keys(Us)";
+    let two = "requires \"a\" in arg_keys(Us) && \"b\" in arg_keys(Us)";
+    let twice = "requires \"a\" in arg_keys(Us) && \"a\" in arg_keys(Us)";
+    each_is(&[
+        (program(&reflected("{1:*}"), "", first), true),
+        (program(&reflected("{1:*}"), "", second), false),
+        (
+            program(&reflected("{1:2}"), "", "!(2 in arg_keys(Ts))"),
+            true,
+        ),
+        (program(&reflected(""), "", first), false),
+        (program(named, a, first), true),
+        (program(named, a, second), false),
+        (program(named, two, second), true),
+        (program(named, twice, second), false),
+        (
+            program("n: i64", "requires any T in types(Us) { T == i64 }", first),
+            true,
+        ),
+        (
+            program("n: i64", "requires any k in arg_keys(Us) { k == 0 }", first),
+            true,
+        ),
+        (
+            program("n: i64", "requires each T in types(Us) { T == i64 }", first),
+            false,
+        ),
+    ]);
+}
+
+#[test]
+fn a_key_of_another_pack_is_asked_of_a_pack_given_on() {
+    // GEN-7c, GEN-17c: the keys of `Ps` are known, and `Ts` is the caller's.
+    let program = |given: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ps, ...Ts>(ps: tuple<...Ps>, ts: tuple<...Ts>) -> i64 \
+             requires each k in arg_keys(Ps) {{ k in arg_keys(Ts) }} => 1\n\
+             const fn relay<...Us>(ts: tuple<...Us>) -> i64 {stated} => need({given}, ts)\n"
+        )
+    };
+    let has = "requires 1 in arg_keys(Us)";
+    each_is(&[
+        (program("(10, 20)", has), true),
+        (program("(10,)", has), true),
+        (program("(10, 20, 30)", has), false),
+        (program("(10,)", ""), false),
+        (program("ts", ""), true),
+    ]);
+}
