@@ -1466,10 +1466,10 @@ fn an_element_is_read_by_its_index_or_its_key() {
         [
             "this is `str`, and the index of a list is `i64`",
             "this is `i64`, and the key of the dictionary is `str`",
-            "a tuple's index is a constant, here one of 0 to 1: it selects the element's type",
-            "a tuple's index is a constant, here one of 0 to 1: it selects the element's type",
-            "a tuple's index is a constant, here one of 0 to 1: it selects the element's type",
-            "a tuple's index is a constant, here one of 0 to 1: it selects the element's type",
+            "a tuple's index is a constant, here one of -2 to 1: it selects the element's type",
+            "a tuple's index is a constant, here one of -2 to 1: it selects the element's type",
+            "a tuple's index is a constant, here one of -2 to 1: it selects the element's type",
+            "a tuple's index is a constant, here one of -2 to 1: it selects the element's type",
             "`/` takes no `i64` and `i64` to give `i64`",
             "`==` takes no `i64` and `i64` to give `i64`",
         ]

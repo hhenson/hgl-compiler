@@ -39,8 +39,8 @@ use crate::{codes, error};
 pub(crate) use crate::substitution::MENTION_SCANS;
 pub(crate) use crate::substitution::{
     WEIGHT, argument_weight, bind_result, expand_pattern, placed, size_failures, spreads,
-    substitute_storage, substitute_with_members, substitute_with_packs, substitute_within, weight,
-    with_inner_expansions,
+    substitute_storage, substitute_storage_members, substitute_with_members, substitute_with_packs,
+    substitute_within, weight, with_inner_expansions,
 };
 pub(crate) use crate::type_facts::{mentions, names_one_of, names_parameter};
 
@@ -2387,7 +2387,7 @@ fn opened(ty: &Type) -> Type {
     if map.is_empty() {
         return ty.clone();
     }
-    substitute(ty, &map, &|_, _, _| None, &|_| None, None, None)
+    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
 }
 
 #[derive(Clone, Copy)]

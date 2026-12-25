@@ -119,8 +119,14 @@ impl<'a> Typer<'a> {
                 entry: &|read| self.packed_input(read),
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
-                    Some(Step::Position(position)) => Some(position),
+                    Some(Step::Position(position) | Step::DependentPosition(position)) => {
+                        Some(position)
+                    }
                     _ => None,
+                },
+                tuple_length: &|elements| {
+                    super::pack_lengths::exact_tuple_length(self.env.program, elements)
+                        .and_then(|count| i64::try_from(count).ok())
                 },
             };
             for report in invalidated::writes_after_invalidate(node, &statements) {
