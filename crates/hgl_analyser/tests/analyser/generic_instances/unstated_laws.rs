@@ -185,3 +185,110 @@ fn what_follows_an_unstated_law_waits_only_where_the_law_does() {
         assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
     }
 }
+
+/// The head of the programs of the tests below. `wrap(x)` has a type in each
+/// instance alone.
+const WAITING: &str = "struct Box<const b: bool> { x: i64 }\n\
+    const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+    operator wrap<T, R>(x: T) -> R\n\
+    impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+    impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n";
+
+/// GEN-2d, GEN-8d, GEN-18b condition 5: a default is last of all, so one that
+/// reads an unstated law waits with the law for what may still settle it: the
+/// place, or an argument that an instance types (#3126).
+#[test]
+fn a_default_that_reads_an_unstated_law_waits_with_it() {
+    let law = "const law: bool = associative(op)";
+    let rest = "op: const fn(i64, i64) -> i64";
+    let mut source = WAITING.to_string();
+    for (index, (generics, requires)) in [
+        (format!("{law}, const k: bool = law"), ""),
+        (format!("const k: bool = law, {law}"), ""),
+        (format!("{law}, const k: bool = law"), " requires law == k"),
+        (format!("{law}, const k: bool = !law"), ""),
+        (
+            format!("{law}, const k: bool = law, const j: bool = !k"),
+            "",
+        ),
+        (
+            format!("{law}, const k: bool = law, const j: bool"),
+            " requires j == k",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source += &format!(
+            "const fn f{index}<{generics}>({rest}) -> Box<law>{requires} => Box<law>(x: 1)\n\
+             const fn placed{index}({rest}) -> i64 => tell(f{index}(op), Box<true>(x: 1))\n\
+             const fn g{index}<{generics}>({rest}, b: Box<law>) -> bool{requires} => k\n\
+             const fn given{index}<T>({rest}, x: T) -> bool requires T in {{i64, str}} => g{index}(op, wrap(x))\n"
+        );
+    }
+    source += "const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+        const fn from_int() -> bool => given3(sub, 1)\n\
+        const fn from_text() -> bool => given3(sub, \"a\")\n";
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+}
+
+/// GEN-8, GEN-18b condition 5: nothing still to be known names the law in
+/// these, so it is left to its default, and the call rejects (#3126).
+#[test]
+fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
+    let law = "const law: bool = associative(op)";
+    let rest = "op: const fn(i64, i64) -> i64";
+    for (generics, result, value, placed, names) in [
+        // The place waits, and does not name the law.
+        (
+            format!("K, {law}, const k: bool = !law"),
+            "list<K>",
+            "[]",
+            "[1]",
+            "`law`, `k`",
+        ),
+        (
+            format!("{law}, const k: bool = law, const j: bool = k"),
+            "i64",
+            "1",
+            "1",
+            "`law`, `k`, `j`",
+        ),
+        // It settles what reads the law, which says nothing of the law.
+        (
+            format!("{law}, const k: bool = law"),
+            "Box<k>",
+            "Box<k>(x: 1)",
+            "Box<true>(x: 1)",
+            "`law`",
+        ),
+    ] {
+        let source = format!(
+            "{WAITING}const fn f<{generics}>({rest}) -> {result} => {value}\n\
+             const fn outer({rest}) -> i64 => tell(f(op), {placed})\n"
+        );
+        let checked = module(&source);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+        for part in [
+            &format!("leaves {names} unresolved"),
+            "`law` is left to its default, `associative(op)`",
+        ] {
+            assert!(
+                checked.report.contains(part),
+                "{source}: {}",
+                checked.report
+            );
+        }
+    }
+}
