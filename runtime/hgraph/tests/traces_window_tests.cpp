@@ -238,11 +238,11 @@ TEST_CASE("a list or a tuple of windows keeps each arrival through its trace (TS
           Recorded<GrownChange>{{start, grown}});
     // A tuple's window position is its arrival, null where none arrived.
     using Paired = std::tuple<Values, i64>;
-    using PairedChange = std::tuple<Maybe, Maybe>;
+    using PairedChange = hglrt::tuple_delta<Paired, i64, i64>;
     static_assert(!std::is_same_v<PairedChange, hglrt::delta_t<Paired>>);
-    const Timed<Paired, PairedChange> pairs{{{0us, PairedChange{7, 1}}, {2us, PairedChange{8, std::nullopt}}}};
+    const Timed<Paired, PairedChange> pairs{{{0us, PairedChange{{7, 1}}}, {2us, PairedChange{{8, std::nullopt}}}}};
     CHECK(hglrt::testing::replay_items(pairs, start) ==
-          Recorded<PairedChange>{{start, PairedChange{7, 1}}, {start + 2us, PairedChange{8, std::nullopt}}});
+          Recorded<PairedChange>{{start, PairedChange{{7, 1}}}, {start + 2us, PairedChange{{8, std::nullopt}}}});
     // A window given whole names no arrival: the analyser refuses its
     // samples written whole, so the generated code that gives one is at
     // fault.
@@ -277,12 +277,12 @@ TEST_CASE("an empty collection of windows written whole replaces what was held (
           Recorded<NoneChange>{{start, NoneChange{}}});
     // A tuple whose list of windows is written `[]` beside a value.
     using Beside = std::tuple<Grown, i64>;
-    using BesideChange = std::tuple<std::optional<GrownChange>, Maybe>;
+    using BesideChange = hglrt::tuple_delta<Beside, GrownChange, i64>;
     static_assert(!std::is_same_v<BesideChange, hglrt::delta_t<Beside>>);
     CHECK(hglrt::testing::replay_items(
-              Dense<Beside, BesideChange>{BesideChange{arrived, std::nullopt}, Whole<Beside>{Beside{Grown{}, 3}}}, start) ==
-          Recorded<BesideChange>{{start, BesideChange{arrived, std::nullopt}},
-                                 {start + 1us, BesideChange{GrownChange{.removed = {0}, .size_modified = 0}, 3}}});
+              Dense<Beside, BesideChange>{BesideChange{{arrived, std::nullopt}}, Whole<Beside>{Beside{Grown{}, 3}}}, start) ==
+          Recorded<BesideChange>{{start, BesideChange{{arrived, std::nullopt}}},
+                                 {start + 1us, BesideChange{{GrownChange{.removed = {0}, .size_modified = 0}, 3}}}});
     // A dictionary of windows written `{:}` removes each key it held.
     using Windows = hglrt::dict<i64, Values>;
     using Change = hglrt::dict_delta<i64, Values, i64>;

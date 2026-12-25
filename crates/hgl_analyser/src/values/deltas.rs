@@ -1,5 +1,5 @@
-//! The delta of a collection, of a nullable or of a struct as a type of
-//! its own: its properties, and a delta constructed from them, held to the
+//! The delta of a collection, of a nullable, of a tuple or of a struct as a
+//! type of its own: its properties, and a delta constructed from them, held to the
 //! bounds of its type and to naming no entry twice (TYPE-16). Part of the
 //! typing pass ([`super`]).
 
@@ -29,7 +29,9 @@ impl Program {
     /// struct: ... a property for each field `name: F`, of the same
     /// name and of type `delta<F>?`: null where the field did not
     /// change", and `removed`, a `set<str>`, but where a field has that
-    /// name (TYPE-16i).
+    /// name (TYPE-16i); and of a tuple with positions `updated`, a tuple of
+    /// each position's delta, null where it has no update, and `removed`, a
+    /// `set<i64>` of the positions that lost their value (TYPE-16c).
     pub(super) fn delta_properties(&self, of: &Type) -> Option<Vec<(String, Type)>> {
         // A wholly unknown payload does not yet say what shape its
         // delta has. A written generic parameter still has a symbolic delta.
@@ -66,6 +68,13 @@ impl Program {
                     ),
                 ])
             }
+            Type::Tuple(positions) => Some(vec![
+                ("updated".to_string(), Type::updated_positions(positions)),
+                (
+                    "removed".to_string(),
+                    Type::Set(Box::new(Type::Scalar(Scalar::I64))),
+                ),
+            ]),
             Type::Dict { key, value } => Some(vec![
                 (
                     "updated".to_string(),
@@ -485,6 +494,78 @@ impl Typer<'_> {
             let place = written.iter().find(|(position, _, _)| *position == field);
             if let (Some(_), Some((_, place, _))) = (given, place) {
                 self.names_both_ways(of, place.at(), gone);
+            }
+        }
+    }
+
+    /// TYPE-16i.4: a constant position in the `removed` of a tuple's delta
+    /// `ty` that the tuple does not have rejects (`delta.index_bounds`).
+    /// TYPE-16h.2: so does one of a position that `updated`, written out,
+    /// gives a value that cannot be null (`delta.overlap`). `written` are
+    /// the properties as they are written, and `arguments` as they are typed.
+    ///
+    /// GEN-7, GEN-10: how many positions a tuple that holds a pack has is
+    /// decided in each instance, which reads this body again with its types.
+    pub(super) fn delta_lost_positions(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
+        let Type::Delta(of) = ty else {
+            return;
+        };
+        let Type::Tuple(positions) = &**of else {
+            return;
+        };
+        let removed = self.delta_entries(written, 1);
+        let packed = positions.iter().any(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        });
+        if packed {
+            if let Some((entry, _)) = removed.first() {
+                self.env.program.defer_to_instances(
+                    self.env.declaration.typing_owner(),
+                    (node.owner, node.used),
+                    crate::obligations::Entry::ValueCheck,
+                    entry.at(),
+                );
+            }
+            return;
+        }
+        let updated = arguments
+            .iter()
+            .find(|argument| argument.parameter == Some(0))
+            .and_then(|argument| match &argument.value.kind {
+                ExprKind::Tuple(entries) => Some(entries),
+                _ => None,
+            });
+        let count = i64::try_from(positions.len()).unwrap_or(i64::MAX);
+        for (entry, position) in removed {
+            let ConstantValue::Int(position) = position else {
+                continue;
+            };
+            let gone = entry.at();
+            if !(0..count).contains(&position) {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::DELTA_INDEX_BOUNDS,
+                    gone,
+                    format!(
+                        "`{of}` has no position {position}: {}",
+                        fixed_bounds(Some(count))
+                    ),
+                    "TYPE-16",
+                ));
+                continue;
+            }
+            let given = usize::try_from(position)
+                .ok()
+                .and_then(|position| updated?.get(position))
+                .filter(|value| has_a_value(value));
+            if let Some(given) = given {
+                self.names_both_ways(of, given.at, gone);
             }
         }
     }

@@ -221,9 +221,8 @@ pub(super) fn holds_trace(ty: &Type) -> bool {
 /// for each publication, in time order."
 ///
 /// A value that is a trace becomes that list. A trace's cell is the
-/// `delta<T>` of what it is of (TST-5), a tuple's named by its T
-/// (`Type::trace_cell`), whose delta is formed here. Any other value, one
-/// that holds a trace among them, is as it was.
+/// `delta<T>` of what it is of (TST-5). Any other value, one that holds a
+/// trace among them, is as it was.
 pub(super) fn publications(value: hir::Expr) -> hir::Expr {
     let Type::Trace { cell, .. } = &value.ty else {
         return value;
@@ -231,7 +230,7 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
     let ty = Type::List {
         element: Box::new(Type::Tuple(vec![
             Type::Scalar(Scalar::Datetime),
-            Type::cell_delta(cell),
+            (**cell).clone(),
         ])),
         size: None,
     };

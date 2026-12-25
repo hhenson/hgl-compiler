@@ -456,7 +456,7 @@ TEST_CASE("a struct that holds a struct publishes and reads it field by field (T
           t::d_::Envelope{t::Quote{1, 2}, 3});
     using Nested = std::tuple<t::Quote, std::tuple<i64, i64>>;
     CHECK(hglrt::testing::detail::whole_delta(Nested{t::Quote{1, 2}, {3, 4}}, 0) ==
-          hglrt::delta_t<Nested>{t::d_::Quote{1, 2}, std::tuple<std::optional<i64>, std::optional<i64>>{3, 4}});
+          hglrt::delta_t<Nested>{{t::d_::Quote{1, 2}, hglrt::delta_t<std::tuple<i64, i64>>{{3, 4}}}});
 }
 
 /// The type argument `atomic<Quote>`: a `Quote`, whose delta is the whole.
@@ -550,9 +550,9 @@ struct SetOnePart {
                      hgraph::Out<PairTS> out) {
         const i64 at = hglrt::checked_value(value);
         if (hglrt::checked_value(first) == 1) {
-            hglrt::publish(out, std::tuple<std::optional<i64>, std::optional<i64>>{at, std::nullopt});
+            hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{at, std::nullopt}});
         } else {
-            hglrt::publish(out, std::tuple<std::optional<i64>, std::optional<i64>>{std::nullopt, at});
+            hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{std::nullopt, at}});
         }
     }
 };
@@ -846,12 +846,12 @@ TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it s
     using PairDelta = hglrt::delta_t<std::tuple<i64, i64>>;
     CHECK(GivenPair::of(none, std::tuple<i64, i64>{1, 2}));
     CHECK_FALSE(GivenPair::of(none, PairDelta{}));
-    CHECK(GivenPair::of(none, PairDelta{std::nullopt, 2}));
+    CHECK(GivenPair::of(none, PairDelta{{std::nullopt, 2}}));
     // A nullable tuple is null, or a tuple with a position given.
     using GivenNullable = hglrt::gives_value<hgraph::TS<hgraph::Optional<std::tuple<i64, i64>>>>;
     CHECK(GivenNullable::of(none, std::optional<std::tuple<i64, i64>>{}));
     CHECK_FALSE(GivenNullable::of(none, PairDelta{}));
-    CHECK(GivenNullable::of(none, PairDelta{1, std::nullopt}));
+    CHECK(GivenNullable::of(none, PairDelta{{1, std::nullopt}}));
     // So is a nullable struct, whose delta may be wrapped (TYPE-16g).
     using GivenOptional = hglrt::gives_value<hgraph::TS<hgraph::Optional<t::Quote>>>;
     using OptionalDelta = hglrt::delta_t<std::optional<t::Quote>>;

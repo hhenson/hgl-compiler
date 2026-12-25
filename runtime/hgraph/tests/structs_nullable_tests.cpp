@@ -167,9 +167,9 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     // A position the delta leaves null stays as it was, a nested tuple's
     // among them.
     hglrt::detail::apply_whole_delta(
-        held, hglrt::delta_t<Pair>{std::nullopt, hglrt::delta_t<Inner>{std::nullopt, false}});
+        held, hglrt::delta_t<Pair>{{std::nullopt, hglrt::delta_t<Inner>{{std::nullopt, false}}}});
     CHECK(held == Pair{1, Inner{2, false}});
-    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{7, std::nullopt});
+    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{{7, std::nullopt}});
     CHECK(held == Pair{7, Inner{2, false}});
 
     // A nullable position's delta that sets no part of it leaves a null null,
@@ -178,10 +178,10 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     using InnerDelta = hglrt::delta_t<std::optional<Inner>>;
     Optional none{std::nullopt, 1};
     hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{std::nullopt, std::nullopt}}, 5});
+        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{std::nullopt, std::nullopt}}}, 5}});
     CHECK(none == Optional{std::nullopt, 5});
     hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{3, std::nullopt}}, std::nullopt});
+        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{3, std::nullopt}}}, std::nullopt}});
     CHECK(none == Optional{Inner{3, false}, 5});
 
     // A held tuple's position is the position itself; a made one's, a copy
@@ -197,16 +197,16 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     // every position, the whole value, or none, no tick (#1777 review).
     using hglrt::detail::delta_extent;
     using hglrt::detail::extent_of;
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{2, false}}) == delta_extent::whole);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, std::nullopt}) == delta_extent::none);
-    const hglrt::delta_t<Inner> unchanged{std::nullopt, std::nullopt};
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, unchanged}) == delta_extent::none);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{5, std::nullopt}) == delta_extent::part);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{std::nullopt, false}}) ==
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{2, false}}}}) == delta_extent::whole);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, std::nullopt}}) == delta_extent::none);
+    const hglrt::delta_t<Inner> unchanged{{std::nullopt, std::nullopt}};
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, unchanged}}) == delta_extent::none);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{5, std::nullopt}}) == delta_extent::part);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{std::nullopt, false}}}}) ==
           delta_extent::part);
     // A nullable position set to null is a whole change of it.
     using Maybe = std::tuple<std::optional<i64>, i64>;
-    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{hglrt::delta_t<std::optional<i64>>{}, 3}) ==
+    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{{hglrt::delta_t<std::optional<i64>>{}, 3}}) ==
           delta_extent::whole);
 }
 

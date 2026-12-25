@@ -319,6 +319,18 @@ set<i64> removed_of(const list_delta<L, D>& change) {
     return {change.removed.begin(), change.removed.end()};
 }
 
+/// `change.removed` of a tuple's delta (TYPE-16c), as of a list's.
+template <class T, class... D>
+set<i64> removed_of(const tuple_delta<T, D...>& change) {
+    return {change.removed.begin(), change.removed.end()};
+}
+
+/// `delta<tuple<A, B>>(updated: ..., removed: ...)`, `C` its type (TYPE-16d).
+template <class C>
+C tuple_delta_of(typename C::updated_type updated, const set<i64>& removed) {
+    return C{std::move(updated), {removed.begin(), removed.end()}};
+}
+
 /// `delta<list<V>>(updated: ..., removed: ..., size_modified: ...)`, the
 /// list's type `L` and a position's delta `D` (TYPE-16, `list_delta`): a
 /// property left out is empty, or null for `size_modified`.
@@ -331,6 +343,12 @@ list_delta<L, D> list_delta_of(const dict<i64, D>& updated, const set<i64>& remo
     made.size_modified = size_modified;
     return made;
 }
+
+namespace detail {
+/// Fails where `removed` holds a position that a tuple of `positions` does not
+/// have (TYPE-16i, `value.index_out_of_range`).
+void no_strangers(const std::set<i64>& removed, std::size_t positions, std::source_location where);
+} // namespace detail
 
 /// The order of two values of the struct `S`, each held by a value of one
 /// abstract struct (core's OPS-14). Defined in parent_order.h.

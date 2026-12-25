@@ -420,17 +420,10 @@ constexpr bool holds_window() {
         return holds_window<typename D::dict_type::mapped_type, typename D::member_delta>();
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return holds_window<typename D::payload_type, typename D::delta_type>();
-    } else if constexpr (hglrt::detail::is_tuple<V>::value && hglrt::detail::is_tuple<D>::value) {
-        // A tuple's delta holds an optional of each position's.
-        if constexpr (std::tuple_size_v<V> == std::tuple_size_v<D>) {
-            return []<std::size_t... I>(std::index_sequence<I...>) {
-                return (holds_window<std::tuple_element_t<I, V>,
-                                     typename std::tuple_element_t<I, D>::value_type>() ||
-                        ...);
-            }(std::make_index_sequence<std::tuple_size_v<V>>{});
-        } else {
-            return false;
-        }
+    } else if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return []<class... W, class... E>(std::type_identity<tuple_delta<std::tuple<W...>, E...>>) {
+            return (holds_window<W, E>() || ...);
+        }(std::type_identity<D>{});
     } else if constexpr (struct_delta<V, D>()) {
         // A struct's delta holds an optional of each field's.
         return []<std::size_t... I>(std::index_sequence<I...>) {
@@ -452,15 +445,6 @@ std::string position_name() {
         return hglrt::detail::member_name<V, D>();
     } else if constexpr (window_position<V, D>) {
         return "rolling_window<" + type_name<typename V::value_type>() + ", ...>";
-    } else if constexpr (hglrt::detail::is_tuple<V>::value) {
-        return []<std::size_t... I>(std::index_sequence<I...>) {
-            std::string parts;
-            ((parts += (I == 0 ? "" : ", ") +
-                       position_name<std::tuple_element_t<I, V>,
-                                     typename std::tuple_element_t<I, D>::value_type>()),
-             ...);
-            return "tuple<" + parts + ">";
-        }(std::make_index_sequence<std::tuple_size_v<V>>{});
     } else if constexpr (struct_delta<V, D>()) {
         // A struct is named by its own name, which holds no window's.
         return hglrt::detail::member_name<V, D>();
@@ -471,8 +455,8 @@ std::string position_name() {
     }
 }
 
-/// The name of a list's, a dictionary's or a nullable's delta `D` that
-/// holds a window position.
+/// The name of a list's, a dictionary's, a tuple's or a nullable's delta `D`
+/// that holds a window position.
 template <class V, class D>
 std::string arrival_name() {
     if constexpr (hglrt::detail::is_list_delta<D>::value) {
@@ -487,6 +471,12 @@ std::string arrival_name() {
         using M = typename D::dict_type;
         return "delta<dict<" + type_name<typename M::key_type>() + ", " +
                position_name<typename M::mapped_type, typename D::member_delta>() + ">>";
+    } else if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return []<class... W, class... E>(std::type_identity<tuple_delta<std::tuple<W...>, E...>>) {
+            std::string parts;
+            ((parts += (parts.empty() ? "" : ", ") + position_name<W, E>()), ...);
+            return "delta<tuple<" + parts + ">>";
+        }(std::type_identity<D>{});
     } else {
         static_assert(hglrt::detail::is_nullable_delta<D>::value);
         return "delta<" + position_name<typename D::payload_type, typename D::delta_type>() + "?>";
@@ -564,17 +554,19 @@ std::string arrival_text(const D& delta) {
                ")";
     } else {
         // A tuple's: each position's delta, or null.
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        const std::string updated = [&]<std::size_t... I>(std::index_sequence<I...>) {
             std::string parts;
+            const auto& positions = delta.updated;
             ((parts += (I == 0 ? "" : ", ") +
-                       (std::get<I>(delta).has_value()
+                       (std::get<I>(positions).has_value()
                             ? arrival_text<std::tuple_element_t<I, V>,
-                                           typename std::tuple_element_t<I, D>::value_type>(
-                                  *std::get<I>(delta))
+                                           typename std::tuple_element_t<I, typename D::updated_type>::value_type>(
+                                  *std::get<I>(positions))
                             : std::string{"null"})),
              ...);
             return "(" + parts + ")";
         }(std::make_index_sequence<std::tuple_size_v<V>>{});
+        return hglrt::detail::tuple_delta_text(arrival_name<V, D>(), delta, updated);
     }
 }
 
@@ -835,29 +827,34 @@ class Publisher<std::array<V, N>> {
     std::array<Publisher<V>, N> positions_{};
 };
 
-/// A tuple's cells (TYPE-16: "each position's delta, null where it did not
-/// change"): a delta as it is, and a whole tuple as each of its positions.
+/// A tuple's cells (TYPE-16c): a delta as it is, whose removed positions then
+/// hold nothing, and a whole tuple as each of its positions.
 template <class... V>
 class Publisher<std::tuple<V...>> {
   public:
+    using D = delta_t<std::tuple<V...>>;
+
     Publisher() = default;
     explicit Publisher(std::size_t) {}
 
-    delta_t<std::tuple<V...>> operator()(const Cell<std::tuple<V...>>& cell) {
+    D operator()(const Cell<std::tuple<V...>>& cell) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             if (cell.index() == 0) {
-                const delta_t<std::tuple<V...>>& delta = std::get<0>(cell);
+                const D& delta = std::get<0>(cell);
                 (
                     [&] {
-                        if (std::get<I>(delta).has_value()) {
-                            changed_part(std::get<I>(positions_), *std::get<I>(delta));
+                        if (delta.removed.contains(static_cast<i64>(I))) {
+                            std::get<I>(positions_) = Publisher<V>{};
+                        }
+                        if (std::get<I>(delta.updated).has_value()) {
+                            changed_part(std::get<I>(positions_), *std::get<I>(delta.updated));
                         }
                     }(),
                     ...);
                 return delta;
             }
             const std::tuple<V...>& whole = std::get<1>(cell).value;
-            return delta_t<std::tuple<V...>>{whole_part(std::get<I>(positions_), std::get<I>(whole))...};
+            return D{typename D::updated_type{whole_part(std::get<I>(positions_), std::get<I>(whole))...}};
         }(std::index_sequence_for<V...>{});
     }
 
@@ -1067,10 +1064,10 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
 /// position, as `Publisher<std::tuple<V...>>` does.
 template <class... V, class... DV>
     requires(sizeof...(V) == sizeof...(DV) &&
-             !std::is_same_v<std::tuple<std::optional<DV>...>, delta_t<std::tuple<V...>>>)
-class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
+             !std::is_same_v<tuple_delta<std::tuple<V...>, DV...>, delta_t<std::tuple<V...>>>)
+class Writer<std::tuple<V...>, tuple_delta<std::tuple<V...>, DV...>> {
   public:
-    using D = std::tuple<std::optional<DV>...>;
+    using D = tuple_delta<std::tuple<V...>, DV...>;
 
     D operator()(const Cell<std::tuple<V...>, D>& cell) {
         if (cell.index() == 0) {
@@ -1082,7 +1079,7 @@ class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
 
     D whole(const std::tuple<V...>& value) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return D{std::get<I>(positions_).whole(std::get<I>(value))...};
+            return D{typename D::updated_type{std::get<I>(positions_).whole(std::get<I>(value))...}};
         }(std::index_sequence_for<V...>{});
     }
 
@@ -1090,8 +1087,11 @@ class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
-                    if (std::get<I>(change).has_value()) {
-                        std::get<I>(positions_).changed(*std::get<I>(change));
+                    if (change.removed.contains(static_cast<i64>(I))) {
+                        std::get<I>(positions_) = Writer<V, DV>{};
+                    }
+                    if (std::get<I>(change.updated).has_value()) {
+                        std::get<I>(positions_).changed(*std::get<I>(change.updated));
                     }
                 }(),
                 ...);

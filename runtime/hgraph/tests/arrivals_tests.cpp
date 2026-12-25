@@ -107,7 +107,7 @@ TEST_CASE("CSVC-20, item 5: a delta of any other type never joins") {
     CHECK(collapsed<TS<Optional<i64>>>({i64{1}, {}}).size() == 2);
     CHECK(collapsed<TS<Optional<t::Pair>>>({PairD{.a = 1}, PairD{.b = 1}}).size() == 2);
     using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
-    CHECK(collapsed<Tuple>({{1, std::nullopt}, {std::nullopt, 2}}).size() == 2);
+    CHECK(collapsed<Tuple>({{{1, std::nullopt}}, {{std::nullopt, 2}}}).size() == 2);
     Arrivals<i64> numbers;
     numbers.push(1);
     numbers.push(1);

@@ -73,31 +73,23 @@ namespace detail {
 template <class Schema>
 using change_of = typename endpoint_read<Schema>::delta_type;
 
-/// The `I`-th part of a struct's or a tuple's delta, an optional.
-template <std::size_t I, class D>
-auto& part_of(D& change) {
-    if constexpr (hglrt::detail::is_tuple<std::remove_const_t<D>>::value) {
-        return std::get<I>(change);
-    } else {
-        return change.*std::get<I>(hglrt::detail::members_of<std::remove_const_t<D>>);
-    }
-}
+using hglrt::detail::part_of;
+using hglrt::detail::removes_part;
 
-/// Whether a struct's delta `change` removes the `I`-th field (TYPE-16i).
+/// `change`, the delta of a struct or a tuple, made to remove its `I`-th part
+/// too (TYPE-16i), or no more to.
 template <std::size_t I, class D>
-bool removes_part(const D& change) {
-    if constexpr (struct_change<D>) {
-        return change.removed_.contains(str{hglrt::detail::field_name<I, D>});
-    } else {
-        return false;
-    }
-}
-
-/// `change` made to remove the `I`-th field too.
-template <std::size_t I, class D>
-void remove_part(D& change) {
-    if constexpr (struct_change<D>) {
+void remove_part(D& change, bool removed = true) {
+    if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        if (removed) {
+            change.removed.insert(static_cast<i64>(I));
+        } else {
+            change.removed.erase(static_cast<i64>(I));
+        }
+    } else if (removed) {
         change.removed_.emplace(hglrt::detail::field_name<I, D>);
+    } else {
+        change.removed_.erase(str{hglrt::detail::field_name<I, D>});
     }
 }
 
@@ -592,12 +584,22 @@ struct held_whole {
     using type = Last<P>;
 };
 
-/// Makes `change`, the delta of a struct that is held whole and has a value, set
-/// each optional field that it removes to null, which is what losing it comes to
+/// How many parts the delta `D` of a struct or a tuple names.
+template <class D>
+inline constexpr std::size_t delta_parts = [] {
+    if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return std::tuple_size_v<typename D::updated_type>;
+    } else {
+        return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<D>)>>;
+    }
+}();
+
+/// Makes `change`, the delta of a struct or a tuple that is held whole and has a
+/// value, set each optional part that it removes to null, which is what losing it comes to
 /// there (TYPE-16i, TIME-1): a delta that only removes gives a null no value.
 template <class D>
 void null_what_is_removed(D& change) {
-    if constexpr (struct_change<D>) {
+    if constexpr (struct_change<D> || hglrt::detail::is_tuple_delta<D>::value) {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -608,12 +610,12 @@ void null_what_is_removed(D& change) {
                     } else if constexpr (hglrt::detail::is_nullable_delta<Part>::value) {
                         if (removes_part<I>(change)) {
                             part.emplace();
-                            change.removed_.erase(str{hglrt::detail::field_name<I, D>});
+                            remove_part<I>(change, false);
                         }
                     }
                 }(),
                 ...);
-        }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<D>)>>>{});
+        }(std::make_index_sequence<delta_parts<D>>{});
     }
 }
 
@@ -697,17 +699,11 @@ struct held_whole<F, P> {
   private:
     static_assert(std::is_same_v<P, delta_t<F>>, "hglrt: no merging of this delta");
     template <std::size_t I>
-    using field = std::remove_cvref_t<decltype(part_of<I>(std::declval<F&>()))>;
+    using field = std::remove_cvref_t<decltype(hglrt::detail::held_part<I>(std::declval<F&>()))>;
     template <std::size_t I>
     using given = typename std::remove_cvref_t<decltype(part_of<I>(std::declval<P&>()))>::value_type;
 
-    static constexpr std::size_t count = [] {
-        if constexpr (hglrt::detail::is_tuple<F>::value) {
-            return std::tuple_size_v<F>;
-        } else {
-            return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::detail::members_of<F>)>>;
-        }
-    }();
+    static constexpr std::size_t count = hglrt::detail::part_count<F>;
     template <std::size_t... I>
     static auto parts(std::index_sequence<I...>)
         -> std::type_identity<MergedParts<P, typename held_whole<field<I>, given<I>>::type...>>;

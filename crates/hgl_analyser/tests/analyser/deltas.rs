@@ -52,7 +52,7 @@ fn a_delta_is_what_the_table_gives_for_its_type() {
             "e: f64",
             "f: delta<list<f64>>",
             "g: delta<list<Quote, 3>>",
-            "h: tuple<f64?, str?>",
+            "h: delta<tuple<f64, str>>",
             "i: delta<f64?>",
             "j: delta<list<f64?>>",
             "l: delta<set<str>>",

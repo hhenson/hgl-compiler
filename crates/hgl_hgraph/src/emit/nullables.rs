@@ -236,9 +236,8 @@ fn nullable_tuple_positions_cached(
 /// `result` or written as a cell of a trace of it, is a delta of `result`
 /// and `result` holds a nullable tuple, itself or at any depth: a tuple
 /// position, a list element, a dictionary value or a struct field
-/// ([`holds_nullable_tuple`]). The delta is the result's own (`delta<T>`,
-/// a `Type::Delta` or the tuple of optional positions TYPE-16 gives), or,
-/// for a nullable result, its payload's. A nullable tuple is held whole at
+/// ([`holds_nullable_tuple`]). The delta is the result's own (`delta<T>`),
+/// or, for a nullable result, its payload's. A nullable tuple is held whole at
 /// one endpoint, which keeps neither a position's validity nor the
 /// positions a cycle changed (TYPE-9, TYPE-16, END-3), so only a whole
 /// value or a null is published to it; a delta that reaches one inside

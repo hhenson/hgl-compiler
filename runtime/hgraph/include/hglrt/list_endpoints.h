@@ -556,6 +556,10 @@ void invalidated(const O& child) {
 /// `removed` does not name it (TIME-7).
 void renewed(const hgraph::TSOutputView& part);
 
+/// Whether a growing list in the struct, tuple or fixed list `part` has
+/// positions and a value in none of them (TYPE-16).
+[[nodiscard]] bool keeps_size(const hgraph::TSOutputView& part);
+
 /// The same of a child of any form: one with parts by its schema, through its
 /// `base()`; a scalar's or a reference's, which has none, by its value alone.
 template <class O>

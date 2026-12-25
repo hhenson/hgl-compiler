@@ -186,14 +186,16 @@ std::string parts(const D& change) {
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         ((all += (I == 0 ? "" : " ") + text(hglrt::channels::detail::part_of<I>(change))), ...);
     }(std::make_index_sequence<[] {
-        if constexpr (hglrt::detail::is_tuple<D>::value) {
-            return std::tuple_size_v<D>;
+        if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+            return std::tuple_size_v<typename D::updated_type>;
         } else {
             return std::tuple_size_v<std::remove_cvref_t<decltype(hglrt::fields<D>::members)>>;
         }
     }()>{});
     if constexpr (hglrt::struct_change<D>) {
         all += change.removed_.empty() ? "" : " -" + joined(change.removed_, [](const str& name) { return name; });
+    } else {
+        all += change.removed.empty() ? "" : " -" + joined(change.removed, [](i64 position) { return text(position); });
     }
     return all + ")";
 }
@@ -205,6 +207,8 @@ std::string text(const T& value) {
         return value.has_value() ? text(*value) : "_";
     } else if constexpr (hglrt::detail::is_nullable_delta<T>::value) {
         return value.value.has_value() ? "?" + text(*value.value) : "null";
+    } else if constexpr (hglrt::detail::is_tuple_delta<T>::value) {
+        return parts(value);
     } else if constexpr (requires { value.size_modified; }) {
         return entries(value) + " #" + text(value.size_modified) + "}";
     } else if constexpr (requires { value.updated; }) {
@@ -276,7 +280,7 @@ struct Random {
     /// Whether a batch of the dictionary's deltas D removes a key and restores it.
     template <class D>
     bool restores() {
-        if constexpr (requires(D change) { change.updated; } && !requires(D change) { change.size_modified; }) {
+        if constexpr (requires { typename D::member_delta; } && !requires(D change) { change.size_modified; }) {
             return one_in(4);
         } else {
             return false;
@@ -286,7 +290,7 @@ struct Random {
     template <class D>
     static D restore(i64 key, bool sets) {
         D made;
-        if constexpr (requires { made.updated; }) {
+        if constexpr (requires { typename D::member_delta; }) {
             if (sets) {
                 made.updated.emplace(key, typename D::member_delta{});
             } else {
@@ -316,7 +320,7 @@ struct Random {
                 }
             }
             return made;
-        } else if constexpr (requires(D change) { change.updated; }) {
+        } else if constexpr (requires { typename D::member_delta; }) {
             D made;
             using Entry = typename D::member_delta;
             i64 positions = 3;
@@ -340,24 +344,25 @@ struct Random {
             return made;
         } else {
             D made{};
-            const auto fill = [&]<class Part>(std::optional<Part>& part) {
+            std::size_t at = 0;
+            const auto part_of = [&]<class Part>(std::optional<Part>& part) {
                 if (one_in(2)) {
                     part = make<Part>();
                 }
-            };
-            if constexpr (hglrt::detail::is_tuple<D>::value) {
-                std::apply([&](auto&... part) { (fill(part), ...); }, made);
-            } else {
-                std::size_t at = 0;
-                const auto field = [&]<class Part>(std::optional<Part>& part) {
-                    fill(part);
-                    const bool loses = !whole || hglrt::detail::is_nullable_delta<Part>::value;
-                    if (loses && !part.has_value() && one_in(3)) {
+                const bool loses = !whole || hglrt::detail::is_nullable_delta<Part>::value;
+                if (loses && !part.has_value() && one_in(3)) {
+                    if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+                        made.removed.insert(static_cast<i64>(at));
+                    } else {
                         made.removed_.emplace(hglrt::type_named<D>::fields[at]);
                     }
-                    ++at;
-                };
-                std::apply([&](const auto... member) { (field(made.*member), ...); }, hglrt::fields<D>::members);
+                }
+                ++at;
+            };
+            if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+                std::apply([&](auto&... part) { (part_of(part), ...); }, made.updated);
+            } else {
+                std::apply([&](const auto... member) { (part_of(made.*member), ...); }, hglrt::fields<D>::members);
             }
             return made;
         }
@@ -374,11 +379,11 @@ template <class D>
 bool names_a_value(const D& change) {
     if constexpr (requires { change.added; }) {
         return false;
+    } else if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
+        return std::apply([](const auto&... part) { return ((part.has_value() && names_a_value(*part)) || ...); },
+                          change.updated);
     } else if constexpr (requires { change.updated; }) {
         return std::ranges::any_of(change.updated, [](const auto& entry) { return names_a_value(entry.second); });
-    } else if constexpr (hglrt::detail::is_tuple<D>::value) {
-        return std::apply([](const auto&... part) { return ((part.has_value() && names_a_value(*part)) || ...); },
-                          change);
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return !change.value.has_value() || names_a_value(*change.value);
     } else if constexpr (requires { hglrt::fields<D>::members; }) {

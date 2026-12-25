@@ -535,12 +535,6 @@ impl Handler<'_> {
             }
             // A held delta: only the run says what it names.
             (_, Type::Delta(_)) => false,
-            // TYPE-16d: `(1.0, null)` for a `tuple<f64, i64>` is that
-            // delta's `updated`, written out or held.
-            (kind, Type::Tuple(given)) if is_tuple_delta(given, place) => {
-                matches!(kind, ExprKind::Tuple(entries)
-                    if self.a_position_gives(entries, not_null(place), held))
-            }
             _ => arm || !self.passes_on(value, place),
         }
     }
@@ -701,9 +695,6 @@ impl Handler<'_> {
             (ExprKind::Literal(Value::Null), _) if !matches!(place, Type::Nullable(_)) => held,
             (ExprKind::Delta { arguments }, Type::Delta(of)) => {
                 self.delta_leaves(arguments, of, held)
-            }
-            (ExprKind::Tuple(entries), Type::Tuple(given)) if is_tuple_delta(given, place) => {
-                self.positions_leave(entries, not_null(place), held)
             }
             _ => Extent::unknown(),
         }
@@ -972,26 +963,6 @@ fn not_null(ty: &Type) -> &Type {
         Type::Nullable(payload) => payload,
         other => other,
     }
-}
-
-/// Whether a tuple whose positions are `given` is no value of the tuple
-/// `place` but its delta's `updated`, as a `tuple<f64?, i64?>` is for a
-/// `tuple<f64, i64>` (TYPE-16d).
-fn is_tuple_delta(given: &[Type], place: &Type) -> bool {
-    let Type::Tuple(positions) = not_null(place) else {
-        return false;
-    };
-    given
-        .iter()
-        .zip(positions)
-        .any(|(given, position)| match (given, position) {
-            (Type::Nullable(_), position) if !matches!(position, Type::Nullable(_)) => true,
-            (given, position) => match not_null(given) {
-                Type::Delta(_) => !matches!(not_null(position), Type::Delta(_)),
-                Type::Tuple(given) => is_tuple_delta(given, position),
-                _ => false,
-            },
-        })
 }
 
 /// Whether `value` is a `null` written.

@@ -19,4 +19,13 @@ void detail::no_strangers(const set<str>& removed, std::span<const std::string_v
     }
 }
 
+void detail::no_strangers(const std::set<i64>& removed, std::size_t positions, std::source_location where) {
+    for (const i64 position : removed) {
+        if (position < 0 || static_cast<std::uint64_t>(position) >= positions) {
+            fail(codes::index_out_of_range,
+                 std::format("the delta removes position {}, and its tuple has {}", position, positions), where);
+        }
+    }
+}
+
 } // namespace hglrt

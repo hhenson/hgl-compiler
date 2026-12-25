@@ -124,7 +124,8 @@ namespace d_ {
 
 /// `delta<WindowPair>`.
 struct WindowPair {
-    std::optional<std::tuple<std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>>, std::optional<i64>>>
+    std::optional<hglrt::tuple_delta<std::tuple<hglrt::list<hglrt::list<i64>>, i64>,
+                                     hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>, i64>>
         pair{};
     hglrt::set<hglrt::str> removed_{};
 
@@ -441,13 +442,13 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
 
     // A tuple field: its list of windows `[]` beside a value.
     using P = t::d_::WindowPair;
-    using PairDelta = std::tuple<std::optional<Rows>, std::optional<i64>>;
-    const P pair_arrived{PairDelta{Rows{.updated = {{0, 7}}, .size_modified = 1}, std::nullopt}};
+    using PairDelta = hglrt::tuple_delta<std::tuple<hglrt::list<hglrt::list<i64>>, i64>, Rows, i64>;
+    const P pair_arrived{PairDelta{{Rows{.updated = {{0, 7}}, .size_modified = 1}, std::nullopt}}};
     CHECK(hglrt::testing::replay_items(
               Dense<t::WindowPair>{Cell<t::WindowPair>{pair_arrived},
                                    Cell<t::WindowPair>{Whole<t::WindowPair>{t::WindowPair{std::tuple{hglrt::list<hglrt::list<i64>>{}, i64{3}}}}}},
               start) == Recorded<P>{{start, pair_arrived},
-                                    {start + 1us, P{PairDelta{Rows{.removed = {0}, .size_modified = 0}, 3}}}});
+                                    {start + 1us, P{PairDelta{{Rows{.removed = {0}, .size_modified = 0}, 3}}}}});
 
     // A dictionary field of windows written `{:}` removes each key held.
     using W = t::d_::WindowDictAndList;
@@ -472,10 +473,10 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
                                               {start + 1us, ListedDelta{.updated = {{0, emptied}}}}});
     using Paired = std::tuple<t::WindowRows, i64>;
     using PairedDelta = hglrt::delta_t<Paired>;
-    CHECK(hglrt::testing::replay_items(Dense<Paired>{Cell<Paired>{PairedDelta{arrived, std::nullopt}},
+    CHECK(hglrt::testing::replay_items(Dense<Paired>{Cell<Paired>{PairedDelta{{arrived, std::nullopt}}},
                                                      Cell<Paired>{Whole<Paired>{Paired{t::WindowRows{{}, 3}, 5}}}},
                                        start) ==
-          Recorded<PairedDelta>{{start, PairedDelta{arrived, std::nullopt}}, {start + 1us, PairedDelta{emptied, 5}}});
+          Recorded<PairedDelta>{{start, PairedDelta{{arrived, std::nullopt}}}, {start + 1us, PairedDelta{{emptied, 5}}}});
     using ByKey = hglrt::dict<i64, t::WindowRows>;
     using ByKeyDelta = hglrt::delta_t<ByKey>;
     ByKey by_key;
@@ -522,13 +523,13 @@ TEST_CASE("a recursive nullable written whole beside a window collection is no w
     // constructible into, and which is no window's arrival.
     using Rows = hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>;
     using Held = std::tuple<hglrt::recursive<t::Chain>, hglrt::list<hglrt::list<i64>>>;
-    using Change = std::tuple<std::optional<hglrt::nullable_delta<t::Chain, t::Chain>>, std::optional<Rows>>;
+    using Change = hglrt::tuple_delta<Held, hglrt::nullable_delta<t::Chain, t::Chain>, Rows>;
     static_assert(!std::is_same_v<Change, hglrt::delta_t<Held>>);
     const t::Chain two{1, t::Chain{2, std::nullopt}};
     CHECK(hglrt::testing::replay_items(
               Dense<Held, Change>{Whole<Held>{Held{two, {}}}, Whole<Held>{Held{std::nullopt, {}}}}, start) ==
-          Recorded<Change>{{start, Change{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}},
-                           {start + 1us, Change{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}});
+          Recorded<Change>{{start, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}}},
+                           {start + 1us, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}}});
 }
 
 } // namespace

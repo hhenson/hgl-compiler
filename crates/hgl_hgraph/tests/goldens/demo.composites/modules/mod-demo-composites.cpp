@@ -288,10 +288,10 @@ namespace c_
 }(), 9}}); const ::std::optional<::hgraph::Int> field_02_ = ::std::nullopt; return ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(field_01_, field_00_, field_02_); }();
 }
 
-// pair_change() -> tuple<f64?, i64?> (`const fn`), module demo.composites, line 289
-::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>> pair_change_hgl()
+// pair_change() -> delta<tuple<f64, i64>> (`const fn`), module demo.composites, line 289
+::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int> pair_change_hgl()
 {
-    return ::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>{1.0, ::std::nullopt};
+    return ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>{1.0, ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
 }
 
 // side_of(number: i64) -> Side (`const fn`), module demo.composites, line 292
@@ -624,7 +624,7 @@ void deltas_are_values_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check((!((::hgl::demo_hgl::composites_hgl::m_::nudged_hgl()).y_hgl).has_value()));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>>(::hgl::demo_hgl::composites_hgl::m_::pair_change_hgl(), ::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>{1.0, ::std::nullopt}));
+    ::hglrt::testing::check([&] { const ::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int> argument_00_ = ::hgl::demo_hgl::composites_hgl::m_::pair_change_hgl(); const ::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int> argument_01_ = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>>{1.0, ::std::nullopt}, ::hglrt::set<::hgraph::Int>{}); return ::hglrt::eq__T_T<::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int>>(argument_00_, argument_01_); }());
 }
 
 void enums_zones_and_nullables_hgl()

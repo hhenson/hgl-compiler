@@ -280,12 +280,14 @@ impl Emitter<'_> {
                 match (&**of, member) {
                     (Type::Set(_), 0) => format!("({written}).added"),
                     (Type::Set(_) | Type::Dict { .. }, 1) => format!("({written}).removed"),
-                    (Type::Dict { .. }, 0) => format!("({written}).updated"),
+                    (Type::Dict { .. } | Type::Tuple(_), 0) => format!("({written}).updated"),
                     // A list's delta keeps its changes in order of their
                     // positions; HGL's `updated` and `removed` are a
                     // dictionary and a set, made where they are read.
                     (Type::List { .. }, 0) => format!("::{ns}::updated_of({written})"),
-                    (Type::List { .. }, 1) => format!("::{ns}::removed_of({written})"),
+                    (Type::List { .. } | Type::Tuple(_), 1) => {
+                        format!("::{ns}::removed_of({written})")
+                    }
                     (Type::List { .. }, 2) => format!("({written}).size_modified"),
                     // "the property `value`, a `delta<V>?`" (or a `W?` for
                     // `atomic<W?>`): the optional the delta holds.
@@ -378,6 +380,23 @@ impl Emitter<'_> {
                         ),
                     ],
                     vec![updated_ty, removed_ty, Type::Nullable(position)],
+                )
+            }
+            Type::Tuple(positions) => {
+                let updated_ty = Type::updated_positions(positions);
+                let removed_ty = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::I64)));
+                let (Some(updated), Some(removed)) = (
+                    self.written_type(&updated_ty, value.at),
+                    self.written_type(&removed_ty, value.at),
+                ) else {
+                    return "0".to_string();
+                };
+                (
+                    vec![
+                        (updated.clone(), format!("{updated}{{}}")),
+                        (removed.clone(), format!("{removed}{{}}")),
+                    ],
+                    vec![updated_ty, removed_ty],
                 )
             }
             Type::Nullable(inner) => (
@@ -517,6 +536,11 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
+                let slots = empty.len();
+                self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
+            }
+            Type::Tuple(_) => {
+                let made = format!("::{}::tuple_delta_of<{ty}>", runtime::NAMESPACE);
                 let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }

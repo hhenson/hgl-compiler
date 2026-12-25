@@ -133,6 +133,11 @@ template <class To, class L, class D, class F>
     }
     return made;
 }
+/// A tuple's: `convert` makes the `updated` of the offered one's (TYPE-16c).
+template <class To, class T, class... D, class F>
+[[nodiscard]] To change(const tuple_delta<T, D...>& offered, F convert) {
+    return To{convert(offered.updated), offered.removed};
+}
 template <class To, class T, class D, class F>
 [[nodiscard]] To change(const nullable_delta<T, D>& offered, F convert) {
     return offered.value.has_value() ? To(convert(*offered.value)) : To(std::nullopt);
