@@ -177,3 +177,15 @@ const fn made() -> bool {
     # expect-error(type, "type.mismatch")
     return Box<i64>(value: "bad") is Box<i64>
 }
+
+const fn wrapped(x: str) -> bool {
+    # expect-error(type, "type.mismatch")
+    return (Box<i64>(value: x)) is Box<i64>
+}
+
+const fn is_a<S>(shape: Shape) -> bool => shape is S
+
+test a_value_where_a_type_is_asked_for {
+    # expect-error(type, "type.not_a_type")
+    assert is_a<3>(Round(name: "round", radius: 1.0))
+}

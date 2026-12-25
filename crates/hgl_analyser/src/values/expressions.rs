@@ -528,6 +528,9 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, boolean);
         };
         let value = self.expression(&tested, None);
+        if self.reject_given_value(&asked) {
+            return (ExprKind::Unread, boolean);
+        }
         let Some(of) = self.written_type_at(asked.owner, asked.used) else {
             return (ExprKind::Unread, boolean);
         };
@@ -549,6 +552,19 @@ impl<'a> Typer<'a> {
                 "EXPR-34",
             ));
             return (ExprKind::Unread, boolean);
+        }
+        // GEN-13a, condition 4: the call says whether an S whose kind nothing
+        // determines is a type, and its instance judges that.
+        if let Type::Parameter { at, .. } = &of
+            && (self.env.signature.generics.iter())
+                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain)
+        {
+            program.defer_to_instances(
+                self.env.declaration.typing_owner(),
+                (asked.owner, asked.used),
+                crate::obligations::Entry::ValueCheck,
+                asked.at(),
+            );
         }
         let proves = self.proves_struct(node.at(), &value, &of);
         let kind = ExprKind::StructTest {

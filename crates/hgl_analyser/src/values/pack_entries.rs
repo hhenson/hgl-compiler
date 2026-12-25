@@ -242,6 +242,22 @@ impl<'a> Typer<'a> {
         matches!(given, Some((_, Argument::Constant(_))))
     }
 
+    /// EXPR-34, condition 7: "S is a type". Reports the right side of a test
+    /// where the call has made it a value.
+    pub(super) fn reject_given_value(&mut self, side: &SourceUse) -> bool {
+        let value = self.gives_value(side);
+        if value {
+            self.results.diagnostics.emit(crate::error(
+                hgl_diagnostics::Category::Type,
+                crate::codes::TYPE_NOT_A_TYPE,
+                side.at(),
+                "this is given a value, and a test takes a type here".to_string(),
+                "EXPR-34",
+            ));
+        }
+        value
+    }
+
     /// EXPR-34: resolves the two types that the test `node` compares in this
     /// reading, for [`Typer::constant_condition`].
     pub(super) fn resolve_tested_types(&mut self, node: &SourceUse) {
@@ -249,14 +265,7 @@ impl<'a> Typer<'a> {
             let Some(side) = node.operand(side) else {
                 continue;
             };
-            if self.gives_value(&side) {
-                self.results.diagnostics.emit(crate::error(
-                    hgl_diagnostics::Category::Type,
-                    crate::codes::TYPE_NOT_A_TYPE,
-                    side.at(),
-                    "this is given a value, and a test takes a type here".to_string(),
-                    "EXPR-34",
-                ));
+            if self.reject_given_value(&side) {
                 continue;
             }
             if let Some(ty) = self.written_type_at(side.owner, side.used) {
