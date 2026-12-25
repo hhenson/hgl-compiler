@@ -20,6 +20,7 @@ use crate::body::terms::{Head, Hook, Primitive};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, Use};
 use crate::forms::native_hooks;
+use crate::ordinary::is_ordinary;
 use crate::program::{Binding, Declaration, InterfaceKind, Module, Program, Served};
 use crate::services::{Shape, kind_of, reported, sent, signature_of};
 use crate::types::{Signature, Type};
@@ -86,7 +87,7 @@ impl Shape<'_> {
             let Some(ty) = part.of(self.signature) else {
                 continue;
             };
-            let Some(why) = part.fault(ty) else {
+            let Some(why) = part.fault(self.program, ty) else {
                 continue;
             };
             let at = match part {
@@ -135,7 +136,7 @@ impl Carried {
     /// `delta` aside (TYPE-12), and the parameter's is no `T?` of a T that
     /// is no ordinary value type (TYPE-14)". `None` where it does, and
     /// where only a generic argument says.
-    fn fault(self, ty: &Type) -> Option<&'static str> {
+    fn fault(self, program: &Program, ty: &Type) -> Option<&'static str> {
         let written_with = |part: &dyn Fn(&Type) -> bool| {
             ty.any_part_within(part, &|_| false, &|part| !matches!(part, Type::Delta(_)))
         };
@@ -145,10 +146,8 @@ impl Carried {
         if written_with(&|part| matches!(part, Type::Signal)) {
             return Some("a `signal` holds nothing to send");
         }
-        // An atomic is no ordinary value type, at the top of what the `?`
-        // is on; the other such types are the two above.
         match ty {
-            Type::Nullable(of) if self == Carried::Sent && matches!(**of, Type::Atomic(_)) => {
+            Type::Nullable(of) if self == Carried::Sent && !is_ordinary(program, of) => {
                 Some("this `?` marks an argument that may be left out, and is part of no value")
             }
             _ => None,
@@ -182,11 +181,11 @@ pub(crate) fn instance_fault(
         .into_iter()
         .find_map(|part| {
             let written = part.of(signature)?;
-            if part.fault(written).is_some() {
+            if part.fault(program, written).is_some() {
                 return None;
             }
             let ty = project(written)?;
-            let why = part.fault(&ty)?;
+            let why = part.fault(program, &ty)?;
             let name = &program.modules[id.0].declarations[id.1].name;
             let what = format!("the {} of this `{name}`", part.as_str());
             Some(carried_report(at, &what, &ty, why))

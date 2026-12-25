@@ -86,6 +86,11 @@ pub(super) struct Slot<'a> {
     /// True where a written `null` is the argument left out
     /// ([`null_is_omission`]).
     pub(super) omits_null: bool,
+    /// True for a parameter declared an unsized `list<V>` or `list<V>?`,
+    /// or decided as one before the call's arguments are read: it takes a
+    /// list of any size, and one an argument decided does not (TYPE-10,
+    /// GEN-2b).
+    pub(super) any_size: bool,
 }
 
 /// UNIT-8: "For an optional signal input, writing `null` is equivalent to
@@ -103,6 +108,19 @@ pub(super) fn null_is_omission(parameter: &Parameter) -> bool {
 /// (TYPE-14).
 pub(super) fn marks_omission(ty: &Type) -> bool {
     ty.omission_removed() != ty
+}
+
+/// True for an unsized `list<V>` or a `list<V>?` of one (TYPE-10).
+pub(super) fn takes_any_size(ty: &Type) -> bool {
+    matches!(present(ty), Type::List { size: None, .. })
+}
+
+/// The type of a value that is there: the `T` of a `T?`, or `ty` itself.
+pub(super) fn present(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    }
 }
 
 impl Slot<'_> {

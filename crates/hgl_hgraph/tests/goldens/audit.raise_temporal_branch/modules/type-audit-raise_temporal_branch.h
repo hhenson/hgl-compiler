@@ -36,6 +36,7 @@ namespace d_
 struct Quote_hgl
 {
     ::std::optional<::hgraph::Int> price_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Quote_hgl&, const struct Quote_hgl&) = default;
 };

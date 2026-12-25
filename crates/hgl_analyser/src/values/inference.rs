@@ -11,9 +11,9 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::typed_by_place;
+use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, pack_and_callback};
-use super::fit::{not_null, open, placed, whole};
+use super::fit::{not_null, nullable, open, placed, whole};
 use super::forms::Taken;
 use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
@@ -23,13 +23,13 @@ use super::shared_packs::{
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
     without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{self, Expr, UnaryOperator, ValueCategory};
-use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
+use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
+use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
@@ -163,6 +163,8 @@ impl<'a> Typer<'a> {
                 Fact::Failure(local) => {
                     Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
+                // EXPR-34: a connection in composition is proved no struct.
+                Fact::Struct(..) => None,
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)
@@ -616,6 +618,12 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(pattern) = &generics[*index].kind else {
                 continue;
             };
+            // ERR-9: a parameter passed on that does not fit has been reported.
+            if self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
+            }) {
+                continue;
+            }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = generic_value_place(pattern, &own, found);
             if self
@@ -1108,6 +1116,11 @@ impl<'a> Typer<'a> {
         for (index, argument) in fixed_slots.into_iter().zip(read) {
             fixed[index] = argument;
         }
+        faulty |= self.misforwarded(
+            &name.text,
+            generics,
+            slots.iter().copied().zip(supplied.unwrap_or_default()),
+        );
         let mut pack = None;
         if let Some(index) = positional
             && let Some(types) = supplied.and_then(|supplied| supplied.get(fixed_count..))
@@ -2048,15 +2061,28 @@ impl<'a> Typer<'a> {
             self.learn_from(places, contexts, reading, value, learned, takes);
             return None;
         }
-        let read_as = first_place(pattern, unfound, places.generics, &learned.found);
+        let sequence = node.ungrouped().sequence();
+        let read_as = first_place(
+            (pattern, sequence),
+            unfound,
+            places.generics,
+            &learned.found,
+        );
         // TST-16: what a trace is where a `const fn` is given it
         // says what the parameter is, as any value's type does.
         let as_given = |value: hir::Expr| {
-            if places.slots[index].listed {
+            let mut value = if places.slots[index].listed {
                 publications(value)
             } else {
                 value
+            };
+            // EXPR-9: brackets given to a `set<T>` are a set, and so on for
+            // each collection its place writes.
+            if typed_by_place(node) {
+                let read = std::mem::replace(&mut value.ty, Type::Unknown);
+                value.ty = collected(pattern, &value, read);
             }
+            value
         };
         // With an ordered block among the arguments, every one is read
         // where it is written (CTRL-10).
@@ -2157,7 +2183,7 @@ impl<'a> Typer<'a> {
         if let Some(generic) = widenable {
             let at = generics[generic].at;
             let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
-            let replayed = takes == Takes::Fields && unsettled && !fixed;
+            let replayed = unsettled && !fixed;
             if let Some((_, actual)) = widening_input(pattern, actual, generics)
                 && self.widen_or_reopen(&mut learned.found[generic], actual, replayed)
             {
@@ -2401,7 +2427,21 @@ impl<'a> Typer<'a> {
             .filter(|(pattern, _)| !mentions(pattern, &deferred))
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
+        // GEN-2, GEN-12: so may an earlier argument that settles late decide a
+        // type that such a tuple names beside its pack.
+        let held: Vec<_> = (0..generics.len())
+            .filter(|&index| {
+                let at = generics[index].at;
+                matches!(generics[index].kind, GenericKind::Type)
+                    && learned.found[index].is_none()
+                    && learned.late.contains(&at)
+                    && !given.source_contexts.iter().any(|ty| mentions(ty, &[at]))
+            })
+            .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
+        for index in held {
+            learned.found[index] = None;
+        }
         let captures =
             tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);
         let captures_width: Vec<(Location, usize)> = captures
@@ -2422,6 +2462,7 @@ impl<'a> Typer<'a> {
             values: &given.values,
             reflections: &packs.bound,
             widths: captures_width,
+            placed: &learned.placed,
         };
         // GEN-17: a pack no tuple captures is bound by the first function
         // argument that reflects it, and the others are held to it.
@@ -2599,15 +2640,25 @@ impl<'a> Typer<'a> {
     ) -> PlacedArguments {
         let generics = places.generics;
         let unresolved = Argument::Type(Type::Unknown);
+        let unfound = unfound(generics, &learned.found);
+        let awaited = awaited(places, given, &unfound);
+        // GEN-8, EXPR-9: where the arguments have said all that the result
+        // names, as the `i64` of `in_list([]) == 1` names nothing, the
+        // call's place has no more to say of these places, and none reads
+        // the call again (#729).
+        let settled =
+            places.settled || (places.awaited).is_some_and(|result| !mentions(result, &unfound));
         let placing = Placing {
             places,
+            settled,
             assigned: &given.assigned,
             learned,
             own,
             type_packs,
             pack_types: PackTypes::new(generics, type_packs),
             map: known_arguments(generics, &learned.found, &unresolved),
-            unfound: unfound(generics, &learned.found),
+            unfound,
+            awaited,
             open_packs,
             generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
             takes,
@@ -2669,8 +2720,16 @@ impl<'a> Typer<'a> {
             (written_type.as_ref(), places.slots[index].type_pack),
             reflected_trace,
         );
+        // GEN-2b: a pack the call writes decides its inputs before any
+        // argument is read, as a type it writes does.
+        let written_here = places
+            .written_pack
+            .is_some_and(|(written, _)| places.slots[index].type_pack == Some(written));
+        let any_size = places.slots[index].any_size
+            || written_here && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
+            any_size,
             ..places.slots[index]
         };
         let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);
@@ -2691,7 +2750,7 @@ impl<'a> Typer<'a> {
                     || traced && mentions(pattern, &placing.open_packs)
             }
         };
-        let placeless = places.settled
+        let placeless = placing.settled
             && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
             && !(reflected_trace || traced && pack.is_some())
             && !takes_its_type(node)
@@ -2708,11 +2767,16 @@ impl<'a> Typer<'a> {
             traced,
             pack_typed: written_type.is_some(),
             placeless,
+            provisional: facts.is_some()
+                && placing.generic_body
+                && placing.takes == Takes::Parameters
+                && node.ungrouped().callee().is_some()
+                && reads_by_place(self.env.program, node),
         };
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
         let slot = &place.slot;
-        if places.settled && forwarded.is_none() {
+        if placing.settled && forwarded.is_none() {
             let decided = (
                 &placing.pack_types,
                 placing.map.as_slice(),
@@ -2721,6 +2785,25 @@ impl<'a> Typer<'a> {
             let open = (places.generics, placing.open_packs.as_slice());
             let from = (reported, placeless);
             self.report_open_argument(node, (pattern, slot), decided, open, from);
+        }
+        // GEN-8: a place not known yet can still decide what the result names.
+        let decided = places.settled
+            || places.awaited.is_some_and(|result| {
+                !placing
+                    .unfound
+                    .iter()
+                    .any(|at| mentions(pattern, &[*at]) && mentions(result, &[*at]))
+            });
+        if decided
+            && !depends_on_instance
+            && !mentions(pattern, &placing.awaited)
+            && !placing
+                .learned
+                .pending
+                .iter()
+                .any(|at| mentions(pattern, &[*at]))
+        {
+            self.report_open_function(node, (pattern, &placing.unfound), &argument.value);
         }
         argument.pack = pack.as_ref().map(|(_, key)| key.clone());
         if let Some(parameter) = slot.type_pack
@@ -2731,11 +2814,21 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             let read = (position, &argument.value);
+            // GEN-2, EXPR-5: one that has a type already says what it is,
+            // and the place that an earlier argument settles can change it.
+            let offers = (facts.is_some()
+                && placing.takes == Takes::Parameters
+                && reads_by_place(self.env.program, node))
+            .then(|| {
+                self.inferred_from(slot.listed, &argument.value, placing.takes)
+                    .clone()
+            })
+            .filter(whole);
             placed.contextual.extend(self.keep_contextual(
                 node,
                 (pattern, places.generics),
                 read,
-                facts,
+                (facts, offers),
             ));
         }
         argument
@@ -2880,10 +2973,18 @@ impl<'a> Typer<'a> {
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
+                                || placing.generic_body
+                                    && reads_by_place(program, node)
+                                    && placing.instance_supplies(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
-                        Takes::Fields => field_needs_argument_place(node),
+                        Takes::Fields => {
+                            field_needs_argument_place(node)
+                                || placing.generic_body
+                                    && brackets_select(pattern, node)
+                                    && placing.instance_supplies(position, pattern)
+                        }
                     };
                 needs_place && missing.peek().is_some() && missing.all(|at| late.contains(at))
             }
@@ -2944,6 +3045,7 @@ impl<'a> Typer<'a> {
             traced,
             pack_typed,
             placeless,
+            provisional,
         } = *place;
         let (places, takes) = (placing.places, placing.takes);
         let Assigned {
@@ -2996,15 +3098,60 @@ impl<'a> Typer<'a> {
                     ..value
                 })
             }
+            value @ Some(_) if mentions(places.patterns[index], &placing.learned.reopened) => {
+                let place = (position, index);
+                self.reopened_field(place, (node, value), (slot, takes), contextual)
+            }
             Some(value) => given(self.fit_prepared_argument(value, slot, traced, takes)),
             None if traced && !pack_typed && slot.type_pack.is_some() => {
                 self.infer_trace_pack_argument(index, node, slot)
             }
             None if mentions(places.patterns[index], &placing.learned.reopened) => {
-                self.reopened_field((position, index), node, slot, contextual)
+                self.reopened_field((position, index), (node, None), (slot, takes), contextual)
             }
+            None if provisional => given(self.read_in_part(node, slot, takes)),
             None => self.argument(Some(index), node, Some((slot, traced)), takes),
         }
+    }
+
+    /// FN-17, GEN-8: a function given bare takes its input types from the
+    /// function type, and nothing is guessed where the settled call leaves
+    /// one open. A result alone still open is the function's own to give.
+    fn report_open_function(
+        &mut self,
+        node: &SourceUse,
+        (pattern, unfound): (&Type, &[Location]),
+        value: &Expr,
+    ) {
+        let Type::Function(template) = pattern else {
+            return;
+        };
+        let open = match &value.ty {
+            Type::Function(actual) => !actual.ordinary_parameters().all(|input| whole(input.ty())),
+            _ => template
+                .ordinary_parameters()
+                .any(|input| mentions(input.ty(), unfound)),
+        };
+        if open && !self.reported_within(node) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                "the call does not determine every type in this function argument".to_string(),
+                "FN-17",
+            ));
+        }
+    }
+
+    /// True where an error is already reported inside `node` (ERR-9).
+    fn reported_within(&self, node: &SourceUse) -> bool {
+        let span = node.span();
+        self.results.diagnostics.as_slice().iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == self.env.file
+                && report.primary.span.start >= span.start
+                && report.primary.span.end <= span.end
+        })
     }
 
     /// True where `argument` has no whole type and is neither `null` nor
@@ -3023,16 +3170,15 @@ impl<'a> Typer<'a> {
                 .slot
                 .is_some_and(|index| places.slots[index].type_pack.is_some())
         {
+            // GEN-7, FN-19: an entry of the enclosing declaration's own
+            // pack has its type in the instance, which reads the call again.
+            if self.awaits_pack_entry(&argument.value) {
+                return true;
+            }
             // GEN-8: each captured argument must resolve its own
             // type. Report an unresolved pack unless an earlier
             // error in the argument already explains it (ERR-9).
-            let span = assigned.value.span();
-            return self.results.diagnostics.as_slice().iter().any(|report| {
-                report.severity == Severity::Error
-                    && report.primary.file == self.env.file
-                    && report.primary.span.start >= span.start
-                    && report.primary.span.end <= span.end
-            });
+            return self.reported_within(&assigned.value);
         }
         // Gaps in a homogeneous packed trace give no evidence for
         // inference. GEN-8 reports an unresolved generic at the call.
@@ -3043,6 +3189,25 @@ impl<'a> Typer<'a> {
             && matches!(&argument.value.kind, hir::ExprKind::Trace(cells)
                 if cells.iter().all(|cell| cell.value.is_none()));
         !empty_trace
+    }
+
+    /// GEN-7: true where the type of `value` waits for the pack entries an
+    /// instance of the enclosing declaration gives: it reads one, itself or
+    /// through a local whose own type is still open.
+    fn awaits_pack_entry(&self, value: &Expr) -> bool {
+        let packed = |parameter: &Parameter| parameter.pack.is_some();
+        if self.env.inputs.pack_inputs.is_some()
+            || !self.env.signature.parameters.iter().any(packed)
+        {
+            return false;
+        }
+        let mut awaits = false;
+        value.walk(&mut |part| {
+            awaits |= hir::needs_pack_inputs(part)
+                || matches!(part.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
+                    && !whole(&part.ty);
+        });
+        awaits
     }
 
     /// GEN-1c: widens the struct `found` holds where a later argument of type
@@ -3060,25 +3225,55 @@ impl<'a> Typer<'a> {
         replayed && self.may_widen(decided)
     }
 
-    /// GEN-1c, GEN-7: reads the field `node`, whose `slot` names a struct that
-    /// a later field can still widen. It is read as that struct, which a keyed
-    /// literal takes its fields from (TYPE-5). One that is another struct is
-    /// read alone, for the wider one may take both. The graph instance reads
-    /// it again in the place it then has. A block with statements is not read
+    /// GEN-2, EXPR-5: reads the call `node` where `slot` is known in part. The
+    /// part that has yet to settle can be what its own argument needs, so one
+    /// that does not fit is read alone, and judged in the settled place.
+    fn read_in_part(&mut self, node: &SourceUse, slot: &Slot, takes: Takes) -> Expr {
+        let reported = self.results.diagnostics.len();
+        let mark = self.mark();
+        let value = self.argument(None, node, Some((slot, false)), takes).value;
+        if self.results.diagnostics.len() == reported || !self.may_reread() {
+            return value;
+        }
+        self.take_back(mark, false);
+        self.read_source(node, Some(&Type::Unknown))
+    }
+
+    /// GEN-1c, GEN-7: reads the field or argument `node`, whose `slot` names a
+    /// struct that a later one can still widen. It is read as that struct,
+    /// which a keyed literal takes its fields from (TYPE-5). One that is
+    /// another struct is read alone, for the wider one may take both. The
+    /// graph instance reads it again in the place it then has. A block with statements is not read
     /// again, for they would run twice (CTRL-10): the instance fits the value
-    /// it has to that place.
+    /// it has to that place. `kept` is the reading of it already made.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
-        node: &SourceUse,
-        slot: &Slot,
+        (node, kept): (&SourceUse, Option<Expr>),
+        (slot, takes): (&Slot, Takes),
         contextual: &mut Vec<hir::ContextualArgument>,
     ) -> hir::Argument {
         let facts = self.argument_facts();
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
-        let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
-        if self.results.diagnostics.len() != reported
+        let settled = kept.is_some();
+        let mut argument = match kept {
+            Some(value) => hir::Argument {
+                parameter: Some(index),
+                pack: None,
+                value: if whole(&value.ty)
+                    && self.may_widen(&value.ty)
+                    && !self.admits(&slot.ty, &value.ty)
+                {
+                    value
+                } else {
+                    self.fit_prepared_argument(value, slot, false, takes)
+                },
+            },
+            None => self.argument(Some(index), node, Some((slot, false)), takes),
+        };
+        if !settled
+            && self.results.diagnostics.len() != reported
             && !node.ungrouped().view().keyed()
             && self.may_reread()
         {
@@ -3087,7 +3282,7 @@ impl<'a> Typer<'a> {
             argument.value = self.read_source(node, None);
             if self.results.diagnostics.len() != reported || !self.may_widen(&argument.value.ty) {
                 self.take_back(mark, false);
-                argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+                argument = self.argument(Some(index), node, Some((slot, false)), takes);
             }
         }
         if !has_ordered_block(node)
@@ -3101,6 +3296,7 @@ impl<'a> Typer<'a> {
                 facts,
                 partial: Vec::new(),
                 offers: Some(argument.value.ty.clone()),
+                last: false,
             });
         }
         argument
@@ -3276,19 +3472,44 @@ pub(super) fn infer_complete(
 }
 
 impl Typer<'_> {
+    /// EXPR-9, GEN-2, GEN-7: `node` read for what it says of the `generics`
+    /// that `pattern`, its place, names, with nothing else expected of it but
+    /// `expected`. Brackets are the collection the place writes, as they are
+    /// where the source reads them.
+    pub(super) fn read_offer(
+        &mut self,
+        node: &SourceUse,
+        (pattern, generics): (&Type, &[GenericParameter]),
+        expected: Option<&Type>,
+    ) -> Expr {
+        let found = vec![None; generics.len()];
+        let own = unfound(generics, &found);
+        let sequence = node.ungrouped().sequence();
+        let first = first_place((pattern, sequence), &own, generics, &found);
+        let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
+        let mut value = self.read_source(node, selected.or(expected));
+        if typed_by_place(node) {
+            let read = std::mem::replace(&mut value.ty, Type::Unknown);
+            value.ty = collected(pattern, &value, read);
+        }
+        value
+    }
+
     /// EXPR-9, GEN-2b: keeps the argument `node`, read as `value`, for its
     /// graph instance to read again, where `facts` says that it waits for its
-    /// place and it still lacks a type or can never decide a pack.
+    /// place and it still lacks a type or can never decide a pack. One that
+    /// `offers` a type of its own is kept for the place alone.
     fn keep_contextual(
         &mut self,
         node: &SourceUse,
         (pattern, generics): (&Type, &[GenericParameter]),
         (position, value): (usize, &Expr),
-        facts: Option<Vec<hir::ArgumentFact>>,
+        (facts, offers): (Option<Vec<hir::ArgumentFact>>, Option<Type>),
     ) -> Option<hir::ContextualArgument> {
         let facts = facts?;
         let partial = partial_packs(node, pattern, generics);
-        if whole(&value.ty) && partial.is_empty() {
+        let settled = whole(&value.ty) && partial.is_empty();
+        if settled && offers.is_none() {
             return None;
         }
         self.retain_read(super::Read::Contextual, node.at(), node.view());
@@ -3297,7 +3518,8 @@ impl Typer<'_> {
             at: node.at(),
             facts,
             partial,
-            offers: None,
+            offers: offers.filter(|_| settled),
+            last: false,
         })
     }
 }
@@ -3461,6 +3683,50 @@ fn pack_bindings(
     }
 }
 
+/// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
+/// though it has one alone: the entries of an aggregate take theirs from it,
+/// and a generic value function or struct its arguments through the result.
+fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    if node.view().aggregate().is_some() {
+        return true;
+    }
+    // CTRL-10: a block and an `if` pass their place to their values.
+    let mut values = [node.tail().filter(|_| node.block())]
+        .into_iter()
+        .chain([true, false].map(|yes| node.branch(yes).filter(|_| node.conditional())))
+        .flatten()
+        .peekable();
+    if values.peek().is_some() {
+        return values.any(|value| {
+            is_integer_written(&value.ungrouped()) || reads_by_place(program, &value)
+        });
+    }
+    node.callee().is_some_and(|callee| {
+        matches!(program.binding_of(callee.owner, callee.used),
+        Some(Binding::Declarations { module, declarations }) if declarations.iter().all(|index| {
+            match &program.modules[*module].details[*index] {
+                Detail::Callable(signature) => {
+                    !signature.generics.is_empty()
+                        && program.modules[*module].declarations[*index].kind.role()
+                            == Some(Role::Value)
+                }
+                Detail::Struct(structure) => !structure.generics.is_empty(),
+                _ => false,
+            }
+        }))
+    })
+}
+
+/// EXPR-9: whether `node` writes brackets where `pattern`, its place, can say
+/// that they are a set or a dictionary.
+fn brackets_select(pattern: &Type, node: &SourceUse) -> bool {
+    pattern.any_part(
+        &|part| matches!(part, Type::Set(_) | Type::Dict { .. }),
+        &|_| false,
+    ) && super::braces::contains_sequence(node.view())
+}
+
 /// Whether an argument has no complete type without its expected place.
 fn needs_argument_place(node: &SourceUse) -> bool {
     let node = node.ungrouped();
@@ -3581,6 +3847,9 @@ pub(super) struct Places<'s> {
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
     pub(super) settled: bool,
+    /// The result of a call whose own place is not known yet. A parameter
+    /// it does not name is one that place says nothing of.
+    pub(super) awaited: Option<&'s Type>,
     /// The names that are no place's: a named argument under one gives
     /// a generic value parameter of the callee (GEN-8), and is read
     /// with the call's generic arguments.
@@ -3674,10 +3943,14 @@ struct Learned<'s> {
     /// The generic parameters an argument decided: what the call
     /// writes, or its place expects, is not widened (GEN-2).
     by_argument: Vec<bool>,
+    /// The generic parameters the call writes, or its place gives whole,
+    /// before any argument (GEN-2b.1).
+    placed: Vec<bool>,
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
-    /// GEN-1c: the parameters a field can still widen in the instance.
+    /// GEN-1c, GEN-2: the parameters a field or an argument can still widen in
+    /// the instance.
     reopened: Vec<Location>,
     /// GEN-2b, GEN-7: packs a graph value that has yet to settle can
     /// still decide. One left open by settled inputs alone stays open.
@@ -3696,6 +3969,10 @@ impl Learned<'_> {
     fn new(found: Vec<Option<Argument>>) -> Self {
         Learned {
             by_argument: vec![false; found.len()],
+            placed: found
+                .iter()
+                .map(|value| matches!(value, Some(Argument::Type(ty)) if whole(ty)))
+                .collect(),
             found,
             late: HashSet::new(),
             reopened: Vec::new(),
@@ -3717,6 +3994,28 @@ struct FirstReading<'r> {
     pattern: &'r Type,
     /// The parameter it can widen ([`widenable`]).
     widenable: Option<usize>,
+}
+
+/// Those of the `unfound` generic parameters that an ordinary argument can
+/// still supply, as its own type is not known yet: a call given a pack of the
+/// caller's has one only in the instance (GEN-7). One that is in error has its
+/// own report (ERR-9).
+fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec<Location> {
+    let open: Vec<&Type> = given
+        .assigned
+        .iter()
+        .zip(&given.values)
+        .filter(|(assigned, value)| {
+            !takes_its_type(&assigned.value) && value.as_ref().is_none_or(|value| !whole(&value.ty))
+        })
+        .filter_map(|(assigned, _)| Some(places.patterns[assigned.slot?]))
+        .filter(|pattern| !matches!(pattern, Type::Function(_)))
+        .collect();
+    unfound
+        .iter()
+        .copied()
+        .filter(|at| open.iter().any(|pattern| mentions(pattern, &[*at])))
+        .collect()
 }
 
 /// What the generic value parameters with defaults came to (GEN-8), as
@@ -3744,6 +4043,9 @@ struct CallPacks {
 /// packs are resolved.
 struct Placing<'r, 's> {
     places: &'r Places<'s>,
+    /// [`Places::settled`], or true where what the call's own place has
+    /// still to say is of none of these places.
+    settled: bool,
     assigned: &'r [Assigned],
     learned: &'r Learned<'s>,
     /// The parameters being resolved.
@@ -3754,6 +4056,8 @@ struct Placing<'r, 's> {
     map: Vec<(Location, &'r Argument)>,
     /// The parameters nothing resolved.
     unfound: Vec<Location>,
+    /// Those of `unfound` that an argument can still supply ([`awaited`]).
+    awaited: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
     /// True in a generic graph, which has instances that read again (GEN-7).
@@ -3762,6 +4066,36 @@ struct Placing<'r, 's> {
 }
 
 impl Placing<'_, '_> {
+    /// GEN-2, GEN-8: whether another argument can give a parameter that
+    /// `pattern`, the place of the one at `position`, leaves unresolved, and
+    /// one of them can give each. Where none can, the instance finds nothing
+    /// more for this one, which says here what it lacks. Brackets that are a
+    /// set or a dictionary there wait for their own entries too: they are
+    /// that collection only where they are read in their place (EXPR-9).
+    fn instance_supplies(&self, position: usize, pattern: &Type) -> bool {
+        let generics = self.places.generics;
+        let supplies = |entry: &Assigned, at: Location| {
+            entry.slot.is_some_and(|slot| {
+                super::shared_packs::can_supply(
+                    &entry.value,
+                    self.places.patterns[slot],
+                    generics,
+                    at,
+                )
+            })
+        };
+        let mut waits = brackets_select(pattern, &self.assigned[position].value);
+        for &at in self.unfound.iter().filter(|at| mentions(pattern, &[**at])) {
+            let other = (self.assigned.iter().enumerate())
+                .any(|(other, entry)| other != position && supplies(entry, at));
+            if !other && !supplies(&self.assigned[position], at) {
+                return false;
+            }
+            waits |= other;
+        }
+        waits
+    }
+
     /// Whether a pack that a tuple or the values given supply later can
     /// give `pattern` its type. `value_pack` is the argument's own pack.
     fn supplies_context(
@@ -3816,6 +4150,8 @@ struct ArgumentPlace<'r> {
     pack_typed: bool,
     /// True when nothing is expected of the argument.
     placeless: bool,
+    /// True for a generic call whose place the instance can still complete.
+    provisional: bool,
 }
 
 /// The arguments in their places, as [`Inferred`] gives them on.
@@ -3901,12 +4237,25 @@ fn source_contexts<'s>(
 /// the input holds, and says what `T` is (TIME-9).
 /// In an eval the place is a trace (TST-5): a sequence there
 /// is one written out, and its cells say what it is of.
+///
+/// EXPR-9: brackets, where `sequence` is true, are a dictionary in the
+/// place of a `dict<K, V>`, "whether or not its element types are bound",
+/// and "the entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 fn first_place<'r>(
-    pattern: &'r Type,
+    (pattern, sequence): (&'r Type, bool),
     unfound: &[Location],
     generics: &[GenericParameter],
     found: &[Option<Argument>],
 ) -> Cow<'r, Type> {
+    let known_so_far = |ty: &Type| {
+        let unknown = Argument::Type(Type::Unknown);
+        let map: Vec<(Location, &Argument)> = generics
+            .iter()
+            .zip(found)
+            .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unknown)))
+            .collect();
+        substitute_within(ty, &map)
+    };
     match pattern {
         Type::Endpoint(_) => Cow::Borrowed(pattern),
         // TST-5: a trace's cells take the declared shape of their
@@ -3917,14 +4266,8 @@ fn first_place<'r>(
         Type::Trace { cell, .. }
             if matches!(**cell, Type::Dict { .. }) && mentions(cell, unfound) =>
         {
-            let unknown = Argument::Type(Type::Unknown);
-            let map: Vec<(Location, &Argument)> = generics
-                .iter()
-                .zip(found)
-                .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unknown)))
-                .collect();
             Cow::Owned(Type::Trace {
-                cell: Box::new(substitute_within(cell, &map)),
+                cell: Box::new(known_so_far(cell)),
                 style: None,
             })
         }
@@ -3932,6 +4275,22 @@ fn first_place<'r>(
             cell: Box::new(Type::Unknown),
             style: None,
         }),
+        _ if sequence
+            && mentions(pattern, unfound)
+            && let Some(Type::Dict { key, value }) = not_null(Some(pattern)) =>
+        {
+            // Nothing is expected of a side that is not known whole, and
+            // [`collected`] then says which collection its entries are.
+            let side = |declared: &Type| {
+                Some(known_so_far(declared))
+                    .filter(whole)
+                    .unwrap_or(Type::Unknown)
+            };
+            Cow::Owned(Type::Dict {
+                key: Box::new(side(key)),
+                value: Box::new(side(value)),
+            })
+        }
         _ => Cow::Owned(Type::Unknown),
     }
 }
@@ -4260,6 +4619,114 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
                     .zip(entries)
                     .zip(actuals)
                     .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, as the collection that `pattern` makes of what is written out, at any
+/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
+/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
+/// field selects the collection "whether or not its element types are bound
+/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
+/// What this says is held to the place when the value is read again there.
+fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    // The entries are of one type, as an `if`'s branches are, and the first
+    // that is written out as another collection says which each of them is.
+    fn each<'e>(pattern: &Type, mut entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
+        if !pattern.any_part(&selects, &|_| false) {
+            return ty;
+        }
+        entries
+            .find_map(|entry| {
+                let entry = collected(pattern, entry, ty.clone());
+                (entry != ty).then_some(entry)
+            })
+            .unwrap_or(ty)
+    }
+    let dictionary = |key: Type, value: Type| Type::Dict {
+        key: Box::new(key),
+        value: Box::new(value),
+    };
+    match (pattern, &value.kind, actual) {
+        // TYPE-14: a `null` among the entries or the branches makes their
+        // type nullable, and says nothing of the collection.
+        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
+        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
+        (
+            Type::Set(pattern),
+            hir::ExprKind::Sequence(entries),
+            Type::List { element, .. } | Type::Set(element),
+        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
+        (
+            Type::List {
+                element: pattern, ..
+            },
+            hir::ExprKind::Sequence(entries),
+            Type::List { element, size },
+        ) => Type::list(each(pattern, entries.iter(), *element), size),
+        // Pairs are read as a list's abbreviated tuples.
+        (
+            Type::Dict { key, value },
+            hir::ExprKind::Sequence(entries),
+            Type::List { element, size },
+        ) => match *element {
+            Type::Tuple(sides) if sides.len() == 2 => {
+                let pair = |side: usize| {
+                    entries.iter().filter_map(move |entry| match &entry.kind {
+                        hir::ExprKind::Tuple(sides) => sides.get(side),
+                        _ => None,
+                    })
+                };
+                let [first, second] =
+                    <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                dictionary(each(key, pair(0), first), each(value, pair(1), second))
+            }
+            element => Type::list(element, size),
+        },
+        (
+            Type::Dict { key, value },
+            hir::ExprKind::Pairs(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => dictionary(
+            each(key, entries.iter().map(|(key, _)| key), *first),
+            each(value, entries.iter().map(|(_, value)| value), *second),
+        ),
+        // CTRL-10: a block is its value, and an `if` its branches.
+        (
+            _,
+            hir::ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        ) => collected(pattern, value, actual),
+        (
+            _,
+            hir::ExprKind::If {
+                then, otherwise, ..
+            },
+            actual,
+        ) => each(
+            pattern,
+            std::iter::once(&**then).chain(otherwise.as_deref()),
+            actual,
+        ),
+        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
                     .collect(),
             )
         }

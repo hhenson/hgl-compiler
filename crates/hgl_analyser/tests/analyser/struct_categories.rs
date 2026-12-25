@@ -187,7 +187,7 @@ fn a_forwarded_requirement_proves_only_its_own_category() {
             "    requires each T in field_types(S) { ordered_field(T) -> bool } => only_abstract(value)\n",
             "const fn i<S>(value: S) -> bool requires !(S in struct) => any_struct(value)\n",
         ))
-        .summary(),
+        .judged(),
         [
             "m.hgl:31:66 constraint/requires.unmet GEN-3",
             "m.hgl:32:57 constraint/requires.unmet GEN-3",

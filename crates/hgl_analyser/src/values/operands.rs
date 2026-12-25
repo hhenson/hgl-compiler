@@ -46,11 +46,14 @@ impl<'a> Typer<'a> {
             .records
             .as_ref()
             .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
+        // ERR-7, ERR-14, TIME-1: a pack read or a capture is the operation
+        // that was retained, and not a statement or an argument that has
+        // the same span and no operation of its own.
+        if matches!(role, Read::Pack | Read::Capture) {
+            return self.operation(site?);
+        }
         let site = self.carried_site(site)?;
         match role {
-            // ERR-7, TIME-1: an equal-span argument or statement has no
-            // operation of its own. Preserve that distinction until #1617.
-            Read::Pack | Read::Capture => self.operation(site),
             // EXPR-6: Boolean settlement keeps its operation-only lookup.
             Read::Logic => self.operation(site),
             // EXPR-2: the list leads back to the application it belongs to.
@@ -434,6 +437,19 @@ impl SourceUse {
             at: self.body().term_site(parent.term),
         };
         Some((self.to(used), edge))
+    }
+
+    /// The name this operand is given under, `name` of `f(name: value)`
+    /// (EXPR-2).
+    pub(super) fn label(&self) -> Option<TokenSite> {
+        let (parent, edge) = self.parent_edge()?;
+        let (Term::Apply { inputs, .. }, walk::Edge::Input(index)) = (parent.term(), edge) else {
+            return None;
+        };
+        match &inputs.get(index)?.role {
+            Role::Labelled(label) => Some(label.clone()),
+            _ => None,
+        }
     }
 
     /// The enclosing operation through parentheses and recovery.

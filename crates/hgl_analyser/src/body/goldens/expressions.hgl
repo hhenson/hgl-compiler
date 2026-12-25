@@ -36,7 +36,7 @@ const fn constructions(x: i64) -> bool {
     let reference = apply(f: twice<i64>)
     let change = delta<list<f64>>(added: [1.0])
     let failure = error(message: "bad")
-    let text = str(x)
+    let text = convert<str>(x)
     let kind = type(x)
     let lambda = fn(y, z: i64) -> i64 => y + z
     let configured = add{zero: .error}(x, 1) +{zero: .error} -{zero: .error} x
@@ -48,3 +48,6 @@ test evaluated {
     assert ![1, 2][0] == 1
 }
 # eval-run: golden, 1 test: Body-tree builder goldens: built and printed, never analysed or run #1437
+
+# EXPR-34: a test of a value, and one of a type.
+const fn round<T>(shape: Shape) -> bool => !(shape is Round<T>) || T is Shape

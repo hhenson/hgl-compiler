@@ -1045,14 +1045,19 @@ impl<'a> Typer<'a> {
         // (`lifted_atomic`), stay as they are: the helper reads them.
         let lifted = self.lifted_window(&slot.ty, slot.listed, &value, takes)
             || self.lifted_atomic(&slot.ty, slot.listed, &value, takes);
-        // TYPE-10: an ordinary list argument keeps its actual size;
-        // an unsized parameter of a value function, or one declared
-        // `const`, takes its entries in order.
-        let fixed_list_value = takes == Takes::Parameters
-            && (slot.listed || slot.constant)
-            && !self.composes(&value)
+        // TYPE-10: a list argument keeps its actual size; an unsized
+        // parameter of a value function, or one declared `const`, takes
+        // its entries in order. A connection's fixed list is taken by
+        // an unsized input too, and a lifted value function waits for
+        // it whole (FN-12).
+        let fixed_list = takes == Takes::Parameters
+            && if self.composes(&value) {
+                slot.any_size
+            } else {
+                slot.listed || slot.constant
+            }
             && fixed_list_for_parameter(&slot.ty, &value.ty);
-        if lifted || fixed_list_value || (!traced && holds_trace(&value.ty)) {
+        if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
             value
         } else {
             let place = format!("the {} `{}`", takes.noun(), slot.name);

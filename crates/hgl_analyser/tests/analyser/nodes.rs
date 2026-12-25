@@ -903,3 +903,54 @@ fn scheduled_in_a_cold_test_query() {
         ["m.hgl:2:39 phase/scheduled.outside_node FN-9"]
     );
 }
+
+/// TIME-3: `modified([])` is warned of where the node "uses the one it
+/// injects neither in `start` nor in a handler whose header subscribes to an
+/// input and has no `scheduled()` alone or as a top-level conjunct". The
+/// header's selectors alone are read: neither admission nor the rest of
+/// the condition is followed (#1583).
+#[test]
+fn a_wake_asked_for_in_a_handler_an_input_runs_keeps_a_node_awake() {
+    let warned = |inputs: &str, handler: &str| {
+        let checked = module(&format!(
+            "fn f({inputs}) -> i64 {{\n    inject scheduler\n    {handler}\n    \
+             when modified([]) && valid([]) {{ return 1 }}\n}}\n"
+        ));
+        assert!(!checked.rejected, "{handler}: {}", checked.report);
+        let found = checked.summary();
+        assert!(
+            found.is_empty()
+                || found.len() == 1 && found[0].ends_with(" warning/node.no_activation TIME-3"),
+            "{handler}: {}",
+            checked.report
+        );
+        !found.is_empty()
+    };
+    for (handler, expected) in [
+        ("when modified(a) { schedule(scheduler, 1s) }", false),
+        ("when { schedule(scheduler, 1s) }", false),
+        ("when valid(a) { schedule(scheduler, 1s) }", false),
+        (
+            "when modified(a) {\n schedule(scheduler, 1s, tag: \"t\")\n un_schedule(scheduler, tag: \"t\")\n }",
+            false,
+        ),
+        (
+            "when scheduled() || modified(a) { schedule(scheduler, 1s) }",
+            false,
+        ),
+        (
+            "when modified(a) && false { schedule(scheduler, 1s) }",
+            false,
+        ),
+        ("when scheduled() { schedule(scheduler, 1s) }", true),
+        (
+            "when scheduled() && modified(a) { schedule(scheduler, 1s) }",
+            true,
+        ),
+        ("stop { un_schedule(scheduler) }", true),
+    ] {
+        assert_eq!(warned("a: i64", handler), expected, "{handler}");
+    }
+    // No temporal input: no input's wake runs the first handler.
+    assert!(warned("", "when { schedule(scheduler, 1s) }"));
+}

@@ -86,12 +86,14 @@ analyser: partial
 lowering: partial
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
+- A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
 hgraph: partial
 
 - An omitted temporal argument whose default is null once evaluated, a function's result among them, binds an input that is never valid, as a literal `null` default does (`hglrt::left_out`).
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
+- An optional window or atomic input has its type's own form (TYPE-14), and is never valid where it is left out. A trace gives it as it gives the type without the `?` (TST-5).
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
@@ -131,6 +133,7 @@ analyser: done
 
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
+- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. Module declaration and import collisions keep their existing checks.
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
 
@@ -145,7 +148,7 @@ parser: done
 analyser: partial
 
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
-- It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter or an option, `N == C`, `C == N`, `N in {C, 5}`, `mode == FAST`, it is that value and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
+- It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
 - A field of one and an entry at a constant index or key of one, `settings.width`, `XS[0]`, `D["a"]`, is worked out from what its declaration writes: a constructor's argument or the field's default, or the entry a list, a tuple or a dictionary has there (FN-1, EXPR-7, TYPE-5). One of a generic value parameter is worked out where the parameter is given a value
 - Left: a part whose type is not told by the written types on the way to it, such as a list of structs taken whole, is no constant in place

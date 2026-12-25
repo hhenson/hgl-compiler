@@ -693,8 +693,8 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
         "const fn down(x: Base) -> Child => x\n",
         "const fn boxed(x: Whole) -> Boxed<i64> => x\n",
         "const fn unboxed(x: Whole) -> Boxed<str> => x\n",
-        // A type pack passed on to a parent is not put in place here:
-        // the parent may be the application expected.
+        // GEN-10: a type pack passed on to a parent gives it the types
+        // the struct is given.
         "abstract struct Wide<...Ts> { width: i64 }\n",
         "struct Narrow<...Ts> : Wide<...Ts> { }\n",
         "const fn packed(x: Narrow<i64>) -> Wide<i64> => x\n",
@@ -702,6 +702,12 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
         "struct Kept<T> : Boxed<T> { }\n",
         "const fn kept<T>(x: Kept<T>) -> Boxed<T> => x\n",
         "const fn lost<T>(x: Kept<T>) -> Boxed<i64> => x\n",
+        "const fn repacked(x: Narrow<i64>) -> Wide<str> => x\n",
+        "const fn open<...Us>(x: Narrow<...Us>) -> Wide<...Us> => x\n",
+        "abstract struct Ended<...Ts, U> { last: U }\n",
+        "struct Last<...Ts, U> : Ended<...Ts, U> { }\n",
+        "const fn ended(x: Last<i64, str>) -> Ended<i64, str> => x\n",
+        "const fn swapped(x: Last<i64, str>) -> Ended<str, i64> => x\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -710,6 +716,8 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
             "m.hgl:11:36 type/type.mismatch EXPR-5",
             "m.hgl:13:45 type/type.mismatch EXPR-5",
             "m.hgl:19:47 type/type.mismatch EXPR-5",
+            "m.hgl:20:51 type/type.mismatch EXPR-5",
+            "m.hgl:25:59 type/type.mismatch EXPR-5",
         ]
     );
 }
@@ -1880,6 +1888,9 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "m.hgl:17:17 type/type.mismatch CTRL-10",
             "m.hgl:25:19 type/null.context_type TYPE-14",
             "m.hgl:31:10 type/return.missing FN-7",
+            "m.hgl:44:19 warning/statement.no_effect ERR-10",
+            "m.hgl:45:28 warning/statement.no_effect ERR-10",
+            "m.hgl:47:5 warning/statement.no_effect ERR-10",
             "m.hgl:51:23 type/type.mismatch EXPR-5",
         ]
     );
@@ -1891,6 +1902,9 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "this has no value: a block's value is its last statement, when that is an expression",
             "this is null when its condition does not hold, and nothing here gives that a type: write the type",
             "`missing` declares a result of `i64`, and can reach its end with no value",
+            "this expression has no effect, and its value is dropped",
+            "this expression has no effect, and its value is dropped",
+            "this expression has no effect, and its value is dropped",
             "this is `str`, and the value of this block is `i64`",
         ]
     );
@@ -2140,7 +2154,7 @@ fn a_loop_form_binds_its_names_as_a_for_statement_does() {
     let checked = module(concat!(
         "const fn forms(prices: dict<str, f64>, xs: list<i64>, tags: set<str>, n: i64) {\n",
         "    let doubled = [for key, price in prices: price * 2.0]\n",
-        "    let keys = [for key, price in prices: key]\n",
+        "    let names = [for key, price in prices: key]\n",
         "    let wrong_list = [for i, x in xs: x]\n",
         "    let wrong_set = [for i, tag in tags: tag]\n",
         "    let wrong_range = [for i, j in 0..<3: i]\n",
@@ -6119,6 +6133,195 @@ fn an_uncalled_pack_declaration_checks_a_projected_entrys_admission() {
         assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
         assert!(checked.report.contains(rule), "{}", checked.report);
         assert!(checked.report.contains("`items[0]`"), "{}", checked.report);
+    }
+}
+
+/// TIME-1, GEN-7 (#806): a guard on one child of an unfitted entry admits
+/// that child alone. No shape admits its sibling, so the declaration
+/// rejects the read with no call of it.
+#[test]
+fn a_guard_on_an_unfitted_child_admits_no_sibling() {
+    let checked = module(
+        r#"fn listed<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) { return items[0][1] }
+        return 0
+    }
+}
+fn stopped<...As>(items: ...As) -> i64 {
+    state seen: i64 = 0
+    when valid([]) { return 1 }
+    stop { if valid(items[0][0]) { seen = items[0][1] } }
+}
+fn field<...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return items["q"].ask }
+}
+fn admitted<...As>(items: ...As) -> i64 {
+    when {
+        if valid(items[0][0]) { return items[0][1] }
+        return 0
+    }
+}
+fn nested<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0]["a"][0]) { return items[0]["b"][0] }
+        return 0
+    }
+}
+fn running<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) {
+        if valid(items[0][at]) { return items[0][1] }
+        return 0
+    }
+}"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:40 phase/payload.unguarded TIME-1",
+            "m.hgl:11:43 phase/payload.unguarded TIME-1",
+            "m.hgl:14:54 phase/payload.unguarded TIME-1",
+            "m.hgl:18:40 phase/payload.unguarded TIME-1",
+            "m.hgl:24:45 phase/payload.unguarded TIME-1",
+            "m.hgl:30:41 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("`items[0][1]` may not be valid"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-1, TIME-4 and GEN-7 (#806): each form of guard an instance accepts
+/// is accepted where it is declared, with a call of it and with none. An
+/// atomic entry has no child, so its element needs no guard of its own.
+#[test]
+fn a_guard_on_an_unfitted_child_is_accepted_with_and_without_a_call() {
+    let declared = r#"struct Quote {
+    bid: i64
+    ask: i64
+}
+fn headed<...As>(items: ...As) -> i64 {
+    when valid(items[0][0]) && valid([]) { return items[0][0] }
+}
+fn tested<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) { return items[0][0] }
+        return 0
+    }
+}
+fn nested<...As>(items: ...As) -> i64 {
+    when all_valid(items[0][0]) && valid([]) { return items[0][0][1] }
+}
+fn stopped<...As>(items: ...As) -> i64 {
+    state seen: i64 = 0
+    when valid([]) { return 1 }
+    stop { if valid(items[0][0]) { seen = items[0][0] } }
+}
+fn field<...As>(items: ...{As}) -> i64 {
+    when valid([]) {
+        if valid(items["q"].bid) { return items["q"].bid }
+        return 0
+    }
+}
+fn both<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) && valid(items[0][1]) { return items[0][0] + items[0][1] }
+        return 0
+    }
+}
+fn all<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) && all_valid(items[0]) { return items[0][1] }
+        return 0
+    }
+}
+fn running<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) {
+        if valid(items[0][0]) { return items[0][at] }
+        return 0
+    }
+}
+fn keyed<const K: i64, ...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][K]) { return items[0][1] }
+        return 0
+    }
+}
+fn computed<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][2 - 1]) { return items[0][1] }
+        return 0
+    }
+}
+fn bound<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        if valid(items[0][0][1]) {
+            let row = items[0][0]
+            return row[1]
+        }
+        return 0
+    }
+}
+fn whole<...As>(items: ...As) -> i64 {
+    when { return items[0][0] }
+}
+"#;
+    let calls = r#"fn c1(x: list<i64>) -> i64 => headed(x)
+fn c2(x: list<i64>) -> i64 => tested(x)
+fn c3(x: list<list<i64, 2>>) -> i64 => nested(x)
+fn c4(x: list<i64>) -> i64 => stopped(x)
+fn c5(x: Quote) -> i64 => field(q: x)
+fn c6(x: list<i64, 2>) -> i64 => both(x)
+fn c7(x: list<i64, 2>) -> i64 => all(x)
+fn c8(at: i64, x: list<i64, 2>) -> i64 => running(at, x)
+fn c9(x: list<i64, 2>) -> i64 => keyed<1>(x)
+fn c10(x: list<i64, 2>) -> i64 => computed(x)
+fn c11(x: list<list<i64, 2>, 2>) -> i64 => bound(x)
+fn c12(x: atomic<list<i64>>) -> i64 => whole(x)
+"#;
+    for source in [declared.to_string(), format!("{declared}{calls}")] {
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// EXPR-1, TIME-1 (#806): grouping changes neither the child a guard on an
+/// unfitted entry names nor the one a read does.
+#[test]
+fn grouping_keeps_the_child_of_an_unfitted_guard() {
+    let handler = |guard: &str, read: &str| {
+        module(&format!(
+            "fn read<...As>(items: ...{{As}}) -> i64 {{\n\
+             when valid([]) {{\n\
+             if {guard} {{ {read} }}\n\
+             return 0\n\
+             }}\n\
+             }}"
+        ))
+    };
+    for (guard, read) in [
+        (r#"valid((items["q"].bid))"#, r#"return items["q"].bid"#),
+        (r#"valid(items["q"].bid)"#, r#"return (items["q"].bid)"#),
+        (r#"valid((items["q"])[0])"#, r#"return ((items["q"])[0])"#),
+        (
+            r#"valid(items["q"][0][1])"#,
+            "let row = (items[\"q\"][0])\nreturn row[1]",
+        ),
+    ] {
+        let checked = handler(guard, read);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+    for (guard, read) in [
+        (r#"valid((items["q"].bid))"#, r#"return (items["q"].ask)"#),
+        (r#"valid((items["q"][0]))"#, r#"return (items["q"][1])"#),
+    ] {
+        let checked = handler(guard, read);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
     }
 }
 

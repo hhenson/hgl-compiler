@@ -40,6 +40,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
+use hgl_lower::types::fields_of;
 
 use super::Emitter;
 use super::endpoints::{capability_type, is_id, optional_child};
@@ -108,6 +109,27 @@ pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
 pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
     (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some())
         .then(|| Type::Atomic(Box::new(key.clone())))
+}
+
+/// True where a connection of `ty` has a dictionary in it, at any depth, whose
+/// keys can change with no tick (SET-1, MAP-10). The library's `KeyTicks` asks
+/// it of the form.
+pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
+    fn within(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty.omission_removed() {
+            Type::Dict { .. } => true,
+            Type::List { element, .. } => within(program, element, seen),
+            Type::Tuple(positions) => positions.iter().any(|part| within(program, part, seen)),
+            ty @ Type::Named { .. } if !seen.contains(ty) => {
+                seen.push(ty.clone());
+                fields_of(program, ty).is_some_and(|fields| {
+                    fields.iter().any(|(_, part)| within(program, part, seen))
+                })
+            }
+            _ => false,
+        }
+    }
+    within(program, ty, &mut Vec::new())
 }
 
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
@@ -282,11 +304,13 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::DeferredMember { base: inner, .. }
         | ExprKind::Tagged { payload: inner, .. }
         | ExprKind::TagTest { value: inner, .. }
+        | ExprKind::StructTest { value: inner, .. }
         | ExprKind::Payload { result: inner, .. }
         | ExprKind::ErrorPart { base: inner, .. }
         | ExprKind::Raised { result: inner, .. }
         | ExprKind::OrNull { result: inner, .. }
         | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
         | ExprKind::Capture(inner)
         | ExprKind::Captured { capture: inner, .. }
@@ -779,7 +803,7 @@ fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
         return false;
     };
-    let declared = &scope.body.locals[local].ty;
+    let declared = scope.body.locals[local].ty.omission_removed();
     emitter.role(local) == Role::Input
         && !matches!(declared, Type::Atomic(_))
         && matches!(

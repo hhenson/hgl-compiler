@@ -135,7 +135,7 @@ const fn explicit() -> bool => given(false)
 const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:2:32 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -145,7 +145,8 @@ const fn invalid() -> bool => forward(false)",
 #[test]
 fn required_configuration_is_held_to_the_selected_parameter() {
     // FN-18, GEN-16: the public bool and a selected candidate's
-    // parameter are both checked when configuration is supplied.
+    // parameter are both checked when configuration is supplied. GEN-7b,
+    // condition 5: a type whose candidate takes another has none with it.
     let checked = module(
         "operator pick<T>{fallback: bool = false}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
@@ -155,8 +156,8 @@ const fn accepted() -> i64 => forward(5)
 const fn rejected() -> i64 => forward(false)",
     );
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:5:80 type/type.mismatch EXPR-5"],
+        checked.judged(),
+        ["m.hgl:7:31 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -164,8 +165,9 @@ const fn rejected() -> i64 => forward(false)",
 
 #[test]
 fn an_inherited_default_reports_its_required_calls_configuration_error() {
-    // GEN-16, FN-18: after the operator's requirement is answered,
-    // the call inside its default checks the selected configuration type.
+    // GEN-7b, condition 5, FN-18: the call inside the operator's default
+    // selects its candidate with the configuration it gives, at each call
+    // that omits the default.
     let checked = module(
         "operator make<T>{flag: bool = false}() -> T
 impl const fn make{flag: i64}() -> i64 => flag
@@ -175,8 +177,64 @@ const fn first() -> i64 => pick(1)
 const fn second() -> i64 => pick(2)",
     );
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:46 type/type.mismatch EXPR-5"],
+        checked.judged(),
+        [
+            "m.hgl:6:28 operator/operator.no_candidate GEN-5",
+            "m.hgl:7:29 operator/operator.no_candidate GEN-5"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn an_inherited_default_selects_with_the_option_it_gives() {
+    // GEN-7b, condition 5: `make<T, 2>()` in the operator's default is no
+    // call of the candidate that answers `make() -> T`.
+    let checked = module(
+        "operator make<T, const n: i64 = 1>() -> T
+impl const fn make<const n: i64>() -> i64 requires n == 1 => n
+impl const fn make<const n: i64>() -> bool requires n in {1, 2} => true
+operator pick<T>{fallback: T = make<T, 2>()}(input: T) -> T requires make() -> T
+impl const fn pick{fallback: i64}(input: i64) -> i64 => fallback
+impl const fn pick{fallback: bool}(input: bool) -> bool => fallback
+const fn accepted() -> bool => pick(true)
+const fn rejected() -> i64 => pick(1)",
+    );
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:9:31 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn a_functions_default_selects_where_a_call_omits_it() {
+    // GEN-7b, condition 5, UNIT-8: under a requirement that leaves the
+    // option out, and under a membership.
+    for requires in ["make() -> T", "T in {bool, str}"] {
+        let checked = module(&format!(
+            "operator make<T, const n: i64 = 1>() -> T
+impl const fn make<const n: i64>() -> i64 requires n == 1 => n
+impl const fn make<const n: i64>() -> bool requires n in {{1, 2}} => true
+impl const fn make<const n: i64>() -> str => \"a\"
+const fn pick<T>(input: T, fallback: T = make<T, 2>()) -> T requires {requires} => fallback
+const fn accepted() -> bool => pick(true)
+const fn supplied() -> str => pick(\"b\", \"c\")"
+        ));
+        assert!(checked.judged().is_empty(), "{}", checked.report);
+    }
+    let checked = module(
+        "operator make<T, const n: i64 = 1>() -> T
+impl const fn make<const n: i64>() -> i64 requires n == 1 => n
+const fn pick<T>(input: T, fallback: T = make<T, 2>()) -> T requires make() -> T => fallback
+const fn supplied() -> i64 => pick(1, 2)
+const fn rejected() -> i64 => pick(1)",
+    );
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:6:31 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -222,7 +280,7 @@ const fn explicit() -> bool => pick{fallback: false}(true)
 const fn rejected() -> bool => pick(false)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:8:32 operator/operator.no_candidate GEN-5",
             "m.hgl:9:32 operator/operator.no_candidate GEN-5",
@@ -365,7 +423,8 @@ const fn use_default() -> bool => pick(false)",
 #[test]
 fn a_required_configuration_literal_can_widen_but_a_binding_cannot() {
     // FN-18, EXPR-5: the integer literal fits a float place, but an
-    // integer binding is never implicitly converted to a float.
+    // integer binding is never implicitly converted to a float. GEN-7b,
+    // condition 5: the instance has no candidate with that option.
     let checked = module(
         "operator choose<T>{fallback: i64 = 0}(value: T) -> f64
 impl const fn choose{fallback: f64}(value: bool) -> f64 => fallback
@@ -375,8 +434,8 @@ const fn accepted() -> f64 => literal(false)
 const fn rejected() -> f64 => binding(false, 3)",
     );
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:5:99 type/type.mismatch EXPR-5"],
+        checked.judged(),
+        ["m.hgl:7:31 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -392,7 +451,7 @@ impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: 3}(value)
 const fn accepted() -> i64 => forward(false)",
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(checked.judged().is_empty(), "{}", checked.report);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
 use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
-use hgl_analyser::{Detail, NamedKind, Phase, TestCandidateScope, Type};
+use hgl_analyser::{Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
 
 /// The operation on a payload, without the connection it comes from.
@@ -20,7 +20,8 @@ pub enum ReadKind {
     Tagged,
     /// ERR-4: project an error or context member.
     Part(ErrorPart),
-    /// NATIVE-6: read the property of a native value at this position.
+    /// NATIVE-6: read the property of a native value at this position, or
+    /// the one of a `bytes` (TYPE-24).
     Property(usize),
     /// ERR-12: a guard proved this local present.
     Present,
@@ -255,7 +256,7 @@ pub(crate) fn property(value: &Expr) -> Option<&Expr> {
                 Type::Named {
                     kind: NamedKind::Native,
                     ..
-                }
+                } | Type::Scalar(Scalar::Bytes)
             ) =>
         {
             Some(base)
