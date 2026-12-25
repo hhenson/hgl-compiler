@@ -194,47 +194,51 @@ test coll_4_remove_value_and_state {
 
 # TYPE-1: an unstable key fails alike in a container never filled, one that
 # `remove` emptied, which equals it, and one with an entry (hgl-compiler#3134).
-const fn unstable() -> any => 1.5
-
-const fn emptied() -> dict<any, i64> {
-    var values: dict<any, i64> = {boxed(): 1}
-    remove(values, boxed())
-    return values
+# The key is a struct that holds the `any`: a call of a native candidate with an
+# `any` of its own is not written yet.
+struct Key {
+    held: any
 }
 
-const fn boxed() -> any => "a"
+const fn stable() -> Key => Key(held: "a")
 
-const fn removed(values: dict<any, i64>, key: any) -> i64 {
+const fn unstable() -> Key => Key(held: 1.5)
+
+const fn removed(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
     var rest = values
     remove(rest, key)
-    return len(rest)
+    return rest
 }
 
-const fn removed_member(values: set<any>, key: any) -> i64 {
+const fn removed_member(values: set<Key>, key: Key) -> set<Key> {
     var rest = values
     remove(rest, key)
-    return len(rest)
+    return rest
 }
 
 test type_1_unstable_keys_fail_in_an_empty_container {
-    let none: dict<any, i64> = {:}
-    let one: dict<any, i64> = {boxed(): 1}
-    let no_members: set<any> = {,}
-    let member: set<any> = {boxed(),}
-    assert len(emptied()) == 0
-    assert !has(none, boxed())
-    assert has(one, boxed())
-    assert removed(one, boxed()) == 0
-    assert removed_member(member, boxed()) == 0
+    let none: dict<Key, i64> = {:}
+    let one: dict<Key, i64> = {stable(): 1}
+    let emptied = removed(one, stable())
+    assert emptied == none
+    assert !has(none, stable())
+    assert has(one, stable())
     assert raises("key.unstable") { has(none, unstable()) }
-    assert raises("key.unstable") { has(emptied(), unstable()) }
+    assert raises("key.unstable") { has(emptied, unstable()) }
     assert raises("key.unstable") { has(one, unstable()) }
-    assert raises("key.unstable") { has(no_members, unstable()) }
-    assert raises("key.unstable") { has(member, unstable()) }
     assert raises("key.unstable") { removed(none, unstable()) }
-    assert raises("key.unstable") { removed(emptied(), unstable()) }
+    assert raises("key.unstable") { removed(emptied, unstable()) }
     assert raises("key.unstable") { removed(one, unstable()) }
+
+    let no_members: set<Key> = {,}
+    let member: set<Key> = {stable(),}
+    let cleared = removed_member(member, stable())
+    assert cleared == no_members
+    assert raises("key.unstable") { has(no_members, unstable()) }
+    assert raises("key.unstable") { has(cleared, unstable()) }
+    assert raises("key.unstable") { has(member, unstable()) }
     assert raises("key.unstable") { removed_member(no_members, unstable()) }
+    assert raises("key.unstable") { removed_member(cleared, unstable()) }
     assert raises("key.unstable") { removed_member(member, unstable()) }
 }
 

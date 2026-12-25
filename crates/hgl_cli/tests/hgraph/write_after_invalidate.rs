@@ -502,7 +502,7 @@ fn field_at(step: i64, i: i64) -> list<Quote, 2> {
 }
 
 test a_field_below_a_position_fails_where_it_is_the_one_invalidated {
-    let whole = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)]
+    let whole: list<Quote, 2> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)]
     let taken = delta<Quote>(removed: ["ask"])
     assert eval field_at(step: [0, 1], i: [1]) == [whole, delta<list<Quote, 2>>(updated: [0: taken, 1: delta<Quote>(ask: 9.0)])]
     assert eval field_at(step: [0, 2], i: [0]) == [whole, delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 9.0, removed: ["ask"])])]
