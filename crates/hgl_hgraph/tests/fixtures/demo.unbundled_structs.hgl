@@ -1,10 +1,10 @@
 module demo.unbundled_structs
 
 # TYPE-9, TYPE-3, GEN-10: a struct with no nominal bundle in hgraph, here for
-# a field it has no form for, for no field, for a type pack beside a
-# generic value, or for holding itself (TYPE-6), is still named, and is a
-# scalar of hgraph's, so an atomic collection or tuple of it is one endpoint
-# of the whole value (#2906).
+# a field it has no form for, for a type pack beside a generic value, or for
+# holding itself (TYPE-6), is still named, and is a scalar of hgraph's, so an
+# atomic collection or tuple of it is one endpoint of the whole value (#2906).
+# `Unit` and `Empty` have a bundle, and run beside them (#2659).
 
 struct Pairs { pairs: list<tuple<i64, i64>> }
 struct Unit {
