@@ -350,6 +350,7 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
     /// An untaken arm still contributes the dependencies it writes (UNIT-8).
@@ -387,13 +388,14 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, project) = match reading {
+    let (arguments, type_packs, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            expected,
             project,
-        } => (arguments, type_packs, project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, identity),
+        } => (arguments, type_packs, Some(expected), project),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -404,8 +406,16 @@ pub(crate) fn reread_parameter_default(
     let mut signature = super::candidates::in_instance(read, &map);
     // Keep the source location used by default_at, but read only this
     // omitted parameter. Other defaults are independent (UNIT-7).
+    // GEN-6g, UNIT-8, EXPR-5: reread against the selected candidate's concrete
+    // parameter type when available, rather than the operator's projected type
+    // (which remains `Unknown` for an unbound parameter or `any` on a
+    // non-generic operator).
+    let ty = expected
+        .filter(|ty| !names_parameter(ty) && super::fit::whole(ty))
+        .cloned()
+        .unwrap_or_else(|| project(&read.parameters[index].ty));
     signature.parameters = vec![Parameter {
-        ty: project(&read.parameters[index].ty),
+        ty,
         ..read.parameters[index].clone()
     }];
     let packs = PackTypes::new(&signature.generics, type_packs);

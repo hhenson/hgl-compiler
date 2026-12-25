@@ -251,7 +251,10 @@ impl Program {
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
-        let mut body = if reread && !generics.is_empty() {
+        // GEN-6g, UNIT-8, EXPR-5: also reread when a non-generic operator's
+        // aggregate-literal default (such as `any? = [1]`) or an unbound
+        // operator parameter receives a concrete candidate parameter type.
+        let mut body = if reread {
             crate::values::reread_parameter_default(
                 self,
                 operator,
@@ -259,6 +262,7 @@ impl Program {
                 crate::values::ParameterDefaultRead::Specialization {
                     arguments: generics,
                     type_packs,
+                    expected: &parameter.ty,
                     project: &|ty| instance.project(ty),
                 },
                 &mut reports.borrow_mut(),
