@@ -60,3 +60,15 @@ fn the_keys_and_entries_of_a_field_run_on_the_sdk() {
         19,
     );
 }
+
+/// FN-1, NUM-2: such a struct as a node's configuration, held wrapped where
+/// it holds a result, which hgraph cannot hash.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_struct_with_keyed_fields_configures_a_node_on_the_sdk() {
+    runs(
+        "demo.keyed_field_configuration",
+        include_str!("../fixtures/demo.keyed_field_configuration.hgl"),
+        9,
+    );
+}

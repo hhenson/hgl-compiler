@@ -291,7 +291,9 @@ hgraph: partial
 - Writes a struct and a tuple with a set or a dictionary as a part, each a child
   of its own form, `TSS` or `TSD`: it ticks, is read, published by its own delta
   and wired alone, as `listener.streams` to a `map`. An entry may be what a
-  struct's field may be, a struct or another dictionary among them (#2834).
+  struct's field may be, a struct or another dictionary among them (#2834). As a
+  node's configuration a struct with a `result` at any depth is wrapped, as
+  hgraph has no hash of one (FN-1).
   Left: a key removed and given again in one evaluation, its nested set or
   dictionary as it was, ticks there as in a list; alone it does not (TIME-7, #2026).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in

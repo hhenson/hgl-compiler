@@ -1950,7 +1950,7 @@ impl Emitter<'_> {
 
 /// True where a configuration of `ty` can hide an `f64` from hgraph's
 /// wiring comparison. hgraph distinguishes the signs of native Float zeros,
-/// directly and inside nominal bundles (`structs::bundled`, hgraph#1834,
+/// directly and inside nominal bundles (`configuration::bundle`, hgraph#1834,
 /// hgraph#1866), native tuples, fixed lists and their nullables
 /// (`configuration::native`, hgraph#2000). An atomic of hgraph's hides them:
 /// a list, a nullable of a scalar, and a `configured` value, whole or as a
@@ -1960,7 +1960,7 @@ pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &T
     let native = super::configuration::native(program, ty);
     match ty {
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        Type::Named { .. } if super::structs::bundled(program, ty).is_some() => false,
+        Type::Named { .. } if super::configuration::bundle(program, ty) => false,
         Type::Atomic(payload) if native => inner(payload),
         Type::Tuple(positions) if native => positions.iter().any(inner),
         Type::List { element, .. } if native => inner(element),

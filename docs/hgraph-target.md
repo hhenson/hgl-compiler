@@ -525,9 +525,9 @@ interning, directly and inside nominal bundles
 tuples, fixed lists and their nullables
 ([hgraph 2000](https://github.com/hhenson/hgraph/issues/2000)).
 Opaque HGL configurations such as unsized lists, sets, dictionaries,
-nullable scalars and non-bundled structs can still hide their floats from
-that comparison, on their own or as a part of a tuple or fixed list, so
-their nodes use unique wiring.
+nullable scalars, non-bundled structs and structs with a `result` can
+still hide their floats from that comparison, on their own or as a part of
+a tuple or fixed list, so their nodes use unique wiring.
 
 | Issue | In hgraph | Here |
 | --- | --- | --- |

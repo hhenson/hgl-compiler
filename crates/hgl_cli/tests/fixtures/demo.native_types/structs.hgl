@@ -1,7 +1,7 @@
 # A struct that holds a native type, in each form that a struct has.
 module demo.wire_structs
 
-# eval-run: compiler, 11 tests: a struct that holds a native type of a provider of this repository, as connections, whole, nullable, generic, and as a dictionary's entry and a key #2833 #2834
+# eval-run: compiler, 12 tests: a struct that holds a native type of a provider of this repository, as connections, whole, nullable, generic, and as a dictionary's entry and a key #2833 #2834
 
 use demo.wires::{Wire, at, number_of}
 
@@ -72,6 +72,9 @@ fn seen(n: i64) -> set<Wire> => listening(n).seen
 fn listener(n: i64) -> atomic<Listener> {
     when modified(n) { return Listener(streams: {n: at(n)}, seen: {at(n),}, failure: error(message: "no")) }
 }
+fn numbered(n: i64, const from: Listener) -> i64 { when { return n + from.streams[1].number } }
+fn configured(n: i64) -> i64 =>
+    numbered(n, Listener(streams: [1: at(1)], seen: {at(1),}, failure: error(message: "no")))
 
 test connections {
     assert eval output(n: [1]) == [Output(stream: at(1), data: "d")]
@@ -114,3 +117,4 @@ test a_publish_sends_one {
     bind writing
     assert eval told(n: [4, 5]) == ["", "4d", "5d"]
 }
+test a_configuration { assert eval configured(n: [1]) == [2] }
