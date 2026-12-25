@@ -57,8 +57,8 @@ use instances::{
     unmet_reported,
 };
 pub(in crate::values) use instances::{
-    IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
-    cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
+    IndependentSourceBodies, Made, MakingPath, check_bind_instances, contains_location, cycle,
+    cycle_flip, cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
     made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };

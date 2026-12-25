@@ -53,12 +53,14 @@ use super::{BodyId, Id};
 use crate::instances::Instances;
 
 mod calls;
+mod generics;
 mod shape;
 mod state;
 mod walk;
 
 pub use shape::{Certainty, Flow, Source};
 
+use generics::Generics;
 use shape::Shape;
 use state::{Exit, Known, Path, State};
 
@@ -123,6 +125,8 @@ struct Key {
     given: Vec<Shape>,
     /// The text of each parameter whose value is known.
     known: Vec<(usize, String)>,
+    /// Known generic arguments active while walking a declared body.
+    generics: Vec<(Location, String)>,
 }
 
 /// What a call gives one parameter.
@@ -163,6 +167,8 @@ pub struct Flows<'a> {
     changed: bool,
     /// What is left of [`PASSES`] in the loops the walk is in.
     room: u64,
+    /// Known generic arguments active for the declared body being walked.
+    generics: Generics,
 }
 
 impl<'a> Flows<'a> {
@@ -181,6 +187,7 @@ impl<'a> Flows<'a> {
             recursive: false,
             changed: false,
             room: PASSES,
+            generics: Generics::default(),
         }
     }
 
@@ -199,6 +206,17 @@ impl<'a> Flows<'a> {
     /// position, and value code that reads no local. `None` where it has
     /// no body in HGL.
     pub fn graph(&mut self, body: BodyId, options: &[(LocalId, Rc<Expr>)]) -> Option<Summary> {
+        self.graph_with_generics(body, options, &[])
+    }
+
+    /// [`Flows::graph`] with known generic arguments for a declared body that
+    /// has no monomorphised instance (SVC-23, SVC-39).
+    pub(super) fn graph_with_generics(
+        &mut self,
+        body: BodyId,
+        options: &[(LocalId, Rc<Expr>)],
+        generics: &[GenericArgument],
+    ) -> Option<Summary> {
         let program = self.program;
         let composed = match body {
             BodyId::Declared((module, declaration)) => {
@@ -211,7 +229,13 @@ impl<'a> Flows<'a> {
         for (parameter, value) in options {
             given[*parameter].known = self.known(value, None);
         }
-        Some(summary(self.body(body, composed, given)))
+        let active = match body {
+            BodyId::Declared(declaration) if !generics.is_empty() => {
+                Generics::of(program, declaration, generics, &Generics::default())
+            }
+            _ => Generics::default(),
+        };
+        Some(summary(self.body(body, composed, given, active)))
     }
 
     /// What the call of a run's entry does.
@@ -227,10 +251,17 @@ impl<'a> Flows<'a> {
     /// A graph that calls itself is walked again until its summary stays
     /// the same. In the first round the inner call has no path that ends,
     /// so a branch with it says nothing beside one that does.
-    fn body(&mut self, id: BodyId, body: &'a Body, mut given: Vec<Given>) -> Option<Exit> {
+    fn body(
+        &mut self,
+        id: BodyId,
+        body: &'a Body,
+        mut given: Vec<Given>,
+        mut generics: Generics,
+    ) -> Option<Exit> {
         let depth = self.active.iter().filter(|key| key.body == id);
         if depth.count() >= KNOWN_DEPTH {
             given.iter_mut().for_each(|given| given.known = None);
+            generics.clear();
         }
         let known = given.iter().enumerate();
         let key = Key {
@@ -239,6 +270,7 @@ impl<'a> Flows<'a> {
             known: known
                 .filter_map(|(index, given)| Some((index, given.known.as_ref()?.key.clone())))
                 .collect(),
+            generics: generics.key(self.program),
         };
         if let Some(done) = self.finished.get(&key) {
             return done.clone();
@@ -255,7 +287,9 @@ impl<'a> Flows<'a> {
                 self.walked.clear();
             }
             self.active.push(key.clone());
+            let previous = std::mem::replace(&mut self.generics, generics.clone());
             let mut next = self.compose(body, given.clone());
+            self.generics = previous;
             self.active.pop();
             let before = self.round.get(&key).cloned().flatten();
             if round >= ROUNDS {
