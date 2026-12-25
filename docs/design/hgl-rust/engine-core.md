@@ -36,6 +36,7 @@ the mechanism is free. "(inference)" marks what no rule states. Section 9 names 
 ```rust
 pub type Time = i64;                                     // microseconds; 0 is core's `never`
 pub unsafe trait Stored: 'static + Send + Sync {}        // no inline cell; by the generator, the engine, or a native type's author
+// Ruled (170601): under forbid(unsafe_code) generated code cannot write this impl; a macro_rules! of the engine checks each field and writes it.
 pub struct Off<T: Stored>(u32, PhantomData<fn() -> T>);  // private; made only by Layout::place::<T>() (aligned, checked)
 pub struct OuterOff<T: Stored>(u8, u32, PhantomData<fn() -> T>);   // a link n hosts up; taken only by cx.outer
 #[repr(C)] pub struct Slot<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then; 0 never
@@ -51,6 +52,7 @@ pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) pe
 pub struct Header { start_no: u64, due: u64 }            // head of every block; a larger due set follows it
 pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, undo: &'r mut Undo, outer: Outer<'r> }
 pub enum Flow { Idle, Ran(u64 /* exported outputs that ticked */), Fail(Failure) }
+// Ruled (170601): Ran also carries outputs that lost their value; an active input that loses its value wakes its reader (TIME-3, END-4).
 ```
 Three memories. **Plan**, per template: one `Record` per piece in storage order, and the lists of hooks, drops and fields that `init` must
 make. **Block**, per instance: a header, then values. **Sched**, per run: hints, watches, wanted keys, feedback deltas, the cycle's
@@ -97,6 +99,7 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   designation is an input of the node that made it, or that node's output, so it lies below every reader (inference from END-10); a `ref`
   through a feedback is the exception and is open (S11). Given up: v1's split at a level for threads inside a graph; that will need pieces
   grouped into ranges.
+- **Ruled (170601).** A `ref` through a feedback carries the value, not the designation (CSVC-5); S11 is closed.
 
 ## 3. Values and deltas
 - **Scalar**: `stamp`. Generated code reaches a value and its stamp only through the views `In<T>` and `Out<T>`, so a stamp's width and
@@ -115,9 +118,11 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   alone removed, both removed and restored. Entries: each entry's own `stamp`. `keys(d)` ticks on `net_keys`; `d` ticks on `net_entries`, on
   a change of validity, or when a child was sampled or left (F5d, F9); `d` is valid with a valid entry or published empty. A slot enters
   `touched` once. Per slot 12 B beside key and entry; v1 had 32.
+- **Ruled (170601).** The slot is one word (marks, generation, hash) as in `memory-types.md`: 8 B, no time a key. Stores up to 64 slots may move; only a `Table`'s blocks move, a member's block never.
 - **Removal walks the value** (F1): each valid child gets `-now`. A restore in the same evaluation starts from an invalid V. For a slot that
   ends removed the writer's epilogue raises `gen` (S6); the key and the bytes stay for the delta's `removed` until the drain. A read through
   a designation, and the split input of the leaving child in its `stop`, say invalid (F3, A1, MAP-7).
+- **Ruled (170601).** In `stop` the split input is invalid only where that argument lost the key; if `keys` dropped it, the input can still be read (MAP-7).
 - **`list<V>`**: entries by position in `Chunks`, and `size` with its own stamp. Clearing a position in bounds is the entry's `-now`: no
   change of size, no generation (C6, END-10).
 - **Window**: ring, arrival stamp, `left: Slot<V>`. `modified` and `last_modified` are the later of arrival, exit and sample; emptied by
@@ -160,6 +165,7 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   the host's struct, they start inside the host's `start` in `seq` order (RUN-4) and stop with it; no slab, no key table. A `switch` or `if`
   holds its branches' blocks the same way; a branch starts when it is selected, fresh, with a new `gen` (CTRL-2). v1's "never inside a
   `start`" is withdrawn.
+- **Ruled (170601).** A `map` over `list<V, N>` has no child graph: its calls are nodes of the graph around it, with that graph's ranks (MAP-7, hgl_core#838).
 - **Dynamic children.** Start: slot, copy of the image, which holds no value that owns memory; the listed `init`s make those (C1, S8); the
   listed `start` hooks, `start_no`, due bits. Nothing is bound, nothing is registered. Stop: the listed hooks in reverse, `gen` raised, due
   bits cleared; drops, frees of nested hosts and return of pages wait for the drain (`scale.md` 3.4).
@@ -178,6 +184,7 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   while the levels below are read: the same split, over arrays (S10). Ordered form: a chain over positions, each step reading the last valid
   step below (F10, RED-5). Each pair holds a bit: a valid member lies below it. Pass-through and `zero` go by that bit, never by what `f`
   gave (C7, RED-2).
+- **Ruled (170601).** A pair holds two bits: "waits" and "ran and gave none" differ (RED-2; `dynamic-children.md` section 4).
 - **A designation** is a list of steps from a root: a field; a table entry `(slot, gen)`, which expires for good (END-10); a list position,
   also counted from the end, which is logical: empty while the list does not reach it, and following the list as it grows (C4, FN-16,
   IDX-6). `books[v][s]` is two entry steps.
@@ -226,6 +233,7 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   of a run sorts the live instances by `start_no` and stops them in reverse, each in reverse piece order. A node whose `start` failed is not
   stopped; a failing `stop` does not end the stopping; the first failure in order is reported (hgraph today; L's questions O3, O4). A `stop`
   hook reads the last cycle's time (O8).
+- **Ruled (170601).** Stop goes by structure: each graph stops its nodes in the reverse of their rank, a host its members at its place (`838.v3` on hgl_core#838); no sort by `start_no`.
 - **Determinism** (L9, G11). The index is never iterated and its seed is a constant; a `for` follows slot order; the checkpoint holds slot
   numbers and the free list in order. No `mul_add`, no fast-math, one libm in the value crate.
 - **Checkpoint** adds to v1's list (L10): `start_no` of every instance, the `reduce` levels, delivered and pending wakes, dropped-wake
@@ -347,6 +355,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
   Whether `capture` may take a panic (here: no). The width of a stamp (`scale.md` question 2; R1 keeps 64 bits). Before slice 3 (170278):
   `memory-types.md` and this document differ on the slot layout, on moving small stores and on shared text; R1 needs none of them and keeps
   `Send + Sync`.
+- **Ruled (170601).** Of these: stop goes by structure, not by `start_no` (difference 3); slot layout and small stores as `memory-types.md` has them, shared text with an atomic count; a `ref` through a feedback carries the value.
 
 ## Decisions
 | # | Question | Options | State |

@@ -1,5 +1,8 @@
 # Memory and types for hgl-rust: study with a proof
 
+**Ruled (170601).** Shared text keeps an atomic count, against sections below. Every output that another crate can read keeps
+its entry stamps. One word a slot and small stores that move are agreed, with the five conditions in DESIGN.md section 19.
+
 Status: **proposed** throughout, unless marked *agreed* (the runtime decisions of 25 Dec) or *open*. `[P]` new here. `[inf]` inferred, not
 observed. `[H]` read by a helper, line not checked again by me. Sources, read only: hgraph 2fbf6ec83; compiler fmain 1ffba3f61; spec
 1d946aa; core fmain 5c2b628; `engine-core.md` v2 (sections 0-5), `node-ir.md`, `type-cost-today.md`, `hgraph-patterns.md` lines 98-158.

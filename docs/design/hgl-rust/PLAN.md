@@ -1,28 +1,33 @@
 # hgl-rust: the plan
 
-Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the architect's (hgl-compiler#2929, comment
-170278); the split inside them and all later names are this plan's.
+Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the architect's (hgl-compiler#2929, comments
+170278 and 170601); the split inside them and all later names are this plan's.
 
 ## 1. Rules of the plan
 - **Hold.** No code before compiler release 2026.12.14 is out, and nothing we cannot deliver: a slice starts only
   when what it needs has passed its gate and an author of the present seats is free. No new seats. Until the hold
-  ends only the notes of section 2 are written.
+  ends only the notes of section 2 are written. Nothing in stage 1 waits for the owner. Only #2941 is filed; the
+  issues for N1, R1a.1 and H1 are still to be written.
+- **N1 starts later than the rest**: after #2898 and #2883 have landed (both change `nodes.rs`) and the compiler has
+  moved to v3; #2887 and #2892 land before N3. While N1 to N4 are open, no other new task goes into `nodes.rs`,
+  `calls.rs`, `expressions.rs` or `statements.rs`. Moving an existing pass to type facts is never part of N1 to N5.
 - **Every slice lands alone** through the train and leaves main releasable: the hgraph target's C++ is byte for byte
   what it was, and the plan can stop after any slice.
-- **Gates.** Counts (allocations, bytes, work counters) and Miri fail a build. Times are recorded beside hgraph's on
+- **Gates.** Counts (allocations, bytes, work counters) and Miri fail a build; Miri needs a nightly toolchain on the
+  builders, a recipe change of its own, and until that lands the author runs Miri and reports it. Times are recorded beside hgraph's on
   one machine with the load, and reviewed. The pack list of cases not yet passing only shrinks.
 - **Reviews** follow the fleet's rules. No gate waits for a Carbon review; its findings go into the slice that runs.
 - **Size.** S: one or two days. M: three to five. Anything larger is split before it starts. Stage 1 is S and M only.
 - **At most four authors**, one a lane: A lowering, B engine, C emitter, CLI and harness, D values, natives, reference.
 
-## 2. Notes before their slice (documents; may be written during the hold; OPEN.md part B)
+## 2. Notes and rule text before their slice (the architect's; OPEN.md part B)
 | Note | Says | Needed by |
 | --- | --- | --- |
-| Layout (B1) | The slot word, small stores that move, the count of shared text | 3a, 3b |
-| SOURCE-2 to 4 (B6) | The rules a source's `yield` follows | 3d |
-| Stop order and `reduce` (B4, B5) | CRUN-6 read by structure; RED-2 for a member that is not whole | 4b, 4c |
-| Native nodes (B7) | The provider contract of a native node on hgl-rust | 7c |
-| Merging (A1, B9) | Which nodes may share a piece unseen, and the test that proves it | nothing in this plan |
+| Layout (ruled) | One word a slot, small stores may move, an atomic count for shared text; five conditions (DESIGN.md 19) | 3a, 3b |
+| SOURCE-2 to 4 (ruled) | Agreed as written; the spec text is marked agreed | 3d |
+| Stop order and `reduce` (ruled) | By structure (`838.v3` on hgl_core#838); no value while a member is not whole, where `f` is a value function | 4b, 4c |
+| Native nodes | The provider contract of a native node on hgl-rust; `services.md` section 3 is the base | 7c |
+| Merging | With the order by rank promised: how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code). To the owner, with figures, only if that is too little | nothing in this plan |
 
 ## 3. Budgets (DESIGN.md section 2), by name
 | Set | Gate (count) | Report (time), budget |
@@ -44,7 +49,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | `init` apart from `restore`; an image holds nothing that owns memory | Cost 2; a checkpoint stays possible |
 | One routine for a walk cut short, clearing the due words below | A wake lost for ever otherwise (lifecycle L2) |
 | The contract speaks of pieces, one node each | Merging, if agreed, rebuilds no generated code |
-| `Stored: Send + Sync`; generated code `#![forbid(unsafe_code)]`; the unsafe core one module under Miri | Soundness is proven once |
+| `Stored: Send + Sync`, written by the engine's `macro_rules!`; generated code `#![forbid(unsafe_code)]`; the unsafe core one module under Miri | Soundness is proven once |
 | Counting allocator and work counters in the engine's tests | The four costs cannot slip unseen |
 | Record mode, the compare tool and the shrinking list of pending cases | "Behaviour exact" is a number each day |
 | `NodeDesc`, spans and the line map; observation in the walk only | Failure reports, tracing, a debugger |
@@ -54,19 +59,19 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 **Stage 1: scalars end to end.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| N1 | S | `Node` whole but bodies in the IR, read by the C++ emitter; IR goldens and checker | C++ goldens byte for byte; `compare-emit.sh`; hgraph pack unchanged | 0 bytes of C++ diff; count of `hir` reads recorded | hold ended |
+| N1 | S | `Node` whole but bodies in the IR, read by the C++ emitter; IR goldens and checker | C++ goldens byte for byte; `compare-emit.sh`; hgraph pack unchanged | 0 bytes of C++ diff; count of `hir` reads recorded | #2898 and #2883 landed; the compiler on v3 |
 | N2 | S | Guards, `Let`, `If`, `Publish`, `Leave`; the `pick` program joins the goldens first | as N1 | as N1 | N1 |
-| N3 | S | Reads, literals, `Convert`, `Not`, `And`, `Or`, `Test Null`, `Take`, `If` value, `Ask` | as N1 | as N1 | N2 |
+| N3 | S | Reads, literals, `Convert`, `Not`, `And`, `Or`, `Test Null`, `Take`, `If` value, `Ask` | as N1 | as N1 | N2; #2887 and #2892 landed |
 | N4a, N4b | S, S | The checked list of core's operations; `Call`, `Argument`, defaults | as N1 | as N1 | N3 |
 | N5 | S | `assert eval` in the run plan | as N1 | as N1 | N4b |
-| V1 (#2941) | M | `hgl_values`: candidates of the scalars as a table; the constant evaluator calls it by name | Operand tables through hgraph's C++ and through Rust: equal results and failures | none | hold ended |
-| R1a.1 | S | Unsafe core: `Stored`, `Off`, `OuterOff`, `Layout`, `Stamped`, `In`, `Out`, the frame split | none (no behaviour yet); Miri in CI | <= 500 lines, `unsafe` in one module | hold ended |
+| V1 (#2941) | M | Crate `hgl_value_rules`, exactly as #2941 says: functions for `i64` and `f64` arithmetic. The table of candidates called by name comes later | Operand tables through hgraph's C++ and through Rust: equal results and failures | none | release 2026.12.14 |
+| R1a.1 | S | Unsafe core: `Stored`, `Off`, `OuterOff`, `Layout`, `Stamped`, `In`, `Out`, the frame split | none (no behaviour yet); Miri, by the author until the builders have it | <= 500 lines, `unsafe` in one module | release 2026.12.14 |
 | R1a.2 | M | Plan, `Record`, assembler (`seq`, storage order, links, lists), frame, walk, due word, `Flow`, hooks; T1's chain written by hand | hgraph's record of `baseline/programs/scalar.hgl` equals the hand-written chain's | G1 gate and report | R1a.1 |
 | R1a.3 | S | Hints, choice of T, `step`, `Failure` with place, the cut-short routine, the panic catch, `cx.undo` | engine-core section 9's scalar programs by hand, expected values from hgraph | one hint a node; a tick and a quiet cycle allocate nothing | R1a.2 |
 | R1b.1 | M | One `map` member by hand: slab, image, `init`s, hooks, generation, three passes, drain, `cx.outer` | hgraph's record of `baseline/programs/keyed.hgl`; the `children` model, 40 seeds | G2, G4 gates; B a key reported (bench: 95 to 109) | R1a.3 |
 | R1b.2 | M | One reference by hand: `RefSlot`, resolver, watch, wanted key, inbox | Rows 1, 8, 11, 12 of references against the model; Miri: a stale designation meets no new occupant | watch 24 B; ns a reader at 1 and 1,000 readers reported | R1b.1 |
-| H1 | S | Record mode and compare tool in the compiler's tests; the list of pending cases per target | hgraph against itself: equal records twice | none | hold ended |
-| X1 | M | `--target reference`: the interpreter for scalars over N1 to N5 (if B10 agrees) | the scalar pack: hgraph's records against the reference's | 100,000 node evaluations a second | N5, V1 |
+| H1 | S | Record mode and compare tool in the compiler's tests; the list of pending cases per target | hgraph against itself: equal records twice | none | release 2026.12.14 |
+| X1 | M | The reference interpreter for scalars over N1 to N5: a trial, in tests only. No slice waits for it; after stage 2 it stays only if it found faults the comparison with hgraph missed | the scalar pack: hgraph's records against the reference's | 100,000 node evaluations a second | N5, V1 |
 | R2 | M | Emitter for scalar nodes: pieces, value functions, wiring; `Typed` reports "not written" | Record of `scalar.hgl`: generated against hgraph | G1 on generated code | N5, R1a.3, V1 |
 | R3 | M | `--target hgl-rust` in the CLI: cargo offline, vendored crates, pinned toolchain; the test host | `hgl test` on the scalar cases, both targets | build time of the baseline program reported | R2 (starts on a hand-made crate after R1a.2) |
 | R4 | S | CI: pack on both targets, record compare, counts, bench report | Every scalar case passes on both (roughly 57 of 1,338); a seeded wrong cell is named alike | G1 | R3, H1 |
@@ -74,7 +79,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 **Stage 2: functions and time.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 2a | M | IR: functions, lifted calls, `Set`, `Do`, `Var`, `For`, `While`, `Switch`, cells, `Demand::Whole` | C++ byte for byte; reference | as N1 | N5 |
+| 2a | M | IR: functions, lifted calls, `Set`, `Do`, `Var`, `For`, `While`, `Switch`, cells, `Demand::Whole` | C++ byte for byte | as N1 | N5 |
 | 2b | M | Emitter for 2a; `state`, `cache` | Pack FN, NUM, EXPR; record | warm node reported (bench: 36 ns) | 2a, R4 |
 | 2c | M | `scheduler`, `alarm`, wall-clock wakes; logger, clock, store, run configuration | Pack TIME, CAP; record: equal cycles | one hint a node | 2b |
 | V2, V3 | M, M | Text of values, `format`, `write`; date, datetime, duration, zones | Tables through C++ and Rust; pack FMT, temporal | none | V1 |
@@ -82,8 +87,8 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 **Stage 3: types and collections.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 3a | M | `TypeDef`, the one layout, generic equality, hash, order, text, delta, apply; law tests; memory report | Laws V1 to V6 on both targets; a test type added with no engine file changed | scalar 16 B, `str` 24 B | layout note, R4 |
-| 3b.1 to 3b.3 | M each | `Table`: slots, word, index; two planes, net delta, removal and drain; small stores and bounded growth | Pack END, CTRL-12, MAP-10; laws S1 to S7; record | G3 table; worst insert at 1,000,000 <= 1 ms; a tick against a plain map reported, budget 2 times | 3a |
+| 3a | M | `TypeDef`, the one layout, generic equality, hash, order, text, delta, apply; law tests; memory report | Laws V1 to V6 on both targets; a test type added with no engine file changed | scalar 16 B, `str` 24 B | R4 |
+| 3b.1 to 3b.3 | M each | `Table`: slots, word, index; two planes, net delta, removal and drain; small stores and bounded growth | Pack END, CTRL-12, MAP-10; laws S1 to S7, grown before 3b.1 lands (a key with no value, `invalidate` of an entry and of a collection, the negative stamp, a whole write, lists and structs with a stamp a child); record | G3 table; worst insert at 1,000,000 <= 1 ms; more than 16,777,216 members works or fails by name; a tick against a plain map reported, budget 2 times | 3a |
 | 3c | M | IR `Part`, `Step`, `Make`, deltas, output facts; structs, tuples, lists in place | Pack TYPE, endpoints; C++ byte for byte | composite word; `touched` from 16 children | 2a, 3a |
 | 3d | M | Sources: `Work::Source`, `Yield` (first the experiment: `async` body or state machine) | Pack SOURCE; record | a source's state lies in its frame | SOURCE note, 3c |
 | 3e | S | Core's `record` and `replay` run on hgl-rust | One case through the engine's tap and through HGL: equal | none | 3b, 3c |
@@ -92,9 +97,9 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 4a | M | `Template` whole, ports, links; `switch` and `if` with fixed members | Pack CTRL; `branch_samples`; a selector apart from the input (the uncaught fault of `children test`) | G2 for a branch | 3c, R1b.1 |
-| 4b | M | `map` over dict, set, list; the result column; the many-member workload in HGL | Pack MAP; `keyed_map_key_changes.hgl`; its checksum (6,705,000 events) on both | G2, G3, G4; times beside hgraph's and his engine's | 4a, 3b, stop-order note |
-| 4c | M | `reduce`, tree and ordered | Pack RED; his reduce programs (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | 4b |
-| 4d | S | `capture`, failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program | no scan in a cut-short walk | 4b, A2 or its recommendation |
+| 4b | M | `map` over dict, set and `list<V>` (over `list<V, N>` it is wiring: nodes of the graph around it); the result column; the many-member workload in HGL | Pack MAP; `keyed_map_key_changes.hgl`; its checksum (6,705,000 events) on both | G2, G3, G4; times beside hgraph's and that workload's own engine | 4a, 3b |
+| 4c | M | `reduce`, tree and ordered | Pack RED; the reduce programs of the many-member workload (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | 4b |
+| 4d | S | `capture`, failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program | no scan in a cut-short walk; a `map` finishes its due members (MAP-12) | 4b |
 | 4e.1 to 4e.4 | S each | References: scalar resolver; selections and keys; whole struct and list; `switch`, `if`, quiet | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model | ns a reader reported; watch 24 B | 4a, R1b.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
 
@@ -109,7 +114,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | 7a | M | The loop, clock rules, thread-style adaptors, `Io` | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | 6c |
 | 7b | M, M | Proactor (io_uring); std TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | 7a |
 | 7c | M | Native providers: `<module>.decl.rs` from `hgl prepare`, the traits, a vendor thread behind a C interface | NATIVE pack; a missing provider fails by name | none | native note, 7a |
-| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | 7b, A5 or its recommendation |
+| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | 7b, A3 or its recommendation |
 | 8b | M, M | The shared-memory queue: the log, its model, kill tests, mutants | as 8a; the model | append and roll reported (bench: 30 ns, 2 to 3 ms) | 8a |
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
@@ -117,24 +122,25 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 ## 6. Side by side
 | Stage | A lowering | B engine | C emitter, CLI, harness | D values, natives, reference |
 | --- | --- | --- | --- | --- |
-| 1 | N1, N2, N3, N4a, N4b, N5 | R1a.1, R1a.2, R1a.3, R1b.1, R1b.2 | H1; then R2, R3, R4 | V1; then X1 |
+| 1 | N1 (once its conditions hold), N2, N3, N4a, N4b, N5 | R1a.1, R1a.2, R1a.3, R1b.1, R1b.2 | H1; then R2, R3, R4 | V1; then X1 (a trial) |
 | 2 | 2a | 2c (engine part) | 2b, 2c (emitter part) | V2, V3 |
 | 3 | 3c (IR) | 3b.1 to 3b.3 | 3c (emitter), 3e | 3a, 3d |
 | 4 | 4a (IR) | 4a to 4d (engine) | emitter of each | 4e, the many-member workload, 4f |
 | 5, 6 | service plan | 5, 6a, 6b | 6c | T |
 | 7 to 9 | - | 7a, 7b, 8b | 9 | 7c, 8a, 8c |
 
-On the first day after the hold four slices start together: N1, R1a.1, H1, V1. Lane B does not wait for lane A
-until R2; R1b runs while the N slices finish. The longest chain is N1 to N5, R2, R3, R4, then 2a onward. With fewer
-than four authors the lanes merge in this order: D into C, then A into C.
+When release 2026.12.14 is out three slices start side by side: R1a.1, H1, V1. R1a.1 and V1 both add a crate to the
+workspace; whichever lands second rebases a few lines. N1 follows once #2898 and #2883 have landed and the compiler
+is on v3. Lane B does not wait for lane A until R2; R1b runs while the N slices finish. The longest chain is N1 to
+N5, R2, R3, R4, then 2a onward. With fewer than four authors the lanes merge in this order: D into C, then A into C.
 
 ## 7. The four costs, where each is first measured
 | Cost | By hand | On generated code | Acceptance |
 | --- | --- | --- | --- |
 | 1 Construction | R1a.2 | R2, R4; again in each stage on its newest kind of node | 10,000,000 nodes to the first tick |
 | 2 Start and stop of a member | R1b.1 | 4a, 4b | the lifecycle classes (remove, restore, nested) |
-| 3 Memory | R1a.2, R1b.1 | 3b, 4b, 4c, 6b | his 250,000 members and a 2,500,000 profile |
-| 4 Scheduling in `map` | R1b.1 | 4b, 6b | his cycle classes; one key due of 1,000,000 |
+| 3 Memory | R1a.2, R1b.1 | 3b, 4b, 4c, 6b | the workload's 250,000 members and a 2,500,000 profile |
+| 4 Scheduling in `map` | R1b.1 | 4b, 6b | the workload's cycle classes; one key due of 1,000,000 |
 
 ## 8. Risks
 | Risk | Sign | Answer |

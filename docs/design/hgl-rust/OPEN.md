@@ -1,45 +1,41 @@
 # hgl-rust: what is open
 
-The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** seven that change what a
-program means or how the owner works with the system; **B** eighteen for the architect; **C** fifty-one taken as their
-study recommends, so that the owner can object. No slice of stage 1 or 2 of PLAN.md waits for any of them.
-Settled and not asked again: the order inside a rank (wiring; no program may rely on it) and between a `map`'s members
-(the implementation's), no context, a panic fails the run and every `stop` runs, the first failure with file and line.
+The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five for the owner, which change
+what a program means or how the owner works with the system; **B** eighteen, ruled by the architect (comment 170601 on
+hgl-compiler#2929); **C** fifty-one taken as their study recommends, so that the owner can object. No slice of stage
+1 or 2 of PLAN.md waits for any of them.
+Settled and not asked again: the order by rank is promised (the owner, 21 December: "what is visible depends on rank
+ordering, anything at the same rank is non-deterministic"); inside a rank the order is the wiring's and no program may
+rely on it; between a `map`'s members it is the implementation's; no context; a panic fails the run and every `stop`
+runs; the first failure with file and line.
 
 ## A. For the owner
 
-**A1. Two nodes that do not depend on each other: is their order promised?** Decides merging (DESIGN.md 21).
-`let p = f(x)`, `let q = g(p)`, `let r = h(y)`: today `f`, `h`, `g` run in that order (rank). Seen only in logged lines and in which of two failures is reported.
-a) Promised: rank order as now; only nodes that can neither fail nor log may ever be merged. b) Only "after all it
-reads" is promised; the order is fixed by the build, not by rank: `f`, `g`, `h` may be one piece (bench: 6 against 36 ns
-a warm node). **Recommend b**, in force only once the architect's note and a merged-against-unmerged test exist.
+Two questions of the first version are answered and out. Old A1, the order of two nodes that do not depend on each
+other: by rank, promised (above; the store shows it too, CAP-6). Old A2, the other members when one fails under a
+`capture`: MAP-12 allows that they ran or not and what they completed stands; the engine finishes the due members.
 
-**A2. A member fails under a `capture` outside its `map`: do the other due members run?**
-`capture(g, d)`, `g` holds `map(h, d)`; keys "a" and "b" tick in one cycle and `h` fails for "a".
-a) "b" does not run and its tick is lost: only a runner on one thread can give this. b) The `map` finishes the members
-due in that cycle, then the failure leaves it; nothing else of the captured graph runs (hgraph's keyed capture goes on
-to the other keys already). **Recommend b**: it follows from "no member relies on another" and keeps a parallel runner.
-
-**A3. The order of a set or dictionary where a program can see it.**
+**A1 (was A3). The order of a set or dictionary where a program can see it.**
 A set gets "b", then "a"; the program calls `format(s)` or loops with `for`. CTRL-12 promises no order.
 a) No order: the two targets may print differently and records are compared as sets. b) Insertion order on every
-target: 8 B a member, paid only by collections a program iterates or prints. c) Sorted: needs an order on every key type.
+target: on hgl-rust 8 B a member, paid only by collections a program iterates or prints; on hgraph it costs work
+too, since freed slots are reused there as well. c) Sorted: needs an order on every key type.
 **Recommend b**: text is then equal on both targets and on every host.
 
-**A4. What a native type of a library can do.**
+**A2 (was A4). What a native type of a library can do.**
 `dict<decimal, f64>` with `export native type decimal` is accepted today for any native type; nothing says it can be a key.
 a) Its abilities follow from the candidates it declares (`eq_`, `compare_`, `convert`) and one new core operator for
 hash; a type with no `eq_` is then no key. b) A list of abilities in the declaration (new syntax). c) Stay implicit.
 **Recommend a**: existing constructs, and a new type then costs its author a few lines and the compiler nothing.
 
-**A5. Reaching a service of another process, and where its address is chosen.**
+**A3 (was A5). Reaching a service of another process, and where its address is chosen.**
 `quotes("ABC")` is called in process B; the prices are in process A. No rule lets a client call another run.
 a) A pair of adaptors over a library `link` (TCP or shared memory), today's syntax; HGL names the link only
 (`{name: "quotes.prices"}`, proposed), host and port are in the run's configuration. b) The same with the address in the
 `bind`: one application a deployment. c) A new application statement that makes both ends from the interface.
 **Recommend a** now; c can be added later without breaking a.
 
-**A6. A `map` member that returns a reference: what does the result's delta hold?** The rules are silent.
+**A4 (was A6). A `map` member that returns a reference: what does the result's delta hold?** The rules are silent.
 ```hgl
 fn child(key: str, n: i64, a: f64, b: f64) -> f64 => pick(key == "a", a, b)
 let r = map(child, ks, a, b)
@@ -47,31 +43,31 @@ let r = map(child, ks, a, b)
 `a` ticks. a) `delta_value(r)` holds the keys whose member designates `a`. b) A compile error. c) The entry changes only
 when the member runs. **Recommend a**: a graph passes a reference on unmarked (FN-16), so a reader must see the tick.
 
-**A7. What a user installs to build for hgl-rust.**
+**A5 (was A7). What a user installs to build for hgl-rust.**
 Building a program for the Rust target on a fresh machine.
 a) A Rust toolchain of the pinned version beside `hgl`, as a C++ compiler today; the crates are vendored in the release
 and the build is offline. b) The release carries the toolchain: nothing to install, a large package a platform.
 **Recommend a**.
 
-## B. For the architect (one line each, with the recommendation)
-1. Slot layout before slice 3: one word a slot (marks, generation, hash), small stores may move up to 64 slots, an entry stamp only where read; shared text keeps an atomic count until its price is measured.
-2. References (decision 5 of #2929, not ruled): one resolver a reference, `references.md` form S.
-3. Generated crates (decision 8, not ruled): one crate an HGL module, opt 0 in the dev profile.
-4. CRUN-6: read "each graph stops its nodes in the reverse of their rank, a host its members at its place", as hgraph does; `start_no` stays until ruled.
-5. RED-2: the result of a tree `reduce` has no value while any of two or more valid members is not whole; it hides the grouping.
-6. SOURCE-2 to 4 move from proposed into the rules before slice 3d.
-7. Native nodes on hgl-rust: the note before slice 7c; the contract of `services.md` section 3 as its base.
-8. Types in the compiler: one row of facts a built-in scalar, passes moved one at a time, no `match` on a scalar's name in new code.
-9. Merging: the note follows A1; until then one node a piece and no merged figure is a target.
-10. The reference interpreter as `--target reference` (about 3,000 lines, tests only): yes, by lane D, never on the longest chain.
-11. Inputs passivated at run time: the list a reader leaves and rejoins, from the slice that brings `passivate`; the filter until then.
-12. A `ref` through a feedback: the designation travels as a value and is checked by generation where it arrives.
-13. Timers: one queue with hints grouped by time; buckets a host only if slice 4b's report is over budget.
-14. Stamps: 64 bits and exact for ever; a narrower one only where the IR shows no reader, and not before stage 4.
-15. Rules missing for services (`services.md` 7): CSVC-9 for an offer from a task; CSVC-20.1, the entry gets value and delta; codes of a link and `native.panic`; the identity of a run; a simulated link. Written with slices 6c and 8a.
-16. `all_valid` stays one level deep, and "minimum reached" for a window, as `Demand::Whole` carries it.
-17. A stop asked by a node (no rule): the cycle ends, then the `stop` hooks run.
-18. Rule text after the owner's answers: CTRL-12 (A3), a member that returns a reference (A6), CTRL-13 for a quiet flip (C18).
+## B. Ruled by the architect (comment 170601; the numbers are those of the first version)
+1. Slot layout: agreed, one word a slot and small stores may move, with five conditions (DESIGN.md 19); shared text keeps an atomic count.
+2. References: agreed, one resolver a reference; it is no node and takes no rank of its own, so it moves no order.
+3. Crates: agreed, one a module, opt 0 in dev; natives with `unsafe` of their own are a crate without the `forbid`.
+4. Stop order: agreed, by structure; it follows from decision 17 and hgraph's `map` does it; the new text is `838.v3` on hgl_core#838.
+5. `reduce`, a member not whole: agreed, no value; only where `f` is a value function, a node or graph decides for itself.
+6. SOURCE-2 to 4: agreed as written; the spec text is marked agreed before slice 3d.
+7. Native nodes: the architect writes the note before slice 7c; `services.md` section 3 is the base.
+8. Types as facts: agreed; moving an existing pass is a pull request of its own, never part of N1 to N5.
+9. Merging: one node a piece. The architect's note asks how much can be merged unseen with the order by rank promised: nodes that cannot fail, log, touch the store or call native code. To the owner, with figures, only if that is too little.
+10. Reference interpreter: yes for scalars (X1), as a trial, in tests only; no slice waits for it; after stage 2 it stays only if it found faults that the comparison with hgraph missed.
+11. `passivate`: agreed, the filter first, the list later; the list lies in the frame, since a plan is shared by all members.
+12. A `ref` through a feedback: no. The value crosses, not the designation; otherwise the far reader would tick in the same cycle, not one step later (CSVC-5).
+13. Timers: agreed, one queue with hints grouped by time.
+14. Stamps: agreed, 64 bits; leaving one out is under condition 2 of the layout.
+15. Missing service rules: agreed, written with slices 6c and 8a.
+16. `all_valid`: agreed, one level deep; it does not ask optional children (END-7).
+17. A stop asked by a node: left out; core has no such operation, so there is nothing to rule.
+18. Rule text after the owner's answers: agreed (CTRL-12 after A1, a member that returns a reference after A4, CTRL-13 for C18).
 
 ## C. Taken as recommended (one line each; say so to change one)
 **Engine and cycle**
@@ -82,7 +78,7 @@ and the build is offline. b) The release carries the toolchain: nothing to insta
 5. Removed keys stop before added ones start; every start comes before the first evaluation of any (dynamic-children).
 6. Between a flip and the new branch's first publication the result of a `switch` has no value (dynamic-children).
 7. A first evaluation or a delivered wake that a captured failure cut off runs at the host's next evaluation (hgraph#2252).
-8. A wake with nothing modified runs no body (TIME-3); hgraph's extra evaluation is not copied (patterns 6).
+8. A node wakes when an active input is modified or loses its value (`when valid([])` then runs; TIME-3, END-4), its scheduler fires or its instance starts; a wake that finds none of these runs no body (patterns 6). Corrected by the architect.
 9. A node nobody reads runs, as the rule says; hgraph removing it is a listed difference (patterns 1).
 10. The result of `reduce` ticks in every cycle a member ticks, as a lifted call does (patterns 7).
 11. A feedback carries the cycle's delta, one smallest step later (patterns 4).
@@ -93,17 +89,17 @@ and the build is offline. b) The release carries the toolchain: nothing to insta
 **References** (`references.md` 9)
 15. The same endpoint under another designation: the reader is not woken, a `ref` follower is.
 16. A child held and not valid in the new target is removed in the delta, as a key of a `dict` is.
-17. A sampled copy of a selection follows the key, as its source does.
+17. A sampled copy of a selection does not follow the key: a saved dictionary entry expires for good and the key coming back is a new target (END-10); the selection it was taken from does follow. Corrected by the architect.
 18. Keys after a quiet flip (`tick_on_change: false`) are never reported removed.
 
 **Types and natives** (`memory-types.md` 8, `native-port.md` 10, soundness)
 19. A library type needed as a constant is written in HGL with `impl const fn`; a native type is a value of run time only.
 20. A new shape (a container with its own delta) is spec and engine work, not library syntax.
 21. A recording or queue with another definition of a type is refused, naming both.
-22. A native type stored in a frame: its author writes one `unsafe impl Stored`.
+22. A native type stored in a frame: `Stored` is written by the engine's macro, which checks each field; a type with `unsafe` of its own lives in a crate without the `forbid`.
 23. Zone data is carried by the runtime and named in `hgl.lock`; a difference from hgraph on a host with other data is named.
 24. A vendor's C++ is reached through a C interface declared in `native/rust/`.
-25. A library's Rust natives are source files built into the program's crate.
+25. A library's Rust natives are source files built into the program's crate; those with `unsafe` of their own are a crate without the `forbid`.
 
 **Processes and shared memory** (`services.md` 8, `shared-memory.md` 8)
 26. A late or restarted reader first ticks once, with the present value.

@@ -226,6 +226,7 @@ check as a whole; then nothing differs. Version 1's example c did it with a part
 - **The first (ERR-17.1, .2).** Within a body, section 3's order. Between the nodes of one graph, `seq`. Between two nodes
   of one rank, between a host's members, and between a nested graph's nodes and the nodes outside its host, no order
   exists: either report is right, and a comparison of targets accepts either.
+  Ruled (170601): a member's nodes have their host's rank against the nodes outside it (ERR-17 as signed off in hgl_spec#641); the rest stands.
 - **A piece is one node; merging is open [O] (not agreed, 170278).** Rank orders the nodes of one graph (TIME-2), and a
   failure or a logged line shows it. Printing a run of consecutive `seq` into one function never reorders them; which other
   nodes may be merged unseen needs a note (engine-core 2 says what it must show). Until then merged figures are no target. Version 1's fusing by `pure` and `ticks`, which moved a body to
@@ -269,6 +270,7 @@ The IR holds a `Type` and asks one record a type, made from the type's definitio
 - **Children are laid out by wiring** (FN-3: "a child that starts is made from what wiring laid out"). `Given` is `Known`
   or `AtStart`; there is no `OnActivation`. `Host.fixed`: the children live as long as the host (a `map` over a
   `list<V, N>`, a captured graph), so they start inside the host's start, in `seq` order (G3, RUN-4).
+  Ruled (170601): a `map` over a `list<V, N>` has no child graph; its calls are nodes of the graph around it, with its ranks (MAP-7, hgl_core#838).
 - **Equal calls are one `Placed`** (FN-3, G1): lowering joins them where every setting is `Known`; where one is `AtStart`,
   the assembler joins at start, comparing as HGL does.
 - **A boundary port has two facts [P]:** `value`, it is read or projected inside; `designation`, a designation of it

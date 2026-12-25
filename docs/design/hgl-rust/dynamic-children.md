@@ -39,6 +39,7 @@ Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
 2. Pass 2, before any start: the due bit is cleared, so there is no evaluation at T (MAP-7). `stop` hooks in reverse rank see
    the inputs as at T; a split input is invalid only if its own source lost the key (MAP-7's example of `keys`); state and own
    result are still readable. Nested hosts stop their members here (section 2). Then `gen` is raised.
+   Ruled (170601): `gen` is raised in the host's epilogue, and only for a slot that ends removed.
 3. H's epilogue: `keys(result)` and `result` name the key removed; watches on the entry fire.
 4. Above r in T: a read through a saved designation says invalid, and its resolver is woken once (S6, END-10); a hint of the
    member is refused when it is met. Nothing above r can read the stopped member.
@@ -174,6 +175,7 @@ every cycle, against models that recompute everything:
 `children tick|life|reduce` print timings; engine-bench has the figures that count, these were not taken.
 
 ## For the owner
+Ruled (170601), so none of the three goes to the owner: 1 a, only where `f` is a value function; 2 d is allowed by MAP-12; 3 b, by structure (`838.v3` on hgl_core#838).
 1. **A step of a tree `reduce` that has given a result and then meets a member that is not whole.**
    ```hgl
    struct Quote { bid: f64  ask: f64 }

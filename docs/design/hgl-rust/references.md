@@ -196,6 +196,10 @@ against 113), and wins from about three where a change moves watches or the chai
   delta of a re-pointed collection by size only when read; watches by the million cost 24 B and 22 to 26 ns each.
 
 ## 9. Decisions for the owner
+
+**Ruled (170601), against item 4.** A sampled copy does not follow a key that comes back: a saved entry expires for good
+(END-10). The selection it was taken from does.
+
 1. **A `map` child that returns `ref`** (rules silent). `fn child(key: str, n: i64, a: f64, b: f64) -> f64 => pick(key == "a", a, b)`,
    `let r = map(child, ks, a, b)`; `a` ticks. a) `delta_value(r)` holds the keys whose child designates `a`; b) a compile error;
    c) the entry changes only when the child runs. Recommend a: a graph passes a `ref` result on unmarked (FN-16).
