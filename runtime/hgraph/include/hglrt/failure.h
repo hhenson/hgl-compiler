@@ -22,6 +22,7 @@
 
 #include <hgraph/runtime/canonical_error.h>
 
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <optional>
@@ -117,6 +118,15 @@ class Failure : public hgraph::ExecutionFailure {
   private:
     std::source_location where_;
 };
+
+/// How many failures this thread, which runs one graph, has raised. A node
+/// that kept the number at its last evaluation tells by it that a pass may
+/// have ended before the node since (ERR-8).
+[[nodiscard]] std::uint64_t failures_raised() noexcept;
+
+/// Counts a failure that is raised as hgraph's own exception and not as a
+/// `Failure`, which counts itself.
+void count_failure() noexcept;
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,

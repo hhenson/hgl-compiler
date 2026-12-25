@@ -6,6 +6,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/absent_children.rs"]
+mod absent_children;
 #[path = "hgraph/active_losses.rs"]
 mod active_losses;
 #[path = "hgraph/any_values.rs"]
@@ -101,6 +103,8 @@ mod loops_counted_when_built;
 mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
+#[path = "hgraph/net_dictionary.rs"]
+mod net_dictionary;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -159,6 +163,8 @@ mod type_values;
 mod unbounded_source;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
+#[path = "hgraph/wake_guard.rs"]
+mod wake_guard;
 #[path = "hgraph/whole_forms.rs"]
 mod whole_forms;
 #[path = "hgraph/window_children.rs"]

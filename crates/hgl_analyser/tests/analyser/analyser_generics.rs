@@ -14,6 +14,7 @@ mod generic_results;
 mod generics;
 mod instance_literals;
 mod instances;
+mod invalid_requests;
 mod pack_expansion;
 mod requirement_matches_body;
 mod requires_is;

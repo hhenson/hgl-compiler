@@ -9,6 +9,8 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use crate::hir::{Argument, BinaryOperator, Callee, Expr, ExprKind, PackKey, Value};
+use crate::known_constants::{INPUT_DEPTH, Reader};
+use crate::program_tables::ConstInputFault;
 use crate::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, Program, Role, Scalar,
     Signature, Type,
@@ -540,13 +542,12 @@ pub(crate) fn structural_pattern_in(
                 ExprKind::Field { .. } | ExprKind::Index { .. } => {
                     use crate::program_tables::ConstInputFault::{ReaderLimit, TextLimit};
 
-                    let projection = crate::const_inputs::projection_value(
-                        program, value, instance,
-                    )
-                    .map_err(|fault| match fault {
-                        ReaderLimit | TextLimit => PatternFault::Limit,
-                        _ => Unread,
-                    })?;
+                    let projection = projection_value(program, value, instance).map_err(
+                        |fault| match fault {
+                            ReaderLimit | TextLimit => PatternFault::Limit,
+                            _ => Unread,
+                        },
+                    )?;
                     let ExprKind::Literal(Value::Str(value)) = projection.kind else {
                         return Err(Unread);
                     };
@@ -572,6 +573,44 @@ pub(crate) fn structural_pattern_in(
     )
 }
 
+/// Read a fixed projection for a check that needs its value (FN-1).
+fn projection_value(
+    program: &Program,
+    expression: &Expr,
+    generics: &[(Location, GenericArgument)],
+) -> Result<Expr, ConstInputFault> {
+    let generics: Vec<_> = generics
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
+    Reader::new(program).read_input(expression, INPUT_DEPTH, &generics)
+}
+
+/// FMT-3, UNIT-13: extend pattern reading only through an admitted
+/// module helper. Other previously unread expressions keep their
+/// existing diagnostics and target boundary.
+fn module_helper_pattern(
+    program: &Program,
+    expression: &Expr,
+    generics: &[(Location, GenericArgument)],
+) -> Result<Expr, ConstInputFault> {
+    // FN-1: reading one helper does not make an enclosing runtime
+    // expression a fixed format operand.
+    if !crate::values::fixed_expression(expression, &|_| false) {
+        return Err(ConstInputFault::Unread);
+    }
+    let generics: Vec<_> = generics
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
+    let mut reader = Reader::new(program);
+    let value = reader.read_input(expression, INPUT_DEPTH, &generics)?;
+    if reader.helper_reads == 0 {
+        return Err(ConstInputFault::Unread);
+    }
+    Ok(value)
+}
+
 /// FMT-3, UNIT-13: extend an unread module pattern through the bounded
 /// typed helper reader, after the caller's established folds have failed.
 pub(crate) fn module_helper_pattern_in(
@@ -581,13 +620,10 @@ pub(crate) fn module_helper_pattern_in(
 ) -> PatternText {
     use crate::program_tables::ConstInputFault::{ReaderLimit, TextLimit};
     use PatternFault::Unread;
-    let value =
-        crate::const_inputs::module_helper_pattern(program, value, instance).map_err(|fault| {
-            match fault {
-                ReaderLimit | TextLimit => PatternFault::Limit,
-                _ => Unread,
-            }
-        })?;
+    let value = module_helper_pattern(program, value, instance).map_err(|fault| match fault {
+        ReaderLimit | TextLimit => PatternFault::Limit,
+        _ => Unread,
+    })?;
     let ExprKind::Literal(Value::Str(text)) = value.kind else {
         return Err(Unread);
     };

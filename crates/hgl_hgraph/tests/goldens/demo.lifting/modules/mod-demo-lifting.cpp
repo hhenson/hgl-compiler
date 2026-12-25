@@ -1245,8 +1245,25 @@ struct impl_
 {
     static constexpr auto name = "demo.lifting::validity";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> x_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    // The node's `state` and `cache` (TIME-6).
+    struct state_type_
     {
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
+    };
+
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
+    {
+        state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> x_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    {
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{x_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
+        if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_)))) return;
         // when, line 273 (TIME-3)
         {
             out_.set(::hglrt::fn_valid(x_hgl));
@@ -1255,6 +1272,21 @@ struct impl_
     }
 };
 }  // namespace n_::validity_hgl
+}  // namespace hgl::demo_hgl::lifting_hgl::m_
+
+// The state of the node, as hgraph holds it (TIME-6).
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::lifting_hgl::m_::n_::validity_hgl::impl_::state_type_>
+{
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta()
+    {
+        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::lifting_hgl::m_::n_::validity_hgl::impl_::state_type_>("hgl:demo.lifting::validity.state");
+    }
+};
+
+namespace hgl::demo_hgl::lifting_hgl::m_
+{
 namespace w_
 {
 // validity(x: i64?) -> bool (node), module demo.lifting, line 272
