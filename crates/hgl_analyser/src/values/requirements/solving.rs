@@ -363,6 +363,7 @@ impl<'a> Typer<'a> {
                 callable: &callable,
                 quantified: &quantified,
                 unvalued: &unvalued,
+                open_alternatives: false,
                 type_packs,
                 member_fault,
             },

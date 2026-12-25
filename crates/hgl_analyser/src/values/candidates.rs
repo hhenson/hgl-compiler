@@ -305,6 +305,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 .then(|| ty.clone())
             },
             unvalued: &std::cell::Cell::new(None),
+            open_alternatives: false,
         };
         holds(condition, &partial) == Some(false)
     }
@@ -1456,9 +1457,10 @@ impl<'a> Typer<'a> {
         } else {
             TieFrame::default()
         };
+        let laws = self.public_laws(reading, tried);
         let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
             typer.public_requirement_holds(
-                operator,
+                (operator, &laws),
                 public,
                 (&taken.signature, places),
                 wanted,
@@ -1476,7 +1478,7 @@ impl<'a> Typer<'a> {
             // selected.
             let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
                 typer.public_types_refuse(
-                    operator,
+                    (operator, &laws),
                     public,
                     (&taken.signature, places),
                     wanted,
@@ -1533,7 +1535,41 @@ impl<'a> Typer<'a> {
             }
             return None;
         }
+        // GEN-18b: a law of the operator's condition that the body does not
+        // state is not known there, as one of the candidate's is not.
+        if public_holds.is_none()
+            && matches!(admits, Admits::Yes)
+            && laws.iter().any(|(_, answer)| answer.is_none())
+        {
+            return Some(Admits::Unknown(None));
+        }
         Some(admits)
+    }
+
+    /// GEN-18, GEN-3: what this call answers to each law the operator's
+    /// own `requires` asks of one of its function parameters.
+    fn public_laws(
+        &self,
+        reading: &AdmissionReading<'_, 'a>,
+        tried: &BoundCandidate<'_, 'a>,
+    ) -> Vec<(crate::body::Site, Option<bool>)> {
+        let Some(condition) = reading.operator_declaration.requirement(self.env.program) else {
+            return Vec::new();
+        };
+        let operator = (reading.operator.module, reading.operator.declaration);
+        super::law_calls::verdicts(&condition, &|node| {
+            self.law_call(operator, reading.public, node, &|parameter| {
+                let slot = reading
+                    .public
+                    .candidate_parameters(tried.signature)
+                    .nth(parameter)??;
+                let position = tried
+                    .bound
+                    .iter()
+                    .position(|place| place.parameter() == Some(slot))?;
+                Some(&tried.given[position].value)
+            })
+        })
     }
 
     /// Whether a candidate as `taken` gives what the call asks: a success it
@@ -1761,7 +1797,7 @@ impl<'a> Typer<'a> {
     /// requirement tells it to.
     fn public_requirement_holds(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1781,7 +1817,7 @@ impl<'a> Typer<'a> {
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
-                &[],
+                laws,
                 &[],
             )
             .and_then(|(_, holds, _)| holds);
@@ -1795,7 +1831,7 @@ impl<'a> Typer<'a> {
     /// quantifier over a pack or a struct's fields failed.
     fn public_types_refuse(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1812,6 +1848,7 @@ impl<'a> Typer<'a> {
         let refuses = self.condition_refuses(
             (operator.module, operator.declaration),
             (&arguments, &packs),
+            laws,
             &condition,
         );
         self.take_back(mark, false);
@@ -1824,12 +1861,13 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
+        laws: &[(crate::body::Site, Option<bool>)],
         part: &SourceUse,
     ) -> bool {
         let part = part.condition_term();
         // A part with no quantifier is judged as it is written.
         if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
+            return self.condition_part_holds(callee, generics, (laws, &[]), &part) == Some(false);
         }
         let both = match part.predicate() {
             Some(Predicate::And) => true,
@@ -1842,9 +1880,9 @@ impl<'a> Typer<'a> {
             .filter_map(|slot| part.operand(slot));
         // A conjunction is refused by either side, a disjunction by both.
         if both {
-            sides.any(|side| self.condition_refuses(callee, generics, &side))
+            sides.any(|side| self.condition_refuses(callee, generics, laws, &side))
         } else {
-            sides.all(|side| self.condition_refuses(callee, generics, &side))
+            sides.all(|side| self.condition_refuses(callee, generics, laws, &side))
         }
     }
 
@@ -2937,6 +2975,7 @@ impl<'a> Typer<'a> {
                     .or_else(|| written(node))
             },
             unvalued: &unvalued,
+            open_alternatives: false,
         };
         let held = holds(&condition, &condition_of);
         typer.borrow_mut().condition_read(before, held);

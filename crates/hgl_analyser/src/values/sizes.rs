@@ -766,7 +766,7 @@ fn applications_in<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
 
 /// The types directly inside `ty`: a list's element, a struct's type
 /// arguments, a tuple's elements.
-fn parts(ty: &Type) -> Vec<&Type> {
+pub(super) fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
         Type::Named { arguments, .. } => arguments
             .iter()

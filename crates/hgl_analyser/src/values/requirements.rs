@@ -2215,7 +2215,7 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         // GEN-17: a quantifier over the pack can be false of the part of it
         // that is known here, so it is left untold.
-        let refused = self.condition_refuses(callee, (generics, type_packs), &condition);
+        let refused = self.condition_refuses(callee, (generics, type_packs), &[], &condition);
         // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
             if refused {
@@ -3447,6 +3447,11 @@ pub(super) struct Condition<'c> {
     /// name, or one not worked out. Such a constant is not taken as
     /// known, so a `requires` not told for it is not taken to hold.
     pub(super) unvalued: &'c std::cell::Cell<Option<Unvalued>>,
+    /// Whether an alternative that names `strip_null(T)` of a T not
+    /// resolved leaves its set untold. A call leaves it out of the set
+    /// (GEN-3); a declaration judged with its other parameters open may
+    /// yet admit it (GEN-3b, condition 5).
+    pub(super) open_alternatives: bool,
 }
 
 /// Which value leaves a condition untold ([`Condition::unvalued`]).
@@ -3653,6 +3658,8 @@ struct Told<'t> {
     quantified: &'t QuantifiedCall<'t>,
     /// See [`Condition::unvalued`].
     unvalued: &'t std::cell::Cell<Option<Unvalued>>,
+    /// See [`Condition::open_alternatives`].
+    open_alternatives: bool,
     /// The types each pack parameter takes at the call (GEN-10).
     type_packs: &'t [hir::TypePackArgument],
     /// A failed pack member lookup while judging this condition.
@@ -3689,6 +3696,7 @@ pub(super) fn declared_requirement(
             callable: &|_| None,
             quantified: &|_, _, _| None,
             unvalued: &std::cell::Cell::new(None),
+            open_alternatives: true,
             type_packs: &[],
             member_fault: None,
         },
@@ -3923,6 +3931,7 @@ fn requires_holds(
             callable: place.callable,
             caller_type: &caller_type,
             unvalued: place.unvalued,
+            open_alternatives: place.open_alternatives,
         },
         Some(&PackScope {
             file,
@@ -4586,6 +4595,9 @@ fn holds_with_packs(
                                     }
                                 )
                             }) {
+                                if of.open_alternatives {
+                                    found = None;
+                                }
                                 continue;
                             }
                         }

@@ -429,33 +429,31 @@ impl Program {
         }
     }
 
-    /// GEN-3, TST-1: the types published within a declaration or test.
-    pub(crate) fn owner_annotations(
-        &self,
-        owner: OwnerId,
-    ) -> impl Iterator<Item = &crate::types::WrittenType> {
-        let body = self.body_tree.owner(owner);
-        let unit = super::typer::required(self.module_of(owner));
-        self.lexical_slots(
-            Site {
-                owner,
-                origin: body.at,
-            },
-            true,
-        )
-        .into_iter()
-        .map(|slot| unit.annotation(slot))
-    }
-
     /// GEN-3: the types a declaration or test writes, each where it is
     /// written: its annotations, then the generic arguments of its calls
     /// and of the functions it gives by name (GEN-8).
     pub(super) fn owner_types(&self, owner: OwnerId) -> impl Iterator<Item = (Location, &Type)> {
-        let site = Site {
+        self.site_types(Site {
             owner,
             origin: self.body_tree.owner(owner).at,
-        };
-        let unit = super::required(self.module_of(owner));
+        })
+    }
+
+    /// GEN-7: [`Program::owner_types`] inside one use of `owner`, its body.
+    pub(super) fn types_in(
+        &self,
+        owner: OwnerId,
+        used: crate::body::Use,
+    ) -> impl Iterator<Item = (Location, &Type)> {
+        self.site_types(Site {
+            owner,
+            origin: used.at,
+        })
+    }
+
+    /// The types written inside `site`, as [`Program::owner_types`] gives them.
+    fn site_types(&self, site: Site) -> impl Iterator<Item = (Location, &Type)> {
+        let unit = super::required(self.module_of(site.owner));
         let arguments = self
             .lexical_slots(site, false)
             .into_iter()
@@ -464,7 +462,9 @@ impl Program {
                 Argument::Type(ty) => Some((*at, ty)),
                 _ => None,
             });
-        self.owner_annotations(owner)
+        self.lexical_slots(site, true)
+            .into_iter()
+            .map(|slot| unit.annotation(slot))
             .map(|written| (written.at, &written.ty))
             .chain(arguments)
     }

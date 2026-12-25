@@ -116,6 +116,9 @@ pub enum Entry {
     /// I8: a rule that rejects for the value of a constant, where a
     /// generic argument decides it (UNIT-13).
     ValueCheck,
+    /// I11, and I9 of a read: what the body does with a type parameter
+    /// bound to `signal` (TYPE-12, TYPE-16).
+    Signal,
 }
 
 impl Entry {
@@ -129,6 +132,7 @@ impl Entry {
             Entry::ConstantIndex => "I5",
             Entry::Pass => "I6",
             Entry::ValueCheck => "I8",
+            Entry::Signal => "I11",
         }
     }
 }
@@ -144,6 +148,9 @@ pub enum Need {
     Functions,
     /// An instance whose generic arguments bind a type parameter to none.
     NoResult,
+    /// An instance whose generic arguments bind a type parameter to
+    /// `signal` (TYPE-12).
+    Signal,
     /// An instance given the entries its forwarded packs hold (FN-19).
     PackEntries,
     /// An instance given the const inputs a check reads (FN-1).
