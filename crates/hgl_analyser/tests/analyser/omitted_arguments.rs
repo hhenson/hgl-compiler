@@ -522,8 +522,8 @@ fn an_endpoint_given_to_a_pack_binds_before_a_default() {
     );
 }
 
-/// GEN-10b, FN-8: the pack of a parameter that takes endpoints holds what
-/// each carries, before a default as after it.
+/// GEN-10b, TST-5: so does a trace given to one in an `eval`, by the type
+/// whose publications it holds.
 #[test]
 fn a_trace_given_to_a_pack_binds_before_a_default() {
     assert_reports(
@@ -536,5 +536,28 @@ fn a_trace_given_to_a_pack_binds_before_a_default() {
             "}\n",
         ),
         &[],
+    );
+}
+
+/// GEN-10b, TST-16: "A trace given to a `const fn` is an ordinary value
+/// there", the list of its publications: an `any` binds from that type, and
+/// not from what the trace is of.
+#[test]
+fn a_trace_given_to_a_const_fns_pack_binds_as_its_publications() {
+    assert_reports(
+        concat!(
+            "fn pass(xs: list<i64, 5>) -> list<i64, 5> => xs\n",
+            "const fn published<const N: i64 = 3, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == list<tuple<datetime, delta<list<i64, N>>>> } => N\n",
+            "const fn carried<const N: i64 = 3, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => N\n",
+            "test traces {\n",
+            "    let xs: list<i64, 5> = [1, 2, 3, 4, 5]\n",
+            "    let seen = eval pass([xs])\n",
+            "    assert published({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, seen) == 5\n",
+            "    assert carried({\"a\": [1.0, 2.0, 3.0]}, seen) == 3\n",
+            "}\n",
+        ),
+        &["m.hgl:16:12 constraint/requires.unmet GEN-3"],
     );
 }

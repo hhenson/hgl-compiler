@@ -2343,7 +2343,13 @@ impl<'a> Typer<'a> {
                 let place = Type::Endpoint(Box::new(Type::Unknown));
                 self.read_at_place(places, &entry.value, &place)
             } else {
-                self.read_source(&entry.value, None)
+                let value = self.read_source(&entry.value, None);
+                // TST-16: a const function takes a trace's publications.
+                if slot.listed {
+                    publications(value)
+                } else {
+                    value
+                }
             };
             if self.take_back(mark, false) {
                 probed[position] = Some(value);
@@ -2384,7 +2390,9 @@ impl<'a> Typer<'a> {
                     .map(|(position, (entry, value))| {
                         let given = || {
                             value.map(|value| {
-                                let evaluating = matches!(value.ty, Type::Trace { .. });
+                                // TST-5: only the call an `eval` stands for has these.
+                                let evaluating =
+                                    matches!(places.patterns[slot], Type::Trace { .. });
                                 self.pack_entry_type(&places.slots[slot], value, evaluating)
                             })
                         };
