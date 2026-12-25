@@ -203,6 +203,8 @@ fn a_capability_type_is_a_value_functions_parameter() {
             "m.hgl:21:5 injectable/capability.as_value TIME-8",
             "m.hgl:24:27 injectable/capability.as_value TIME-8",
             "m.hgl:24:43 injectable/capability.as_value TIME-8",
+            "m.hgl:26:5 warning/statement.no_effect ERR-10",
+            "m.hgl:30:5 warning/statement.no_effect ERR-10",
             "m.hgl:34:26 injectable/capability.as_value TIME-8",
         ]
     );
@@ -270,7 +272,8 @@ fn a_native_types_properties_are_ordinary_values() {
 /// a function that takes the endpoint and not its payload (TIME-9). It
 /// is the whole type of a parameter of a native value function, and of
 /// nothing else." FN-1 makes that parameter the exception to a value
-/// function's ordinary value types.
+/// function's ordinary value types. So no field, result or body keeps a
+/// borrow past its call (core's LIFT-23).
 #[test]
 fn endpoint_is_the_type_of_a_native_value_functions_parameter() {
     let checked = check(&[(

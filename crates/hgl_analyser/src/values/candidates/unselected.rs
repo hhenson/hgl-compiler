@@ -262,11 +262,21 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
     ) -> Vec<Candidate<'a>> {
         let all = self.modes.graph() || self.modes.value_code();
+        self.requirement_candidates(operator, all)
+    }
+
+    /// GEN-16b: the candidates a requirement of `operator` is tested
+    /// against: its value ones, and where `temporal` its temporal ones too.
+    pub(in crate::values) fn requirement_candidates(
+        &mut self,
+        operator: OperatorRef,
+        temporal: bool,
+    ) -> Vec<Candidate<'a>> {
         self.selection.candidates(
             self.env.program,
             self.env.declaration,
             operator,
-            all,
+            temporal,
             self.env.test_candidates,
         )
     }

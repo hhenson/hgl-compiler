@@ -468,6 +468,13 @@ impl Module {
         self.written.iter()
     }
 
+    /// The types in publication order, each with where it is written.
+    pub(crate) fn keyed_annotations(
+        &self,
+    ) -> impl Iterator<Item = (crate::body::TermKey, &WrittenType)> {
+        self.annotation_keys.iter().copied().zip(&self.written)
+    }
+
     /// A published annotation by its stable slot.
     pub(crate) fn annotation(&self, slot: usize) -> &WrittenType {
         &self.written[slot]

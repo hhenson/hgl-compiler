@@ -14,7 +14,7 @@ struct AbstractQuote {
     struct of_ : hglrt::held_value {
         [[nodiscard]] virtual const f64& price() const = 0;
     };
-    std::shared_ptr<const of_> held_;
+    hglrt::shared_held<of_> held_;
 };
 
 } // namespace

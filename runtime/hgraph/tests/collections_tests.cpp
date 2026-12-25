@@ -54,7 +54,7 @@ class Shape {
     [[nodiscard]] i64& id_place_() { return hglrt::owned(held_).id_place_(); }
     friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
-    std::shared_ptr<const of_> held_;
+    hglrt::shared_held<of_> held_;
 };
 
 /// Two structs that inherit from `Shape`.
@@ -334,7 +334,7 @@ TEST_CASE("a list's and a dictionary's delta of atomic members holds each member
                                     hglrt::nullable_delta<hglrt::list<Items>, Whole>>;
     CHECK(hglrt::type_name<Maybe>() == "delta<list<list<atomic<list<i64>>>?>>");
     using Pair = hglrt::list_delta<hglrt::list<std::tuple<Items, i64>>,
-                                   std::tuple<std::optional<Items>, std::optional<i64>>>;
+                                   hglrt::tuple_delta<std::tuple<Items, i64>, Items, i64>>;
     CHECK(hglrt::type_name<Pair>() == "delta<list<tuple<atomic<list<i64>>, i64>>>");
     // A published null and a published value are two updates.
     const auto made =
@@ -388,7 +388,7 @@ TEST_CASE("a window member delta names the held list instead of slicing the arri
     // Nested inside a tuple member and a nullable delta.
     using TupleMemberDelta =
         hglrt::dict_delta<i64, std::tuple<Items, i64>,
-                          std::tuple<std::optional<i64>, std::optional<i64>>>;
+                          hglrt::tuple_delta<std::tuple<Items, i64>, i64, i64>>;
     CHECK(hglrt::type_name<TupleMemberDelta>() == "delta<dict<i64, tuple<list<i64>, i64>>>");
     CHECK(hglrt::type_name<hglrt::nullable_delta<Items, i64>>() == "delta<list<i64>?>");
     // Fallback guard when a non-`delta<...>` delta is not the list's element.

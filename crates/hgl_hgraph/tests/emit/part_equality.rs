@@ -38,3 +38,23 @@ fn a_type_that_holds_itself_is_declined_in_either_field_order() {
         ]
     );
 }
+
+/// TYPE-16d, TYPE-14, OPS-2: beside a tuple's delta that may be null, a held
+/// tuple of its `updated`'s type, nullable or not, is compared as that delta, on
+/// either side, and so is a tuple inside one written out.
+#[test]
+fn a_tuple_beside_a_nullable_delta_is_compared_as_that_delta() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Row { cells: tuple<str, i64> }\n",
+            "struct Nest { cells: tuple<tuple<str, i64>, i64> }\n",
+            "const fn right(change: delta<Row>, held: tuple<str?, i64?>) -> bool => change.cells == held\n",
+            "const fn left(change: delta<Row>, held: tuple<str?, i64?>) -> bool => held != change.cells\n",
+            "const fn empty(change: delta<Row>, held: tuple<str?, i64?>?) -> bool => change.cells == held\n",
+            "const fn nested(change: delta<Nest>) -> bool => change.cells == ((\"a\", 3), 4)\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+}

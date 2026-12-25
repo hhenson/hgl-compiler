@@ -35,6 +35,9 @@ mod types;
 use crate::kind::SyntaxKind;
 
 /// True for a token that can begin an expression.
+///
+/// `str`, `bytes` and `any` begin none (LEX-10). They are here so that
+/// `str(value)` is read, and reported, where an expression is due.
 pub(crate) fn can_start_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,

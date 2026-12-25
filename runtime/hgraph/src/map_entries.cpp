@@ -148,8 +148,10 @@ void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& so
         for (const auto& [key, child] : input.items()) {
             hold_keys(hold_key(target, key), child);
         }
-    } else if (source.schema()->kind == hgraph::TSTypeKind::TSB) {
-        const auto size = source.data_view().indexed_child_count();
+    } else if (holds_dictionary(*source.schema())) {
+        // A growing list with no value may be shorter here.
+        const auto size =
+            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
         for (std::size_t i = 0; i < size; ++i) {
             hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
         }
@@ -199,7 +201,13 @@ void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView&
 void silence(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!is_dictionary(source.schema())) {
         withdraw_entry(target);
-        hold_keys(target, source);
+        if (holds_dictionary(*source.schema())) {
+            const auto size =
+                std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+            for (std::size_t i = 0; i < size; ++i) {
+                silence(target.indexed_child_at(i), source.indexed_child_at(i));
+            }
+        }
         return;
     }
     const auto input = source.as_dict();
@@ -362,7 +370,7 @@ void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputVie
                     const hgraph::TSSInputView& keys) {
     // A value to take back has to be looked for, and so has a row that
     // changed: neither is among the changes of the keys.
-    if (target.valid() || is_dictionary(source.schema()->element_ts())) {
+    if (target.valid() || holds_dictionary(*source.schema()->element_ts())) {
         silence(target, source);
         return;
     }
@@ -618,6 +626,24 @@ void drop_left_keys(const hgraph::TSOutputView& target) {
     }
 }
 
+void drop_left_parts(const hgraph::TSOutputView& target) {
+    if (is_dictionary(target.schema())) {
+        drop_left_keys(target);
+    } else if (holds_dictionary(*target.schema())) {
+        const auto size = target.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            drop_left_parts(target.indexed_child_at(i));
+        }
+    }
+}
+
+void forward_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool whole) {
+    // CTRL-2: the times of another connection's keys tell nothing here.
+    whole = whole || source.delta_is_sampled_rebind() || a_part_moved(source);
+    forward_map_entry(target, source);
+    forward_keys_within(target, source, whole ? Keys::All : Keys::Changed);
+}
+
 void pass_keys_on(const hgraph::TSOutputView& target) {
     const auto now = target.evaluation_time();
     if (target.data_view().modified(now)) {
@@ -649,6 +675,14 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
         lost = true;
         forward_map_entry(result.at(key), child);
     };
+    // SET-1: a child's struct, tuple or list can have a dictionary in it whose
+    // keys changed with no tick. Its writer told the map of that.
+    const bool part_keys = !is_dictionary(target.schema()->element_ts()) && holds_dictionary(*target.schema()->element_ts());
+    const auto forward_part_keys = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
+        if (part_keys && result.contains(key)) {
+            forward_silent_keys(result.at(key), child);
+        }
+    };
     if (data.structural_delta_current(now)) {
         lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
         // MAP-7, SET-1: a key enters as its child starts and leaves as it stops.
@@ -677,6 +711,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             const auto source = input.at_slot(slot);
             if (!source.valid()) {
                 withdraw(key, source);
+                forward_part_keys(key, source);
                 continue;
             }
             if (source.schema()->kind == hgraph::TSTypeKind::TS) {
@@ -691,6 +726,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             } else {
                 publish_map_entry(entry, source);
             }
+            forward_part_keys(key, source);
         }
     }
     // Look for rows without a value only while there may be one.

@@ -1,0 +1,169 @@
+module demo.left_out_inputs
+# eval-run: compiler, 17 tests: an optional window or atomic input left out, given `null` and connected, on the hgraph runtime
+
+# UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
+# input may be left out, and a `null` written for one leaves it out.
+struct Quote { bid: f64
+    ask: f64 }
+
+fn use_w(bid: f64, w: rolling_window<f64, 5, 1>?) -> bool {
+    when valid([]) { return valid(w) }
+}
+fn use_a(bid: f64, a: atomic<list<i64>?>?) -> bool {
+    when valid([]) { return valid(a) }
+}
+fn w_null(bid: f64) -> bool => use_w(bid, w: null)
+fn w_at(bid: f64) -> bool => use_w(bid, null)
+fn w_out(bid: f64) -> bool => use_w(bid)
+fn a_null(bid: f64) -> bool => use_a(bid, a: null)
+fn a_out(bid: f64) -> bool => use_a(bid)
+
+const fn held(items: list<f64>) -> i64 { var n = 0
+    for item in items { n += 1 }
+    return n }
+fn latest(price: f64) -> rolling_window<f64, 5, 1> { when { return price } }
+fn read_w(bid: f64, w: rolling_window<f64, 5, 1>?) -> i64 {
+    when valid([]) { return if valid(w) { held(w) } else { -1 } }
+}
+fn w_read(bid: f64, price: f64) -> i64 => read_w(bid, latest(price))
+fn w_moves(bid: f64, w: rolling_window<f64, 5>?) -> bool {
+    when modified(w) { return true }
+    when modified(bid) && valid([]) { return false }
+}
+fn never_moves(bid: f64) -> bool => w_moves(bid, null)
+fn passed(bid: f64, w: rolling_window<f64, 5, 1>?) -> bool => use_w(bid, w)
+fn passed_null(bid: f64) -> bool => passed(bid, null)
+fn passed_given(bid: f64, price: f64) -> bool => passed(bid, latest(price))
+
+fn read_q(bid: f64, q: atomic<Quote>?) -> f64 {
+    when valid([]) { return if valid(q) { q.bid } else { -1.0 } }
+}
+fn q_null(bid: f64) -> f64 => read_q(bid, q: null)
+
+const fn describe(d: result<delta<atomic<list<i64>?>>, error>) -> str {
+    if is_ok(d) {
+        let x = d.value.value
+        if x == null { return "null" }
+        if x == [] { return "empty" }
+        if x == [7, 8] { return "both" }
+        return "other"
+    }
+    let code = d.error.code
+    if code == null { return "no code" }
+    return code
+}
+fn sample(p: i64, a: atomic<list<i64>?>?) -> str {
+    when valid([]) {
+        if valid(a) { return describe(delta_value(a)) }
+        return "absent"
+    }
+}
+fn observe(p: i64, a: atomic<list<i64>?>?) -> tuple<bool, bool> {
+    when valid([]) { return (valid(a), modified(a)) }
+}
+
+test window_null { assert eval w_null(bid: [1.0]) == [false] }
+test window_at { assert eval w_at(bid: [1.0]) == [false] }
+test window_out { assert eval w_out(bid: [1.0]) == [false] }
+test window_read { assert eval w_read(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 2] }
+test window_never_moves { assert eval never_moves(bid: [1.0, 2.0]) == [false, false] }
+test window_passed_on {
+    assert eval passed_null(bid: [1.0]) == [false]
+    assert eval passed_given(bid: [1.0, 2.0], price: [_, 1.0]) == [false, true]
+}
+test atomic_null { assert eval a_null(bid: [1.0]) == [false] }
+test atomic_out { assert eval a_out(bid: [1.0]) == [false] }
+test struct_null { assert eval q_null(bid: [1.0]) == [-1.0] }
+test struct_given { assert eval read_q(bid: [1.0, 2.0], q: [_, Quote(bid: 3.0, ask: 4.0)]) == [-1.0, 3.0] }
+test given {
+    assert eval observe(p: [1, _, 2, _, _], a: [_, null, _, [9, 8], null]) ==
+        [(false, false), (true, true), (true, false), (true, true), (true, true)]
+}
+test timed {
+    assert eval observe(p: [0s: 1, 2us: 2], a: [1us: null, 3us: [9, 8], 4us: null]) ==
+        [0s: (false, false), 1us: (true, true), 2us: (true, false), 3us: (true, true), 4us: (true, true)]
+}
+test delta_cell {
+    assert eval observe(p: [1, _, 2], a: [_, delta<atomic<list<i64>?>>(), _]) ==
+        [(false, false), (true, true), (true, false)]
+}
+test while_quiet {
+    assert eval sample([1, 2, 3, 4, 5, 6, 7], [_, [7, 8], _, null, _, [], null]) ==
+        ["absent", "both", "value.unset_read", "null", "value.unset_read", "empty", "null"]
+}
+test omitted {
+    assert eval sample([1, 2]) == ["absent", "absent"]
+}
+
+# TYPE-9, TYPE-11: a part of what an optional window or atomic holds, read in a
+# hook and in an anonymous function that captures the input (FN-14).
+const fn applied_f(f: const fn() -> f64) -> f64 => f()
+const fn applied_i(f: const fn() -> i64) -> i64 => f()
+fn first(w: rolling_window<f64, 3, 1>?) -> f64 { when valid(w) { return w[0] } }
+fn position(a: atomic<list<i64>>?) -> i64 { when valid(a) { return a[1] } }
+fn entry(a: atomic<dict<str, i64>>?) -> i64 { when valid(a) { return a["x"] } }
+fn deep(a: atomic<dict<str, dict<str, i64>>>?) -> i64 { when valid(a) { return a["x"]["y"] } }
+fn deeper(a: atomic<dict<str, list<i64>>>?) -> i64 { when valid(a) { return a["x"][0] } }
+fn field(a: atomic<Quote>?) -> f64 { when valid(a) { return a.bid } }
+fn pair(a: atomic<tuple<i64, str>>?) -> i64 { when valid(a) { return a[0] } }
+
+fn null_at(t: i64, a: atomic<list<i64>?>?) -> i64 {
+    when modified(t) && valid([]) { return if valid(a) { if a == null { 0 } else { a[1] } } else { -1 } }
+}
+fn first_in(t: i64, w: rolling_window<f64, 3, 1>?) -> f64 {
+    when modified(t) && valid([]) { return applied_f(fn() => if valid(w) { w[0] } else { -1.0 }) }
+}
+fn position_in(t: i64, a: atomic<list<i64>>?) -> i64 {
+    when modified(t) && valid([]) { return applied_i(fn() => if valid(a) { a[1] } else { -1 }) }
+}
+fn deep_in(t: i64, a: atomic<dict<str, dict<str, i64>>>?) -> i64 {
+    when modified(t) && valid([]) { return applied_i(fn() => if valid(a) { a["x"]["y"] } else { -1 }) }
+}
+fn field_in(t: i64, a: atomic<Quote>?) -> f64 {
+    when modified(t) && valid([]) { return applied_f(fn() => if valid(a) { a.bid } else { -1.0 }) }
+}
+fn pair_in(t: i64, a: atomic<tuple<i64, str>>?) -> i64 {
+    when modified(t) && valid([]) { return applied_i(fn() => if valid(a) { a[0] } else { -1 }) }
+}
+const fn count(xs: list<i64>) -> i64 { var n = 0
+    for x in xs { n += x }
+    return n }
+fn whole_in(t: i64, a: atomic<list<i64>>?) -> i64 {
+    when modified(t) && valid([]) { return applied_i(fn() => if valid(a) { count(a) } else { -1 }) }
+}
+fn collect(a: f64) -> rolling_window<f64, 3, 1> { when { return a } }
+fn first_of(x: f64) -> f64 => first(collect(x))
+fn first_in_of(x: f64, t: i64) -> f64 => first_in(t, collect(x))
+
+fn nested_in(t: i64, a: atomic<list<i64>>?) -> i64 {
+    when modified(t) && valid([]) {
+        return applied_i(fn() => applied_i(fn() => if valid(a) { a[1] } else { -1 }))
+    }
+}
+fn null_in(t: i64, a: atomic<list<i64>?>?) -> i64 {
+    when modified(t) && valid([]) {
+        return applied_i(fn() => if valid(a) { if a == null { 0 } else { a[1] } } else { -1 })
+    }
+}
+
+test parts {
+    assert eval first_of(x: [1.0, 2.0]) == [1.0, 1.0]
+    assert eval position(a: [[1, 2]]) == [2]
+    assert eval entry(a: [["x": 3]]) == [3]
+    assert eval deep(a: [["x": ["y": 4]]]) == [4]
+    assert eval deeper(a: [["x": [5]]]) == [5]
+    assert eval field(a: [Quote(bid: 1.5, ask: 2.0)]) == [1.5]
+    assert eval pair(a: [(7, "x")]) == [7]
+    assert eval null_at(a: [_, null, [1, 2]], t: [1, 2, 3]) == [-1, 0, 2]
+}
+test captured_parts {
+    assert eval first_in_of(x: [_, 1.0, 2.0], t: [1, 2, 3]) == [-1.0, 1.0, 1.0]
+    assert eval position_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 2]
+    assert eval deep_in(a: [_, ["x": ["y": 4]]], t: [1, 2]) == [-1, 4]
+    assert eval field_in(a: [_, Quote(bid: 1.5, ask: 2.0)], t: [1, 2]) == [-1.0, 1.5]
+    assert eval pair_in(a: [_, (7, "x")], t: [1, 2]) == [-1, 7]
+    assert eval whole_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 3]
+    assert eval position_in(t: [1]) == [-1]
+    assert eval nested_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 2]
+    assert eval null_in(a: [_, null, [1, 2]], t: [1, 2, 3]) == [-1, 0, 2]
+}

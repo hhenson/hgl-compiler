@@ -669,7 +669,12 @@ fn core_format_and_write_run_on_the_sdk() {
 
 /// Run one case directly so its process streams and result file can
 /// be checked independently.
-fn run_test_case(kept: &Path, results: &Path, module: &str, case: &str) -> std::process::Output {
+pub(super) fn run_test_case(
+    kept: &Path,
+    results: &Path,
+    module: &str,
+    case: &str,
+) -> std::process::Output {
     let name = module.replace('.', "-");
     let executable = kept
         .join("bin")
@@ -711,7 +716,7 @@ fn core_differences(file: &str) -> Vec<String> {
         .collect()
 }
 
-/// DBG-1 to DBG-6, DBG-8 and DBG-9: the value, graph and trigger candidates
+/// DBG-1 to DBG-9: the value, graph and trigger candidates
 /// write the lines Core records for its cases, byte for byte, outside the
 /// host's records.
 #[test]

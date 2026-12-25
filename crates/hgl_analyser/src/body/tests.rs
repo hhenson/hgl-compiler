@@ -52,6 +52,8 @@ fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
     );
     let root = tree.syntax();
     let mut parsed = ParsedFile::new(file, &tree);
+    // As the driver marks them: Core's own source is not warned of.
+    parsed.compiler_supplied = name.starts_with("<core>/");
     parsed.examples = parse_examples(sources, file, &root, Limits::default(), &mut diagnostics);
     parsed
 }
@@ -74,7 +76,9 @@ pub(crate) fn analyse_files(
                 Limits::default(),
                 diagnostics,
             );
-            ParsedFile::new(file, &tree)
+            let mut parsed = ParsedFile::new(file, &tree);
+            parsed.compiler_supplied = sources.file(file).name().starts_with("<core>/");
+            parsed
         })
         .collect();
     crate::analyse(&parsed, diagnostics)
@@ -2431,7 +2435,11 @@ pub(crate) fn analyse_with_core<R: Send + 'static>(
             trees.push((file, tree));
             let parsed: Vec<_> = trees
                 .iter()
-                .map(|(file, tree)| ParsedFile::new(*file, tree))
+                .map(|(file, tree)| {
+                    let mut parsed = ParsedFile::new(*file, tree);
+                    parsed.compiler_supplied = sources.file(*file).name().starts_with("<core>/");
+                    parsed
+                })
                 .collect();
             reset();
             analyse(&parsed, &mut diagnostics);
