@@ -179,7 +179,7 @@ A tick, by the members it reaches (median, microseconds):
   blocks here, so one block for each member, as `scale.md` has it, matters more for `mesh` than any part of its order.
 - **hgraph's cost follows all that lies below the members reached.** Before a member runs, hgraph offers everything it reads,
   directly or not, and binds its inputs again (`materialize_mesh_evaluation_order`, read and sampled). Under a firm total that
-  is the whole mesh on every tick. It is reported as an issue of hgraph.
+  is the whole mesh on every tick. This is hgraph#2656.
 - A steady tick allocates nothing in the trial.
 - "Reached" counts ids by their edges. Up to a third of them do not live, since the firm does not need them.
 
