@@ -9,7 +9,9 @@ use std::marker::PhantomData;
 
 use crate::hints::{Hint, Hints};
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
+use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
+use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -59,6 +61,9 @@ pub struct Cx<'r> {
     /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
     run: Option<(InstanceId, &'r mut Hints)>,
+    /// The member that the graph is of its host, and the wants of all of these.
+    /// `None` for a graph that is in no other.
+    host: Option<(u32, &'r mut Wants)>,
 }
 
 impl<'r> Cx<'r> {
@@ -84,7 +89,22 @@ impl<'r> Cx<'r> {
             woken: false,
             in_cycle: false,
             run: None,
+            host: None,
         }
+    }
+
+    /// The same for a member, which can ask its host for keys.
+    pub(crate) fn wanting(self, member: u32, wants: &'r mut Wants) -> Self {
+        let host = Some((member, wants));
+        Cx { host, ..self }
+    }
+
+    /// From now on the node whose body runs hears of `wanted` and of no other
+    /// key that it asked for with `want`: its host makes it due.
+    pub(crate) fn want(&mut self, want: &mut Want, wanted: Option<Wanted>) {
+        let node = self.node;
+        let (member, wants) = self.host.as_mut().expect("a member runs in its host");
+        wants.set(*member, node, want, wanted);
     }
 
     /// Adds a hint for the node whose body ran.
@@ -183,8 +203,8 @@ pub trait Piece: Stored + Sized {
 /// type. `[T; N]` cannot stand here, as an array may be [`Stored`] itself.
 pub struct Parts<T, const N: usize>(PhantomData<fn(T) -> T>);
 
-/// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`] or
-/// [`Parts`]. No other type can implement it.
+/// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`],
+/// [`Parts`], [`Named`] or [`Keyed`]. No other type can implement it.
 pub trait Inputs: sealed::Sealed {
     /// The views that [`Piece::run`] is given, one for each input.
     type Views<'c>;
@@ -227,7 +247,11 @@ impl<'a, 'c> Reader<'a, 'c> {
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
-    use super::{Edges, In, Link, Parts, Reader, Sources, Stored, Wire};
+    use super::{
+        Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
+        Stored, Wire,
+    };
+    use crate::dict::Dict;
 
     pub trait Sealed {}
 
@@ -278,6 +302,42 @@ mod sealed {
 
         fn view<'c>(links: &[Link<T>; N], reader: Reader<'_, 'c>) -> [In<'c, T>; N] {
             links.map(|link| reader.view(link))
+        }
+    }
+
+    impl<T: Stored> Input for Named<T> {
+        type View<'c> = Named<T>;
+        type Wire = Wire<T>;
+        type Links = NamedLink<T>;
+
+        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+            to.add_named(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> NamedLink<T> {
+            from.named()
+        }
+
+        fn view<'c>(link: &NamedLink<T>, reader: Reader<'_, 'c>) -> Named<T> {
+            link.view(reader.lower, reader.now)
+        }
+    }
+
+    impl<T: Stored> Input for Keyed<T> {
+        type View<'c> = KeyedIn<'c, T>;
+        type Wire = Wire<Dict<T>>;
+        type Links = KeyedLink<T>;
+
+        fn wire(wire: Wire<Dict<T>>, to: &mut Edges<'_>) {
+            to.add_keyed(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> KeyedLink<T> {
+            from.keyed()
+        }
+
+        fn view<'c>(link: &KeyedLink<T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, T> {
+            link.view(reader.lower, reader.now)
         }
     }
 }

@@ -11,9 +11,9 @@
 //! again: once the queue has grown, it allocates nothing.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
-use std::hash::{BuildHasherDefault, DefaultHasher};
+use std::collections::BinaryHeap;
 
+use crate::numbers::ByNumber;
 use crate::sched::InstanceId;
 use crate::views::Time;
 use crate::wakes::Found;
@@ -39,8 +39,8 @@ pub(crate) struct Hints {
     /// The times that have a hint, each once, the first on top.
     times: BinaryHeap<Reverse<Time>>,
     /// The first entry of each of these times. It is only looked up and never
-    /// walked, and its hash has a constant seed.
-    lists: HashMap<Time, u32, BuildHasherDefault<DefaultHasher>>,
+    /// walked.
+    lists: ByNumber<Time, u32>,
     /// The time looked up last, with its first entry. Most hints of a burst
     /// find it here.
     last: Option<(Time, u32)>,
@@ -54,7 +54,7 @@ impl Hints {
     pub(crate) fn new() -> Self {
         Hints {
             times: BinaryHeap::new(),
-            lists: HashMap::default(),
+            lists: ByNumber::default(),
             last: None,
             entries: Vec::new(),
             free: NONE,
