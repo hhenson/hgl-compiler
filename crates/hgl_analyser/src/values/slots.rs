@@ -56,6 +56,15 @@ impl Assigned {
     }
 }
 
+/// Whether a call that gives this parameter nothing is rejected.
+///
+/// UNIT-8: "A parameter whose type is written `T?` needs no default to be
+/// omitted." "A `var` parameter is the exception: it is always given,
+/// whatever its type" (FN-15).
+pub(super) fn must_be_given(parameter: &Parameter) -> bool {
+    parameter.var || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_))
+}
+
 /// What an argument may be given to: a parameter of a function, or a
 /// field of a struct.
 pub(super) struct Slot<'a> {

@@ -546,6 +546,31 @@ void invalidated(const O& child) {
     }
 }
 
+/// END-4, END-10, TIME-10: `child`, a dictionary's entry or a list's position,
+/// is about to leave its collection. Clear it and all it holds first. hgraph
+/// keeps the output of a dropped child readable until the cycle ends and tells
+/// no reader, so an ordinary reader that a saved reference bound to it would
+/// use the dropped value in that cycle. The clear wakes that reader, once. The
+/// reference itself is not written, and a `ref` follower stays quiet.
+void withdraw_leaving(const hgraph::TSOutputView& child);
+
+/// `withdraw_leaving` of the entry of `key`, where `dictionary` holds it.
+void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
+
+/// Drops the positions of the growing `list` from `size` on, and clears them for
+/// the readers of a saved reference, as `withdraw_leaving` does an entry. One that
+/// is an empty collection is dropped without that.
+void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
+
+/// Takes back what `withdraw_tail` did to `part`, a position that the list gives
+/// again in the evaluation that dropped it. `renewed` then clears what it held
+/// and tells the list of the loss, as it does for any other (TIME-7).
+void revived(const hgraph::TSOutputView& part);
+
+/// `withdraw_leaving` of what `target` holds, at any depth, and `source`, whose
+/// delta it is given next, no longer has. hgraph's `forward_delta` drops it.
+void withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 /// Clears what `part` still holds of a position or an entry that was dropped
 /// and is given again in one evaluation (TIME-7: it is a new one). hgraph's
 /// `invalidate` leaves alone a fixed list that is not valid, though a growing
@@ -653,8 +678,10 @@ struct parts<hgraph::TSL<C, N>> {
 template <class O>
 void resized(const O& out, std::size_t size) {
     const std::size_t held = out.size();
+    withdraw_tail(out.base(), size);
     out.resize(size);
     for (std::size_t index = held; index < size; ++index) {
+        revived(out.base().indexed_child_at(index));
         renewed_child(out[index]);
     }
 }

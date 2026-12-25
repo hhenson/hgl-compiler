@@ -194,6 +194,69 @@ std::optional<hgraph::SwitchBranchGraph> deferred_build_branch(std::string_view 
     return branch;
 }
 
+using SavedBook = hgraph::TSD<i64, TS<i64>>;
+using SavedBooks = hgraph::TSL<SavedBook>;
+
+/// A list of one book, which holds `key`.
+struct OneBook {
+    static constexpr auto name = "test::one_book";
+
+    static void eval(hgraph::In<"key", TS<i64>> key, hgraph::Out<SavedBooks> out) {
+        out.resize(1);
+        out[0].set(key.value(), i64{10});
+    }
+};
+
+/// The books that `pick` names.
+struct PickBooks {
+    static constexpr auto name = "test::pick_books";
+
+    static void eval(hgraph::In<"pick", TS<i64>> pick,
+                     hgraph::In<"left", SavedBooks, hgraph::InputActivity::Passive> left,
+                     hgraph::In<"right", SavedBooks, hgraph::InputActivity::Passive> right,
+                     hgraph::Out<hgraph::REF<SavedBooks>> out) {
+        out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
+    }
+};
+
+/// A saved reference to the entry 1 of the first book.
+struct SaveEntry {
+    static constexpr auto name = "test::save_entry";
+
+    static void eval(hgraph::In<"once", TS<i64>>,
+                     hgraph::In<"books", SavedBooks, hgraph::InputActivity::Passive> books,
+                     hgraph::Out<hgraph::REF<TS<i64>>> out) {
+        const hgraph::Value key{i64{1}};
+        const auto book = books.base().indexed_child_at(0);
+        out.set(book.as_dict().at(key.view()).reference());
+    }
+};
+
+std::vector<bool> saved_entry_seen;
+
+struct ReadSaved {
+    static constexpr auto name = "test::read_saved";
+
+    static void eval(hgraph::In<"price", TS<i64>, hgraph::InputValidity::Unchecked> price) {
+        saved_entry_seen.push_back(price.valid());
+    }
+};
+
+TEST_CASE("a child's own result clears what a moved source no longer has, at any depth (END-10, TIME-10, CTRL-2)") {
+    saved_entry_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime from) {
+        const auto replayed = [&](const Dense<i64>& values) {
+            return hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(values, from));
+        };
+        const auto left = hgraph::wire<OneBook>(wiring, replayed({1})).as<SavedBooks>();
+        const auto right = hgraph::wire<OneBook>(wiring, replayed({2})).as<SavedBooks>();
+        const auto picked = hgraph::wire<PickBooks>(wiring, replayed({1, 2}), left, right).as<SavedBooks>();
+        const auto own = hglrt::selected_child_result(wiring, picked);
+        hgraph::wire<ReadSaved>(wiring, hgraph::wire<SaveEntry>(wiring, replayed({1}), own).as<TS<i64>>());
+    });
+    CHECK(saved_entry_seen == std::vector<bool>{true, false});
+}
+
 } // namespace
 
 TEST_CASE("the branch of no `else` never ticks, and a branch selected again starts fresh (CTRL-2, CTRL-3)") {

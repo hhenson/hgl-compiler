@@ -27,3 +27,6 @@ integration_test live {
     bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}
     let seen = run{length: 500ms} prices()
 }
+
+native fn paced(price: f64) -> f64
+native const fn age<T>(input: endpoint<T>) -> duration

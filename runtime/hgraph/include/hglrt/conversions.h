@@ -45,6 +45,15 @@ constexpr EnumNames<Rounding, 6> hgl_enum(Rounding) noexcept {
              {Rounding::half_down, "half_down"}}};
 }
 
+/// The members of core's enum `ByteOrder` (OPS-8), in its order: which octet
+/// of a whole number comes first.
+enum class ByteOrder { big, little };
+
+/// The names of core's `ByteOrder` (values.h, `EnumNames`).
+constexpr EnumNames<ByteOrder, 2> hgl_enum(ByteOrder) noexcept {
+    return {"core::ByteOrder", {{ByteOrder::big, "big"}, {ByteOrder::little, "little"}}};
+}
+
 /// The members of core's enum `InvalidPolicy` (OPS-8), in its order: what a
 /// conversion that fails does.
 enum class InvalidPolicy { error, fail };
@@ -255,6 +264,21 @@ detail::converted<str, invalid> convert_bytes(const bytes& value,
     static_assert(std::same_as<To, str>, "OPS-4: bytes convert to a str");
     return detail::outcome<str, invalid>(detail::decoded(value), where);
 }
+
+/// `int_in_bytes(data: bytes, order: ByteOrder, signed: bool) -> result<i64, error>`
+/// (OPS-6, OPS-7, OPS-8): the integer the 1 to 8 octets of `data` hold, in
+/// `order` and two's complement where `is_signed` is true. Reads directly from
+/// the blocks of `data` without joining them; fails with `convert.invalid`
+/// where `data` is empty or longer than 8 octets, or where 8 unsigned octets
+/// hold a number outside `i64`.
+result<i64> fn_int_in_bytes(const bytes& data, ByteOrder order, bool is_signed);
+
+/// `bytes_of_int(value: i64, size: i64, order: ByteOrder, signed: bool) -> result<bytes, error>`
+/// (OPS-6, OPS-7, OPS-8): `value` written in `size` octets (1 to 8), in `order`
+/// and two's complement where `is_signed` is true. Fails with `convert.invalid`
+/// where `size` is outside 1 to 8, `value` is below zero with `is_signed`
+/// false, or `value` does not fit in `size` octets.
+result<bytes> fn_bytes_of_int(i64 value, i64 size, ByteOrder order, bool is_signed);
 
 /// TYPE-7, OPS-6: an enum converts to the member's name or signed number.
 template <class To, class E>

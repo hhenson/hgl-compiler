@@ -1096,6 +1096,13 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
+        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
+        // be a list, a dictionary or a tuple.
+        if callable.is_none()
+            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
+        {
+            return Some(read);
+        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -2011,7 +2018,7 @@ impl<'a> Typer<'a> {
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
         if super::shared_packs::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
-            crate::pack_types::tuple_element(self.env.program, &pack.types, index)
+            super::pack_lengths::tuple_element(self.env.program, &pack.types, index)
         } else {
             pack.types.get(index).cloned()
         }

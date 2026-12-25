@@ -1118,13 +1118,12 @@ impl Emitter<'_> {
     /// beside its definition (`composites`), where hgraph holds it as a
     /// nominal bundle: `hgraph::native_bundle` of it, its nominal schema
     /// (its module's path and its name) with each field's type, and its
-    /// members; and `hglrt::type_named` of it and of its delta, by which
-    /// the library names it, a list of it among them (values.h).
+    /// members. Nothing where a field has no form in a bundle; its name
+    /// ([`Self::type_named_traits`]) does not wait for one.
     pub(super) fn bundle_traits(
         &self,
         index: usize,
         qualified: &str,
-        delta: &str,
         specialized: &str,
         parameters: &[String],
         queries: &[ConstantValue],
@@ -1212,27 +1211,21 @@ impl Emitter<'_> {
             names::string(namespace),
             fields.join(", ")
         );
-        let mut text = format!(
+        format!(
             "// TYPE-9: `{name}` as hgraph's nominal bundle, its fields as `fields` names them.\n\
              {specialized}struct hgraph::native_bundle<{qualified}>\n{{\n\
              {INDENT}using schema = {schema};\n\
              {INDENT}static constexpr auto members = ::{ns}::fields<{qualified}>::members;\n}};\n"
-        );
-        text.push_str(&self.type_named_traits(
-            index,
-            qualified,
-            Some(delta),
-            specialized,
-            parameters,
-        ));
-        text
+        )
     }
 
     /// `hglrt::type_named` of the struct `index`, and of its delta where
     /// `delta` names it (values.h): its name, its fields' names and
     /// whether it is a delta, by which the library writes a value of it
-    /// (`text_of`). A struct that holds itself (TYPE-6) has no delta, so
-    /// no delta entry.
+    /// (`text_of`) and names a type that holds it: `atomic<list<S>>` is
+    /// registered with hgraph by that name (TYPE-9), whether or not `S` has
+    /// a bundle of its own ([`Self::bundle_traits`]). A struct that holds
+    /// itself (TYPE-6) has no delta, so no delta entry.
     pub(super) fn type_named_traits(
         &self,
         index: usize,
@@ -1246,12 +1239,6 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        let is_abstract = inherited(program, self.module, index);
-        if (!is_abstract && read.parents.is_empty() && read.members.is_empty())
-            || !bundle_generics(&read.generics)
-        {
-            return String::new();
-        }
         let declaration = &declared.declarations[index];
         let hgl_name =
             declared.qualified_declaration_name(&declaration.name, declaration.test_owner);
@@ -1275,7 +1262,11 @@ impl Emitter<'_> {
                     GenericKind::Plain | GenericKind::Type => {
                         format!("::{ns}::type_arg<{param_name}>")
                     }
-                    GenericKind::Pack { .. } => unreachable!(),
+                    // GEN-10: `Ts_...`, each of the pack's types in turn.
+                    GenericKind::Pack { .. } => {
+                        let pack = param_name.trim_end_matches("...");
+                        format!("::{ns}::type_arg<{pack}>...")
+                    }
                 })
                 .collect()
         } else {

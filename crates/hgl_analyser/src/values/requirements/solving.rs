@@ -825,7 +825,7 @@ impl<'a> Typer<'a> {
                 }
                 hir::Answer::Unread
             }
-            Some(Answered::Unmet) | None => hir::Answer::Unread,
+            Some(Answered::StatedOfMember | Answered::Unmet) | None => hir::Answer::Unread,
         }
     }
 
@@ -1489,7 +1489,7 @@ impl<'a> Typer<'a> {
             // not say the bare `window(T)`, which asks for the
             // operator's default, is callable.
             let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
-            let stated = self.requirements().into_iter().find(|requirement| {
+            let states = |requirement: &Requirement| {
                 requirement.operator == operator
                     // GEN-7b, condition 6: known only from a requirement
                     // with the same options. Which kind of candidate the
@@ -1507,9 +1507,14 @@ impl<'a> Typer<'a> {
                             .is_none_or(|asked| self.admits(asked, &stated)),
                         None => false,
                     }
-            });
-            if let Some(stated) = stated {
+            };
+            if let Some(stated) = self.requirements().iter().find(|one| states(one)) {
                 return Some(Answered::Stated(stated.index));
+            }
+            let named: Vec<_> = types.iter().copied().chain(result).collect();
+            if self.member_requirements(&named).iter().any(states) {
+                self.solver.note_provisional();
+                return Some(Answered::StatedOfMember);
             }
         }
         // GEN-16b: a graph's requirement asks for a candidate of either

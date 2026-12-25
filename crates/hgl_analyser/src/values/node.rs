@@ -570,7 +570,7 @@ impl<'a> Typer<'a> {
             self.flow.set_input_woken(subscribes && !record.scheduled);
         }
         let reported = self.results.diagnostics.len();
-        let condition = header.map(|condition| self.condition(&condition));
+        let condition = header.map(|condition| self.header_condition(&condition));
         // A header that is itself rejected says nothing sure of what it
         // admits: the reads in its body are then not judged (ERR-9).
         let rejected = self.results.diagnostics.len() != reported;
@@ -653,11 +653,17 @@ impl<'a> Typer<'a> {
     fn header_requires(&mut self, header: &SourceUse) -> hir::Header {
         let rereads = self.rereads;
         let mark = self.mark();
-        let probe = self.condition(header);
+        let probe = self.header_condition(header);
         let record = self.header_of(Some(&probe));
         self.take_back(mark, false);
         self.rereads = rereads;
         record
+    }
+
+    /// The condition of a `when`, whose Boolean symbols join the forms of
+    /// the header and select no candidate (TIME-3).
+    fn header_condition(&mut self, header: &SourceUse) -> Expr {
+        self.with_position(Modes::HEADER, true, |typer| typer.condition(header))
     }
 
     /// Holds the temporal inputs among `required`, what a `when`

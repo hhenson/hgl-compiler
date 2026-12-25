@@ -387,6 +387,7 @@ void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
     case Kind::keyed: deliver_entries(far, crossing); return;
     case Kind::indexed:
         if (crossing.size.has_value()) {
+            hglrt::detail::withdraw_tail(far, static_cast<std::size_t>(*crossing.size));
             far.as_list().resize(*crossing.size);
         }
         for (const auto& [index, child] : crossing.parts) {

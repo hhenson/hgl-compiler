@@ -4,7 +4,6 @@ module sheet.not_yet_checked
 # be taken fails here, and its row of the page is then corrected.
 
 # expect-error(parse, "syntax.expected_token")
-# expect-error(name, "name.unknown")
 # expect-error(parse, "syntax.expected_token")
 fn quiet(c: bool, a: i64, b: i64) -> i64 => if{tick_on_change: false} c { a } else { b }
 
@@ -35,3 +34,31 @@ test assignments {
 # `log` is to come with a standard library, which is not written.
 # expect-error(name, "name.unknown")
 const fn decades(value: f64) -> f64 => log{base: 10}(value)
+
+# Core's rules for these are agreed, and its source does not declare them.
+# expect-error(name, "name.unknown")
+const fn entries(sizes: list<i64>) -> i64 => len(sizes)
+# expect-error(operator, "operator.no_candidate")
+const fn holds(book: dict<str, i64>) -> bool => has(book, "a")
+const fn shorter(book: dict<str, i64>) -> dict<str, i64> {
+    var next = book
+    # expect-error(name, "name.unknown")
+    remove(next, "a")
+    return next
+}
+# expect-error(operator, "operator.no_candidate")
+const fn joined(sizes: list<i64>, more: list<i64>) -> list<i64> => sizes + more
+# expect-error(operator, "operator.no_candidate")
+const fn fewer(sizes: set<i64>, gone: set<i64>) -> set<i64> => sizes - gone
+# expect-error(name, "name.unknown")
+const fn root(value: f64) -> f64 => sqrt(value)
+# expect-error(name, "name.unknown")
+const fn last_day(day: date) -> date => end_of_month(day)
+
+# ERR-8, agreed after the pinned specification: no new part after a failure.
+fn ended(value: i64) -> i64 {
+    # expect-error(name, "argument.unknown")
+    # expect-error(name, "argument.unknown")
+    let seen = capture{restart: false}(beats, value)
+    return seen.value
+}

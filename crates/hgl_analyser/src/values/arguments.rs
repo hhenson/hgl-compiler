@@ -338,6 +338,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(_, slot)| slot.takes_position())
+                // FN-18: a position after the function is the function's
+                // own, and keeps no later parameter from the braces.
+                .take_while(|(index, _)| function.is_none_or(|function| *index <= function))
                 .take(positional)
                 .last()
                 .map(|(index, _)| index)
@@ -553,11 +556,7 @@ impl<'a> Typer<'a> {
                         index + 1
                     )
                 } else {
-                    format!(
-                        "`{}` is given no `{}`, a {what} with no default",
-                        callee.text.as_ref(),
-                        slot.name
-                    )
+                    given_none(callee, slot.name, what)
                 };
                 self.results.diagnostics.emit(error(
                     Category::Type,
@@ -1278,4 +1277,12 @@ impl<'a> Typer<'a> {
             widened: false,
         }
     }
+}
+
+/// The message for a parameter or field that a call leaves with nothing.
+pub(super) fn given_none(callee: &TokenSite, name: &str, what: &str) -> String {
+    format!(
+        "`{}` is given no `{name}`, a {what} with no default",
+        callee.text.as_ref()
+    )
 }

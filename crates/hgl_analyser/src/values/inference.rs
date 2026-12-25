@@ -13,7 +13,9 @@ use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, pack_and_callback};
-use super::fit::{not_null, nullable, open, placed, whole};
+use super::fit::{
+    display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
+};
 use super::forms::Taken;
 use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
@@ -2776,6 +2778,9 @@ impl<'a> Typer<'a> {
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
         let slot = &place.slot;
+        if self.results.diagnostics.len() == reported {
+            self.report_resized_list(placing, pattern, slot, &argument.value);
+        }
         if placing.settled && forwarded.is_none() {
             let decided = (
                 &placing.pack_types,
@@ -2834,6 +2839,43 @@ impl<'a> Typer<'a> {
         argument
     }
 
+    /// GEN-2b, condition 3: reports `value`, a list of a fixed size, in the
+    /// place `slot` that an earlier argument decided as a list of none.
+    fn report_resized_list(
+        &mut self,
+        placing: &Placing,
+        pattern: &Type,
+        slot: &Slot,
+        value: &Expr,
+    ) {
+        let learned = placing.learned;
+        if !resized_list(
+            pattern,
+            &value.ty,
+            placing.places.generics,
+            &learned.by_argument,
+            &learned.found,
+        ) {
+            return;
+        }
+        let (actual, decided) = (display_sized_type(&value.ty), display_sized_type(&slot.ty));
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                value.at,
+                format!(
+                    "this is `{actual}`, and the parameter `{}` is `{decided}`",
+                    slot.name
+                ),
+                "GEN-2b",
+            )
+            .with_note(
+                "an earlier argument decided this type, and it takes no list of another size",
+            ),
+        );
+    }
+
     /// The type that a type pack, written by the call or settled, gives the
     /// argument at `position`, whose place is `index`. `None` where the
     /// place is no such pack's or nothing gives it one.
@@ -2856,7 +2898,7 @@ impl<'a> Typer<'a> {
                     i64::try_from(position)
                         .ok()
                         .and_then(|position| {
-                            crate::pack_types::tuple_element(program, types, position)
+                            super::pack_lengths::tuple_element(program, types, position)
                         })
                         .unwrap_or(Type::Unknown),
                 )
@@ -4413,6 +4455,25 @@ pub(super) fn widening_input<'t>(
         }
         _ => bare_parameter(pattern, generics).map(|generic| (generic, actual)),
     }
+}
+
+/// GEN-2b, condition 3: true where an argument decided the parameter at
+/// `pattern` as a list of no fixed size and `actual` gives it one of a
+/// fixed size. "A parameter an argument decided as a list takes no list of
+/// another size", though a declared `list<V>` takes a list of any
+/// (TYPE-10). The other way round is no fit already.
+pub(super) fn resized_list(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    by_argument: &[bool],
+    found: &[Option<Argument>],
+) -> bool {
+    widening_input(pattern, actual, generics).is_some_and(|(generic, actual)| {
+        by_argument[generic]
+            && matches!(&found[generic], Some(Argument::Type(decided))
+                if fixed_list_for_unsized(decided, actual))
+    })
 }
 
 /// GEN-2b, GEN-2e: true where the argument at `pattern` is read early only

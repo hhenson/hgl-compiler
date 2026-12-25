@@ -5,7 +5,7 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use super::arguments::applies;
+use super::arguments::{applies, given_none};
 use super::held::holds_trace;
 use super::held::{atomic_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
@@ -37,7 +37,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes, null_is_omission, present, takes_any_size};
+use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
@@ -562,6 +562,14 @@ impl<'a> Typer<'a> {
         // GEN-19: with a constant name, core's `getattr_` is the read
         // `x.name`, whatever candidates the operator has.
         if let Some(read) = self.constant_member_read(
+            self.env.program.operand_use(node.owner, node.used),
+            (module, declarations),
+        ) {
+            return read;
+        }
+        // GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
+        // tuple is the read `x[k]`.
+        if let Some(read) = self.written_index_read(
             self.env.program.operand_use(node.owner, node.used),
             (module, declarations),
         ) {
@@ -1358,6 +1366,85 @@ impl<'a> Typer<'a> {
         result
     }
 
+    /// A call that gives on a pack whose entries only an instance supplies
+    /// (FN-19), `None` where the call can be read now. What the call leaves
+    /// with nothing whatever the pack holds is reported here (FN-18).
+    fn defer_function_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+        expected: Option<&Type>,
+        given: Option<&CallArguments>,
+    ) -> Option<(ExprKind, Type)> {
+        let result = match &self.env.program.modules[module].details[declaration] {
+            Detail::Callable(signature) => signature.result.as_ref(),
+            _ => None,
+        };
+        let reported = self.results.diagnostics.len();
+        let call = self.defer_pack_call_with(list, result, expected, |typer| {
+            let evaluating = typer.modes.take_eval();
+            typer
+                .call_function_with(
+                    name,
+                    list,
+                    (module, declaration),
+                    expected,
+                    given,
+                    (evaluating, false),
+                )
+                .0
+        })?;
+        if self.results.diagnostics.len() == reported {
+            self.check_unreached_parameters(name, list, (module, declaration));
+        }
+        Some(call)
+    }
+
+    /// FN-18, FN-19b: a call that gives on a pack is checked once an
+    /// instance supplies the pack's entries. A parameter that no entry can
+    /// reach is left with nothing in every instance, and is reported where
+    /// the call is written, as the instance would report it (EXPR-2).
+    ///
+    /// FN-4: in composition the entries may decide which definition of a
+    /// pair the call takes, so one of a pair is reported only where neither
+    /// definition is given it. What one alone lacks is the instance's to say.
+    fn check_unreached_parameters(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) {
+        let mut missing = self.unreached_parameters(list, (module, declaration));
+        if missing.is_empty() {
+            return;
+        }
+        if self.modes.graph() {
+            let declared = &self.env.program.modules[module].declarations;
+            let named: Vec<usize> = (0..declared.len())
+                .filter(|&index| declared[index].name == declared[declaration].name)
+                .collect();
+            if let (Some(value), Some(temporal)) = function_pair(self.env.program, module, &named) {
+                let other = if value == declaration {
+                    temporal
+                } else {
+                    value
+                };
+                let lacks = self.unreached_parameters(list, (module, other));
+                missing.retain(|parameter| lacks.contains(parameter));
+            }
+        }
+        for parameter in missing {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::ARGUMENT_MISSING,
+                Location::new(self.env.file, name.span),
+                given_none(name, parameter, Takes::Parameters.noun()),
+                "EXPR-2",
+            ));
+        }
+    }
+
     /// A call of the value function `declaration` of `module`.
     /// `given` is the generic arguments the call writes, when it writes
     /// them.
@@ -1387,10 +1474,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
-        let result = match &self.env.program.modules[module].details[declaration] {
-            Detail::Callable(signature) => signature.result.as_ref(),
-            _ => None,
-        };
         let target = &self.env.program.modules[module].declarations[declaration];
         let reads_activity = Some(module) == self.env.program.core()
             && target.kind == DeclarationKind::NativeFunction(Role::Value)
@@ -1404,19 +1487,9 @@ impl<'a> Typer<'a> {
         {
             return query;
         }
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            let evaluating = typer.modes.take_eval();
-            typer
-                .call_function_with(
-                    name,
-                    list,
-                    (module, declaration),
-                    expected,
-                    given,
-                    (evaluating, false),
-                )
-                .0
-        }) {
+        if let Some(call) =
+            self.defer_function_call(name, list, (module, declaration), expected, given)
+        {
             return call;
         }
         // TIME-9: "`removed_value` of a window that is `out` or a place in it
@@ -1598,13 +1671,6 @@ impl<'a> Typer<'a> {
             .iter()
             .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
         let explicit = self.explicit_generics(name, signature, list, given);
-        let required = |parameter: &crate::types::Parameter| {
-            // UNIT-8: "A parameter whose type is written `T?` needs no
-            // default to be omitted."
-            // "A `var` parameter is the exception: it is always
-            // given, whatever its type" (FN-15).
-            parameter.var || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_))
-        };
         let enclosing = &self.env.signature.generics;
         let read_pack_bounds = |parameter: &Parameter, written: Option<&hir::TypePackArgument>| {
             call_pack_bounds(parameter, generics, written, enclosing, program)
@@ -1633,7 +1699,7 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: taken(parameter, known(&parameter.ty)),
-                    required: required(parameter),
+                    required: must_be_given(parameter),
                     pack: parameter.pack,
                     pack_bounds: read_pack_bounds(parameter, None).0,
                     written_out: None,
@@ -1745,7 +1811,7 @@ impl<'a> Typer<'a> {
                     Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
                 },
-                required: required(parameter),
+                required: must_be_given(parameter),
                 pack: parameter.pack,
                 pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()).0,
                 written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,

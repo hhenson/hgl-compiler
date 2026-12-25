@@ -360,6 +360,7 @@ TEST_CASE("an enum's value is its member, named as the language writes it (TYPE-
     CHECK(text_of(CmpResult::unordered) == "CmpResult.unordered");
     CHECK(text_of(hglrt::ZeroPolicy::nan) == "ZeroPolicy.nan");
     CHECK(text_of(hglrt::Rounding::half_even) == "Rounding.half_even");
+    CHECK(text_of(hglrt::ByteOrder::little) == "ByteOrder.little");
     CHECK(text_of(hglrt::InvalidPolicy::fail) == "InvalidPolicy.fail");
     CHECK(text_of(hglrt::LogLevel::warning) == "LogLevel.warning");
     CHECK(text_of(Side::sell) == "Side.sell");
@@ -372,6 +373,7 @@ TEST_CASE("an enum's value is its member, named as the language writes it (TYPE-
     CHECK(hglrt::type_name<Recorded<CmpResult>>() == "list<tuple<datetime, core::CmpResult>>");
     CHECK(hgraph::scalar_descriptor<list<hglrt::ZeroPolicy>>::value_meta() != nullptr);
     CHECK(hgraph::scalar_descriptor<list<hglrt::Rounding>>::value_meta() != nullptr);
+    CHECK(hgraph::scalar_descriptor<list<hglrt::ByteOrder>>::value_meta() != nullptr);
     CHECK(hgraph::scalar_descriptor<Recorded<hglrt::InvalidPolicy>>::value_meta() != nullptr);
     CHECK(hgraph::scalar_descriptor<list<hglrt::LogLevel>>::value_meta() != nullptr);
     CHECK(hgraph::scalar_descriptor<Recorded<Side>>::value_meta() != nullptr);

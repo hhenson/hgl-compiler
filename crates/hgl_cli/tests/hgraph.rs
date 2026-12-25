@@ -153,6 +153,8 @@ mod result_only;
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
 mod same_state;
+#[path = "hgraph/saved_entries.rs"]
+mod saved_entries;
 #[path = "hgraph/services.rs"]
 mod services;
 #[path = "hgraph/signal_inputs.rs"]
@@ -177,6 +179,8 @@ mod type_tests;
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]
 mod unbounded_source;
+#[path = "hgraph/unbundled_structs.rs"]
+mod unbundled_structs;
 #[path = "hgraph/value_code_forms.rs"]
 mod value_code_forms;
 #[path = "hgraph/var_places.rs"]
@@ -6885,6 +6889,30 @@ fn operator_configuration_runs_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// EXPR-10, EXPR-13, GEN-5g, GEN-19d, GEN-19e and OPS-2: a configured
+/// Boolean symbol in a graph, an index read by name, a written list beside
+/// a `T?` and one beside a decided list size reach the target (#2669).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn operator_symbols_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("operator_symbols");
+    let file = write(
+        &root,
+        "demo.operator_symbols.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.operator_symbols.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

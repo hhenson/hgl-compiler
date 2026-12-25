@@ -1,0 +1,10 @@
+module sheet.not_yet_member
+
+test a_member {
+    let sizes = [1, 2]
+    # expect-error(parse, "syntax.expected_token")
+    # expect-error(type, "type.mismatch")
+    # expect-error(name, "name.unknown")
+    # expect-error(parse, "syntax.expected_token")
+    assert 3 in sizes
+}
