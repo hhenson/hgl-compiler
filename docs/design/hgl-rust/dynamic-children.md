@@ -83,8 +83,8 @@ restored in one evaluation of the source: neither list runs; the member is woken
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
 - **Regions, not a block per branch.** Two regions of the largest branch's size, used alternately, as hgraph
-  (switch_node.cpp:543-549 (read)). One region only where no branch owns memory and none makes a collection, a tuple or a
-  struct as its result: nothing then waits for the drain, and the old bytes have no reader after the hooks. Otherwise a
+  (switch_node.cpp:543-549 (read)). One region only where no branch owns memory and the result is no collection, tuple or
+  struct: nothing then waits for the drain, and the old bytes have no reader after the hooks. Otherwise a
   reader still asks in the cycle of the flip what the old result held (CTRL-13, `references.md` 4.1). Own links are relative (`scale.md`), so a branch runs in either.
 - **A flip every cycle.** The region wanted is the one stopped a cycle ago. If its drain has not run, the host runs it
   before the image copy (bounded by one branch), as the table takes back a slot that awaits the drain.
@@ -127,7 +127,7 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 
 ## 5. `mesh` and recursion
 **`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
-the design leaves room for it. All of it is proposed, and nothing is built or run.
+the design leaves room for it. The architect has agreed it (25 December); nothing is built or run.
 
 What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
 and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes
@@ -140,8 +140,12 @@ What stays as it is, and why it can:
   a holder names `(slot, gen)`. So a change of rank rewrites no link, no plan and no frame, and moves no block.
 - **The order is the host's alone.** One routine of the host picks the next due member, by slot for a `map`. The order between
   a `map`'s members is promised to nobody, so no other code can have come to rely on it.
-- **The due word is the cursor.** A piece's bit is cleared when it runs. A walk that is left keeps the bits of the pieces not
-  yet run, and walking the member again goes on from there. Nothing else of a paused member must be saved.
+- **The due word is the cursor.** A piece's bit is cleared when it runs, and a piece that waits gets its bit back, or it would never
+  run again. A walk that is left keeps the bits of the pieces not yet run, and walking the member again goes on from there.
+- **A host inside a paused member needs more than the bits.** Where the member has a `map` or a `switch` inside, that host's
+  passes 1 and 2 have run and must not run again at the same time, or a key is counted twice; and what its pass 3 needs from
+  them must outlast the pause. The list of what the versions before `mesh` must keep to is comment 173307 on
+  hgl-compiler#3022; rows 8 and 9 are this point.
 - **A result of another member is an entry of the host's result column**, read through a designation and a resolver with a
   watch or a wanted key (`references.md`), as `d[k]` is.
 

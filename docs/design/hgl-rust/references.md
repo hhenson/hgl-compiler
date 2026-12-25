@@ -112,7 +112,7 @@ reader's link re-pointed when it changes, exact subscriber lists, no code inside
 Not suited to S: a collection or a window (the copy is by size); those readers resolve inline, with held bits (P).
 
 ### 4.1 What a reader held, at every depth
-**Proposed; not built.** CTRL-13 (`648.v1`) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
+**Agreed by the architect (25 December); not built.** CTRL-13 (`648.v1`) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
 with a `dict<str, Quote>` whose entry x stays but has no ask in the new target, the delta is x with `ask` removed. The prototype's
 readers hold a bit a key, which cannot say that. The old target as it is now cannot either: it can change or go in the same cycle.
 
@@ -130,9 +130,24 @@ readers hold a bit a key, which cannot say that. The old target as it is now can
   | stamp 0, or a loss before T | no |
   | a member of a set, or an entry that has no stamp of its own: held and not `added`, or `removed` | yes |
 
-  Two facts are new. (1) The mark "had no value before": the writer sets it at the end of its evaluation, where it still has the old
-  stamp (engine-core 3). It is read only beside a stamp T and written with it, so nothing clears it. Its place is open, since the slot word of a table is full. (2) A list keeps the size from before its last
-  change beside its size, so that `size_modified` is given only where the two differ.
+  `-T` is always "yes" because no writer leaves it on a child that had no value before its evaluation: the epilogue puts back the
+  stamp of a place that was invalid and ends invalid (engine-core 3).
+
+  Two facts are new:
+  1. **The mark "had no value before"** is the lowest bit of the stamp's own word, in every stamp. A mark in a table's slot word would
+     not be enough, even if that word had room: `Quote(bid: bid, ask: ask)` made in a graph has no storage, its children are the
+     outputs of separate nodes, so a plain scalar output needs the mark too. Stamps keep their order, and engine time in microseconds
+     leaves room for the bit. Only `In` and `Out` see it, so R1a does not wait for it: it comes with slice 3a, and 3b.1 uses it. The
+     writer sets it at the end of its evaluation, where it still has the old stamp. It is read only beside a stamp T and written with
+     it, so nothing clears it.
+  2. **A list keeps the size from before the evaluation** beside its size, not the one before its last change: one evaluation can
+     change the size twice. It is read only where the size's stamp is T, and `size_modified` is given only where the two sizes differ.
+     The stamps of a dropped tail stay until the drain, so what the tail held can still be read.
+- **The old side goes through references too.** With `let s = if a { p } else { q }` and `let r = if go { s } else { b }`, `a` and `go`
+  can flip in one cycle. Then `s` already designates its new branch when `r` asks what it held. So every reference on the way, an
+  entry of a `dict` among them, is read by its OLD designation if it moved in this cycle.
+- **A reader whose own instance started in this cycle held nothing.** A `map` member that starts in the cycle of a move reads the same
+  resolver as the others, but its delta removes nothing (CTRL-2).
 - **An old target that goes in the same cycle** is still there: nothing is freed inside a cycle, and its drops wait for the drain. This
   read has a door of its own, open only to the delta of a move: it takes a generation that is current or was ended in this very cycle,
   and refuses any older one. By the ordinary door the designation already names nothing. So a `switch` may reuse the region of the
@@ -142,6 +157,14 @@ readers hold a bit a key, which cannot say that. The old target as it is now can
   may never come.
 
 What was never held is not named, even if the new target loses it in that cycle. A first selection, and one after a loss, removes nothing.
+
+**Tests (4e.3 and 4e.4):**
+1. The two flips above: `a` and `go` flip in one cycle, and what `r` removes is counted from the branch that `s` designated before it.
+2. A `map` member that starts in the cycle of a move: its delta removes nothing, while that of a reader that was there does.
+3. A move away from a `Quote` made of two connections, one of which gets its first value in that cycle: that child was not held, so it
+   is not removed.
+4. A list that shrinks and grows in the cycle in which its reader leaves it: what is removed, and whether the size is given, go by the
+   list as it was before the cycle.
 
 ### 4.2 The runtime's own code: fixed wiring first, a weak designation as the fallback
 An HGL program cannot store a `ref` (TYPE-12). hgraph's first runtime, in Python, kept outputs in its global state: a context and a mesh
@@ -165,7 +188,7 @@ linked at assembly, or is a selection `d[k]` like any other, with its resolver, 
 | --- | --- | --- |
 | `mesh`, when it comes (dynamic-children 5) | Which member reads which is known only while the graph runs, and members come and go | Per edge the key of the member asked for, and its slot and generation |
 
-None is known in version 1. What such a place holds is a weak designation, and three things bind it (the mechanism [P], not built):
+None is known in version 1. What such a place holds is a weak designation, and three things bind it (the mechanism is agreed by the architect, not built):
 1. **Checked at each use.** It is a place and its generations, never an address and never a count that keeps the endpoint alive. The
    interface has one door, which compares every generation on the way and gives the endpoint or nothing. The fields are private, so
    there is no use without the check. The one other door is that of 4.1, for the cycle of a move, and it checks too.

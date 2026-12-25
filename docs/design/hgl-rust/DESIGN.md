@@ -1,7 +1,7 @@
 # hgl-rust: the design, from HGL source to a running process
 
 For whoever builds it; the studies beside it hold the proofs and the figures. Labels: **[D n]** decided by the owner
-(README, decision n); **[S]** settled by the architect (comments 170278 and 170601 on hgl-compiler#2929); **[P]**
+(README, decision n); **[S]** settled by the architect (comments 170278 and 170601 on hgl-compiler#2929, review of hgl-compiler#3020); **[P]**
 proposed; **[O Ak]**, **[O Ck]** answered by the owner, item k of OPEN.md part A or C. Each part gives first the **behaviour** a program can see (rules,
 and the test on both targets), then the **mechanism**. The behaviour binds; the mechanism is tuned to Rust and may
 change on a measurement [D 14]. A pattern of hgraph is kept for the behaviour it guarantees [D 13].
@@ -241,7 +241,7 @@ pack, record; Miri: a stale designation never reaches a new occupant.
   every reader. It holds what the reference named and showed, the watch on the target or the wanted key, and copies
   a value of 16 B or less into an ordinary endpoint: readers are plain, in any instance, and none registers. Larger
   values, collections and windows are read through. The delta after a move compares the new target with the old one as
-  it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [P].
+  it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [S].
 - A watch belongs to a resolver or a host: a head a slot and wanted keys by key in Sched, fired from the owner's
   epilogue, 24 B, dropped by generation when met.
 - The runtime's own code holds no designation of its own, and there is no registry of endpoints by name: services are linked
@@ -303,7 +303,7 @@ The host of a `capture` (comment 172936 on hgl-compiler#2929):
 | The start of a new part | In the host's turn, as `switch` starts a branch: fresh image, new generation, inputs sampled |
 | What wakes the host while the part is ended | A tick of any connection the part takes, also one it reads passively. The host joins those readers' lists at the end and leaves them at the new start, as for an input passivated at run time (section 8). A living part pays nothing for this |
 | `restart: false` | The host joins no list. Later input ticks evaluate nothing, and the part's memory may be freed, but for the result |
-| `.value` | It outlasts the part, so the host holds it, not the part's frame. The old value stays until the new part's result holds one. A collection or struct then ticks with the difference between the two, removed keys and children included (section 10). A window of a duration still loses values by age while the part is ended, so that wake is the host's |
+| `.value` | It outlasts the part, so the host holds it, not the part's frame. The old value stays until the new part's result holds one. A collection or struct then ticks with the difference between the two, removed keys and children included (section 10). A window of a duration still loses values by age while the part is ended, so that wake is the host's. Where the result is a reference to an endpoint of the part itself, such as `t["a"]` of a `t` made in it, the host takes over the value when the part ends, with no tick (the rule text follows in hgl_spec#652) |
 | `.error` | A cell of the host |
 | A failing `stop` | The other nodes still stop, then the run fails |
 
