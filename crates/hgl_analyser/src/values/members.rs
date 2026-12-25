@@ -318,6 +318,20 @@ fn index_base_shape(mut ty: &Type) -> &Type {
     ty
 }
 
+/// Unwraps transparent value wrappers (TYPE-9, TYPE-16, ERR-12, ERR-15)
+/// to the underlying payload type that decides whether a member read is
+/// valid.
+fn member_base_shape(mut ty: &Type) -> &Type {
+    while let Type::Atomic(payload)
+    | Type::Nullable(payload)
+    | Type::Result { value: payload, .. }
+    | Type::Delta(payload) = ty
+    {
+        ty = payload;
+    }
+    ty
+}
+
 impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
@@ -378,13 +392,19 @@ impl<'a> Typer<'a> {
             return self.captured(base, name, output);
         }
         let at = Location::new(self.env.file, name.span);
-        self.member_of(base, name.text.as_ref(), at)
+        self.member_of(base, name.text.as_ref(), at, Some((node.owner, node.used)))
     }
 
     /// `base.name` with `base` already read: the projection, or one left
     /// for the instance or the graph that settles its base. GEN-19: a
     /// `getattr_` call with a constant name reads through here as well.
-    pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+    pub(super) fn member_of(
+        &mut self,
+        base: Expr,
+        name: &str,
+        at: Location,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+    ) -> (ExprKind, Type) {
         let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
@@ -422,7 +442,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown,
             );
         }
-        self.member_value(base, name, at, variant_proven)
+        self.member_value(base, name, at, variant_proven, origin)
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -452,7 +472,58 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        Some(self.member_value(base.clone(), name, at, variant_proven))
+        Some(self.member_value(base.clone(), name, at, variant_proven, None))
+    }
+
+    /// GEN-7: a member read through a type parameter or pack member
+    /// resolves in each instance, where the concrete base supplies the
+    /// field and its type. Returns true when `ty` depends on a generic
+    /// parameter or pack member.
+    fn defer_dependent_member(
+        &self,
+        ty: &Type,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) -> bool {
+        if !matches!(
+            member_base_shape(ty),
+            Type::Parameter { .. } | Type::PackMember { .. }
+        ) {
+            return false;
+        }
+        if self.env.signature.generics.is_empty()
+            || !self.env.instance().is_empty()
+            || self.modes.reading_default()
+            || self.modes.type_query()
+        {
+            return true;
+        }
+        let declaration = self.env.declaration.typing_owner();
+        if self.modes.expecting() {
+            if let Some(origin) = origin {
+                self.env.program.defer_line_to_instances(
+                    declaration,
+                    origin,
+                    crate::obligations::Entry::ResultUse,
+                    at,
+                );
+            }
+            return true;
+        }
+        match origin {
+            Some(origin) => self.env.program.defer_to_instances(
+                declaration,
+                origin,
+                crate::obligations::Entry::ResultUse,
+                at,
+            ),
+            None => self.env.program.defer_body_to_instances(
+                declaration,
+                crate::obligations::Entry::ResultUse,
+                at,
+            ),
+        }
+        true
     }
 
     /// Resolve a member against a known value, retaining its implicit reads.
@@ -462,6 +533,7 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         variant_proven: bool,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
     ) -> (ExprKind, Type) {
         let program = self.env.program;
         // What the member is read from, in the form that place takes it:
@@ -499,6 +571,9 @@ impl<'a> Typer<'a> {
                 }
                 // TYPE-16: a set's delta has "the properties `added` and
                 // `removed`, each a `set<K>`".
+                Type::Delta(of) if self.defer_dependent_member(of, origin, at) => {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
                 Type::Delta(of) => {
                     let of = of.clone();
                     return self.delta_property(base, name, at, &of);
@@ -522,6 +597,7 @@ impl<'a> Typer<'a> {
             ..
         } = whole
         else {
+            self.defer_dependent_member(whole, origin, at);
             return (ExprKind::Unread, Type::Unknown);
         };
         if atomic && *kind != NamedKind::Struct {
