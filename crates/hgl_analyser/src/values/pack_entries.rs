@@ -4,7 +4,9 @@
 
 use super::Typer;
 use super::read_state::BoundPack;
-use crate::body::terms::Predicate;
+use crate::body::Term;
+use crate::body::operators::{BinaryOperator, UnaryOperator};
+use crate::body::terms::{CoreName, Head, Operand, Predicate};
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
@@ -203,6 +205,89 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
+    /// constant expression that holds a test of a type", and `None` where it
+    /// is not one. The answer is not known where the condition names a
+    /// generic parameter, or a type that has been reported: each instance
+    /// then selects the branch (GEN-7j, condition 2).
+    pub(super) fn type_condition(&self, condition: &SourceUse) -> Option<Option<bool>> {
+        self.holds_type_test(condition)
+            .then(|| self.constant_condition(condition))?
+    }
+
+    /// EXPR-34: "Where the left side names a type, the test is GEN-3e's
+    /// `T is S`". The written-type pass has recorded what names one.
+    pub(super) fn tests_type(&self, node: &SourceUse) -> bool {
+        node.predicate() == Some(Predicate::Is)
+            && node
+                .operand(Operand::Left)
+                .is_some_and(|left| self.env.written_of(left.owner, left.used).is_some())
+    }
+
+    fn holds_type_test(&self, condition: &SourceUse) -> bool {
+        condition.operations().any(|part| self.tests_type(&part))
+    }
+
+    /// The value of a condition that is a constant expression, by its parts.
+    fn constant_condition(&self, condition: &SourceUse) -> Option<Option<bool>> {
+        let condition = condition.ungrouped();
+        if self.tests_type(&condition) {
+            let (left, right) = condition.predicate_pair()?;
+            let ty = |side: &SourceUse| {
+                self.env
+                    .written_of(side.owner, side.used)
+                    .filter(|ty| closed(ty))
+            };
+            return Some(ty(&left).zip(ty(&right)).and_then(|(tested, parent)| {
+                super::fit::is_or_inherits(self.env.program, tested, parent)
+            }));
+        }
+        if condition.predicate() == Some(Predicate::Membership) {
+            return Some(self.read_pack_condition(&condition, None).ok());
+        }
+        if let Term::Apply {
+            head: Head::Identity(CoreName::Unary(UnaryOperator::Not)),
+            ..
+        } = condition.term()
+            && !condition.configured()
+        {
+            let read = self.constant_condition(&condition.operand(Operand::Sole)?)?;
+            return Some(read.map(|holds| !holds));
+        }
+        if let Term::Apply {
+            head: Head::Identity(CoreName::Binary(operator)),
+            ..
+        } = condition.term()
+            && !condition.configured()
+        {
+            let of_tests = match operator {
+                BinaryOperator::And | BinaryOperator::Or => true,
+                BinaryOperator::Equal | BinaryOperator::NotEqual => {
+                    self.holds_type_test(&condition)
+                }
+                _ => false,
+            };
+            if of_tests {
+                let left = self.constant_condition(&condition.operand(Operand::Left)?)?;
+                let right = self.constant_condition(&condition.operand(Operand::Right)?)?;
+                return Some(left.zip(right).map(|(left, right)| match operator {
+                    BinaryOperator::And => left && right,
+                    BinaryOperator::Or => left || right,
+                    BinaryOperator::Equal => left == right,
+                    _ => left != right,
+                }));
+            }
+        }
+        let expected = Type::Scalar(Scalar::Bool);
+        let read = self
+            .pack_pass_constant(&condition, &expected, None)
+            .or_else(|_| self.source_constant(&condition, Some(&expected)));
+        match read.ok()? {
+            ConstantValue::Bool(value) => Some(Some(value)),
+            value => self.left_to_instances(&value).then_some(None),
+        }
+    }
+
     /// A constant read in one pass over a pack, with the key the pass binds
     /// (FN-19).
     pub(super) fn pack_pass_constant(
@@ -258,11 +343,14 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (parent.guard()?.predicate() == Some(Predicate::Membership)
-                    && [true, false]
-                        .into_iter()
-                        .filter_map(|yes| parent.branch(yes))
-                        .any(|child| child.used.term == arm.used.term))
+                (super::tables::selects_branch(
+                    self.env.program,
+                    parent.owner,
+                    parent.guard()?.used,
+                ) && [true, false]
+                    .into_iter()
+                    .filter_map(|yes| parent.branch(yes))
+                    .any(|child| child.used.term == arm.used.term))
                 .then(|| Location::new(file, arm.span()))
             }),
         );
@@ -477,4 +565,22 @@ impl<'a> Typer<'a> {
             widened: false,
         }
     }
+}
+
+/// Whether an instance has nothing more to say of `ty`: it names no generic
+/// parameter and no member of a pack, and it is known.
+fn closed(ty: &Type) -> bool {
+    !ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::Parameter { .. }
+                    | Type::PackMember { .. }
+                    | Type::StripNull(_)
+                    | Type::Expansion { .. }
+                    | Type::Unknown
+            )
+        },
+        &|constant| constant.value.key().is_none(),
+    )
 }

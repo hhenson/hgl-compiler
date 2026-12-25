@@ -499,16 +499,31 @@ impl<'a> Typer<'a> {
         (value, node.used)
     }
 
-    /// EXPR-34: `x is S` is a `bool`. This pass does not read the test yet.
+    /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
+    /// where it names a generic parameter. A test of a value, `x is S`, is
+    /// not read yet.
     fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let boolean = Type::Scalar(Scalar::Bool);
+        if self.tests_type(node) {
+            for side in [Operand::Left, Operand::Right] {
+                if let Some(side) = node.operand(side) {
+                    self.written_type_at(side.owner, side.used);
+                }
+            }
+            let kind = match self.type_condition(node).flatten() {
+                Some(holds) => ExprKind::Literal(Value::Bool(holds)),
+                None => ExprKind::DeferredPackCondition,
+            };
+            return (kind, boolean);
+        }
         self.results.diagnostics.emit(local_error(
             Category::Type,
             codes::local::EXPRESSION_IS,
             node.at(),
-            "`is` in an expression is not read by this compiler yet".to_string(),
+            "a test of a value by `is` is not read by this compiler yet".to_string(),
             "EXPR-34",
         ));
-        (ExprKind::Unread, Type::Scalar(Scalar::Bool))
+        (ExprKind::Unread, boolean)
     }
 
     /// What a form this pass does not read assigns is not followed, so

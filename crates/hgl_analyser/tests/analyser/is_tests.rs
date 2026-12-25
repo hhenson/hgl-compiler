@@ -3,22 +3,54 @@
 
 use crate::common;
 
-use common::marked;
+use common::{as_annotated, marked};
 
-/// EXPR-34: the test is parsed, and refused until this compiler reads it.
+/// EXPR-34: a test of a value is parsed, and refused until this compiler
+/// reads it. A generic value parameter is a value (GEN-13), and so is what
+/// names no struct.
 #[test]
-fn a_test_is_refused_until_it_is_read() {
+fn a_test_of_a_value_is_refused_until_it_is_read() {
     marked(&[(
         "demo.is_tests.hgl",
         "module demo.is_tests\n\
          abstract struct Shape { name: str }\n\
          struct Round : Shape { radius: f64 }\n\
          const fn value(shape: Shape) -> bool => shape is Round #! local:type/expression.is EXPR-34\n\
-         const fn of_type<T>(x: T) -> i64 {\n\
-             if T is Round { return 1 } #! local:type/expression.is EXPR-34\n\
-             return 0\n\
-         }\n",
+         const fn held<T>(x: T) -> bool => x is Round #! local:type/expression.is EXPR-34\n\
+         const fn number<const N: i64>() -> bool => N is i64 #! local:type/expression.is EXPR-34\n",
     )]);
+}
+
+/// EXPR-34, condition 6, CTRL-16: an `if` on a test of a type composes the
+/// branch it selects, "and that branch alone is checked, for the type the
+/// instance has".
+#[test]
+fn a_test_of_a_type_selects_one_branch() {
+    as_annotated(
+        "is_tests.types.hgl",
+        include_str!("fixtures/is_tests.types.hgl"),
+    );
+}
+
+/// CTRL-16: so it does in a graph, a node, an expression, a pass over the
+/// fields of a struct, and with a pack's member.
+#[test]
+fn a_test_of_a_type_selects_in_any_body() {
+    as_annotated(
+        "is_tests.bodies.hgl",
+        include_str!("fixtures/is_tests.bodies.hgl"),
+    );
+}
+
+/// GEN-7j, condition 2: what the selected branch does is "judged here alone",
+/// at the call that makes the instance. What follows the `if`, and an `if` on
+/// a condition that is no constant, are judged where they are declared.
+#[test]
+fn the_selected_branch_is_judged_in_the_instance() {
+    as_annotated(
+        "is_tests.rejected.hgl",
+        include_str!("fixtures/is_tests.rejected.hgl"),
+    );
 }
 
 /// UNIT-10: the names on either side are looked up as any are.

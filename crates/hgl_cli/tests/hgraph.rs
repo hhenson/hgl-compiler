@@ -145,6 +145,8 @@ mod supplied_configuration;
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
+#[path = "hgraph/type_tests.rs"]
+mod type_tests;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]

@@ -418,6 +418,7 @@ impl<'a> Typer<'a> {
         let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
+        let mut by_type = false;
         let selected = if self.modes.lexical_default_dependencies() {
             None
         } else if guard.predicate() == Some(Predicate::Membership) {
@@ -430,6 +431,17 @@ impl<'a> Typer<'a> {
                     return self.instance_branches(kind, branches, expected, value_use, node);
                 }
             }
+        } else if let Some(answer) = self.type_condition(&guard) {
+            // CTRL-16: "an `if` in any body whose condition is a constant
+            // expression that holds a test of a type" (EXPR-34).
+            self.condition(&condition);
+            by_type = true;
+            let Some(selected) = answer else {
+                let kind = ExprKind::DeferredPackCondition;
+                let branches = (&then, otherwise.as_ref());
+                return self.instance_branches(kind, branches, expected, value_use, node);
+            };
+            Some(selected)
         } else if self.instance_field_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
@@ -466,6 +478,9 @@ impl<'a> Typer<'a> {
             // checks only the selected branch.
             if let Some(branch) = if selected { Some(then) } else { otherwise } {
                 self.report_pack_branch(&branch);
+                if by_type {
+                    self.branch_types(&branch);
+                }
                 let (value, outcome, source) =
                     self.flow_with_fit(&branch, expected, value_use, fit);
                 // A prepared argument keeps the whole if, while the HIR

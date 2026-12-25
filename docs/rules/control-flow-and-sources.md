@@ -431,6 +431,15 @@ analyser: partial
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
   passes reads both fields only in the pass where they match (GEN-7).
+- An `if` in any body on a constant condition that holds a test of a type,
+  `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
+  selects (#2779). Where the condition names a generic parameter each
+  instance selects, and what the branch does is judged there alone: its
+  calls, the `requires` of the structs its types apply, and their sizes. A
+  condition that is no constant, `T is Shape && flag`, checks both.
+- Left: a test of a type is a `bool` in a body, and no constant where a
+  constant is asked for: a list's size, or the condition of a computed pack
+  (#2779).
 - Left: A module constant computed by a call can remain unresolved in a generic
   value argument within a computed spread or in a pack-key condition (#240). Ordinary
   graph ranges can unroll a bound supplied by such a constant.
@@ -442,6 +451,7 @@ hgraph: partial
 - C++ emits the entries supplied by the selected branches of a computed pack.
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
 - C++ emits selected constant branches of each pass over an ordinary struct.
+- C++ emits the branch that a test of a type selects in a value function, a node or a graph (#2779).
 
 ## CTRL-17
 

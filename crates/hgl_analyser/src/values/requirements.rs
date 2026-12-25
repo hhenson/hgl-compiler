@@ -225,6 +225,36 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-7j, condition 2: holds the types written in `branch`, which a test
+    /// of a type has selected, to the `requires` of the structs they apply
+    /// (GEN-3) and to the sizes they give (TYPE-10, TYPE-11). They are those
+    /// of this reading, an instance's or the declaration's.
+    pub(super) fn branch_types(&mut self, branch: &SourceUse) {
+        let program = self.env.program;
+        let (annotations, applications) = program.types_in_branch(branch.owner, branch.used);
+        let given = self.env.instance().to_vec();
+        let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
+        for (key, written) in annotations {
+            if let Some(ty) = self.env.written_at(key) {
+                self.check_struct_applications(written.at, ty);
+            }
+            let name = &self.env.declaration.name;
+            if let Some(report) = super::sizes::branch_size(program, written, &given, name) {
+                self.results.diagnostics.emit(report);
+            }
+        }
+        for key in applications {
+            let Some(call) = self.env.call_at(key) else {
+                continue;
+            };
+            for (at, argument) in &call.arguments {
+                if let Argument::Type(ty) = argument {
+                    self.check_struct_applications(*at, ty);
+                }
+            }
+        }
+    }
+
     /// GEN-3: holds each struct `ty`, written at `at`, applies to its
     /// `requires`, at any depth.
     ///

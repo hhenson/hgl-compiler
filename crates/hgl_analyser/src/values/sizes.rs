@@ -678,6 +678,22 @@ fn body_types(
     Some((own, written))
 }
 
+/// GEN-7j, condition 2: holds a type written in a branch that a test of a
+/// type has selected to TYPE-10 and TYPE-11, with what `given` gives the
+/// generic parameters of `name`, the declaration it is written in.
+pub(super) fn branch_size(
+    program: &Program,
+    written: &WrittenType,
+    given: &[(Location, &Argument)],
+    name: &str,
+) -> Option<Diagnostic> {
+    let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
+    let mut seen = Vec::new();
+    let fault = fault_in(program, &written.ty, (given, &own), (&[], 0), &mut seen)?;
+    let what = format!("this instance of `{name}`");
+    Some(fault.report(written.at, &what, Some("this type")))
+}
+
 /// Generic callables with a type written in the body whose list or
 /// window size names one of their generic parameters, directly or
 /// through a struct application: each instance gives those sizes a value
