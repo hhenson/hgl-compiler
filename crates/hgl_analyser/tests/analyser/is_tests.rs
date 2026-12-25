@@ -78,6 +78,28 @@ fn a_condition_selects_where_it_is_a_constant_expression() {
     );
 }
 
+/// GEN-7j, condition 2: the types written in a branch are judged where an
+/// instance selects it and not where it does not: a field's `requires` at any
+/// depth (GEN-3), a `signal` (TYPE-12), a spread pack (GEN-10), a key (TYPE-1,
+/// TYPE-14) and a delta (TYPE-16) (#3057).
+#[test]
+fn the_types_of_a_branch_are_judged_where_it_is_selected() {
+    as_annotated(
+        "is_tests.branches.hgl",
+        include_str!("fixtures/is_tests.branches.hgl"),
+    );
+}
+
+/// UNIT-13, CTRL-16: a constant depends on what the selected branch reads, and
+/// on nothing in the other (#3057).
+#[test]
+fn a_constant_depends_on_the_selected_branch_alone() {
+    as_annotated(
+        "is_tests.cycles.hgl",
+        include_str!("fixtures/is_tests.cycles.hgl"),
+    );
+}
+
 /// UNIT-10: the names on either side are looked up as any are.
 #[test]
 fn a_test_looks_its_names_up() {

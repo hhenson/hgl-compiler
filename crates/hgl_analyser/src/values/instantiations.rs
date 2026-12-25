@@ -14,8 +14,9 @@
 
 use std::cell::RefCell;
 
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location, Severity};
 
+use crate::codes;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
@@ -31,6 +32,7 @@ use super::inference::{
 };
 use super::operands::generic_default;
 use super::requests::Unfit;
+use super::tables::unjudged_branches;
 use super::unification::infer;
 use super::{Typer, tables};
 
@@ -311,14 +313,50 @@ fn materialize_function(
         return None;
     }
     let requirements = typer.answers(callee.0, callee.1, &generics);
-    Some(InstantiationRequest {
+    let request = InstantiationRequest {
         at,
         target: callee,
         generics,
         type_packs,
         requirements,
         test_candidates: typer.env.test_candidates,
-    })
+    };
+    branch_keys(program, &request, faults);
+    Some(request)
+}
+
+/// TYPE-1, TYPE-14: reports a key in a branch that a test of a type selects in
+/// the requested instance (GEN-7j), which its body's reading finds. The keys
+/// written elsewhere in the body are `key_types::check_instantiations`'s.
+fn branch_keys(program: &Program, request: &InstantiationRequest, faults: &mut Vec<Diagnostic>) {
+    let (module, declaration) = request.target;
+    let owner = program.modules[module].declarations[declaration].typing_owner();
+    if unjudged_branches(program, owner).is_empty() {
+        return;
+    }
+    let inputs = crate::InstanceInputs {
+        type_packs: &request.type_packs,
+        test_candidates: request.test_candidates,
+        ..crate::InstanceInputs::default()
+    };
+    let made = program.make_instance(
+        request.target,
+        &request.generics,
+        &request.requirements,
+        inputs,
+    );
+    let Some(instance) = made.map(|id| program.instance(id)) else {
+        return;
+    };
+    let keys = [codes::KEY_UNSTABLE, codes::NULLABLE_KEY].map(Code::Catalogued);
+    for report in instance.faults().body.as_slice() {
+        if keys.contains(&report.code) {
+            let body = report.primary;
+            let mut report = report.clone();
+            report.primary = request.at;
+            faults.push(report.with_related(body, "the instance's body rejects here"));
+        }
+    }
 }
 
 /// GEN-2d: the arguments of a request of a function, with what a call that

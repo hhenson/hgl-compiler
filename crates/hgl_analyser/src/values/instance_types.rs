@@ -57,15 +57,30 @@ pub(crate) fn instance_types(
     let Some(Detail::Callable(signature)) = program.modules[callee.0].details.get(callee.1) else {
         return;
     };
-    let signals: Vec<Location> = signature
-        .generics
-        .iter()
-        .zip(given)
-        .filter(|(_, argument)| matches!(argument, Argument::Type(ty) if is_signal(ty)))
-        .map(|(generic, _)| generic.at)
-        .collect();
+    let own = signature.generics.iter().map(|generic| generic.at);
+    let given: Vec<_> = own.zip(given).collect();
     let packs = type_packs(signature);
-    for (at, ty) in body_types(program, callee) {
+    let types = body_types(program, callee);
+    written_types(program, types, (&given, &packs), project, diagnostics);
+}
+
+/// [`instance_types`] of `types`, each where it is written: `given` is what
+/// the instance gives each generic parameter, by where it is declared, and
+/// `packs` where each type pack is. A branch that a test of a type selects has
+/// its own types judged so (GEN-7j).
+pub(super) fn written_types<'t>(
+    program: &Program,
+    types: impl Iterator<Item = (Location, &'t Type)>,
+    (given, packs): (&[(Location, &Argument)], &[Location]),
+    project: impl Fn(&Type) -> Option<Type>,
+    diagnostics: &mut Diagnostics,
+) {
+    let signals: Vec<Location> = given
+        .iter()
+        .filter(|(_, argument)| matches!(argument, Argument::Type(ty) if is_signal(ty)))
+        .map(|(at, _)| *at)
+        .collect();
+    for (at, ty) in types {
         // I11: "a type the body writes with the parameter that is none
         // for a `signal`, `tuple<T, f64>`, `Box<T>` or a local's `T`".
         if !signals.is_empty()
@@ -89,7 +104,7 @@ pub(crate) fn instance_types(
         // I10: "The expansion stands for as many arguments as its pack
         // holds in the instance".
         let mut applications = Vec::new();
-        spread_applications(ty, &packs, &mut applications);
+        spread_applications(ty, packs, &mut applications);
         for application in applications {
             if let Some(projected) = project(application)
                 && let Some((name, problem)) = miscounted(program, &projected)

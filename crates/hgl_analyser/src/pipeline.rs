@@ -182,7 +182,8 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, diagnostics);
+    let judged = |owner| values::judged_in_each_instance(&program, owner);
+    key_types::check_instantiations(&program, judged, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);
     warnings::check(&program, store, diagnostics);

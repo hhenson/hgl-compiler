@@ -357,6 +357,7 @@ impl Program {
         let mut reread_sources = None;
         let mut reread_body = false;
         let mut selected_pack_branches = Vec::new();
+        let mut branch_types = Vec::new();
         let reread_inputs = InstanceInputs {
             functions: &functions,
             pack_inputs: pending_forwards,
@@ -388,6 +389,7 @@ impl Program {
             body = reread.body;
             reread_sources = Some(reread.sources);
             selected_pack_branches = reread.branches;
+            branch_types = reread.branch_types;
             reread_body = true;
         }
         let recheck = graph
@@ -434,6 +436,7 @@ impl Program {
                 body = reread.body;
                 reread_sources = Some(reread.sources);
                 selected_pack_branches = reread.branches;
+                branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
                 self.place_body(&mut body, &arguments, &functions);
@@ -534,6 +537,7 @@ impl Program {
             expectations,
             reread_body,
             selected_pack_branches,
+            branch_types,
             result_uses,
             label_reports,
         })

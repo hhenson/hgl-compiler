@@ -212,6 +212,10 @@ pub struct Program {
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
     pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+    /// The branches that such an `if` does not select where the declaration
+    /// itself reads it (CTRL-16). One in a pass may be selected in another
+    /// pass, and is then among [`Program::judged_branches`] too.
+    pub(crate) skipped_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is

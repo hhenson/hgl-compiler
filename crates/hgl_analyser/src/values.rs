@@ -49,11 +49,11 @@ pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use env::{BodyKind, Env, InstanceInputs};
-use read_results::ResolvedWritten;
+use read_results::{BranchRead, ResolvedWritten};
 use read_state::Anonymous;
 use selection::Candidate;
-pub(crate) use tables::selected_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
+pub(crate) use tables::{judged_in_each_instance, selected_branches};
 
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
@@ -773,6 +773,9 @@ pub(crate) struct InstanceRead {
     pub(crate) body: hir::Body,
     /// The arms selected by this instance (CTRL-16).
     pub(crate) branches: Vec<Location>,
+    /// The types written in the branches that a test of a type selects in
+    /// this instance, each where it is written (GEN-7j).
+    pub(crate) branch_types: Vec<(Location, Type)>,
     /// Operands for deferred checks during graph settlement.
     pub(crate) sources: ReadSources,
 }
@@ -968,6 +971,7 @@ fn in_instance<R>(
                 values,
                 types: &pack_types,
             }),
+            type_packs: Some(&pack_types),
             pack_functions: inputs.functions,
             ..InstanceInputs::default()
         },
@@ -1108,9 +1112,18 @@ fn read_instance_body<'e>(
     {
         equalities.record(scope, reports);
     }
+    let mut branches = Vec::new();
+    let mut branch_types = Vec::new();
+    for read in selected.into_inner() {
+        match read {
+            BranchRead::Arm(at) => branches.push(at),
+            BranchRead::Type(at, ty) => branch_types.push((at, ty)),
+        }
+    }
     Some(InstanceRead {
         body: body?,
-        branches: selected.into_inner(),
+        branches,
+        branch_types,
         sources,
     })
 }

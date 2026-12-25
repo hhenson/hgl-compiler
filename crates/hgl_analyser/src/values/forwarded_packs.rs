@@ -1440,6 +1440,13 @@ pub(super) fn check_instances(
                         &[],
                         &paths,
                     );
+                    super::requirements::made_in_branches(
+                        program,
+                        (instance.declaration, instance.test_candidates),
+                        &checked.branch_types,
+                        (at, &here),
+                        discovered,
+                    );
                 }
                 let mut link = None;
                 let mut outgrown = false;

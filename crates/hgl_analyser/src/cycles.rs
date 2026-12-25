@@ -703,6 +703,11 @@ fn named_constants(
         if targets.is_empty() {
             continue;
         }
+        // CTRL-16: a branch that a test of a type does not select is not
+        // read, so what it names is no dependency.
+        if reference.is_some_and(|term| program.in_skipped_branch(TermKey::new(owner, term))) {
+            continue;
+        }
         if let Part::Body(declaration @ (_, position)) = source_part
             && packs.forwarding.contains(&declaration)
         {

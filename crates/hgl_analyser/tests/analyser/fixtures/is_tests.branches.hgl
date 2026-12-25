@@ -1,0 +1,225 @@
+module is_tests.branches
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Held<V> requires V is Round { v: V }
+
+struct Outer<U> { inner: Held<U>? }
+
+struct Deep<W> { outer: list<Outer<W>> }
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+struct Keyed<K> { keys: set<K> }
+
+const fn takes_round(a: Round) -> i64 => 1
+
+const fn takes_square(a: Square) -> i64 => 1
+
+# GEN-3: the `requires` of a field's type, at any depth
+const fn outer<T>(x: T) -> i64 {
+    if T is Shape { let w: Outer<T>? = null }
+    return 0
+}
+
+const fn deep<T>(x: T) -> i64 {
+    if T is Shape { if T is Square { let w: Deep<T>? = null } }
+    return 0
+}
+
+const fn not_shape<T>(x: T) -> i64 {
+    if T is Shape { return 0 } else { let w: Outer<T>? = null }
+    return 0
+}
+
+const fn through<T>(x: T) -> i64 => outer(x)
+
+const fn member<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
+    for k in arg_keys(Ps) { if Ps[k] is Shape { let w: Outer<Ps[k]>? = null } }
+    return 0
+}
+
+const fn folded_in() -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    if Round is Shape { let w: Outer<Square>? = null }
+    return 0
+}
+
+const fn folded_out() -> i64 {
+    if Round is Square { let w: Outer<Square>? = null }
+    return 0
+}
+
+# TYPE-12, GEN-10: a `signal` is no part of a type, and a pack is counted
+const fn spread<T, ...Ts>(x: T, xs: tuple<...Ts>) -> i64 {
+    if T is Shape { let p: Pair<...Ts>? = null }
+    return 0
+}
+
+fn signalled<T, U>(x: i64, s: U, const tag: T) -> i64 {
+    if T is Shape { let held: list<U>? = null }
+    return x
+}
+
+# TYPE-1, TYPE-14: keys
+const fn key<T>(x: T) -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    return 0
+}
+
+const fn no_key<T>(x: T) -> i64 {
+    if T is Shape { return 0 } else { let s: dict<T, i64>? = null }
+    return 0
+}
+
+const fn key_in_struct<T>(x: T) -> i64 {
+    if T is Shape { return 0 } else { let s: Keyed<T>? = null }
+    return 0
+}
+
+const fn nested_key<T>(x: T) -> i64 {
+    if !(T is Shape) { if T is i64 { let s: set<T>? = null } else { let d: set<T>? = null } }
+    return 0
+}
+
+const fn key_after<T>(x: T) -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    let after: set<T>? = null
+    return 0
+}
+
+const fn key_by_member<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
+    for k in arg_keys(Ps) { if Ps[k] is Square { let s: set<list<Ps[k]>>? = null } }
+    return 0
+}
+
+const fn folded_key<T>(x: T) -> i64 {
+    if Round is Square { let s: set<T>? = null }
+    if Round is Shape { let s: set<T>? = null }
+    return 0
+}
+
+# TYPE-16: deltas
+const fn change<T>(x: T) -> i64 {
+    if T is Shape { let d: delta<T>? = null }
+    return 0
+}
+
+const fn no_change<T>(x: T) -> i64 {
+    if T is Shape { return 0 } else { let d: delta<T>? = null }
+    return 0
+}
+
+const ROUND: Round = Round(name: "r", radius: 1.0)
+
+const SQUARE: Square = Square(name: "s", side: 1.0)
+
+test not_selected {
+    let none: i64? = 1
+    assert [outer(1), outer(ROUND), through(1), through(ROUND)] == [0, 0, 0, 0]
+    assert [deep(ROUND), deep(1), not_shape(SQUARE), not_shape(ROUND)] == [0, 0, 0, 0]
+    assert [member(takes_round), folded_out()] == [0, 0]
+    assert [spread(1, (1,)), spread(ROUND, (1, 2))] == [0, 0]
+    assert [key(1.5), key(none), no_key(1), key_in_struct(1)] == [0, 0, 0, 0]
+    assert [nested_key(1), nested_key(ROUND)] == [0, 0]
+    assert key_by_member(takes_round) == 0
+    assert [folded_key(1), key_after(1)] == [0, 0]
+    assert [change(type(1)), change(ROUND), no_change(1)] == [0, 0, 0]
+}
+
+test selected {
+    # expect-error(constraint, "requires.unmet")
+    assert outer(SQUARE) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert through(SQUARE) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert deep(SQUARE) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert not_shape(1) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert member(takes_square) == 0
+    # expect-error(type, "generic.argument_count")
+    assert spread(ROUND, (1,)) == 0
+    # expect-error(type, "key.unstable")
+    assert key(ROUND) == 0
+    # expect-error(type, "key.unstable")
+    assert no_key(1.5) == 0
+    # expect-error(type, "key.unstable")
+    assert key_in_struct(1.5) == 0
+    # expect-error(type, "key.unstable")
+    assert nested_key(1.5) == 0
+    # expect-error(type, "key.unstable")
+    assert key_after(1.5) == 0
+    # expect-error(type, "key.unstable")
+    assert key_by_member(takes_square) == 0
+    # expect-error(type, "key.unstable")
+    assert folded_key(1.5) == 0
+    # expect-error(shape, "delta.unsupported_shape")
+    assert no_change(type(1)) == 0
+}
+
+test nullable_keys {
+    let none: i64? = 1
+    # expect-error(type, "nullable.key")
+    assert no_key(none) == 0
+}
+
+fn quiet(x: i64, s: signal) -> i64 => signalled(x, s, tag: 1)
+
+fn loud(x: i64, s: signal) -> i64 {
+    # expect-error(type, "signal.position")
+    return signalled(x, s, tag: ROUND)
+}
+
+# GEN-3, in a graph and in a node
+fn graph<T>(x: i64, const tag: T) -> i64 {
+    if T is Shape { let w: Outer<T>? = null }
+    return x
+}
+
+fn round_graph(x: i64) -> i64 => graph(x, tag: ROUND)
+
+fn square_graph(x: i64) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return graph(x, tag: SQUARE)
+}
+
+fn held<T>(x: i64, const tag: T) -> i64 {
+    when {
+        if T is Shape { let w: Outer<T>? = null }
+        return x
+    }
+}
+
+fn round_node(x: i64) -> i64 => held(x, tag: ROUND)
+
+fn square_node(x: i64) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return held(x, tag: SQUARE)
+}
+
+# GEN-8: an explicit argument, and a request
+const fn none_of<T>() -> i64 => 0
+
+const fn argument<T>(x: T) -> i64 {
+    if T is Shape { return none_of<Outer<T>>() }
+    return 0
+}
+
+test arguments {
+    assert [argument(1), argument(ROUND)] == [0, 0]
+    # expect-error(constraint, "requires.unmet")
+    assert argument(SQUARE) == 0
+}
+
+instantiate key<f64>
+
+# expect-error(type, "key.unstable")
+instantiate key<Round>

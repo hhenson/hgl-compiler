@@ -488,25 +488,17 @@ impl Program {
     }
 
     /// GEN-7j, condition 2: the annotations and the applications written in
-    /// `branch`, which a test of a type has selected, but for those in a
-    /// branch inside it that another test selects.
+    /// the branch at `site`, which a test of a type has selected, of those
+    /// that `judged` admits ([`Self::written_in_branch`]).
     pub(super) fn types_in_branch(
         &self,
-        owner: OwnerId,
-        branch: Use,
-    ) -> (Vec<(TermKey, &crate::types::WrittenType)>, Vec<TermKey>) {
-        let store = &self.body_tree;
-        let site = Site {
-            owner,
-            origin: walk::own(store.owner(owner), branch).at,
-        };
-        let inside: Vec<_> = type_test_branches(self, owner)
-            .into_iter()
-            .filter(|&other| other != site && store.contains_site(site, other))
-            .collect();
-        let judged =
-            |key: TermKey| !(inside.iter()).any(|&branch| store.contains_term(branch, key));
-        let unit = super::required(self.module_of(owner));
+        site: Site,
+        judged: impl Fn(TermKey) -> bool,
+    ) -> (
+        Vec<(TermKey, &crate::types::WrittenType)>,
+        Vec<(TermKey, &CallArguments)>,
+    ) {
+        let unit = super::required(self.module_of(site.owner));
         let annotations = self
             .lexical_slots(site, true)
             .into_iter()
@@ -516,10 +508,36 @@ impl Program {
         let applications = self
             .lexical_slots(site, false)
             .into_iter()
-            .map(|slot| unit.application_keys[slot])
-            .filter(|&key| judged(key))
+            .map(|slot| (unit.application_keys[slot], unit.application(slot)))
+            .filter(|&(key, _)| judged(key))
             .collect();
         (annotations, applications)
+    }
+
+    /// Whether a term is written in `branch`, a branch that a test of a type
+    /// selects, and in none inside it that another test selects.
+    pub(super) fn written_in_branch(&self, branch: Site) -> impl Fn(TermKey) -> bool {
+        let store = &self.body_tree;
+        let inside: Vec<_> = type_test_branches(self, branch.owner)
+            .into_iter()
+            .filter(|&other| other != branch && store.contains_site(branch, other))
+            .collect();
+        move |key| {
+            store.contains_term(branch, key)
+                && !(inside.iter()).any(|&inner| store.contains_term(inner, key))
+        }
+    }
+
+    /// CTRL-16, UNIT-13: whether a term is written in a branch that the
+    /// declaration's own reading never selects, which nothing reads.
+    pub(crate) fn in_skipped_branch(&self, key: TermKey) -> bool {
+        let judged = self.judged_branches.borrow();
+        let skipped = self.skipped_branches.borrow();
+        (skipped.iter()).any(|branch| {
+            branch.owner == key.owner()
+                && !judged.contains(branch)
+                && self.body_tree.contains_term(*branch, key)
+        })
     }
 
     /// FN-4, FN-17: preserve resolution order across dependent statements.
@@ -610,6 +628,14 @@ impl Program {
     }
 }
 
+/// The written site of `branch`, a branch of a conditional in `owner`.
+pub(super) fn branch_site(program: &Program, owner: OwnerId, branch: Use) -> Site {
+    Site {
+        owner,
+        origin: walk::own(program.body_tree.owner(owner), branch).at,
+    }
+}
+
 /// CTRL-16: whether an `if` on `guard` composes the branch it selects in any
 /// body: "`if key in arg_keys(Ps)`" does, and so does one whose condition is "a
 /// constant expression that holds a test of a type" (EXPR-34).
@@ -672,6 +698,22 @@ pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
     let judged = program.judged_branches.borrow();
     branches.retain(|branch| !judged.contains(branch));
     branches
+}
+
+/// GEN-7j, condition 2: tells the terms of `owner` that each instance judges,
+/// those in none of [`unjudged_branches`]. The branches are found once, for
+/// the first term asked of.
+pub(crate) fn judged_in_each_instance(
+    program: &Program,
+    owner: OwnerId,
+) -> impl Fn(TermKey) -> bool {
+    let branches = std::cell::OnceCell::new();
+    move |key| {
+        !(branches
+            .get_or_init(|| unjudged_branches(program, owner))
+            .iter())
+        .any(|&branch| program.body_tree.contains_term(branch, key))
+    }
 }
 
 /// The written branch sites of the conditionals in `owner` whose guard is one

@@ -529,10 +529,14 @@ pub(in crate::values) fn instances_hold(
             };
             let enclosing_packs =
                 values::dependent_packs::PackTypes::new(enclosing_packs, &made.type_packs);
+            // GEN-7j: the types in a branch that a test of a type selects are
+            // judged where the instance reads the branch.
+            let judged = values::judged_in_each_instance(program, declaration.typing_owner());
             let mut delta_reports = Diagnostics::new();
             crate::type_values::instance_deltas(
                 program,
                 made.callee,
+                &judged,
                 |ty| enclosing_packs.project(ty, &map).ok(),
                 &mut delta_reports,
             );
@@ -556,6 +560,7 @@ pub(in crate::values) fn instances_hold(
             crate::key_types::instance_key_types(
                 program,
                 made.callee,
+                &judged,
                 |ty| enclosing_packs.project(ty, &map).ok(),
                 made.via.is_some(),
                 &mut key_reports,
@@ -1957,7 +1962,7 @@ pub(super) fn instance_limit(from: &[Location], message: String, diagnostics: &m
 
 /// The struct applications `ty`, written at `at`, makes, at any depth,
 /// each that gives generic arguments.
-fn applied_in(
+pub(super) fn applied_in(
     ty: &Type,
     at: Location,
     test_candidates: Option<crate::TestCandidateScope>,
