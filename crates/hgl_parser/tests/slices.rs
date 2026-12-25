@@ -221,6 +221,102 @@ fn a_delimiter_in_the_brackets_ends_the_reading_as_a_slice() {
 }
 
 #[test]
+fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
+    // EXPR-35, condition 9: angle brackets are none of the delimiters that
+    // end the reading. GEN-14's constructor does not take the `::`.
+    for (text, expected) in [
+        ("xs[a<b::c>(d)]", ["xs", "a<b", "-", "c>(d)"]),
+        ("xs[a < b::c > (d)]", ["xs", "a < b", "-", "c > (d)"]),
+        ("xs[a<b::c>(d) + 1]", ["xs", "a<b", "-", "c>(d) + 1"]),
+        ("xs[p<a<b::c>(d)>(e)]", ["xs", "p<a<b", "-", "c>(d)>(e)"]),
+    ] {
+        assert_eq!(parts(text), expected, "`{text}`");
+    }
+    // An alias qualifies the name there too, and both readings stand.
+    let tree = body("xs[a<pc::c>(d)]");
+    assert!(
+        tree.starts_with("IndexExpr[NameExpr[\"xs\"] \"[\" UndecidedConstructor["),
+        "{tree}"
+    );
+    let tree = body("xs[a < pc::c > (d)]");
+    assert!(
+        tree.starts_with("IndexExpr[NameExpr[\"xs\"] \"[\" BinaryExpr["),
+        "{tree}"
+    );
+    // Where the tokens are no slice, they are the constructor or the
+    // reference they are elsewhere, and the analyser judges the name.
+    for text in [
+        "xs[Box<list<nothing::T>>(1)]",
+        "xs[Box<nothing::T?>(1)]",
+        "xs[make<nothing::T>{by: 1}(2)]",
+        "xs[scale<nothing::T>]",
+    ] {
+        let outcome = accepted(Entry::Statements, text);
+        assert!(slices(&outcome).is_empty(), "`{text}`");
+        assert!(outcome.outline().contains("QualifiedName"), "`{text}`");
+    }
+}
+
+#[test]
+fn a_double_colon_before_the_operand_can_end_is_no_slices() {
+    // A condition ends at its `{`, the target of a run at its `(`, and the
+    // result of a function at its body. No `:` of the slice can stand
+    // before those. A type is no value, so `::` in one qualifies (UNIT-2).
+    for text in [
+        "xs[if nothing::flag { 0 } else { 1 }]",
+        "xs[if a { 0 } else if nothing::flag { 1 } else { 2 }]",
+        "xs[eval nothing::f()]",
+        "xs[run nothing::f()]",
+        "xs[eval nothing::f<i64>()]",
+        "xs[fn() -> nothing::T => 1]",
+        "xs[fn() -> nothing::T { return 1 }]",
+        "xs[x is nothing::T]",
+        "xs[x is nothing::T?]",
+        "xs[x is nothing::T<i64>]",
+    ] {
+        let outcome = accepted(Entry::Statements, text);
+        assert!(slices(&outcome).is_empty(), "`{text}`");
+        assert!(outcome.outline().contains("QualifiedName"), "`{text}`");
+    }
+    // After them the brackets go on as before.
+    for (text, expected) in [
+        (
+            "xs[if a::f { 0 } else { 1 }:3]",
+            ["xs", "if a::f { 0 } else { 1 }", "3", "-"],
+        ),
+        (
+            "xs[if a { 0 } else { 1 }::b]",
+            ["xs", "if a { 0 } else { 1 }", "-", "b"],
+        ),
+        ("xs[eval a::f()::b]", ["xs", "eval a::f()", "-", "b"]),
+        ("xs[eval f() + a::b]", ["xs", "eval f() + a", "-", "b"]),
+        ("xs[run f():a]", ["xs", "run f()", "a", "-"]),
+        ("xs[fn() -> T => a::b]", ["xs", "fn() -> T => a", "-", "b"]),
+        (
+            "xs[fn() -> a::T => 1::b]",
+            ["xs", "fn() -> a::T => 1", "-", "b"],
+        ),
+        ("xs[x is T::2]", ["xs", "x is T", "-", "2"]),
+        ("xs[x is a::T::b]", ["xs", "x is a::T", "-", "b"]),
+        ("xs[x is T:b]", ["xs", "x is T", "b", "-"]),
+    ] {
+        assert_eq!(parts(text), expected, "`{text}`");
+    }
+}
+
+#[test]
+fn only_an_import_that_is_read_declares_an_alias() {
+    // LEX-5: `as` takes no name across a blank line.
+    let outcome = run(
+        Entry::SourceFile,
+        "module m\n\nuse pricing.curves as\n\n\
+         helper(1)\n\nconst fn f(xs: list<i64>, helper: i64) -> i64 => xs[helper::b]\n",
+    );
+    assert!(!outcome.findings.is_empty());
+    assert_eq!(slices(&outcome), [["xs", "helper", "-", "b"]]);
+}
+
+#[test]
 fn a_documentation_example_sees_the_aliases_of_its_file() {
     // SDOC-9: an example is parsed apart from the file it stands in.
     let text = "module m\n\nuse pricing.curves as pc\n\n\
@@ -271,6 +367,29 @@ fn a_slice_is_never_assigned() {
             report.contains("a slice is read, and never assigned"),
             "{report}"
         );
+    }
+    // A second error in the statement comes after it, in source order.
+    for text in ["xs[1:3] =", "xs[1:3] = +"] {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", text).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let entry = Entry::Statements;
+        parse(
+            &sources,
+            file,
+            &tokens,
+            entry,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let starts: Vec<u32> = diagnostics
+            .as_slice()
+            .iter()
+            .map(|diagnostic| diagnostic.primary.span.start)
+            .collect();
+        assert_eq!(starts.len(), 2, "`{text}`");
+        assert!(starts.is_sorted(), "`{text}`: {starts:?}");
     }
     // The statement after it is read as usual.
     let outcome = run(Entry::Statements, "xs[1:3] = ys\nxs[0] = y\n");

@@ -1535,3 +1535,20 @@ fn an_assignment_to_a_slice_is_reported_once() {
     assert_eq!(checked.front_end_findings[0].at, "m.hgl:3:9");
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-14, EXPR-35: a slice of a run that reads two ways is one slice.
+#[test]
+fn a_slice_of_an_undecided_run_is_reported_once() {
+    let checked = module(concat!(
+        "struct Box<T> { rows: list<T> }\n",
+        "const fn built(c: list<i64>) -> bool => Box<Box>(c)[1:3] == c\n",
+        "const fn compared(a: i64, b: i64, c: list<i64>) -> bool => a<b>(c)[1:3]\n",
+        "const fn split(a: i64, b: i64, c: list<i64>) -> bool => a<c[1:3]>(b)\n",
+    ));
+    let slices: Vec<String> = checked
+        .summary()
+        .into_iter()
+        .filter(|finding| finding.contains("slice.unsupported"))
+        .collect();
+    assert_eq!(slices.len(), 3, "{}", checked.report);
+}
