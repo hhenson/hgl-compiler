@@ -9,20 +9,31 @@
 //!                                  guaranteed outside any `delta` (SVC-41)
 //! ```
 //!
-//! It asks the program for the fields of a struct and the cardinality bounds
-//! of type packs (GEN-10, GEN-30), so it stands after the structs have been
-//! read against one another.
+//! A type may name type packs whose lengths are not known. It is none
+//! "whatever its generic arguments" (SVC-41) where it is none for each
+//! length that the packs may have. A pack has one length wherever the type
+//! names it (GEN-10d), so all that the type says of the lengths is one set
+//! of conditions, a [`Goal`]: the bounds of each pack (GEN-10c), every
+//! application given as many arguments as it takes, and nothing that is no
+//! ordinary value type shown. `read::lengths` then tells whether some
+//! lengths meet it, as it does for the lists of arguments the reader checks.
+//!
+//! `fields` reads what a struct shows of its arguments, and `places` holds
+//! where in a list they stand. This asks the program for the fields of a
+//! struct, so it stands after the structs have been read against one
+//! another.
 
-use std::collections::HashSet;
+mod fields;
+mod places;
 
 use hgl_diagnostics::Location;
 
-use crate::instance_set::bounded_instance_key;
+use self::fields::Fields;
+use self::places::{ALL, Area, END, Run};
 use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
-use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, StructType, Type,
-};
+use crate::read::lengths::{Range, Stretch, Tries, Undecided, some_lengths_fit};
+use crate::types::{Argument, ConstantValue, Detail, GenericKind, NamedKind, StructType, Type};
 
 /// How much stack is left when the search asks for more.
 const RED_ZONE: usize = 128 * 1024;
@@ -32,925 +43,598 @@ const STACK_GROWTH: usize = 4 * 1024 * 1024;
 /// A struct's declaration: its module and its place there.
 type Id = (usize, usize);
 
-/// A pack's allowed length range and how many times it appears in one
-/// struct application (GEN-10, GEN-30).
-#[derive(Clone, Copy)]
-struct PackRange {
-    min: u64,
-    max: Option<u64>,
-    multiplicity: u64,
-}
-
-/// One length class tested for a forwarded pack in a struct application:
-/// either an exact length `v..=v` or a tail interval `lo..=max` represented
-/// by `repeat` identical stand-ins.
-#[derive(Clone, Copy)]
-struct PackMode {
-    range: PackRange,
-    repeat: usize,
-}
-
-/// A distinct forwarded type pack among a struct application's arguments.
-struct ForwardedPack {
-    at: Location,
-    min: u64,
-    max: Option<u64>,
-    multiplicity: u64,
-    non_ordinary: bool,
-}
-
-/// One argument of a struct application, classified for pack-length search.
-enum ClassifiedArg<'a> {
-    /// A fixed argument whose stand-in does not depend on any forwarded pack.
-    Single(Argument),
-    /// A fixed argument whose own expansion mentions a forwarded pack of
-    /// this struct application, so its stand-in depends on that pack's length.
-    Dependent(&'a Type),
-    /// A forwarded type pack or pattern expansion referencing `packs[pack]`.
-    Pack { pack: usize, stand_in: Argument },
-}
-
-/// Read-only inputs for exploring feasible pack-length modes of one struct
-/// application.
-struct PackSearch<'a> {
-    id: Id,
-    read: &'a StructType,
-    atomics: bool,
-    classified: &'a [ClassifiedArg<'a>],
-    packs: &'a [ForwardedPack],
-    pack_modes: &'a [Vec<PackMode>],
-    fixed_args: u64,
-    arity: (u64, Option<u64>),
-}
-
-/// Outcome of exploring feasible pack-length combinations for a struct.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Exploration {
-    /// Every feasible combination explored so far was non-ordinary.
-    AllNonOrdinary,
-    /// A feasible ordinary instantiation was found, or the walk budget ended.
-    OrdinaryOrBudgetExhausted,
-}
-
-/// True where `ty` is an ordinary value type (TYPE-12), where only a
-/// generic argument says, and where the structs of its fields never end or
-/// are too many to look at (GEN-13).
-pub(crate) fn is_ordinary(program: &Program, ty: &Type) -> bool {
-    let mut search = Search {
-        program,
-        found: HashSet::new(),
-        clear: Vec::new(),
-        pack_min: Vec::new(),
-        looked: 0,
-    };
-    !search.finds(ty, true)
+/// True where `ty` is an ordinary value type (TYPE-12) for some lengths of
+/// its type packs, where only a generic argument says, and where there is
+/// too much to look at (GEN-13). The packs have lengths with which the types
+/// `beside` it are types too.
+pub(crate) fn is_ordinary(program: &Program, ty: &Type, beside: &[&Type]) -> bool {
+    !never(program, ty, beside, Ask::Ordinary)
 }
 
 /// True where `ty` is written with a part satisfying `test` outside any
-/// `delta` (TYPE-12, SVC-41), for every valid choice of type-pack lengths
-/// (GEN-10, GEN-30).
-pub(crate) fn written_with(program: &Program, ty: &Type, test: &dyn Fn(&Type) -> bool) -> bool {
-    written_with_min(program, ty, test, &[])
-}
-
-/// [`written_with`], with temporary lower-bound overrides `pack_min` for
-/// packs known to be non-empty in the enclosing struct application.
-fn written_with_min(
+/// `delta` (TYPE-12, SVC-41), for every length its type packs may have
+/// (GEN-10, GEN-30) with the types `beside` it.
+pub(crate) fn written_with(
     program: &Program,
     ty: &Type,
+    beside: &[&Type],
     test: &dyn Fn(&Type) -> bool,
-    pack_min: &[(Location, u64)],
 ) -> bool {
-    if test(ty) {
-        return true;
+    never(program, ty, beside, Ask::Without(test))
+}
+
+/// True where the packs have lengths that make `ty` and the types `beside`
+/// it types, and `ty` is what is asked with none of them.
+fn never(program: &Program, ty: &Type, beside: &[&Type], ask: Ask<'_>) -> bool {
+    let mut walk = Walk {
+        program,
+        fields: Fields::new(program),
+        packs: Vec::new(),
+        expanding: Vec::new(),
+        strict: true,
+    };
+    let asked = walk.goal(ty, ask);
+    if asked.is_met() {
+        return false;
     }
-    match ty {
-        Type::Delta(_) => false,
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
-        } => written_in_struct(program, (*module, *declaration), arguments, test, pack_min),
-        Type::Named { arguments, .. } => arguments.iter().any(|arg| {
-            matches!(arg, Argument::Type(inner) if written_with_min(program, inner, test, pack_min))
-        }),
-        Type::Tuple(elements) => elements
-            .iter()
-            .any(|part| written_with_min(program, part, test, pack_min)),
-        // GEN-10, GEN-30: outside a struct application, an expansion disappears
-        // when its pack admits 0 elements.
-        Type::Expansion { pack, pattern } => {
-            let required = pack_min
-                .iter()
-                .rev()
-                .find(|(at, _)| at == pack)
-                .map_or_else(|| expansion_required(program, *pack), |(_, min)| *min > 0);
-            required && written_with_min(program, pattern, test, pack_min)
+    // Where no lengths are left by what the fields of a struct apply, the
+    // type is judged by what it writes itself.
+    [true, false].into_iter().any(|strict| {
+        walk.strict = strict;
+        let types = beside.iter().map(|ty| walk.goal(ty, Ask::Fit)).collect();
+        let types = Goal::all(types);
+        let fits = walk.goal(ty, Ask::Fit);
+        let asked = walk.goal(ty, ask);
+        walk.met(&[&fits, &types]) == Ok(true) && walk.met(&[&asked, &types]) == Ok(false)
+    })
+}
+
+/// What is asked of a type for some lengths of its packs.
+#[derive(Clone, Copy)]
+enum Ask<'a> {
+    /// That it is a type: that each application in it fits.
+    Fit,
+    /// That it is an ordinary value type too.
+    Ordinary,
+    /// That no part of it outside a `delta` satisfies this either.
+    Without(&'a dyn Fn(&Type) -> bool),
+}
+
+/// A condition on the lengths of the packs.
+#[derive(Clone, PartialEq)]
+enum Goal {
+    /// So many arguments in a stretch of a list.
+    Fits(Stretch),
+    /// Each of these. With none it is met whatever the lengths.
+    All(Vec<Goal>),
+    /// One of these. With none it is not met whatever the lengths.
+    Any(Vec<Goal>),
+}
+
+impl Goal {
+    const MET: Goal = Goal::All(Vec::new());
+    const UNMET: Goal = Goal::Any(Vec::new());
+
+    fn is_met(&self) -> bool {
+        matches!(self, Goal::All(goals) if goals.is_empty())
+    }
+
+    fn is_unmet(&self) -> bool {
+        matches!(self, Goal::Any(goals) if goals.is_empty())
+    }
+
+    fn all(mut goals: Vec<Goal>) -> Goal {
+        if goals.iter().any(Goal::is_unmet) {
+            return Goal::UNMET;
         }
-        Type::List { element: inner, .. }
-        | Type::Set(inner)
-        | Type::Endpoint(inner)
-        | Type::Atomic(inner)
-        | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::RollingWindow { value: inner, .. } => {
-            written_with_min(program, inner, test, pack_min)
+        goals.retain(|goal| !goal.is_met());
+        match goals.len() {
+            1 => goals.remove(0),
+            _ => Goal::All(goals),
         }
-        Type::Dict { key, value } => {
-            written_with_min(program, key, test, pack_min)
-                || written_with_min(program, value, test, pack_min)
+    }
+
+    fn any(mut goals: Vec<Goal>) -> Goal {
+        if goals.iter().any(Goal::is_met) {
+            return Goal::MET;
         }
-        Type::Result { value, error } => {
-            written_with_min(program, value, test, pack_min)
-                || written_with_min(program, error, test, pack_min)
+        goals.retain(|goal| !goal.is_unmet());
+        match goals.len() {
+            1 => goals.remove(0),
+            _ => Goal::Any(goals),
         }
-        Type::Function(function) => function
-            .types()
-            .any(|part| written_with_min(program, part, test, pack_min)),
-        Type::TypeValue
-        | Type::Scalar(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Signal
-        | Type::Error
-        | Type::ErrorContext
-        | Type::Unknown => false,
     }
 }
 
-/// [`written_with`] for a struct application: a forwarded pack expansion
-/// matching `test` makes every valid instantiation match when no valid
-/// length assignment can leave every such pack empty (GEN-10, GEN-30).
-fn written_in_struct(
-    program: &Program,
-    id: Id,
-    arguments: &[Argument],
-    test: &dyn Fn(&Type) -> bool,
-    pack_min: &[(Location, u64)],
-) -> bool {
-    let Some(read) = structure(program, id) else {
-        return arguments.iter().any(|arg| {
-            matches!(arg, Argument::Type(inner) if written_with_min(program, inner, test, pack_min))
+/// A struct's parameters, as a list of arguments is given to them.
+struct Shape<'a> {
+    read: &'a StructType,
+    /// Where its type pack is, and how many types that takes (GEN-10c).
+    pack: Option<(usize, Run)>,
+}
+
+impl<'a> Shape<'a> {
+    fn of(read: &'a StructType) -> Self {
+        let mut generics = read.generics.iter().enumerate();
+        let pack = generics.find_map(|(slot, generic)| match generic.kind {
+            GenericKind::Pack { minimum, maximum } => Some((slot, (minimum, end(maximum)))),
+            _ => None,
         });
-    };
-    let mut fixed_args: u64 = 0;
-    let mut fixed_triggers = false;
-    let mut fixed_types: Vec<&Type> = Vec::new();
-    let mut packs: Vec<ForwardedPack> = Vec::new();
-    for argument in arguments {
-        let Argument::Type(ty) = argument else {
-            fixed_args = fixed_args.saturating_add(1);
-            continue;
+        Self { read, pack }
+    }
+
+    /// How many arguments the parameters in `slots` take: one each, and the
+    /// pack among them what it holds.
+    fn takes(&self, slots: std::ops::Range<usize>) -> Run {
+        let count = slots.len() as u64;
+        match self.pack {
+            Some((pack, (least, most))) if slots.contains(&pack) => (
+                least.saturating_add(count - 1),
+                most.saturating_add(count - 1),
+            ),
+            _ => (count, count),
+        }
+    }
+
+    /// How many arguments an application has.
+    fn arity(&self) -> Run {
+        self.takes(0..self.read.generics.len())
+    }
+
+    /// The place of each constant among `arguments`, of which `spread` says
+    /// which are expansions, with the value parameter that takes it (GEN-14).
+    /// A pack holds types, so every constant goes to a value parameter and
+    /// every value parameter has one, in order. `None` where they are not as
+    /// many, which no lengths mend.
+    fn constants(&self, arguments: &[Argument], spread: &[bool]) -> Option<Vec<(usize, usize)>> {
+        let constants: Vec<usize> = (0..arguments.len())
+            .filter(|&at| matches!(arguments[at], Argument::Constant(_)))
+            .collect();
+        if !spread.contains(&true) {
+            // The number of arguments alone says which parameter takes each.
+            let taker = |at: usize| {
+                (0..self.read.generics.len())
+                    .find(|&slot| self.read.taken(slot, arguments.len()).contains(&at))
+            };
+            let given = constants.into_iter();
+            return Some(given.filter_map(|at| Some((at, taker(at)?))).collect());
+        }
+        let values: Vec<usize> = (0..self.read.generics.len())
+            .filter(|&slot| matches!(self.read.generics[slot].kind, GenericKind::Value(_)))
+            .collect();
+        (constants.len() == values.len()).then(|| constants.into_iter().zip(values).collect())
+    }
+
+    /// An argument for each parameter: the constants that the value
+    /// parameters take, by [`Self::constants`], and nothing for the rest.
+    fn given(&self, constants: &[(usize, usize)], arguments: &[Argument]) -> Vec<Argument> {
+        let mut given = vec![Argument::NoResult; self.read.generics.len()];
+        for &(at, slot) in constants {
+            given[slot] = arguments[at].clone();
+        }
+        given
+    }
+}
+
+/// The most as the second of a [`Run`].
+fn end(most: Option<u64>) -> u64 {
+    most.unwrap_or(END)
+}
+
+/// A pack that the type names, and the lengths it may have.
+struct Pack {
+    at: Location,
+    /// `None` where the parameter is no pack.
+    lengths: Option<Run>,
+}
+
+/// How many arguments a part of a list is.
+#[derive(Clone, Default)]
+struct Sum {
+    /// Those that are no expansion.
+    single: u64,
+    /// How often each pack is spread, by its place in [`Walk::packs`]; one
+    /// past the end is spread not at all.
+    times: Vec<u64>,
+}
+
+impl Sum {
+    /// This part with one argument more, an expansion of `pack` or a single.
+    fn with(&self, pack: Option<usize>) -> Sum {
+        let mut sum = self.clone();
+        let Some(pack) = pack else {
+            sum.single += 1;
+            return sum;
         };
+        if sum.times.len() <= pack {
+            sum.times.resize(pack + 1, 0);
+        }
+        sum.times[pack] += 1;
+        sum
+    }
+}
+
+/// An argument of an application, and what is around it.
+struct Place<'a> {
+    argument: &'a Argument,
+    /// The pack whose expansion it is.
+    pack: Option<usize>,
+    front: Sum,
+    back: Sum,
+}
+
+/// Turns a type into the conditions under which it is what is asked.
+struct Walk<'p> {
+    program: &'p Program,
+    fields: Fields<'p>,
+    packs: Vec<Pack>,
+    /// The packs in whose patterns the walk stands: the lone name of one is
+    /// a single type there, and only `...Ts` is all of them (GEN-30).
+    expanding: Vec<Location>,
+    /// Whether an application in a field of a struct must fit too.
+    strict: bool,
+}
+
+impl Walk<'_> {
+    /// The place in [`Self::packs`] of the pack declared at `at`, where the
+    /// parameter there is one.
+    fn pack(&mut self, at: Location) -> Option<usize> {
+        let known = self.packs.iter().position(|pack| pack.at == at);
+        let index = known.unwrap_or_else(|| {
+            let lengths = type_pack_bounds(self.program, at);
+            self.packs.push(Pack {
+                at,
+                lengths: lengths.map(|(least, most)| (least, end(most))),
+            });
+            self.packs.len() - 1
+        });
+        self.packs[index].lengths.map(|_| index)
+    }
+
+    /// The pack that `ty`, among the arguments of a list, spreads.
+    fn spread(&mut self, ty: &Type) -> Option<usize> {
         match ty {
-            Type::Expansion { pack, pattern } => {
-                let triggers = written_with_min(program, pattern, test, pack_min);
-                record_pack(program, &mut packs, *pack, triggers);
+            Type::Expansion { pack, .. } => self.pack(*pack),
+            Type::Parameter { at, .. } if !self.expanding.contains(at) => self.pack(*at),
+            _ => None,
+        }
+    }
+
+    /// The condition that `sum` is in `run`.
+    fn fits(&self, sum: &Sum, run: Run) -> Goal {
+        let (mut least, mut most) = (sum.single, sum.single);
+        for (&times, pack) in sum.times.iter().zip(&self.packs) {
+            let (from, to) = pack.lengths.unwrap_or(ALL);
+            if times > 0 {
+                least = least.saturating_add(times.saturating_mul(from));
+                most = most.saturating_add(times.saturating_mul(to));
             }
-            Type::Parameter { at, .. } if type_pack_bounds(program, *at).is_some() => {
-                record_pack(program, &mut packs, *at, false);
-            }
-            _ => {
-                fixed_args = fixed_args.saturating_add(1);
-                if written_with_min(program, ty, test, pack_min) {
-                    fixed_triggers = true;
+        }
+        if run.0 > run.1 || most < run.0 || (run.1 != END && least > run.1) {
+            return Goal::UNMET;
+        }
+        if least >= run.0 && (run.1 == END || most <= run.1) {
+            return Goal::MET;
+        }
+        Goal::Fits(Stretch {
+            single: sum.single,
+            times: sum.times.clone(),
+            takes: (run.0, (run.1 != END).then_some(run.1)),
+        })
+    }
+
+    /// The condition that `sum` is not in `run`.
+    fn avoids(&self, sum: &Sum, run: Run) -> Goal {
+        Goal::any(vec![self.below(sum, run.0), self.past(sum, run.1)])
+    }
+
+    /// The condition that `sum` is less than `least`.
+    fn below(&self, sum: &Sum, least: u64) -> Goal {
+        match least.checked_sub(1) {
+            Some(most) => self.fits(sum, (0, most)),
+            None => Goal::UNMET,
+        }
+    }
+
+    /// The condition that `sum` is more than `most`, where that is a limit.
+    fn past(&self, sum: &Sum, most: u64) -> Goal {
+        match most.checked_add(1) {
+            Some(least) => self.fits(sum, (least, END)),
+            None => Goal::UNMET,
+        }
+    }
+
+    /// The condition under which `ty` is what is asked.
+    fn goal(&mut self, ty: &Type, ask: Ask<'_>) -> Goal {
+        if let Ask::Without(test) = ask
+            && test(ty)
+        {
+            return Goal::UNMET;
+        }
+        let ordinary = matches!(ask, Ask::Ordinary);
+        // A type that is no part of a value is not asked to be one.
+        let aside = if ordinary { Ask::Fit } else { ask };
+        match ty {
+            Type::RollingWindow { .. } | Type::Signal if ordinary => Goal::UNMET,
+            Type::Atomic(payload) if ordinary => {
+                // TYPE-9: "`atomic<S>` normalizes to S" for a scalar that
+                // the payload may be. One that names no pack and stands in
+                // no pattern counts whatever its payload is given (#3074).
+                let packed = !self.expanding.is_empty()
+                    || payload
+                        .any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
+                if packed && may_be_own_atomic(payload) {
+                    self.goal(payload, ask)
                 } else {
-                    fixed_types.push(ty);
+                    Goal::UNMET
                 }
             }
-        }
-    }
-    if packs.is_empty() {
-        return fixed_triggers;
-    }
-    let Some(arity) = struct_arity(read) else {
-        return false;
-    };
-    let all_ranges: Vec<PackRange> = packs
-        .iter()
-        .map(|pack| PackRange {
-            min: pack.min,
-            max: pack.max,
-            multiplicity: pack.multiplicity,
-        })
-        .collect();
-    if !ranges_feasible(fixed_args, &all_ranges, arity) {
-        return false;
-    }
-    if fixed_triggers {
-        return true;
-    }
-    // A fixed argument that itself expands one of the struct's forwarded packs
-    // triggers whenever that pack is non-empty.
-    for ty in fixed_types {
-        if !mentions_forwarded_expansion(ty, &packs) {
-            continue;
-        }
-        for pack in &mut packs {
-            if pack.non_ordinary {
-                continue;
-            }
-            let mut probe = pack_min.to_vec();
-            probe.push((pack.at, 1));
-            if written_with_min(program, ty, test, &probe) {
-                pack.non_ordinary = true;
-            }
-        }
-    }
-    if !packs.iter().any(|pack| pack.non_ordinary) {
-        return false;
-    }
-    if packs.iter().any(|pack| pack.non_ordinary && pack.min > 0) {
-        return true;
-    }
-    // Check whether some valid length assignment leaves every matching pack empty.
-    let avoid_ranges: Vec<PackRange> = packs
-        .iter()
-        .map(|pack| {
-            if pack.non_ordinary {
-                PackRange {
-                    min: 0,
-                    max: Some(0),
-                    multiplicity: pack.multiplicity,
-                }
-            } else {
-                PackRange {
-                    min: pack.min,
-                    max: pack.max,
-                    multiplicity: pack.multiplicity,
-                }
-            }
-        })
-        .collect();
-    !ranges_feasible(fixed_args, &avoid_ranges, arity)
-}
-
-/// A search of a type for what makes it no ordinary value type.
-///
-/// "An `atomic` that a struct's own declaration writes [...] leaves the
-/// struct one", and one in its argument does not, "where the parameter it
-/// is given for stands outside the argument of a `delta`". So an argument
-/// is judged first, and a stand-in takes its place in the fields: a window
-/// for one that is no ordinary value type, and an `i64` for one that is.
-/// An `atomic` in a field is then the declaration's own. With arguments so
-/// few, a struct that holds itself with other arguments ends too.
-struct Search<'a> {
-    program: &'a Program,
-    /// The structs, with their stand-ins, that are none.
-    found: HashSet<String>,
-    /// Those in which nothing has been found, in the order looked at: one
-    /// may hold itself (TYPE-6), and is not looked at inside itself.
-    clear: Vec<String>,
-    /// Active lower-bound overrides for forwarded packs currently being
-    /// explored inside a struct application.
-    pack_min: Vec<(Location, u64)>,
-    /// How many structs have been looked at, each counted once for each of
-    /// its arguments: a pack may grow at every step.
-    looked: usize,
-}
-
-impl Search<'_> {
-    /// True where `ty` has a window or a `signal` outside the argument of a
-    /// `delta`, or an `atomic` where `atomics` says that one counts.
-    fn finds(&mut self, ty: &Type, atomics: bool) -> bool {
-        match ty {
-            Type::RollingWindow { .. } | Type::Signal => true,
-            Type::Atomic(payload) => atomics || self.finds(payload, atomics),
+            // A `delta` is ordinary whatever its argument is.
+            Type::Delta(inner) => self.goal(inner, Ask::Fit),
             Type::Named {
                 module,
                 declaration,
                 arguments,
                 kind: NamedKind::Struct,
                 ..
-            } => self.finds_in_struct((*module, *declaration), arguments, atomics),
-            Type::Tuple(elements) => elements.iter().any(|part| self.finds(part, atomics)),
-            Type::List { element: part, .. } | Type::Set(part) | Type::Nullable(part) => {
-                self.finds(part, atomics)
+            } => self.applied((*module, *declaration), arguments, ask),
+            Type::Named { arguments, .. } => {
+                let types = arguments.iter().filter_map(|argument| match argument {
+                    Argument::Type(ty) => Some(ty),
+                    _ => None,
+                });
+                Goal::all(types.map(|ty| self.element(ty, ask)).collect())
             }
-            // GEN-10, GEN-30: outside a struct application, an expansion
-            // produces 0 elements when its pack admits 0.
-            Type::Expansion { pack, pattern } => {
-                self.expansion_required(*pack) && self.finds(pattern, atomics)
+            Type::Tuple(elements) => {
+                Goal::all(elements.iter().map(|ty| self.element(ty, ask)).collect())
             }
-            Type::Dict { key, value } => self.finds(key, atomics) || self.finds(value, atomics),
-            Type::Result { value, error } => {
-                self.finds(value, atomics) || self.finds(error, atomics)
+            Type::List { element: inner, .. }
+            | Type::Set(inner)
+            | Type::Nullable(inner)
+            | Type::Atomic(inner)
+            | Type::RollingWindow { value: inner, .. } => self.goal(inner, ask),
+            Type::Dict {
+                key: one,
+                value: other,
             }
-            // A `delta` is ordinary whatever its argument is, and the rest
-            // hold no type or are the type of no value.
-            _ => false,
+            | Type::Result {
+                value: one,
+                error: other,
+            } => Goal::all(vec![self.goal(one, ask), self.goal(other, ask)]),
+            Type::Endpoint(inner) | Type::StripNull(inner) | Type::Trace { cell: inner, .. } => {
+                self.goal(inner, aside)
+            }
+            Type::Function(function) => {
+                Goal::all(function.types().map(|ty| self.goal(ty, aside)).collect())
+            }
+            Type::Expansion { .. } => self.element(ty, ask),
+            // GEN-17: a pack has the member that a key asks for.
+            Type::PackMember { pack, key, .. } => {
+                let (Some(pack), ConstantValue::Int(index)) = (self.pack(*pack), &key.value) else {
+                    return Goal::MET;
+                };
+                u64::try_from(*index).map_or(Goal::MET, |index| {
+                    self.past(&Sum::default().with(Some(pack)), index)
+                })
+            }
+            Type::TypeValue
+            | Type::Scalar(_)
+            | Type::Parameter { .. }
+            | Type::Signal
+            | Type::Error
+            | Type::ErrorContext
+            | Type::Unknown => Goal::MET,
         }
     }
 
-    /// True where the pack declared at `pack` must hold at least one element
-    /// in the current search context (GEN-10).
-    fn expansion_required(&self, pack: Location) -> bool {
-        if let Some((_, min)) = self.pack_min.iter().rev().find(|(at, _)| *at == pack) {
-            return *min > 0;
-        }
-        expansion_required(self.program, pack)
-    }
-
-    /// [`Self::finds`], of the struct `id` with `arguments`.
-    fn finds_in_struct(&mut self, id: Id, arguments: &[Argument], atomics: bool) -> bool {
-        let Some(read) = structure(self.program, id) else {
-            return false;
+    /// [`Self::goal`] of an element of a tuple, or of an argument. GEN-30:
+    /// an expansion writes its pattern once for each type, so for none it
+    /// writes nothing.
+    fn element(&mut self, ty: &Type, ask: Ask<'_>) -> Goal {
+        let Type::Expansion { pack, pattern } = ty else {
+            return self.goal(ty, ask);
         };
-        let mut packs: Vec<ForwardedPack> = Vec::new();
-        let mut fixed_args: u64 = 0;
-        let mut classified: Vec<ClassifiedArg<'_>> = Vec::with_capacity(arguments.len());
+        self.expanding.push(*pack);
+        let one = self.goal(pattern, ask);
+        self.expanding.pop();
+        match self.pack(*pack) {
+            Some(pack) => {
+                let types = Sum::default().with(Some(pack));
+                Goal::any(vec![self.fits(&types, (0, 0)), one])
+            }
+            None => one,
+        }
+    }
 
-        // First collect forwarded packs so fixed arguments that also expand
-        // one of those packs are detected accurately.
+    /// [`Self::goal`] of the struct `id` with `arguments`.
+    fn applied(&mut self, id: Id, arguments: &[Argument], ask: Ask<'_>) -> Goal {
+        // What an argument of a value is, is asked where a field shows it.
+        let aside = if matches!(ask, Ask::Ordinary) {
+            Ask::Fit
+        } else {
+            ask
+        };
+        let mut goals = Vec::new();
         for argument in arguments {
             if let Argument::Type(ty) = argument {
-                match ty {
-                    Type::Expansion { pack, .. } => {
-                        record_pack(self.program, &mut packs, *pack, false);
-                    }
-                    Type::Parameter { at, .. } if type_pack_bounds(self.program, *at).is_some() => {
-                        record_pack(self.program, &mut packs, *at, false);
-                    }
-                    _ => {}
+                goals.push(self.element(ty, aside));
+            }
+        }
+        let Some(read) = structure(self.program, id) else {
+            return Goal::all(goals);
+        };
+        let shape = Shape::of(read);
+        let (places, whole) = self.places(arguments);
+        let spread: Vec<bool> = places.iter().map(|place| place.pack.is_some()).collect();
+        let Some(constants) = shape.constants(arguments, &spread) else {
+            return Goal::UNMET;
+        };
+        goals.push(self.fits(&whole, shape.arity()));
+        for &(at, slot) in &constants {
+            let behind = shape.takes(slot + 1..read.generics.len());
+            goals.push(self.fits(&places[at].front, shape.takes(0..slot)));
+            goals.push(self.fits(&places[at].back, behind));
+        }
+        let shown = self.fields.shown(id, shape.given(&constants, arguments));
+        if self.strict {
+            goals.extend(shown.lost.iter().map(|run| self.avoids(&whole, run)));
+        }
+        if let Ask::Ordinary = ask {
+            goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
+            for place in &places {
+                let Argument::Type(ty) = place.argument else {
+                    continue;
+                };
+                let goal = self.element(ty, ask);
+                if !goal.is_met() {
+                    let areas = shown.places.iter();
+                    let hidden = areas.map(|area| self.hidden(place, &whole, area));
+                    goals.push(Goal::any(vec![goal, Goal::all(hidden.collect())]));
                 }
             }
         }
-        // Reset multiplicities before the classification pass fills stand-ins.
-        for pack in &mut packs {
-            pack.multiplicity = 0;
-        }
+        Goal::all(goals)
+    }
 
+    /// Each of `arguments` with what is around it, and how many they are.
+    fn places<'a>(&mut self, arguments: &'a [Argument]) -> (Vec<Place<'a>>, Sum) {
+        let mut places = Vec::with_capacity(arguments.len());
+        let mut sum = Sum::default();
         for argument in arguments {
-            match argument {
-                Argument::Type(Type::Expansion { pack, pattern }) => {
-                    // Judge one element of the expansion (GEN-30), independent
-                    // of whether the pack itself admits 0 elements: the struct's
-                    // arity and pack bounds decide which lengths are valid.
-                    let found = self.judged(|search| search.finds(pattern, atomics));
-                    let index = record_pack(self.program, &mut packs, *pack, found);
-                    classified.push(ClassifiedArg::Pack {
-                        pack: index,
-                        stand_in: Argument::Type(stand_in(found)),
-                    });
-                }
-                Argument::Type(Type::Parameter { at, .. })
-                    if type_pack_bounds(self.program, *at).is_some() =>
-                {
-                    let index = record_pack(self.program, &mut packs, *at, false);
-                    classified.push(ClassifiedArg::Pack {
-                        pack: index,
-                        stand_in: Argument::Type(stand_in(false)),
-                    });
-                }
-                Argument::Type(ty) => {
-                    fixed_args = fixed_args.saturating_add(1);
-                    if !packs.is_empty() && mentions_forwarded_expansion(ty, &packs) {
-                        classified.push(ClassifiedArg::Dependent(ty));
-                    } else {
-                        let found = self.judged(|search| search.finds(ty, atomics));
-                        classified.push(ClassifiedArg::Single(Argument::Type(stand_in(found))));
-                    }
-                }
-                other => {
-                    fixed_args = fixed_args.saturating_add(1);
-                    classified.push(ClassifiedArg::Single(other.clone()));
-                }
-            }
-        }
-
-        if packs.is_empty() {
-            let given: Vec<Argument> = classified
-                .into_iter()
-                .map(|arg| match arg {
-                    ClassifiedArg::Single(argument) => argument,
-                    _ => unreachable!("no forwarded packs were found"),
-                })
-                .collect();
-            return self.finds_in_fields(id, read, &given);
-        }
-
-        let Some(arity) = struct_arity(read) else {
-            return false;
-        };
-        let cap = pack_cap(self.program, id, read);
-        let mut pack_modes: Vec<Vec<PackMode>> = Vec::with_capacity(packs.len());
-        for pack in &packs {
-            let Some(modes) = build_pack_modes(pack, cap, fixed_args, arity) else {
-                return false;
+            let pack = match argument {
+                Argument::Type(ty) => self.spread(ty),
+                Argument::Constant(_) | Argument::NoResult => None,
             };
-            pack_modes.push(modes);
-        }
-
-        let context = PackSearch {
-            id,
-            read,
-            atomics,
-            classified: &classified,
-            packs: &packs,
-            pack_modes: &pack_modes,
-            fixed_args,
-            arity,
-        };
-        let mut chosen: Vec<PackMode> = Vec::with_capacity(packs.len());
-        let mut counts: usize = 0;
-        let mut steps: usize = 0;
-        let result = self.explore_packs(&context, &mut chosen, &mut counts, &mut steps);
-        result == Exploration::AllNonOrdinary && counts > 0
-    }
-
-    /// Backtracks over feasible pack-length modes for a struct application,
-    /// stopping as soon as one valid ordinary instantiation is found or the
-    /// GEN-13 walk budget (`crate::INSTANCES`) is reached.
-    fn explore_packs(
-        &mut self,
-        context: &PackSearch<'_>,
-        chosen: &mut Vec<PackMode>,
-        counts: &mut usize,
-        steps: &mut usize,
-    ) -> Exploration {
-        let idx = chosen.len();
-        // Prune infeasible subtrees using the chosen modes so far and the
-        // full ranges of the remaining packs.
-        let mut partial: Vec<PackRange> = Vec::with_capacity(context.packs.len());
-        for mode in chosen.iter() {
-            partial.push(mode.range);
-        }
-        for pack in &context.packs[idx..] {
-            partial.push(PackRange {
-                min: pack.min,
-                max: pack.max,
-                multiplicity: pack.multiplicity,
+            let next = sum.with(pack);
+            places.push(Place {
+                argument,
+                pack,
+                front: sum,
+                back: Sum::default(),
             });
+            sum = next;
         }
-        if !ranges_feasible(context.fixed_args, &partial, context.arity) {
-            return Exploration::AllNonOrdinary;
+        let mut back = Sum::default();
+        for place in places.iter_mut().rev() {
+            let next = back.with(place.pack);
+            place.back = back;
+            back = next;
         }
-        if idx == context.packs.len() {
-            if self.looked >= crate::INSTANCES || *steps >= crate::INSTANCES {
-                return Exploration::OrdinaryOrBudgetExhausted;
-            }
-            *steps += 1;
-            *counts += 1;
-            let override_start = self.pack_min.len();
-            for (pack, mode) in context.packs.iter().zip(chosen.iter()) {
-                self.pack_min.push((pack.at, mode.range.min));
-            }
-            let mut given = Vec::new();
-            for arg in context.classified {
-                match arg {
-                    ClassifiedArg::Single(argument) => given.push(argument.clone()),
-                    ClassifiedArg::Dependent(ty) => {
-                        let found = self.judged(|search| search.finds(ty, context.atomics));
-                        given.push(Argument::Type(stand_in(found)));
-                    }
-                    ClassifiedArg::Pack { pack, stand_in } => {
-                        given.extend(std::iter::repeat_n(stand_in.clone(), chosen[*pack].repeat));
-                    }
-                }
-            }
-            self.pack_min.truncate(override_start);
-            return if !self
-                .judged(|search| search.finds_in_fields(context.id, context.read, &given))
-            {
-                Exploration::OrdinaryOrBudgetExhausted
-            } else {
-                Exploration::AllNonOrdinary
-            };
-        }
-        for &mode in &context.pack_modes[idx] {
-            chosen.push(mode);
-            let outcome = self.explore_packs(context, chosen, counts, steps);
-            chosen.pop();
-            if outcome == Exploration::OrdinaryOrBudgetExhausted {
-                return outcome;
-            }
-        }
-        Exploration::AllNonOrdinary
+        (places, sum)
     }
 
-    /// True where a field of the struct `read`, declared at `id`, is no
-    /// ordinary value type with the stand-ins `given` for its arguments:
-    /// one of its own or one "it has from its parents".
-    fn finds_in_fields(&mut self, id: Id, read: &StructType, given: &[Argument]) -> bool {
-        let Some(key) = bounded_instance_key(id, given, &[], &[]) else {
-            return false;
+    /// The condition that no argument `place` stands for is in `area`, a part
+    /// of what a struct shows.
+    ///
+    /// Those in the area have at least so many in front and behind, and at
+    /// most so many. An expansion has none there exactly where one of the
+    /// four bounds, or two of them together, leaves none of its types.
+    fn hidden(&self, place: &Place<'_>, whole: &Sum, area: Area) -> Goal {
+        let mut ways = vec![
+            self.past(&place.front, area.front.1),
+            self.past(&place.back, area.back.1),
+        ];
+        // A list that ends before its first is empty: such an expansion holds
+        // no type, which `element` has as a way of its own.
+        let mut up_to = |sum: &Sum, most: u64| {
+            if most > 0 {
+                ways.push(self.fits(sum, (0, most)));
+            }
         };
-        if self.found.contains(&key) {
-            return true;
+        up_to(&place.front.with(place.pack), area.front.0);
+        up_to(&place.back.with(place.pack), area.back.0);
+        if place.pack.is_some() {
+            up_to(whole, area.front.0.saturating_add(area.back.0));
+            let most = area.front.1.checked_add(area.back.1);
+            let most = most.and_then(|most| most.checked_add(1));
+            ways.push(most.map_or(Goal::UNMET, |most| self.past(whole, most)));
         }
-        if self.clear.contains(&key) || self.looked >= crate::INSTANCES {
-            return false;
+        Goal::any(ways)
+    }
+
+    /// Whether some length for each pack meets all of `goals`. Undecided
+    /// past the limit of the tries.
+    fn met(&self, goals: &[&Goal]) -> Result<bool, Undecided> {
+        let lengths: Vec<Range> = self
+            .packs
+            .iter()
+            .map(|pack| pack.lengths.unwrap_or(ALL))
+            .map(|(least, most)| (least, (most != END).then_some(most)))
+            .collect();
+        // GEN-10c: a pack whose bounds leave no length has none.
+        if lengths
+            .iter()
+            .any(|&(least, most)| most.is_some_and(|most| most < least))
+        {
+            return Ok(false);
         }
-        self.looked += given.len().max(1);
-        self.clear.push(key.clone());
-        // A field inherited through a pack has no type among the members,
-        // so each parent is looked at as the struct it is.
-        let members = self.program.specialized_members(read, given);
-        let parents = self.program.specialized_parents(read, given);
-        let found = members
-            .into_iter()
-            .chain(parents)
-            .flatten()
-            // A struct in a struct is looked at by this function calling
-            // itself; `stacker` gives the thread more stack where it runs low.
-            .any(|ty| stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.finds(&ty, false)));
-        if found {
-            self.found.insert(key);
-        }
-        found
-    }
-
-    /// What `search` answers, where the search goes on after a true one.
-    /// What was clear only while that answer was not known is forgotten.
-    fn judged(&mut self, search: impl FnOnce(&mut Self) -> bool) -> bool {
-        let before = self.clear.len();
-        let found = search(self);
-        if found {
-            self.clear.truncate(before);
-        }
-        found
+        search(&lengths, goals.to_vec(), Vec::new(), &mut Tries::default())
     }
 }
 
-/// True where the pack declared at `pack` has a valid cardinality bound
-/// requiring at least one element (GEN-10).
-fn expansion_required(program: &Program, pack: Location) -> bool {
-    type_pack_bounds(program, pack)
-        .is_some_and(|(min, max)| min > 0 && max.is_none_or(|most| most >= min))
-}
-
-/// Records one occurrence of `pack` in `packs`, returning its slot index.
-fn record_pack(
-    program: &Program,
-    packs: &mut Vec<ForwardedPack>,
-    pack: Location,
-    non_ordinary: bool,
-) -> usize {
-    if let Some(index) = packs.iter().position(|entry| entry.at == pack) {
-        packs[index].multiplicity = packs[index].multiplicity.saturating_add(1);
-        packs[index].non_ordinary |= non_ordinary;
-        return index;
-    }
-    let (min, max) = type_pack_bounds(program, pack).unwrap_or((0, None));
-    packs.push(ForwardedPack {
-        at: pack,
-        min,
-        max,
-        multiplicity: 1,
-        non_ordinary,
-    });
-    packs.len() - 1
-}
-
-/// True where `ty` contains a [`Type::Expansion`] referencing any pack in
-/// `packs`.
-fn mentions_forwarded_expansion(ty: &Type, packs: &[ForwardedPack]) -> bool {
-    ty.any_part(
-        &|part| {
-            matches!(
-                part,
-                Type::Expansion { pack, .. } if packs.iter().any(|entry| entry.at == *pack)
-            )
-        },
-        &|_| false,
-    )
-}
-
-/// The fewest and most generic arguments `read` accepts (GEN-10).
-/// `None` when a pack's own declared bounds are impossible (`max < min`).
-fn struct_arity(read: &StructType) -> Option<(u64, Option<u64>)> {
-    let mut fixed: u64 = 0;
-    let mut pack_min: u64 = 0;
-    let mut pack_max: Option<u64> = Some(0);
-    for generic in &read.generics {
-        match generic.kind {
-            GenericKind::Pack { minimum, maximum } => {
-                if maximum.is_some_and(|max| max < minimum) {
-                    return None;
-                }
-                pack_min = pack_min.saturating_add(minimum);
-                pack_max = pack_max
-                    .zip(maximum)
-                    .and_then(|(acc, more)| acc.checked_add(more));
-            }
-            _ => fixed = fixed.saturating_add(1),
-        }
-    }
-    let min = fixed.saturating_add(pack_min);
-    let max = pack_max.and_then(|most| fixed.checked_add(most));
-    Some((min, max))
-}
-
-/// The largest exact pack length that can distinguish distinct generic
-/// slots, pack-member indices (`Us[k]`), or forwarded child structs of
-/// `read`. Counts past this cap all land inside `read`'s pack with the
-/// same stand-in.
-fn pack_cap(program: &Program, id: Id, read: &StructType) -> usize {
-    let mut visited = HashSet::new();
-    pack_cap_in(program, id, read, &mut visited)
-}
-
-fn pack_cap_in(program: &Program, id: Id, read: &StructType, visited: &mut HashSet<Id>) -> usize {
-    if !visited.insert(id) {
-        return 0;
-    }
-    let Some(pack_slot) = read
-        .generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-    else {
-        return read.generics.len();
-    };
-    let pack_at = read.generics[pack_slot].at;
-    let fixed = read.generics.len().saturating_sub(1);
-    let mut inner_need = 0usize;
-    let mut scan = |ty: &Type| {
-        scan_pack_need(program, ty, pack_at, visited, &mut inner_need);
-    };
-    for member in &read.members {
-        scan(&member.ty);
-    }
-    for parent in &read.parents {
-        scan(parent);
-    }
-    fixed.saturating_add(inner_need).min(crate::INSTANCES)
-}
-
-/// Walks `ty` for explicit `pack_at[k]` lookups or nested structs to which
-/// `pack_at` is forwarded, raising `need` accordingly.
-fn scan_pack_need(
-    program: &Program,
-    ty: &Type,
-    pack_at: Location,
-    visited: &mut HashSet<Id>,
-    need: &mut usize,
-) {
-    match ty {
-        Type::PackMember {
-            pack,
-            key:
-                Constant {
-                    value: ConstantValue::Int(index),
-                    ..
-                },
-            ..
-        } if *pack == pack_at && *index >= 0 => {
-            if let Ok(index) = usize::try_from(*index) {
-                *need = (*need).max(index.saturating_add(1).min(crate::INSTANCES));
-            }
-        }
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind,
-            ..
-        } => {
-            if *kind == NamedKind::Struct {
-                let forwards = arguments.iter().any(|arg| {
-                    matches!(
-                        arg,
-                        Argument::Type(Type::Parameter { at, .. } | Type::Expansion { pack: at, .. })
-                            if *at == pack_at
-                    )
-                });
-                if forwards && let Some(inner) = structure(program, (*module, *declaration)) {
-                    let child_need = pack_cap_in(program, (*module, *declaration), inner, visited);
-                    *need = (*need).max(child_need);
+/// Whether some of `lengths` meet the `open` goals and fit the `stretches`.
+///
+/// What holds of every choice is taken first, so a choice is tried only with
+/// lengths that all of it leaves. The choice with the fewest ways is next.
+fn search(
+    lengths: &[Range],
+    mut open: Vec<&Goal>,
+    mut stretches: Vec<Stretch>,
+    tries: &mut Tries,
+) -> Result<bool, Undecided> {
+    let mut choices: Vec<&Goal> = Vec::new();
+    while let Some(goal) = open.pop() {
+        match goal {
+            Goal::Fits(stretch) => {
+                let mut stretch = stretch.clone();
+                stretch.times.resize(lengths.len(), 0);
+                if !stretches.contains(&stretch) {
+                    stretches.push(stretch);
                 }
             }
-            for arg in arguments {
-                if let Argument::Type(inner) = arg {
-                    scan_pack_need(program, inner, pack_at, visited, need);
-                }
-            }
+            Goal::All(goals) => open.extend(goals),
+            Goal::Any(ways) if ways.is_empty() => return Ok(false),
+            Goal::Any(_) if choices.contains(&goal) => {}
+            Goal::Any(_) => choices.push(goal),
         }
-        Type::Tuple(elements) => {
-            for element in elements {
-                scan_pack_need(program, element, pack_at, visited, need);
-            }
-        }
-        Type::List { element: inner, .. }
-        | Type::Set(inner)
-        | Type::Endpoint(inner)
-        | Type::Atomic(inner)
-        | Type::Delta(inner)
-        | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. }
-        | Type::RollingWindow { value: inner, .. } => {
-            scan_pack_need(program, inner, pack_at, visited, need);
-        }
-        Type::Dict { key, value } => {
-            scan_pack_need(program, key, pack_at, visited, need);
-            scan_pack_need(program, value, pack_at, visited, need);
-        }
-        Type::Result { value, error } => {
-            scan_pack_need(program, value, pack_at, visited, need);
-            scan_pack_need(program, error, pack_at, visited, need);
-        }
-        Type::Function(function) => {
-            for part in function.types() {
-                scan_pack_need(program, part, pack_at, visited, need);
-            }
-        }
-        Type::TypeValue
-        | Type::Scalar(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Signal
-        | Type::Error
-        | Type::ErrorContext
-        | Type::Unknown => {}
     }
-}
-
-/// Builds the exact and tail [`PackMode`]s for one forwarded pack, ordered
-/// so likely ordinary witnesses are tried first. Returns `None` when the
-/// pack's own bounds are impossible (`max < min`).
-fn build_pack_modes(
-    pack: &ForwardedPack,
-    cap: usize,
-    fixed_args: u64,
-    (_, struct_max): (u64, Option<u64>),
-) -> Option<Vec<PackMode>> {
-    if pack.max.is_some_and(|max| max < pack.min) {
-        return None;
+    if !some_lengths_fit(lengths, &stretches, tries)? {
+        return Ok(false);
     }
-    // Bound the pack's effective maximum by what the struct itself can accept.
-    let effective_max = match struct_max {
-        Some(limit) => {
-            let room = limit.checked_sub(fixed_args)?;
-            let per_pack = room / pack.multiplicity;
-            Some(pack.max.map_or(per_pack, |max| max.min(per_pack)))
-        }
-        None => pack.max,
+    let ways = |goal: &Goal| match goal {
+        Goal::Any(ways) => ways.len(),
+        _ => 1,
     };
-    if effective_max.is_some_and(|max| max < pack.min) {
-        return None;
-    }
-    let cap_u64 = cap as u64;
-    let mut modes = Vec::new();
-    let exact_hi = effective_max.map_or(cap_u64, |max| max.min(cap_u64));
-    for count in pack.min..=exact_hi {
-        modes.push(PackMode {
-            range: PackRange {
-                min: count,
-                max: Some(count),
-                multiplicity: pack.multiplicity,
-            },
-            repeat: count as usize,
+    let next = (0..choices.len()).min_by_key(|&at| ways(choices[at]));
+    let Some(Goal::Any(ways)) = next.map(|at| choices.swap_remove(at)) else {
+        return Ok(true);
+    };
+    for way in ways {
+        let mut open = choices.clone();
+        open.push(way);
+        let stretches = stretches.clone();
+        // One call for each choice; `stacker` gives the thread more stack
+        // where it runs low.
+        let met = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+            search(lengths, open, stretches, tries)
         });
+        if met? {
+            return Ok(true);
+        }
+        tries.fail()?;
     }
-    if effective_max.is_none_or(|max| max > cap_u64) {
-        modes.push(PackMode {
-            range: PackRange {
-                min: pack.min.max(cap_u64 + 1),
-                max: effective_max,
-                multiplicity: pack.multiplicity,
-            },
-            repeat: cap + 1,
-        });
-    }
-    // Try `0` first for non-ordinary packs, and non-zero counts first for
-    // ordinary packs, so ordinary witnesses are found immediately.
-    if !pack.non_ordinary {
-        modes.reverse();
-    }
-    Some(modes)
+    Ok(false)
 }
 
-/// True where integers `c_i` exist in each `ranges[i]` such that
-/// `fixed + sum(multiplicity_i * c_i)` lies in `target_min..=target_max`.
-fn ranges_feasible(
-    fixed: u64,
-    ranges: &[PackRange],
-    (target_min, target_max): (u64, Option<u64>),
-) -> bool {
-    if target_max.is_some_and(|max| max < target_min) {
-        return false;
-    }
-    let mut base: u128 = u128::from(fixed);
-    let mut max_extra: Option<u128> = Some(0);
-    let mut active: Vec<(u128, Option<u128>)> = Vec::new();
-    for range in ranges {
-        if range.max.is_some_and(|max| max < range.min) {
-            return false;
+/// True where some argument for the parameters that `payload` names makes it
+/// a type that is its own atomic (TYPE-9).
+fn may_be_own_atomic(payload: &Type) -> bool {
+    match payload {
+        Type::Parameter { .. } | Type::PackMember { .. } => true,
+        Type::Nullable(inner) | Type::StripNull(inner) | Type::Delta(inner) => {
+            may_be_own_atomic(inner)
         }
-        let mult = u128::from(range.multiplicity);
-        base = base.saturating_add(mult.saturating_mul(u128::from(range.min)));
-        let span = range.max.map(|max| u128::from(max - range.min));
-        if span != Some(0) {
-            active.push((mult, span));
-        }
-        max_extra = match (max_extra, span) {
-            (Some(acc), Some(span)) => Some(acc.saturating_add(mult.saturating_mul(span))),
-            _ => None,
-        };
-    }
-    let target_min = u128::from(target_min);
-    let need_lo = target_min.saturating_sub(base);
-    let need_hi = match target_max {
-        None => None,
-        Some(max) => {
-            let max = u128::from(max);
-            if base > max {
-                return false;
-            }
-            Some(max - base)
-        }
-    };
-    if need_lo == 0 {
-        return true;
-    }
-    if max_extra.is_some_and(|most| most < need_lo) {
-        return false;
-    }
-    let Some(need_hi) = need_hi else {
-        return true;
-    };
-    if active.iter().all(|(mult, _)| *mult == 1) {
-        return true;
-    }
-    let divisor = active.iter().fold(0u128, |acc, &(mult, _)| gcd(acc, mult));
-    if divisor == 0 {
-        return false;
-    }
-    let first_multiple = need_lo.div_ceil(divisor).saturating_mul(divisor);
-    if first_multiple > need_hi {
-        return false;
-    }
-    if active.len() == 1 {
-        return max_extra.is_none_or(|most| first_multiple <= most);
-    }
-    if need_hi <= crate::INSTANCES as u128 {
-        return subset_sum_hits(&active, need_lo as usize, need_hi as usize);
-    }
-    true
-}
-
-/// Greatest common divisor of `a` and `b`.
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let rem = a % b;
-        a = b;
-        b = rem;
-    }
-    a
-}
-
-/// True where a bounded linear combination of `active` (each `(step, span)`)
-/// reaches some integer in `lo..=hi`.
-fn subset_sum_hits(active: &[(u128, Option<u128>)], lo: usize, hi: usize) -> bool {
-    let mut reachable = vec![false; hi + 1];
-    reachable[0] = true;
-    for &(step, span) in active {
-        let Ok(step) = usize::try_from(step) else {
-            continue;
-        };
-        if step == 0 || step > hi {
-            continue;
-        }
-        let max_copies = span
-            .and_then(|s| usize::try_from(s).ok())
-            .map_or(hi / step, |s| s.min(hi / step));
-        // Binary splitting turns a bounded count into O(log max_copies) 0/1 items.
-        let mut remaining = max_copies;
-        let mut group = 1usize;
-        while remaining > 0 {
-            let take = group.min(remaining);
-            let delta = take * step;
-            for sum in (delta..=hi).rev() {
-                if reachable[sum - delta] {
-                    reachable[sum] = true;
-                }
-            }
-            remaining -= take;
-            group = group.saturating_mul(2);
-        }
-    }
-    reachable[lo..=hi].iter().any(|&hit| hit)
-}
-
-/// What stands for a generic argument in a struct's fields: a window where
-/// the argument is no ordinary value type. The `delta` of either is an
-/// ordinary value type (TYPE-16), as that of the argument is.
-fn stand_in(found: bool) -> Type {
-    let plain = Type::Scalar(Scalar::I64);
-    if !found {
-        return plain;
-    }
-    Type::RollingWindow {
-        value: Box::new(plain),
-        maximum: Constant {
-            text: "1".to_string(),
-            value: ConstantValue::Int(1),
-        },
-        minimum: None,
+        other => !matches!(Type::atomic(other.clone()), Type::Atomic(_)),
     }
 }
 

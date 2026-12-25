@@ -485,7 +485,7 @@ hgraph: done
 
 analyser: done
 
-- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578). Each instantiation a call, a `serves` or a `bind` gives is tested.
+- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578). A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
 
 ## SVC-42
 

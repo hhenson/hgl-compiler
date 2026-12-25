@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written"]
+families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.

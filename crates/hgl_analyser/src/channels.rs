@@ -87,7 +87,7 @@ impl Shape<'_> {
             let Some(ty) = part.of(self.signature) else {
                 continue;
             };
-            let Some(why) = part.fault(self.program, ty) else {
+            let Some(why) = part.fault(self.program, ty, &types(self.signature)) else {
                 continue;
             };
             let at = match part {
@@ -135,23 +135,30 @@ impl Carried {
     /// `rolling_window` and no `signal` at any depth, the argument of a
     /// `delta` aside (TYPE-12), and the parameter's is no `T?` of a T that
     /// is no ordinary value type (TYPE-14)". `None` where it does, and
-    /// where only a generic argument says.
-    fn fault(self, program: &Program, ty: &Type) -> Option<&'static str> {
-        if written_with(program, ty, &|part| {
+    /// where only a generic argument says. The channel has `types` too: a
+    /// pack that `ty` names has one length in all of them (GEN-10).
+    fn fault(self, program: &Program, ty: &Type, types: &[&Type]) -> Option<&'static str> {
+        if written_with(program, ty, types, &|part| {
             matches!(part, Type::RollingWindow { .. })
         }) {
             return Some("a `rolling_window` is published one value at a time, and is not sent");
         }
-        if written_with(program, ty, &|part| matches!(part, Type::Signal)) {
+        if written_with(program, ty, types, &|part| matches!(part, Type::Signal)) {
             return Some("a `signal` holds nothing to send");
         }
         match ty {
-            Type::Nullable(of) if self == Carried::Sent && !is_ordinary(program, of) => {
+            Type::Nullable(of) if self == Carried::Sent && !is_ordinary(program, of, types) => {
                 Some("this `?` marks an argument that may be left out, and is part of no value")
             }
             _ => None,
         }
     }
+}
+
+/// The types that the channel of `signature` declares.
+fn types(signature: &Signature) -> Vec<&Type> {
+    let parameters = signature.parameters.iter().map(|parameter| &parameter.ty);
+    parameters.chain(&signature.result).collect()
 }
 
 /// The report of a type a channel does not carry, at `at`; `what` has it.
@@ -180,11 +187,11 @@ pub(crate) fn instance_fault(
         .into_iter()
         .find_map(|part| {
             let written = part.of(signature)?;
-            if part.fault(program, written).is_some() {
+            if part.fault(program, written, &types(signature)).is_some() {
                 return None;
             }
             let ty = project(written)?;
-            let why = part.fault(program, &ty)?;
+            let why = part.fault(program, &ty, &[])?;
             let name = &program.modules[id.0].declarations[id.1].name;
             let what = format!("the {} of this `{name}`", part.as_str());
             Some(carried_report(at, &what, &ty, why))
