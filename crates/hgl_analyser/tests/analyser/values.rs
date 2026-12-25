@@ -6272,6 +6272,42 @@ fn c12(x: atomic<list<i64>>) -> i64 => whole(x)
     }
 }
 
+/// EXPR-1, TIME-1 (#806): grouping changes neither the child a guard on an
+/// unfitted entry names nor the one a read does.
+#[test]
+fn grouping_keeps_the_child_of_an_unfitted_guard() {
+    let handler = |guard: &str, read: &str| {
+        module(&format!(
+            "fn read<...As>(items: ...{{As}}) -> i64 {{\n\
+             when valid([]) {{\n\
+             if {guard} {{ {read} }}\n\
+             return 0\n\
+             }}\n\
+             }}"
+        ))
+    };
+    for (guard, read) in [
+        (r#"valid((items["q"].bid))"#, r#"return items["q"].bid"#),
+        (r#"valid(items["q"].bid)"#, r#"return (items["q"].bid)"#),
+        (r#"valid((items["q"])[0])"#, r#"return ((items["q"])[0])"#),
+        (
+            r#"valid(items["q"][0][1])"#,
+            "let row = (items[\"q\"][0])\nreturn row[1]",
+        ),
+    ] {
+        let checked = handler(guard, read);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+    for (guard, read) in [
+        (r#"valid((items["q"].bid))"#, r#"return (items["q"].ask)"#),
+        (r#"valid((items["q"][0]))"#, r#"return (items["q"][1])"#),
+    ] {
+        let checked = handler(guard, read);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
+    }
+}
+
 /// TIME-1, TIME-4, TIME-9 and GEN-7: the grouped body guard and the
 /// nested collection guard survive until each entry has a shape.
 #[test]

@@ -679,3 +679,37 @@ const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) 
         assert_eq!(checked.summary(), [expected], "{call}: {}", checked.report);
     }
 }
+
+/// FN-8d, ERR-9 (#1624): a mistyped exclusion leaves the pack's keys
+/// unknown, so a function entry is not read against what they reach.
+#[test]
+fn a_mistyped_exclusion_leaves_a_function_entry_unread() {
+    for call in [
+        "picked{key: 1}(apply, add_one, 2)",
+        "picked<1>(apply, add_one, 2)",
+    ] {
+        let checked = module(&format!(
+            r#"const fn apply(skip: i64, f: const fn(i64) -> i64, value: i64 = 0) -> i64 => f(value)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn picked<const key: str, R, ...Ps, ...As>(
+    g: const fn(...{{Ps}}) -> R,
+    args: ...{{As for g without key}},
+) -> i64 => 1
+const fn called() -> i64 => {call}"#
+        ));
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|found| found.code.as_str())
+            .collect();
+        assert!(codes.contains(&"type/type.mismatch"), "{}", checked.report);
+        assert!(
+            !codes.contains(&"type/function.value"),
+            "{}",
+            checked.report
+        );
+        if call.contains('{') {
+            assert_eq!(codes.len(), 1, "{}", checked.report);
+        }
+    }
+}

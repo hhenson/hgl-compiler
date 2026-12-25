@@ -447,13 +447,16 @@ impl Typer<'_> {
                         reflected = bound.reflected;
                         let mut captured = bound.captured;
                         let own_named = bound.own_named;
-                        rejected |= !self.read_plain_functions(
-                            &callback,
-                            &supplied,
-                            &mut captured,
-                            assigned,
-                            values,
-                        );
+                        // FN-8d, ERR-9: an exclusion that read as unknown
+                        // leaves the keys unknown, and so what they reach.
+                        rejected |= !unknown
+                            && !self.read_plain_functions(
+                                &callback,
+                                &supplied,
+                                &mut captured,
+                                assigned,
+                                values,
+                            );
                         if let Some(slot) =
                             type_pack(&signature.parameters[slot], &signature.generics)
                         {

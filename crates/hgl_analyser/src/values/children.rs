@@ -1197,12 +1197,13 @@ fn all_valid_parent(parent: Option<&Written<'_>>) -> String {
     )
 }
 
-/// The next field or index whose base is `node`, through grouping (EXPR-1).
+/// The next field or index whose base is `node`, through grouping, without
+/// the parentheses it stands in itself (EXPR-1).
 pub(super) fn following_projection(node: Written<'_>) -> Option<Written<'_>> {
     let (parent, _) = node.body().parents.parent(node.used.term)?;
     let parent = node.to(parent);
     parent.projection()?;
-    (parent.operand(Operand::Base)?.used.term == node.used.term).then_some(parent)
+    (parent.operand(Operand::Base)?.used.term == node.used.term).then(|| parent.ungrouped())
 }
 
 /// A read of what an endpoint publishes in the cycle, which a node does not
