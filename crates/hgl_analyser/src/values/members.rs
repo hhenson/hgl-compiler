@@ -612,26 +612,7 @@ impl<'a> Typer<'a> {
         }
         // NATIVE-6: "`value.property` reads one as an ordinary value."
         if let Some(Detail::Native(native)) = program.modules[*module].details.get(*declaration) {
-            let Some(member) = native
-                .properties
-                .iter()
-                .position(|property| property.name == name)
-            else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!("`{}` has no property `{name}`", base.ty),
-                    "NATIVE-6",
-                ));
-                return (ExprKind::Unread, Type::Unknown);
-            };
-            let ty = native.properties[member].ty.clone();
-            let kind = ExprKind::Field {
-                base: Box::new(base),
-                member,
-            };
-            return (kind, ty);
+            return self.native_property(base, native, name, at);
         }
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
             return (ExprKind::Unread, Type::Unknown);
@@ -672,6 +653,36 @@ impl<'a> Typer<'a> {
         } else {
             ty
         };
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member,
+        };
+        (kind, ty)
+    }
+
+    /// NATIVE-6: a property of a native type, read as an ordinary value.
+    fn native_property(
+        &mut self,
+        base: Expr,
+        native: &crate::types::NativeType,
+        name: &str,
+        at: Location,
+    ) -> (ExprKind, Type) {
+        let Some(member) = native
+            .properties
+            .iter()
+            .position(|property| property.name == name)
+        else {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{}` has no property `{name}`", base.ty),
+                "NATIVE-6",
+            ));
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        let ty = native.properties[member].ty.clone();
         let kind = ExprKind::Field {
             base: Box::new(base),
             member,
