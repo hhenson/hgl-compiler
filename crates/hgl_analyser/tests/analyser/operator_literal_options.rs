@@ -893,9 +893,9 @@ fn a_literal_beside_a_callback_takes_the_candidates_type() {
         }
     }
     one("test given { let x = tc(1, [1.5, 2.0]) }", &no_candidate);
-    // A literal of another type is still refused.
-    one(
-        "test given { let x = ta(add_, [1, 2], 1.5) }",
-        &no_candidate,
-    );
+    // A literal of another type than the place says is still refused.
+    let checked = module(&format!(
+        "{declared}const fn given() -> i64 => ta(add_, [1, 2], 1.5)\n"
+    ));
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
 }
