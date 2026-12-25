@@ -121,6 +121,7 @@ impl Sched {
     /// Panics if one of them is no time of a run (CRUN-3).
     pub fn new(start: Time, end: Time) -> Self {
         assert!(NEVER < start, "a graph starts at a time above 0");
+        assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
         Sched {
             hints: Hints::new(),

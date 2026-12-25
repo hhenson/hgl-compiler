@@ -266,11 +266,21 @@ impl<V: Shown> Shown for Dict<V> {
 /// waits is walked again at the same time. A run that does not end panics.
 pub fn drive<T: Stored>(
     wiring: Wiring,
+    before: impl FnMut(Time),
+    after: impl FnMut(Time, In<'_, T>),
+) -> Result<(), Failures> {
+    drive_to(FOREVER, wiring, before, after)
+}
+
+/// The same for a run that ends before `end`, whatever is due then.
+pub fn drive_to<T: Stored>(
+    end: Time,
+    wiring: Wiring,
     mut before: impl FnMut(Time),
     mut after: impl FnMut(Time, In<'_, T>),
 ) -> Result<(), Failures> {
     let plan = Arc::new(wiring.plan());
-    let mut sched = Sched::new(START, FOREVER);
+    let mut sched = Sched::new(START, end);
     let mut run = Instance::start(&plan, START, &mut sched)?;
     while let Next::Cycle(now) = sched.next(&mut run, Driver::Simulation) {
         assert!(now < START + 1_000_000, "a wake follows each wake");

@@ -62,15 +62,38 @@ fn a_graph_does_not_start_at_never() {
     let _ = Alone::start(&Arc::new(wiring.plan()), NEVER);
 }
 
+/// What `refused` says as it panics.
+fn said<T>(refused: impl FnOnce() -> T) -> &'static str {
+    let refused = || drop(refused());
+    let said = catch_unwind(AssertUnwindSafe(refused)).expect_err("it is refused");
+    said.downcast_ref::<&str>().expect("a text")
+}
+
 /// The run has a good start, and the instance in it has none.
 #[test]
 fn an_instance_does_not_start_at_never_or_before() {
     let plan = Arc::new(source().0.plan());
     for now in [NEVER, NEVER - 1] {
         let mut sched = Sched::new(5, FOREVER);
-        let start = || Instance::start(&plan, now, &mut sched).is_ok();
-        let said = catch_unwind(AssertUnwindSafe(start)).expect_err("it is refused");
-        let said = said.downcast_ref::<&str>();
-        assert_eq!(said, Some(&"a graph starts at a time above 0"));
+        let said = said(|| Instance::start(&plan, now, &mut sched));
+        assert_eq!(said, "a graph starts at a time above 0");
     }
+}
+
+/// CRUN-3: a graph starts before `forever`, and the last time before it is one.
+#[test]
+fn a_graph_starts_before_forever() {
+    let plan = Arc::new(source().0.plan());
+    let refusal = "a graph starts before `forever`";
+    for now in [FOREVER, FOREVER + 1] {
+        assert_eq!(said(|| Sched::new(now, FOREVER)), refusal);
+        let mut sched = Sched::new(5, FOREVER);
+        let said = said(|| Instance::start(&plan, now, &mut sched));
+        assert_eq!(said, refusal);
+    }
+    let last = FOREVER - 1;
+    let mut run = Alone::start(&plan, last).expect("it starts");
+    run.cycle(last).expect("no node fails");
+    let past = said(|| run.cycle(FOREVER));
+    assert_eq!(past, "a cycle lies before `forever`");
 }

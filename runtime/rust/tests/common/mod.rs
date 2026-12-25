@@ -20,6 +20,7 @@ pub mod refs_model;
 pub mod said;
 pub mod selects;
 pub mod timed;
+pub mod waits;
 
 /// When every run starts. A source gives its first value 1 us later.
 pub const START: Time = 1_000_000;

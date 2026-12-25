@@ -86,14 +86,15 @@ pub unsafe trait Stored: 'static + Send + Sync {
     }
 }
 
-/// `Stored`, for types that are numbers or marks alone.
+/// `Stored`, for types of the engine that owe it nothing more.
 macro_rules! plain {
     ($($name:ty),*) => {$(
-        // SAFETY: a plain value, with nothing that changes through `&`.
+        // SAFETY: numbers, marks and collections, which change only through `&mut`.
         unsafe impl Stored for $name {}
     )*};
 }
-plain!(i64, f64, bool, (), Wakes, crate::wants::Want);
+plain!(i64, f64, bool, (), Wakes, crate::wants::Want, State);
+plain!(crate::alarm::Alarm, crate::scheduler::Scheduler);
 // SAFETY: plain too. It holds no `T`.
 unsafe impl<T: 'static> Stored for crate::refs::Ref<T> {}
 // SAFETY: a time and a `Stored` value.
@@ -104,8 +105,6 @@ unsafe impl<V: Stored> Stored for Dict<V> {
         self.keys.at()
     }
 }
-// SAFETY: as `Dict`.
-unsafe impl Stored for State {}
 
 /// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
 macro_rules! copied {

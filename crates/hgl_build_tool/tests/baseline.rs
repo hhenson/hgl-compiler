@@ -21,11 +21,12 @@ use common::keyed::{self, checked, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, Ticking, every};
+use common::{Program, Ticking, every, waits};
 use hgl_engine::{
-    Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Stored, Time, Wire, Wiring, stored,
+    Cx, Dict, Driver, Failures, Fault, In, Join, Next, NodeDesc, Out, Piece, Plan, Run, Stored,
+    Time, Wire, Wiring, stored,
 };
-use hgl_test_host::{published, simulate};
+use hgl_test_host::{START, published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
 #[expect(
@@ -41,11 +42,12 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 4] = [
+const MODULES: [(&str, &[Case]); 5] = [
     ("children", CHILDREN),
     ("keyed", KEYED),
     ("scalar", SCALAR),
     ("timed", TIMED),
+    ("waits", WAITS),
 ];
 
 /// The tests of `scalar.hgl`.
@@ -120,6 +122,71 @@ const CHILDREN: &[Case] = &[
     ("map_in_map", map_in_map, None),
     ("failing_member", failing_member, DIVISION),
 ];
+
+/// The tests of `waits.hgl`.
+const WAITS: &[Case] = &[
+    ("book_moved", |w| waited(w, waits::book, "1 2"), None),
+    (
+        "book_tag_cancelled",
+        |w| waited(w, waits::book, "1 _ 3"),
+        None,
+    ),
+    ("book_reset", |w| waited(w, waits::book, "1 _ 5"), None),
+    (
+        "book_with_input",
+        |w| waited(w, waits::book, "1 _ _ 7"),
+        None,
+    ),
+    ("past_scheduler", |w| waited(w, waits::past, "1 -1"), None),
+    ("present_scheduler", |w| waited(w, waits::past, "1 0"), None),
+    (
+        "past_of_alarm",
+        |w| waited(w, waits::past_alarm, "1 -1"),
+        None,
+    ),
+    (
+        "earliest_stays",
+        |w| waited(w, waits::earliest, "5 1 _ 9"),
+        None,
+    ),
+    (
+        "earliest_with_input",
+        |w| waited(w, waits::earliest, "3 _ _ 4"),
+        None,
+    ),
+    (
+        "quiet_in_members",
+        |w| waited_by_key(w, waits::quiet_in_members, FROM_A),
+        None,
+    ),
+    (
+        "quiet_by_key",
+        |w| waited_by_key(w, waits::quiet_by_key, NUMBERS),
+        None,
+    ),
+    (
+        "polled_by_key",
+        |w| waited_by_key(w, waits::polled_by_key, NUMBERS),
+        None,
+    ),
+    (
+        "alarm_by_key",
+        |w| waited_by_key(w, waits::alarm_by_key, NUMBERS),
+        None,
+    ),
+];
+
+/// Wires a program of `waits` over a row.
+fn waited(wiring: &mut Wiring, program: fn(&mut Wiring, &str) -> Wire<i64>, x: &str) {
+    let made = program(wiring, x);
+    wiring.result(made);
+}
+
+/// Wires a program of `waits` that gives a dictionary, whose keys have `names`.
+fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64>>, names: Names) {
+    let made = program(wiring);
+    wiring.node::<Published>(names, (made,));
+}
 
 /// Wires a program over the ticks that `n: 1000` gives.
 fn ticked(wiring: &mut Wiring, program: Program) {
@@ -449,23 +516,52 @@ macro_rules! published {
 published!(Published, Dict<i64>);
 published!(PublishedRows, Dict<Dict<i64>>);
 
+/// The `length` of the run in a test's line, where it gives one: `eval{length: 10us}`.
+fn length_in(line: &str) -> Option<Time> {
+    let (_, rest) = line.split_once("eval{length: ")?;
+    let (length, _) = rest.split_once("us}").expect("a length in us");
+    Some(length.parse().expect("a number"))
+}
+
+/// What [`simulate`] does, for a run that ends `length` after its start.
+fn simulate_for(
+    length: Time,
+    plan: &Arc<Plan>,
+    mut cycled: impl FnMut(Time, &Run),
+) -> Result<(), Failures> {
+    let mut run = Run::start(plan, START, START + length)?;
+    while let Next::Cycle(now) = run.next(Driver::Simulation) {
+        let done = run.cycle(now);
+        cycled(now - START, &run);
+        done?;
+    }
+    run.end().map_err(|first| Failures { first, stop: None })
+}
+
 /// Writes the record of the tests of a module.
 fn record(name: &str, cases: &[Case], record: &mut String) {
     let source = fs::read_to_string(baseline().join(format!("{name}.hgl"))).unwrap();
     for (test, wire, raises) in cases {
         // Each test is on one line, that of its `eval`.
         let start = format!("test {test} {{");
-        let line = source.lines().position(|line| line.starts_with(&start));
-        let line = 1 + line.unwrap_or_else(|| panic!("{name}.hgl has no test {test}"));
+        let mut lines = source.lines().zip(1..);
+        let (text, line) = lines
+            .find(|(text, _)| text.starts_with(&start))
+            .unwrap_or_else(|| panic!("{name}.hgl has no test {test}"));
         writeln!(record, "test bench.{name}::{test}\neval {line}").unwrap();
         let mut wiring = Wiring::new();
         wire(&mut wiring);
-        let failed = simulate(&Arc::new(wiring.plan()), |time, run| {
+        let cycled = |time: Time, run: &Run| {
             for text in published(run).into_iter().chain(PUBLISHED.take()) {
                 writeln!(record, "cell {time} {text}").unwrap();
             }
-        })
-        .err();
+        };
+        let plan = Arc::new(wiring.plan());
+        let ended = match length_in(text) {
+            Some(length) => simulate_for(length, &plan, cycled),
+            None => simulate(&plan, cycled),
+        };
+        let failed = ended.err();
         let code = failed.map(|failed| failed.first.code);
         match code {
             Some(code) => writeln!(record, "broke {code}").unwrap(),
@@ -543,7 +639,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 33);
+    assert_eq!(ran, 46);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

@@ -12,9 +12,10 @@
 //!   and their places in memory. It is made once.
 //! - [`Instance`] is a live copy of the graph. It starts it, walks what is due
 //!   (`due`) once a cycle, and ends it. The rest of a run goes on without it.
-//! - [`Wakes`] is the timer of a node, and [`Sched`] what the instances of a run
-//!   share: the time, and hints (`hints`) of where a wake may be. It chooses
-//!   the next cycle.
+//! - A node may have a [`Timer`]: a source its [`Wakes`], and any other node a
+//!   [`Scheduler`] (its wakes are in `pending`) or an [`Alarm`]. [`Sched`] is what
+//!   the instances of a run share: the time, and hints (`hints`) of where a wake
+//!   may be. It chooses the next cycle.
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
 //! - [`Failure`] is the report of a node that failed or panicked.
 //! - [`In`] and [`Out`] are the views through which a node reads and writes
@@ -43,6 +44,7 @@
 /// [`trial`]. They name it as another crate does.
 #[cfg(test)]
 extern crate self as hgl_engine;
+mod alarm;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
@@ -63,6 +65,7 @@ mod instance;
 pub mod memory;
 mod numbers;
 mod outer;
+mod pending;
 mod piece;
 mod places;
 mod plan;
@@ -71,6 +74,7 @@ mod refs;
 mod refused;
 mod run;
 mod sched;
+mod scheduler;
 mod stored;
 #[cfg(test)]
 mod trial;
@@ -79,6 +83,7 @@ mod wakes;
 mod wants;
 mod wiring;
 
+pub use alarm::Alarm;
 pub use dict::Dict;
 pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use host::Join;
@@ -89,5 +94,7 @@ pub use plan::Plan;
 pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
+pub use scheduler::Scheduler;
 pub use views::{In, NEVER, Out, Time};
+pub use wakes::Timer;
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};

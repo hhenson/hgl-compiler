@@ -22,4 +22,5 @@ mod refs;
 mod timed;
 mod timers;
 mod unused;
+mod waits;
 mod waking;
