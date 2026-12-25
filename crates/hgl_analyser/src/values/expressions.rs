@@ -32,6 +32,7 @@ use super::fit::{
 use super::held::{held_type, ordinary_place};
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
+use super::requirements::Naming;
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -535,15 +536,16 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, boolean);
         };
         let of = self.project_pack_pass_type(&of, asked.at());
-        let held = tested_type(&value.ty);
+        let program = self.env.program;
+        let held = &tested_type(program, &value.ty);
+        let naming = self.test_naming(node.at(), (&tested, held), (&asked, &of));
         if !whole(held) || !whole(&of) {
             return (ExprKind::Unread, boolean);
         }
-        let program = self.env.program;
         // Condition 3: "Where V or S names a generic parameter nothing
         // rejects, and in an instance in which it can never hold the test
-        // is false." Where neither does, the declaration has rejected it.
-        if self.env.instance().is_empty() && !can_hold(program, held, &of) {
+        // is false."
+        if naming == Naming::Nothing && !can_hold(program, held, &of) {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -566,7 +568,8 @@ impl<'a> Typer<'a> {
                 asked.at(),
             );
         }
-        let proves = self.proves_struct(node.at(), &value, &of);
+        // Condition 5: not "a binding whose type is a type parameter".
+        let proves = naming != Naming::Itself && self.proves_struct(&value, held, &of);
         let kind = ExprKind::StructTest {
             value: Box::new(value),
             of,
@@ -575,9 +578,9 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
-    /// EXPR-34, conditions 4 and 5: whether the test at `at` proves the
-    /// binding that `value` reads an `of`.
-    fn proves_struct(&self, at: Location, value: &Expr, of: &Type) -> bool {
+    /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
+    /// `value` reads, of the type `held`, an `of`.
+    fn proves_struct(&self, value: &Expr, held: &Type, of: &Type) -> bool {
         let Some(local) = proof_binding(value) else {
             return false;
         };
@@ -596,20 +599,9 @@ impl<'a> Typer<'a> {
                 && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
         // Nor "a connection in composition".
         let connection = self.modes.graph() && binding.category != ValueCategory::Value;
-        // Nor "a binding whose type is a type parameter", in an instance too.
-        let held = tested_type(&value.ty);
-        let program = self.env.program;
-        if matches!(held, Type::Parameter { .. } | Type::PackMember { .. }) {
-            program.leave_test_unproved(at);
-        }
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
-        immutable
-            && !endpoint
-            && !connection
-            && !program.leaves_test_unproved(at)
-            && (super::fit::is_or_inherits(program, of, held) == Some(true)
-                || self.stated_as(of, held))
+        immutable && !endpoint && !connection && self.is_or_stated(of, held)
     }
 
     /// What a form this pass does not read assigns is not followed, so
@@ -1275,7 +1267,7 @@ impl<'a> Typer<'a> {
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
                 packed: &|entry| self.pack_endpoint_selection(entry),
-                program: self.env.program,
+                within: &|ty, parent| self.is_or_stated(ty, parent),
             },
             &[],
         )
@@ -1927,15 +1919,18 @@ struct Proofs<'p> {
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
     /// Which direct pack entry a selector names (FN-19).
     packed: &'p dyn Fn(&Expr) -> Option<crate::hir::PackEndpointSelection>,
-    /// The structs, by which two paths that meet prove one (EXPR-34).
-    program: &'p Program,
+    /// GEN-3e's relation, by which two paths that meet prove one struct
+    /// (EXPR-34).
+    within: &'p dyn Fn(&Type, &Type) -> bool,
 }
 
 /// EXPR-34, condition 3: V, "the type of the value that `x` gives there, its
-/// `?` aside: `Shape`, of a `Shape?` and of an `atomic<Shape>`".
-fn tested_type(ty: &Type) -> &Type {
-    match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) => tested_type(inner),
+/// `?` aside: `Shape`, of a `Shape?` and of an `atomic<Shape>`". Of a
+/// connection that is the value it holds: a `dict<str, Round>`, of a
+/// `dict<str, atomic<Round>>` (TYPE-9).
+fn tested_type(program: &Program, ty: &Type) -> Type {
+    match held_type(program, ty) {
+        Type::Nullable(inner) => tested_type(program, &inner),
         ty => ty,
     }
 }
@@ -1968,15 +1963,10 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         packed,
-        program,
+        within,
     } = proofs;
     let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        let structs = super::fit::structs_met(program, &first, &second);
-        first
-            .into_iter()
-            .filter(|fact| !matches!(fact, Fact::Struct(..)) && second.contains(fact))
-            .chain(structs)
-            .collect()
+        super::fit::facts_met(*within, &[&first, &second])
     };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
         first.extend(second);

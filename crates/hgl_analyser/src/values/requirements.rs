@@ -29,6 +29,7 @@ use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
 pub(super) use stated::abstract_struct;
+pub(super) use type_tests::Naming;
 
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;

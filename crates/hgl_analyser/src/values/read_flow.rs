@@ -56,9 +56,6 @@ pub(super) struct Flow {
     /// are met, and is cut back to where it stood when a branch or a
     /// block ends.
     present: Vec<Fact>,
-    /// What the last block to end had proved of structs (EXPR-34): the
-    /// branch that is this block takes it to where the paths meet.
-    ended: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
     /// Inferred bindings of a generic value parameter of no one known
@@ -387,26 +384,25 @@ impl Flow {
         self.present.truncate(frame);
     }
 
-    /// EXPR-34: what the path has proved of structs since `frame`, for the
-    /// place where it meets another.
-    pub(super) fn structs_since(&self, frame: usize) -> Vec<Fact> {
+    /// What the path has proved of values since `frame`, for the place where
+    /// it goes on or meets another: which struct a binding is (EXPR-34) and
+    /// that it is not null (ERR-12). A `valid` guard holds for its own
+    /// block only (TIME-4).
+    pub(super) fn proved_since(&self, frame: usize) -> Vec<Fact> {
         self.present[frame..]
             .iter()
-            .filter(|fact| matches!(fact, Fact::Struct(..)))
+            .filter(|fact| matches!(fact, Fact::Struct(..) | Fact::Present(_)))
             .cloned()
             .collect()
     }
 
-    /// Cuts the facts back where a block ends ([`Self::cut_facts`]), and
-    /// keeps what it proved of structs for the branch that it is.
+    /// Cuts the facts back to `frame`, where a block ends that is always
+    /// run, and keeps what it proved of values: what follows is reached
+    /// through it alone.
     pub(super) fn end_block(&mut self, frame: usize) {
-        self.ended = self.structs_since(frame);
+        let proved = self.proved_since(frame);
         self.cut_facts(frame);
-    }
-
-    /// What the block that has just ended proved of structs.
-    pub(super) fn take_ended(&mut self) -> Vec<Fact> {
-        std::mem::take(&mut self.ended)
+        self.prove(proved);
     }
 
     /// Reads on with the facts of another place, and gives those known
@@ -674,7 +670,6 @@ impl Flow {
         self.unsure = read.unsure;
         self.must_return = read.must_return;
         self.returning_tails = read.returning_tails;
-        self.ended = read.ended;
     }
 
     /// Checks the whole state, allowing only the path effects kept by restore.

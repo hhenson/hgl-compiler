@@ -194,10 +194,11 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
-    /// The tests `x is S` of a binding whose type is a type parameter where
-    /// it is declared. Such a test proves no struct (EXPR-34, condition 5),
-    /// and an instance, which reads `x` with its own type, is told so.
-    pub(crate) unproved_tests: std::cell::RefCell<HashSet<Location>>,
+    /// The tests `x is S` that a declaration itself reads, each with whether
+    /// the type of `x` is a type parameter there. An instance, which reads
+    /// both types with its own arguments, rejects none of these and proves
+    /// nothing by such a one (EXPR-34, conditions 3 and 5).
+    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, bool>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
@@ -308,15 +309,16 @@ impl Program {
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
 
-    /// Records that the test at `at` proves no struct
-    /// ([`Program::unproved_tests`]).
-    pub(crate) fn leave_test_unproved(&self, at: Location) {
-        self.unproved_tests.borrow_mut().insert(at);
+    /// Records the test at `at` as read in its declaration
+    /// ([`Program::declared_tests`]).
+    pub(crate) fn declare_test(&self, at: Location, of_parameter: bool) {
+        *self.declared_tests.borrow_mut().entry(at).or_default() |= of_parameter;
     }
 
-    /// Whether the test at `at` proves no struct in any instance.
-    pub(crate) fn leaves_test_unproved(&self, at: Location) -> bool {
-        self.unproved_tests.borrow().contains(&at)
+    /// Whether the test at `at` was of a type parameter where its declaration
+    /// read it, and `None` where that has left it to its instances.
+    pub(crate) fn declared_test(&self, at: Location) -> Option<bool> {
+        self.declared_tests.borrow().get(&at).copied()
     }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.

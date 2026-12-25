@@ -183,9 +183,99 @@ const fn wrapped(x: str) -> bool {
     return (Box<i64>(value: x)) is Box<i64>
 }
 
+# a test that proves the type `n` has says nothing of null
+const fn never_null(n: i64) -> bool {
+    if n is i64 {
+        # expect-error(operator, "operator.no_candidate")
+        return n == null
+    }
+    return false
+}
+
+# neither type names `T`, in a branch that each instance selects
+const fn left_to_instance<T>(n: i64) -> bool {
+    if T is Round { return n is Shape }
+    return false
+}
+
+const fn local_of_instance<T>(shape: Shape) -> bool {
+    if T is Round {
+        let round = Round(name: "a", radius: 1.0)
+        let held: Round = round
+        let again = held
+        return again is Square
+    }
+    return false
+}
+
+# `x` is a `T` in the instance too, and so is `y`
+const fn parameter_kept<T>(x: T) -> f64 {
+    if T is Shape { if x is Round { return x.radius } }
+    return 0.0
+}
+
+const fn alias_kept<T>(x: T) -> f64 {
+    if T is Shape {
+        let y = x
+        if y is Round { return y.radius }
+    }
+    return 0.0
+}
+
+const fn element_kept<T>(xs: list<T>) -> f64 {
+    if T is Shape { for x in xs { if x is Round { return x.radius } } }
+    return 0.0
+}
+
+# one path of the block, of the cases and of the loop proves nothing
+const fn block_apart(shape: Shape, flag: bool) -> f64 {
+    { if flag { if !(shape is Round) { return 0.0 } } }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
+const fn in_body(shape: Shape) -> f64 {
+    var n = 0
+    while n < 1 {
+        if !(shape is Round) { return 0.0 }
+        n = n + 1
+    }
+    # expect-error(name, "member.unknown")
+    return shape.radius
+}
+
 const fn is_a<S>(shape: Shape) -> bool => shape is S
 
 test a_value_where_a_type_is_asked_for {
     # expect-error(type, "type.not_a_type")
     assert is_a<3>(Round(name: "round", radius: 1.0))
+}
+
+test a_parameter_of_no_generic_type {
+    # expect-error(type, "type.mismatch")
+    assert !left_to_instance<Round>(1)
+}
+
+test a_local_of_no_generic_type {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(type, "type.mismatch")
+    assert !local_of_instance<Round>(shape)
+}
+
+test a_parameter_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert parameter_kept(shape) == 1.0
+}
+
+test a_local_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert alias_kept(shape) == 1.0
+}
+
+test an_element_of_type_t {
+    let shape: Shape = Round(name: "round", radius: 1.0)
+    # expect-error(name, "member.unknown")
+    assert element_kept([shape]) == 1.0
 }

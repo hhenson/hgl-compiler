@@ -193,6 +193,68 @@ const fn among<...Ps>(f: const fn(...{Ps}) -> i64, shape: Shape) -> i64 {
     return n
 }
 
+# what a block, a branch, a loop's condition and each case prove holds after them
+const fn after_block(shape: Shape) -> f64 {
+    { if !(shape is Round) { return 0.0 } }
+    return shape.radius
+}
+
+const fn after_while(shape: Shape) -> f64 {
+    while !(shape is Round) { return 0.0 }
+    return shape.radius
+}
+
+const fn present_after(flag: bool, shape: Shape?) -> str {
+    if flag { if !(shape is Round) { return "" } } else { if !(shape is Square) { return "" } }
+    let held: Shape = shape
+    return shape.name + held.name
+}
+
+const fn present_cases(n: i64, shape: Shape?) -> str {
+    switch n {
+        case 1: { if !(shape is Round) { return "" } }
+        case 2: { if shape == null { return "" } }
+        default: { if !(shape is Flat) { return "" } }
+    }
+    return shape.name
+}
+
+# the order of the cases says nothing: Flat is met on all three
+const fn flat_last(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Square) { return 0 } }
+        case 2: { if !(shape is Rect) { return 0 } }
+        default: { if !(shape is Flat) { return 0 } }
+    }
+    return shape.sides
+}
+
+const fn flat_first(shape: Shape, n: i64) -> i64 {
+    switch n {
+        case 1: { if !(shape is Flat) { return 0 } }
+        case 2: { if !(shape is Rect) { return 0 } }
+        default: { if !(shape is Square) { return 0 } }
+    }
+    return shape.sides
+}
+
+# an S that the `requires` states to be a Flat meets Flat
+const fn stated_met<S>(shape: Shape) -> i64 requires S is Flat {
+    if shape is S || shape is Flat { return shape.sides }
+    return 0
+}
+
+# V names `T`: nothing rejects, there or in a branch that is left to the instance
+const fn list_is<T>(xs: list<T>) -> bool => xs is i64
+
+const fn left_to_instance<T>(x: T, xs: list<T>) -> list<bool> {
+    if T is Round {
+        let y = x
+        return [x is Square, y is Square, xs is i64, [for one in xs: one is Square] == [false]]
+    }
+    return []
+}
+
 test is_values {
     let round = Round(name: "round", radius: 2.0)
     let square = Square(name: "square", sides: 4, side: 3.0)
@@ -228,4 +290,13 @@ test is_values {
     assert [is_number<3>(), unlike<Round, Square>(round)] == [true, false]
     assert [free<Round>(), free<3>()] == [true, false]
     assert [among(takes, square), among(takes, label)] == [1, 0]
+    assert [after_block(round), after_block(square)] == [2.0, 0.0]
+    assert [after_while(round), after_while(square)] == [2.0, 0.0]
+    assert [present_after(true, round), present_after(false, round), present_after(true, null)] == ["roundround", "", ""]
+    assert [present_cases(1, round), present_cases(2, label), present_cases(3, null)] == ["round", "label", ""]
+    assert [flat_last(square, 1), flat_last(square, 2), flat_last(rect, 3)] == [4, 0, 4]
+    assert [flat_first(square, 1), flat_first(square, 2), flat_first(square, 3)] == [4, 0, 4]
+    assert [stated_met<Square>(rect), stated_met<Square>(round)] == [4, 0]
+    assert [list_is([1]), list_is([round])] == [false, false]
+    assert left_to_instance(round, [round]) == [false, false, false, true]
 }

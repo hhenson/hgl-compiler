@@ -9,6 +9,9 @@ struct Square : Shape { side: f64 }
 # a graph: an ordinary lifted call, and no proof
 fn rounds(shape: atomic<Shape>) -> bool => shape is Round
 
+# V is the value that the connection holds: its entries are no atomics
+fn held_entries(shapes: dict<str, atomic<Round>>) -> bool => shapes is dict<str, Round>
+
 fn no_proof(shape: atomic<Shape>) -> f64 {
     if shape is Round {
         # expect-error(name, "member.unknown")
@@ -71,4 +74,5 @@ test is_connections {
     let square = Square(name: "square", side: 3.0)
     assert eval rounds(shape: [round, square]) == [true, false]
     assert eval radii(shape: [square, round]) == [_, 2.0]
+    assert eval held_entries(shapes: [{"a": round}]) == [true]
 }
