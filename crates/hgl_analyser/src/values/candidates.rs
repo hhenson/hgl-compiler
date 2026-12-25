@@ -1825,9 +1825,21 @@ impl<'a> Typer<'a> {
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
     ) -> bool {
+        self.condition_refuses_beside(callee, generics, part, &|_| false)
+    }
+
+    /// [`Typer::condition_refuses`], with each part that `untold` accepts
+    /// left untold as a quantifier is.
+    pub(super) fn condition_refuses_beside(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        part: &SourceUse,
+        untold: &dyn Fn(&SourceUse) -> bool,
+    ) -> bool {
         let part = part.condition_term();
         // A part with no quantifier is judged as it is written.
-        if part.operations().all(|node| node.quantifier().is_none()) {
+        if part.operations().all(|node| node.quantifier().is_none()) && !untold(&part) {
             return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
         }
         let both = match part.predicate() {
@@ -1841,9 +1853,9 @@ impl<'a> Typer<'a> {
             .filter_map(|slot| part.operand(slot));
         // A conjunction is refused by either side, a disjunction by both.
         if both {
-            sides.any(|side| self.condition_refuses(callee, generics, &side))
+            sides.any(|side| self.condition_refuses_beside(callee, generics, &side, untold))
         } else {
-            sides.all(|side| self.condition_refuses(callee, generics, &side))
+            sides.all(|side| self.condition_refuses_beside(callee, generics, &side, untold))
         }
     }
 
@@ -2171,7 +2183,9 @@ impl<'a> Typer<'a> {
             return;
         }
         if unread.is_empty() {
-            if (!branched || self.reading_holds(search, type_packs, found))
+            // By type, one choice alone is judged as well (GEN-5j).
+            let settled = !branched && search.by_type.is_none();
+            if (settled || self.reading_holds(search, type_packs, found))
                 && !found.readings.contains(reading)
             {
                 found.readings.push(reading.clone());
@@ -2262,7 +2276,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if search.by_type.is_some() {
-            return true;
+            return !self.types_refuse(search, type_packs);
         }
         let holds = self
             .requires_told_with_laws(
@@ -2342,9 +2356,7 @@ impl<'a> Typer<'a> {
                     fits
                 }
             };
-            let alike =
-                |group: CandidateGroup| group.reads_alike(self.env.program, argument, choice);
-            if fits && search.by_type.is_none_or(alike) {
+            if fits {
                 fitting.push(choice.clone());
             }
         }
@@ -2370,6 +2382,9 @@ impl<'a> Typer<'a> {
             } else if node.ungrouped().sequence() {
                 fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
+        }
+        if let Some(group) = search.by_type {
+            fitting.retain(|ty| group.reads_alike(self.env.program, argument, ty));
         }
         if stated.iter().any(|(_, waits)| *waits) {
             LiteralTypes::Waiting(fitting)

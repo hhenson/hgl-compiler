@@ -399,10 +399,52 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
             "dict<str, f64>",
         ),
         ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
+        // GEN-5g, condition 8: an `any` takes the brackets as a list.
+        ("any, list<tuple<str, i64>>", "dict<str, f64>"),
     ] {
         let source = condition_excludes(types, other);
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
     }
+}
+
+#[test]
+fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
+    // GEN-5j: `R != i64` is a condition on a type, so it counts with the
+    // candidate's types, and it fails: the first candidate is not compared.
+    // One on an option is left to GEN-5i, and keeps the pairs' `i64`.
+    let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
+    let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
+    let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
+    let source = picking("pick", &[&format!("{types} && R != i64"), other], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    let source = picking("pick", &[&format!("{types} && fast == true"), other], call).replacen(
+        "impl fn pick<R, ...Ps, ...As>",
+        "impl fn pick<R, ...Ps, ...As, const fast: bool = false>",
+        1,
+    );
+    assert_eq!(
+        codes(&source),
+        ["operator/operator.no_candidate"],
+        "{source}"
+    );
+}
+
+#[test]
+fn an_empty_literal_is_read_as_its_callback_takes_it_before_the_group() {
+    // GEN-5i, condition 1: the callback's parameter makes the first
+    // candidate's `[]` a set, where the second reads a list. That it also
+    // admits a list does not make it read `[]` as the second does.
+    let source = "module m\n\
+        fn id(a: set<i64>, b: i64) -> i64 => b\n\
+        operator pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+        impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+        requires each k in arg_keys(As) \
+        { As[k] in {set<i64>, list<i64>, dict<str, i64>, list<tuple<str, i64>>} }\n          \
+        && any k in arg_keys(As) { As[k] == list<f64> } => 1\n\
+        impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+        requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, f64>} } => 2\n\
+        fn call() -> i64 => pick(id, [], [\"x\": 1])\n";
+    assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

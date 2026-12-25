@@ -146,11 +146,23 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     }
 
     /// Whether `ty` reads each sequence of `arg` as the selected
-    /// combination does (GEN-5i, condition 1).
+    /// combination does (GEN-5i, condition 1). What `ty` takes as an `any`
+    /// is read as a list (GEN-5g, condition 8), whether or not the group
+    /// has such lists: only a membership may name the `any`.
     pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
         let mut supplied = Vec::new();
         if let Some(node) = arg.operand(program) {
-            collect(node, ty, self.lists, &mut supplied);
+            let mut sources = Vec::new();
+            unexpected(node, &mut sources);
+            let list = |source| Reading {
+                source,
+                ty: Type::List {
+                    element: Box::new(Type::Unknown),
+                    size: None,
+                },
+            };
+            let lists: Vec<_> = sources.into_iter().map(list).collect();
+            collect(node, ty, &lists, &mut supplied);
         }
         compare(self.required, &supplied) == Specific::Same
     }
