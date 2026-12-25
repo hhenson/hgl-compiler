@@ -230,7 +230,7 @@ analyser: partial
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
-- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -444,7 +444,7 @@ parser: done
 
 - `endpoint<T>` is a type of one argument; `ref` starts no type, so `ref<f64>`, `list<ref<f64>>` and `ref<ref<f64>>` are syntax errors
 
-analyser: done
+analyser: partial
 
 - Native value declarations accept an endpoint as the element of a positional or named endpoint pack under FN-8. Endpoint types in ordinary storage and results reject.
 
@@ -454,6 +454,8 @@ analyser: done
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
+- A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
+- Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
 
 lowering: partial
 

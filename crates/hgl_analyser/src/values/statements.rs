@@ -16,7 +16,7 @@ use super::control::{Outcome, ValueUse};
 use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::ordinary_place;
+use super::held::{ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output};
 use super::modes::{CapturePlace, Modes};
 use crate::hir::{
@@ -660,6 +660,43 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// The type of a local that holds a value, written or read at `at`.
+    /// TYPE-12: a struct with a window in a field is no ordinary value, and
+    /// "a place that requires its value rejects what it is given
+    /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
+    /// the local's type is then not known. A `state` and a `cache` stand
+    /// outside the hooks, and hold values too (TIME-5, TIME-6).
+    fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
+        let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
+        if !kept && self.modes.hook().is_none() {
+            return ty;
+        }
+        let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
+            return ty;
+        };
+        let what = if structure == ty {
+            format!("`{ty}` has")
+        } else {
+            format!("`{ty}` holds `{structure}`, which has")
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_NOT_ORDINARY,
+                at,
+                format!(
+                    "{what} a window in a field, so it is not an ordinary value type, and \
+                     this local holds a value"
+                ),
+                "TYPE-12",
+            )
+            .with_note(
+                "read a field by its own type, or pass the input on with `return` or `out =`",
+            ),
+        );
+        Type::Unknown
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -741,10 +778,23 @@ impl<'a> Typer<'a> {
             (None, Some(value)) => value.ty.clone(),
             (None, None) => Type::Unknown,
         };
-        let at = Location::new(self.env.file, name.span);
         // CTRL-11: "A `var` whose type is written `T?` is null where it
-        // is declared with no value ... it is assigned from there".
+        // is declared with no value ... it is assigned from there". Asked of
+        // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
+        // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
+        let holds_value = annotation.is_some() || kind != LocalKind::Let;
+        let ty = if holds_value {
+            let written = binder
+                .annotation
+                .and_then(|written| node.child(written))
+                .map(|written| written.at());
+            let at = written.or_else(|| value.as_ref().map(|value| value.at));
+            self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
+        } else {
+            ty
+        };
+        let at = Location::new(self.env.file, name.span);
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
@@ -1230,6 +1280,13 @@ impl<'a> Typer<'a> {
             // TIME-7: such a window takes what a window result takes.
             None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
                 self.published(value, &target.ty, "the place").0
+            }
+            // TIME-7: a place in `out` passes on an input of its type.
+            None if is_out => {
+                let value = self.expression(value, Some(&target.ty));
+                let whole = ordinary_place(self.env.program, &target.ty);
+                let value = self.relayed(value, &whole);
+                self.fit(value, &target.ty, "the type of the place")
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
