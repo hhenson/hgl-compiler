@@ -20,6 +20,8 @@ use super::forms::Taken;
 use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::quantifiers;
+use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
@@ -1723,7 +1725,7 @@ impl<'a> Typer<'a> {
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
         self.infer_from_result(name, places, &mut learned.found);
-        let defaults = self.settle_defaults(places, &own, &mut learned.found);
+        let omitted = self.settle_defaults(places, &given, &learned.late, &mut learned.found);
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         // Its part check waits for the shared packs (OPS-2).
@@ -1733,7 +1735,7 @@ impl<'a> Typer<'a> {
             places,
             &mut given,
             &mut learned.found,
-            &defaults.defaulted,
+            &omitted.defaults(),
         );
         for (pack, bound_reported) in
             self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
@@ -1816,9 +1818,7 @@ impl<'a> Typer<'a> {
             checked: placed.checked,
             found: learned.found,
             unknown,
-            defaulted: defaults.defaulted,
-            defaultable: defaults.defaultable,
-            fallback: defaults.fallback,
+            omitted,
             contextual: placed.contextual,
             reopened: learned.reopened,
             missing_pack_context: placed.missing_pack_context,
@@ -2293,69 +2293,174 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-8: "A generic value parameter the call does not give takes
-    /// its default, when it has one", last of all (GEN-8d): the call,
-    /// its place and its arguments have not said what it is, and it is
-    /// its default before any argument is held to its place.
+    /// GEN-2d: what the `requires` binds, and last of all the defaults:
+    /// the call, its place and its arguments have not said what these are,
+    /// and each is known before any argument is held to its place. A pack
+    /// that is settled only later is read again by the caller.
     fn settle_defaults(
+        &mut self,
+        places: &Places,
+        given: &GivenArguments,
+        late: &HashSet<Location>,
+        found: &mut [Option<Argument>],
+    ) -> Omitted {
+        let probed = self.probe_packs(places, given, found);
+        let packs = self.read_packs(places, given, &probed, found);
+        let mut late = late.clone();
+        // GEN-12: in a generic graph the instance settles the rest of an
+        // argument that is not whole here, `ok(chosen)`, and that decides.
+        if self.modes.graph() && !self.env.signature.generics.is_empty() {
+            for (entry, value) in given.assigned.iter().zip(&given.values) {
+                if let Some(slot) = entry.slot
+                    && !value.as_ref().is_some_and(|value| whole(&value.ty))
+                    // `null` and `.member` never say what it is.
+                    && !(written_null(&entry.value) || entry.value.implied())
+                {
+                    let named = places.generics.iter().map(|generic| generic.at);
+                    late.extend(named.filter(|at| mentions(places.patterns[slot], &[*at])));
+                }
+            }
+        }
+        self.settle_omitted(
+            places.declaration,
+            places.generics,
+            &packs,
+            (&places.defaults, &late),
+            found,
+        )
+    }
+
+    /// Reads what is given to the packs of types, which no other argument
+    /// needs before its place, where an `any` may bind from it a parameter
+    /// that would otherwise take its default (GEN-2d, GEN-10b). Each reading
+    /// is taken back: only its type is used. One entry for each argument.
+    fn probe_packs(
+        &mut self,
+        places: &Places,
+        given: &GivenArguments,
+        found: &[Option<Argument>],
+    ) -> Vec<Option<Expr>> {
+        let mut probed = vec![None; given.assigned.len()];
+        let defaulting = (places.defaults.iter().zip(found))
+            .any(|(default, found)| default.is_some() && found.is_none());
+        if !defaulting || !quantifiers::may_bind(self.env.program, places.declaration) {
+            return probed;
+        }
+        for (position, entry) in given.assigned.iter().enumerate() {
+            let Some(index) = entry.slot else {
+                continue;
+            };
+            let slot = &places.slots[index];
+            if slot.type_pack.is_none()
+                || given.values[position].is_some()
+                || takes_its_type(&entry.value)
+                || !self.may_reread()
+            {
+                continue;
+            }
+            let mark = self.mark();
+            let value = if matches!(places.patterns[index], Type::Trace { .. }) {
+                let slot = Slot {
+                    ty: trace_input_type(Type::Unknown),
+                    ..*slot
+                };
+                let place = Some((&slot, true));
+                self.argument(Some(index), &entry.value, place, Takes::Parameters)
+                    .value
+            } else if matches!(slot.ty, Type::Endpoint(_)) {
+                let place = Type::Endpoint(Box::new(Type::Unknown));
+                self.read_at_place(places, &entry.value, &place)
+            } else {
+                let value = self.read_source(&entry.value, None);
+                // TST-16: a const function takes a trace's publications.
+                if slot.listed {
+                    publications(value)
+                } else {
+                    value
+                }
+            };
+            if self.take_back(mark, false) {
+                probed[position] = Some(value);
+            }
+        }
+        probed
+    }
+
+    /// The packs whose every type the values read so far give, for a
+    /// positive `any` to bind from before a default is taken (GEN-10b).
+    fn read_packs(
         &self,
         places: &Places,
-        own: &[Location],
-        found: &mut [Option<Argument>],
-    ) -> SettledDefaults {
-        let Places {
-            generics, defaults, ..
-        } = places;
-        let mut defaulted = Vec::new();
-        let mut defaultable = Vec::new();
-        for (index, default) in defaults.iter().enumerate() {
-            if found[index].is_none()
-                && let Some(default) = default
+        given: &GivenArguments,
+        probed: &[Option<Expr>],
+        found: &[Option<Argument>],
+    ) -> Vec<hir::TypePackArgument> {
+        let mut packs = Vec::new();
+        for (index, generic) in places.generics.iter().enumerate() {
+            if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                continue;
+            }
+            // What a tuple given earlier says of the pack.
+            let captured = match &found[index] {
+                Some(Argument::Type(Type::Tuple(types))) => Some(types),
+                _ => None,
+            };
+            let slot = (places.slots.iter()).position(|slot| slot.type_pack == Some(index));
+            let entries: Option<Vec<_>> = if let Some(slot) = slot {
+                let values = (given.values.iter().zip(probed))
+                    .map(|(kept, probed)| kept.as_ref().or(probed.as_ref()));
+                let of_pack: Vec<_> = (given.assigned.iter().zip(values))
+                    .filter(|(entry, _)| entry.slot == Some(slot))
+                    .collect();
+                // GEN-2b: a tuple decides the width with the types.
+                let captured = captured.filter(|types| types.len() == of_pack.len());
+                (of_pack.into_iter().enumerate())
+                    .map(|(position, (entry, value))| {
+                        let given = || {
+                            value.map(|value| {
+                                // TST-5: only the call an `eval` stands for has these.
+                                let evaluating =
+                                    matches!(places.patterns[slot], Type::Trace { .. });
+                                self.pack_entry_type(&places.slots[slot], value, evaluating)
+                            })
+                        };
+                        // A list written out takes its size from the tuple.
+                        let captured = captured.map(|types| types[position].clone());
+                        let ty = captured.filter(whole).or_else(given)?;
+                        let key = entry.pack.clone().map(|(_, key)| key);
+                        Some((key.unwrap_or(hir::PackKey::Position(position)), ty))
+                    })
+                    .collect()
+            } else {
+                captured.map(|types| {
+                    (types.iter().enumerate())
+                        .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
+                        .collect()
+                })
+            };
+            if let Some(entries) = entries
+                && !given.computed
+                && entries.iter().all(|(_, ty)| whole(ty))
             {
-                defaultable.push(index);
-                if let Some(argument) =
-                    defaulted_argument(self.env.program, default.clone(), index, own, found)
-                {
-                    found[index] = Some(argument);
-                    defaulted.push(index);
-                }
+                packs.push(hir::TypePackArgument::keyed(index, entries));
             }
         }
-        // GEN-2 and GEN-3: solve positive value equalities before the
-        // arguments take their final contextual types. Recompute dependent
-        // fallbacks after each equality pass so `M = N` follows the value
-        // settled for N, including when M could not initially be evaluated.
-        let mut fallback: Vec<bool> = (0..generics.len())
-            .map(|index| defaultable.contains(&index))
-            .collect();
-        if let Some((module, declaration, _)) = places.callable {
-            for _ in 0..=generics.len() {
-                let before = (found.to_vec(), fallback.to_vec());
-                self.generic_value_equalities(
-                    &self.env.program.modules[module].declarations[declaration],
-                    generics,
-                    found,
-                    &mut fallback,
-                );
-                for &index in &defaultable {
-                    if fallback[index]
-                        && let Some(default) = &defaults[index]
-                        && let Some(argument) =
-                            defaulted_argument(self.env.program, default.clone(), index, own, found)
-                    {
-                        found[index] = Some(argument);
-                        fallback[index] = true;
-                    }
-                }
-                if *found == before.0 && fallback == before.1 {
-                    break;
-                }
+        packs
+    }
+
+    /// The type that `value`, given to the pack declared at `slot`, adds to
+    /// it: what an endpoint carries, what a trace of an `eval` publishes, and
+    /// otherwise the type it is inferred from (FN-8, TST-5).
+    pub(super) fn pack_entry_type(&self, slot: &Slot, value: &Expr, evaluating: bool) -> Type {
+        if matches!(slot.ty, Type::Endpoint(_)) {
+            match &value.ty {
+                Type::Endpoint(payload) => payload.as_ref().clone(),
+                _ => Type::Unknown,
             }
-        }
-        SettledDefaults {
-            defaulted,
-            defaultable,
-            fallback,
+        } else if evaluating {
+            trace_pack_type(&value.ty).cloned().unwrap_or(Type::Unknown)
+        } else {
+            self.inferred_from(slot.listed, value, Takes::Parameters)
         }
     }
 
@@ -3885,6 +3990,8 @@ pub(super) struct Places<'s> {
     pub(super) patterns: Vec<&'s Type>,
     /// The generic parameters being found.
     pub(super) generics: &'s [GenericParameter],
+    /// The declaration they are of, whose `requires` may bind them.
+    pub(super) declaration: &'s Declaration,
     /// True when nothing later says more of these places: the call's
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
@@ -3925,14 +4032,8 @@ pub(super) struct Inferred {
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
-    /// The generic value parameters that took their defaults, by their
-    /// positions among the generic parameters.
-    pub(super) defaulted: Vec<usize>,
-    /// Every omitted parameter with a default, including one whose value was
-    /// initially unavailable because it named another unresolved parameter.
-    pub(super) defaultable: Vec<usize>,
-    /// Which arguments are still derived only from fallback defaults.
-    pub(super) fallback: Vec<bool>,
+    /// What the `requires` and the defaults resolved of `found`.
+    pub(super) omitted: Omitted,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
     /// The type parameters that a field still to settle can widen: `found`
@@ -4058,14 +4159,6 @@ fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec
         .copied()
         .filter(|at| open.iter().any(|pattern| mentions(pattern, &[*at])))
         .collect()
-}
-
-/// What the generic value parameters with defaults came to (GEN-8), as
-/// [`Inferred`] gives it on.
-struct SettledDefaults {
-    defaulted: Vec<usize>,
-    defaultable: Vec<usize>,
-    fallback: Vec<bool>,
 }
 
 /// The type packs of a call while its arguments are read.

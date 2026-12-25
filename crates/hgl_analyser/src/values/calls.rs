@@ -16,13 +16,14 @@ use super::shared_packs::{
 use crate::body::TokenSite;
 use crate::declared::is_optional;
 use crate::values::SourceUse;
+use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
-use hgl_source::Span;
+use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
-use super::held::{trace_input_type, trace_pack_type};
+use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
     infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
@@ -434,6 +435,7 @@ impl<'a> Typer<'a> {
             slots: &slots,
             patterns: patterns.iter().collect(),
             generics,
+            declaration: callee,
             settled: !computed && !late,
             awaited: signature.result.as_ref().filter(|_| !computed && late),
             aside: &value_names,
@@ -454,9 +456,7 @@ impl<'a> Typer<'a> {
             checked,
             mut found,
             unknown,
-            defaulted,
-            defaultable,
-            mut fallback,
+            omitted,
             contextual,
             missing_pack_context,
             type_packs: reflected,
@@ -470,7 +470,9 @@ impl<'a> Typer<'a> {
                 *found = None;
             }
         }
-        let unstated = self.unstated_laws((module, declaration), signature, &arguments, &defaulted);
+        // The parameters that are left to their own defaults, so far.
+        let mut taken = omitted.defaults();
+        let unstated = self.unstated_laws((module, declaration), signature, &arguments, &taken);
         // What was inferred, before a call that waits puts its defaults aside.
         let inferred = if unstated.is_empty() {
             Vec::new()
@@ -487,8 +489,8 @@ impl<'a> Typer<'a> {
             }
             if computed && !faulty && self.results.diagnostics.len() == reported {
                 let callee = (module, declaration);
-                let known = (&*found, &*inferred, &*fallback);
-                let laws = (&*unstated, &*defaulted);
+                let known = (&*found, &*inferred);
+                let laws = (&*unstated, &*taken);
                 let left =
                     self.unstated_left(callee, signature, &arguments, laws, known, (late, true));
                 self.report_unstated_defaults(name, callee, signature, &arguments, &left);
@@ -543,17 +545,8 @@ impl<'a> Typer<'a> {
                                     });
                             let ty = if let Some(ty) = fixed {
                                 ty.clone()
-                            } else if matches!(parameter.ty, Type::Endpoint(_)) {
-                                match &argument.value.ty {
-                                    Type::Endpoint(payload) => payload.as_ref().clone(),
-                                    _ => Type::Unknown,
-                                }
-                            } else if evaluating {
-                                trace_pack_type(&argument.value.ty)
-                                    .cloned()
-                                    .unwrap_or(Type::Unknown)
                             } else {
-                                self.inferred_from(listed, &argument.value, Takes::Parameters)
+                                self.pack_entry_type(parameter, &argument.value, evaluating)
                             };
                             let key = argument
                                 .pack
@@ -629,7 +622,7 @@ impl<'a> Typer<'a> {
         if wait_for_pack || wait_for_values {
             // GEN-2d: contextual defaults and values derived from them
             // must leave room for bindings from the settled arguments.
-            for (value, provisional) in found.iter_mut().zip(&fallback) {
+            for (value, provisional) in found.iter_mut().zip(&omitted.fallback) {
                 if *provisional {
                     *value = None;
                 }
@@ -639,7 +632,29 @@ impl<'a> Typer<'a> {
             let ready = ready_values(generics, &mut values, &found);
             self.generic_values(name, callee, generics, (&ready, &[]), &mut found);
         } else {
-            super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
+            // GEN-2d, GEN-10b: every pack is known now, so what an `any`
+            // binds comes before the defaults taken while they were not.
+            omitted.withdraw(&mut found);
+            let mut defaults = places.defaults.clone();
+            let settle = |typer: &Self, defaults: &[_], found: &mut [Option<Argument>]| {
+                let defaults = (defaults, &HashSet::new());
+                typer.settle_omitted(callee, generics, &known_packs, defaults, found)
+            };
+            if !values.is_empty() {
+                // GEN-13: what the call writes takes its parameter's type,
+                // which a binding or a default may complete.
+                let mut trial = found.clone();
+                settle(self, &defaults, &mut trial);
+                let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
+                self.generic_values(name, callee, generics, (&values, &[]), &mut trial);
+                for (index, value) in trial.into_iter().enumerate() {
+                    if open[index] || values.iter().any(|(written, _)| *written == index) {
+                        found[index] = value;
+                    }
+                }
+            }
+            let omitted = settle(self, &defaults, &mut found);
+            let mut defaulted = omitted.defaults();
             self.function_law_defaults(
                 (module, declaration),
                 signature,
@@ -647,19 +662,37 @@ impl<'a> Typer<'a> {
                 &defaulted,
                 &mut found,
             );
-            self.generic_values(name, callee, generics, (&values, &[]), &mut found);
-            self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
-            let unresolved_defaults: Vec<usize> = defaultable
-                .into_iter()
-                .filter(|&index| fallback[index])
-                .collect();
-            self.generic_values(
-                name,
-                callee,
-                generics,
-                (&[], &unresolved_defaults),
-                &mut found,
-            );
+            // GEN-18b, condition 5: a law that the body does not state has no
+            // default to take again. The `requires` may still bind it.
+            for &index in &defaulted {
+                if found[index].is_none() {
+                    defaults[index] = None;
+                }
+            }
+            // GEN-18: a law that the function given answers may complete a
+            // binding or another default, which wait for its value.
+            let read = found.clone();
+            for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
+                if resolved
+                    && matches!(value, Some(Argument::Constant(constant))
+                        if matches!(constant.value, ConstantValue::Unknown))
+                {
+                    *value = None;
+                }
+            }
+            let omitted = settle(self, &defaults, &mut found);
+            if late {
+                // GEN-3: what follows such a law waits with it for the place.
+                for (value, read) in found.iter_mut().zip(read) {
+                    *value = value.take().or(read);
+                }
+            }
+            defaulted.extend(omitted.defaults());
+            defaulted.sort_unstable();
+            defaulted.dedup();
+            taken.clone_from(&defaulted);
+            taken.retain(|&index| omitted.defaulted[index] || !omitted.resolved[index]);
+            self.generic_values(name, callee, generics, (&[], &defaulted), &mut found);
         }
 
         if !faulty && self.results.diagnostics.len() == reported {
@@ -715,8 +748,8 @@ impl<'a> Typer<'a> {
                 (module, declaration),
                 signature,
                 &arguments,
-                (&unstated, &defaulted),
-                (found, &inferred, &fallback),
+                (&unstated, &taken),
+                (found, &inferred),
                 (late, false),
             )
         };
@@ -2237,19 +2270,20 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-18b, condition 5: which of [`Self::unstated_laws`] the call leaves
-    /// so for good. A default is last of all (GEN-8d), so one is left out
-    /// that an equality of the callee's `requires` settles, or that something
-    /// still to be known may settle: the place, where the result names the
-    /// parameter; an argument that waits for the types of an instance, or
-    /// that a spread still `computed` may give, where its pattern does; or a
-    /// parameter so open that an equality makes it follow.
+    /// so for good, of a call where `taken` are left to their own defaults. A
+    /// default is last of all (GEN-8d), so one is left out that an equality of
+    /// the callee's `requires` settles, or that something still to be known may
+    /// settle: the place, where the result names the parameter; an argument
+    /// that waits for the types of an instance, or that a spread still
+    /// `computed` may give, where its pattern does; or a parameter so open that
+    /// an equality makes it follow.
     fn unstated_left(
         &self,
         callee: (usize, usize),
         signature: &Signature,
         arguments: &[hir::Argument],
-        (unstated, defaulted): (&[usize], &[usize]),
-        (found, inferred, fallback): (&[Option<Argument>], &[Option<Argument>], &[bool]),
+        (unstated, taken): (&[usize], &[usize]),
+        (found, inferred): (&[Option<Argument>], &[Option<Argument>]),
         (place_unknown, computed): (bool, bool),
     ) -> Vec<usize> {
         if unstated.is_empty() {
@@ -2262,14 +2296,8 @@ impl<'a> Typer<'a> {
             .zip(inferred)
             .map(|(found, inferred)| found.clone().or_else(|| inferred.clone()))
             .collect();
-        let mut fallback = fallback.to_vec();
-        let taken: Vec<_> = defaulted
-            .iter()
-            .copied()
-            .filter(|&index| fallback[index])
-            .collect();
-        self.function_law_defaults(callee, signature, arguments, &taken, &mut found);
-        self.generic_value_equalities(declaration, generics, &mut found, &mut fallback);
+        self.function_law_defaults(callee, signature, arguments, taken, &mut found);
+        self.generic_value_equalities(declaration, generics, &mut found);
         let in_instance = !self.env.signature.generics.is_empty();
         let late = |slot: usize| {
             let mut given = arguments
@@ -2393,7 +2421,6 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
-        let mut fallback = vec![false; generics.len()];
         let reported = self.results.diagnostics.len();
         // GEN-13: a provisional constant reserves a written slot, but
         // its value cannot be copied by an equality or default yet.
@@ -2419,7 +2446,7 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            self.generic_value_equalities(declared, generics, found, &mut fallback);
+            self.generic_value_equalities(declared, generics, found);
             if missing(found) < before {
                 continue;
             }
@@ -2846,7 +2873,57 @@ fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
         .collect()
 }
 
+/// Where a construction by `name` with the fields of `list` is written.
+fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location {
+    if list.view().keyed() {
+        list.list_at()
+    } else {
+        Location::new(file, Span::new(name.span.start, list.span().end))
+    }
+}
+
 impl<'a> Typer<'a> {
+    /// Reports the parameters of a struct, of `generics`, that its
+    /// constructor `name` leaves unresolved (GEN-2, GEN-2e): nothing is
+    /// `found` for them. A pack is reported nowhere yet (#2154).
+    fn report_unresolved_construction(
+        &mut self,
+        name: &TokenSite,
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let unresolved: Vec<String> = generics
+            .iter()
+            .zip(found)
+            .filter(|(generic, found)| {
+                found.is_none() && !matches!(generic.kind, GenericKind::Pack { .. })
+            })
+            .map(|(generic, _)| format!("`{}`", generic.name))
+            .collect();
+        if unresolved.is_empty() {
+            return false;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                Location::new(self.env.file, name.span),
+                format!(
+                    "this construction of `{}` leaves {} unresolved: no field and no expected \
+                     type says what it is",
+                    name.text.as_ref(),
+                    unresolved.join(", ")
+                ),
+                "GEN-2",
+            )
+            .with_note(format!(
+                "a constructor may write its generic arguments: `{}<...>(...)`",
+                name.text.as_ref()
+            )),
+        );
+        true
+    }
+
     /// The construction of the struct `declaration` of `module`. `given`
     /// is its generic arguments, when they are written or expected.
     ///
@@ -2894,7 +2971,7 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let reported = given.as_ref().is_some_and(|given| !applies(read, given));
+        let mut reported = given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
@@ -2973,6 +3050,7 @@ impl<'a> Typer<'a> {
                     slots: &slots,
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
+                    declaration: declared,
                     settled,
                     awaited: None,
                     aside: &[],
@@ -2993,12 +3071,25 @@ impl<'a> Typer<'a> {
                 let Inferred {
                     mut arguments,
                     mut found,
-                    defaulted,
+                    mut omitted,
                     type_packs,
                     contextual,
                     reopened,
+                    unknown,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
+                // GEN-2d, GEN-10b: with every pack known, as for a call. A
+                // field that settles later still has the first word.
+                if !unknown {
+                    omitted.withdraw(&mut found);
+                    omitted = self.settle_omitted(
+                        declared,
+                        &read.generics,
+                        &type_packs,
+                        (&places.defaults, &HashSet::new()),
+                        &mut found,
+                    );
+                }
                 // GEN-1c, GEN-7: the graph instance decides these.
                 for (generic, found) in read.generics.iter().zip(&mut found) {
                     if reopened.contains(&generic.at) {
@@ -3021,7 +3112,7 @@ impl<'a> Typer<'a> {
                     name,
                     declared,
                     &read.generics,
-                    (&[], &defaulted),
+                    (&[], &omitted.defaults()),
                     &mut found,
                 );
                 if self.results.diagnostics.len() == before {
@@ -3035,6 +3126,26 @@ impl<'a> Typer<'a> {
                         .collect();
                     let at = Location::new(self.env.file, name.span);
                     self.check_inferred_values(at, &read.generics, None, &inputs, &found);
+                }
+                // GEN-2: every parameter is resolved, or the construction
+                // rejects. Not where something else was reported, a field
+                // is not known, or the place may yet say (ERR-9).
+                if settled
+                    && !reported
+                    && !unknown
+                    && reopened.is_empty()
+                    && self.results.diagnostics.len() == before
+                {
+                    // GEN-10b, ERR-9: an `any` known to be false is why, as
+                    // at a call, and not the parameter it leaves unresolved.
+                    reported = found.iter().any(Option::is_none)
+                        && self.pack_requires_rejects(
+                            construction_at(self.env.file, name, list),
+                            (module, declaration),
+                            &found,
+                            &type_packs,
+                        )
+                        || self.report_unresolved_construction(name, &read.generics, &found);
                 }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its
@@ -3073,11 +3184,7 @@ impl<'a> Typer<'a> {
         } = &ty
             && self.results.diagnostics.len() == before
         {
-            let at = if list.view().keyed() {
-                list.list_at()
-            } else {
-                Location::new(self.env.file, Span::new(name.span.start, list.span().end))
-            };
+            let at = construction_at(self.env.file, name, list);
             if inferring
                 && crate::key_types::check_struct_application(
                     self.env.program,
