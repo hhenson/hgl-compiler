@@ -1,4 +1,5 @@
 module demo.atomic_traces
+# eval-run: compiler, 8 tests: The delta the hgraph trace types name for a member that is an atomic (#1429)
 
 # TST-5, TYPE-16: a trace of a collection of atomics records, replays and
 # compares each member's delta, which is the whole value (#1429), and a

@@ -1,4 +1,5 @@
 module demo.atomic_positions
+# eval-run: compiler, 4 tests: The hgraph nodes that publish a position of an atomic tuple's or list's one endpoint (#1404)
 
 # TYPE-9, EXPR-7: a graph reads a position of an atomic tuple or list of the
 # whole value, and publishes it at each whole publication (#1404, #2067).

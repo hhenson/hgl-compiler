@@ -1,4 +1,5 @@
 module demo.no_child
+# eval-run: compiler, 6 tests: The hgraph endpoint form with no child, and its place in the other forms (#1173)
 
 # TIME-7, TIME-9: a `tuple<>`, a struct with no field and a `list<V, 0>` are
 # valid once their one value is published, which ticks once (#1173).

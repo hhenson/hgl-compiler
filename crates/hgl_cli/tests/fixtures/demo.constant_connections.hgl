@@ -1,4 +1,5 @@
 module demo.constant_connections
+# eval-run: compiler, 4 tests: The hgraph constant connection written for each temporal form (#449, #818)
 
 # FN-3: an ordinary value of each temporal form is wired as a constant, one
 # publication when the graph starts (#449, #818).
