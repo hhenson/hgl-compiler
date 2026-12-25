@@ -1,7 +1,10 @@
 //! The law of a body's own function parameter, in the body's instances
 //! (GEN-18b, GEN-7b).
 
-use super::{body, called, instance_called_by, module};
+use super::{
+    Argument, Body, Callee, Checked, ConstantValue, Expr, ExprKind, body, called,
+    instance_called_by, module, walk_statements,
+};
 
 /// GEN-18b: a law the body does not state of its own function parameter
 /// neither holds nor fails there, so a candidate that asks it, or its
@@ -231,6 +234,44 @@ fn a_default_that_reads_an_unstated_law_waits_with_it() {
         const fn from_text() -> bool => given3(sub, \"a\")\n";
     let checked = module(&source);
     assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    // The default takes the value that the place or the instance gives the law.
+    for (index, expected) in [[true, true], [true, true], [true, true], [true, false]]
+        .iter()
+        .enumerate()
+    {
+        let placed = body(&checked, &format!("placed{index}"));
+        assert_eq!(flags(&checked, placed, &format!("f{index}")), expected);
+    }
+    for (caller, expected) in [("from_int", [true, false]), ("from_text", [false, true])] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(flags(&checked, &instance, "g3"), expected, "{caller}");
+    }
+}
+
+/// The values of the generic parameters, each a `bool`, that the call of the
+/// function `name` in `body` has.
+fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
+    let mut found = Vec::new();
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call { callee, .. } = &value.kind
+            && let Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            } = callee
+            && checked.program.modules[*module].declarations[*declaration].name == name
+        {
+            found.extend(generics.iter().map(|argument| match argument {
+                Argument::Constant(constant) => match constant.value {
+                    ConstantValue::Bool(value) => value,
+                    ref other => panic!("`{name}` has {other:?}"),
+                },
+                other => panic!("`{name}` has {other:?}"),
+            }));
+        }
+    });
+    found
 }
 
 /// GEN-8, GEN-18b condition 5: nothing still to be known names the law in

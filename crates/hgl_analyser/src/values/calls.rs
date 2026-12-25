@@ -2666,7 +2666,8 @@ impl<'a> Typer<'a> {
     ///
     /// With them is each parameter whose one value is such a law's: `k` of
     /// `law == k`, or of `const k: bool = law`. `resolved` is what the
-    /// `requires` and the defaults gave, not the call.
+    /// `requires` and the defaults gave, not the call. Those that something may
+    /// still settle, or that follow such a one, are [`Unstated::waiting`].
     fn unstated_left(
         &self,
         callee: (usize, usize),
