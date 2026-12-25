@@ -200,6 +200,7 @@ results_writers = 1
 "values/invalidated" = 8
 "values/references" = 8
 "values/slots" = 8
+"values/pack_lengths" = 8
 "values/unification" = 8
 "values/call_terms" = 8
 "values/provisional_types" = 8

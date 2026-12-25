@@ -11,7 +11,7 @@ use hgl_source::Span;
 
 use super::{Typer, Written};
 use crate::body::terms::{
-    Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
+    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
@@ -751,6 +751,26 @@ impl SourceUse {
             _ => None,
         }
     }
+
+    /// GEN-10: a universal or existential test, distinct from a pack loop.
+    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
+        match self.term() {
+            Term::Iterate {
+                collect: mode @ (CollectionMode::All | CollectionMode::Any),
+                ..
+            } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// GEN-10: the name bound on each pass of a quantifier.
+    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
+        let Term::Iterate { binders, .. } = self.term() else {
+            return None;
+        };
+        binders.first()?.name.as_ref()
+    }
+
     /// GEN-3: a named predicate.
     pub(super) fn constraint_call(&self) -> bool {
         self.predicate() == Some(crate::body::terms::Predicate::Call)
@@ -876,4 +896,33 @@ impl SourceUse {
     pub(super) fn constraint_set(&self) -> bool {
         self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
+}
+
+/// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
+pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let (view, pack) = view_operands(source)?;
+    (matches!(view.bare_name(), Some("types" | "arg_keys")) && !pack.qualified())
+        .then_some((view, pack))
+}
+
+/// GEN-10: a single named operand of a pack or field view.
+pub(super) fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let source = source.ungrouped();
+    let view = source.callee()?;
+    // A recovery gap in either list can have a positional role. Count
+    // only inputs in the argument list's written preorder range.
+    let list = source.store.origin(source.list_site()?);
+    let range = list.source_order..list.source_order.saturating_add(list.written_node_count);
+    let arity = source
+        .view()
+        .inputs()
+        .iter()
+        .filter(|input| range.contains(&source.body().origin(input.at).source_order))
+        .take(2)
+        .count();
+    if !view.is_name() || view.qualified() || arity != 1 {
+        return None;
+    }
+    let subject = source.view().arguments().next()?.1.ungrouped().retain();
+    subject.is_name().then_some((view, subject))
 }

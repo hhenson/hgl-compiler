@@ -72,6 +72,8 @@ use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
+pub(super) use super::operands::{pack_view, view_operands};
+use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::Scope;
@@ -81,7 +83,6 @@ use crate::declared::{
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
-use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
@@ -99,25 +100,6 @@ impl SourceUse {
             self.predicate(),
             Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership | Predicate::Is)
         )
-    }
-
-    /// GEN-10: a universal or existential test, distinct from a pack loop.
-    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
-        match self.term() {
-            Term::Iterate {
-                collect: mode @ (CollectionMode::All | CollectionMode::Any),
-                ..
-            } => Some(*mode),
-            _ => None,
-        }
-    }
-
-    /// GEN-10: the name bound on each pass of a quantifier.
-    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
-        let Term::Iterate { binders, .. } = self.term() else {
-            return None;
-        };
-        binders.first()?.name.as_ref()
     }
 
     /// FN-7, GEN-16: types written directly on parameters or operands. GEN-17
@@ -3258,7 +3240,7 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
         return false;
     };
     u64::try_from(position).ok().is_some_and(|position| {
-        type_pack_bounds(program, pack).is_some_and(|(minimum, _)| position < minimum)
+        pack_lengths(program, pack).is_some_and(|(minimum, _)| position < minimum)
     })
 }
 
@@ -4804,7 +4786,7 @@ fn each_holds(
     }
     for (position, ty) in pack.types.iter().enumerate() {
         let (source, ty) = pack.element_source(ty);
-        let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
+        let bounds = source.and_then(|at| pack_lengths(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
@@ -4824,35 +4806,6 @@ fn each_holds(
         }
     }
     held
-}
-
-/// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
-pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
-    let (view, pack) = view_operands(source)?;
-    (matches!(view.bare_name(), Some("types" | "arg_keys")) && !pack.qualified())
-        .then_some((view, pack))
-}
-
-/// GEN-10: a single named operand of a pack or field view.
-fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
-    let source = source.ungrouped();
-    let view = source.callee()?;
-    // A recovery gap in either list can have a positional role. Count
-    // only inputs in the argument list's written preorder range.
-    let list = source.store.origin(source.list_site()?);
-    let range = list.source_order..list.source_order.saturating_add(list.written_node_count);
-    let arity = source
-        .view()
-        .inputs()
-        .iter()
-        .filter(|input| range.contains(&source.body().origin(input.at).source_order))
-        .take(2)
-        .count();
-    if !view.is_name() || view.qualified() || arity != 1 {
-        return None;
-    }
-    let subject = source.view().arguments().next()?.1.ungrouped().retain();
-    subject.is_name().then_some((view, subject))
 }
 
 #[cfg(test)]

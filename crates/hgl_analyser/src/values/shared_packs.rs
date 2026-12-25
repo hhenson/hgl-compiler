@@ -880,7 +880,7 @@ impl Typer<'_> {
             return (fixed, Some(fixed));
         };
         let caller =
-            crate::pack_types::type_pack_bounds(self.env.program, source).unwrap_or((0, None));
+            super::pack_lengths::pack_lengths(self.env.program, source).unwrap_or((0, None));
         let (low, high) = intersect(caller, own);
         (
             fixed.saturating_add(low),

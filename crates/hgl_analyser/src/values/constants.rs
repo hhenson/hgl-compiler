@@ -16,10 +16,10 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::fit::{not_null, open, whole};
 use super::operands::{Read, SourceUse, written_generic_default};
+use super::pack_lengths::tuple_element;
 use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
-use crate::pack_types::tuple_element;
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
