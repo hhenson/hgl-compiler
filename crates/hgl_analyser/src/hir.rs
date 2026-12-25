@@ -1038,9 +1038,11 @@ pub enum ExprKind {
     /// endpoint whether or not it is valid, and is named, not read:
     /// `child` is the [`ExprKind::Index`] or [`ExprKind::Field`] a read
     /// of it is written as, rooted at the input's [`ExprKind::Local`].
+    /// `invalidate(out.bid)` is one of a place in the node's own `out`
+    /// (END-11).
     ChildEndpoint {
         /// The operation: `valid`, `all_valid`, `modified`,
-        /// `delta_value` or `last_modified`.
+        /// `delta_value`, `last_modified` or `invalidate`.
         operation: EndpointOperation,
         /// The child.
         child: Box<Expr>,
@@ -1319,6 +1321,16 @@ pub enum ExprKind {
         /// The result tested.
         value: Box<Expr>,
     },
+    /// `x is S`: a bool, whether the value given is an S, or of a struct
+    /// that inherits from it (EXPR-34).
+    StructTest {
+        /// The value tested, as it is: a `T?` is not read for its T.
+        value: Box<Expr>,
+        /// S, the type asked for.
+        of: Type,
+        /// True where a test that holds proves the binding tested an S.
+        proves: bool,
+    },
     /// `binding.value` or `binding.error`: the payload of a result that
     /// a guard has proved a success, or a failure (ERR-3).
     Payload {
@@ -1393,6 +1405,10 @@ pub enum ExprKind {
     /// alias is present (ERR-12). The inner read retains its endpoint
     /// admission and failure checks (ERR-14, TIME-1).
     PresentChild(Box<Expr>),
+    /// A read of an immutable binding as the struct that a test has proved
+    /// it holds (EXPR-34): the read has that struct's type, and the read
+    /// inside it the binding's own.
+    ProvedStruct(Box<Expr>),
     /// `capture(callable, args...)`: a temporal error boundary around
     /// the call it holds (ERR-7).
     Capture(Box<Expr>),
@@ -2527,11 +2543,13 @@ impl Expr {
             | ExprKind::DeferredMember { base: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
             | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }
@@ -2719,11 +2737,13 @@ impl Expr {
             | ExprKind::DeferredMember { base: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
             | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }

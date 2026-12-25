@@ -320,7 +320,7 @@ test struct_holding_list_entry {
 fn tuple_info(t: tuple<list<i64>, i64>) -> tuple<i64?, bool> {
     when modified(t) {
         let td = delta_value(t)
-        let d = td[0]
+        let d = td.updated[0]
         let none: set<i64> = []
         if d != null {
             return (d.size_modified, d.removed == none)

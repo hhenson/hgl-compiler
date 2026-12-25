@@ -31,11 +31,15 @@
 
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <initializer_list>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -358,6 +362,13 @@ class Child {
     /// Whether the child published in the cycle.
     [[nodiscard]] bool modified() const { return view_.has_value() && view_->modified(); }
 
+    /// Whether the child is a scalar that was cleared in the cycle.
+    [[nodiscard]] bool invalidated() const
+        requires requires(const V& view) { view.invalidated(); }
+    {
+        return view_.has_value() && view_->invalidated();
+    }
+
     /// The time of the publication the child retains; only where it is valid.
     [[nodiscard]] hgraph::DateTime last_modified_time() const { return view_->last_modified_time(); }
 
@@ -622,6 +633,18 @@ bool has_update(const E& child) {
     return has_delta(child) && !only_departures(child);
 }
 
+/// Whether its parent's delta names the child `child` in `removed` (TYPE-16i):
+/// it lost its value in the cycle. hgraph tells it of a scalar alone, and of one
+/// that had no value before a write that the same evaluation cleared (#2026).
+template <class E>
+bool lost(const E& child) {
+    if constexpr (requires { child.invalidated(); }) {
+        return child.invalidated() && !fn_valid(child);
+    } else {
+        return false;
+    }
+}
+
 } // namespace detail
 
 /// `delta_value<T>(input: endpoint<T>) -> delta<T>` (END-3), read where its
@@ -711,22 +734,109 @@ void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
     static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
 
-/// The mark that an evaluation has invalidated its node's result (TIME-7,
+namespace detail {
+
+/// How a part of an endpoint of the schema `S` is reached by its position: a
+/// struct's field, a tuple's position, or a list's. A form with such parts
+/// specializes this with `at(view, index, where, act)`, which calls `act` with
+/// the position that `index` names and the part, a `Child`, with
+/// `emptied(view)`, for one whose last valid part lost its value, and with
+/// `vacant(index, where, act)`, for an endpoint that is not there: `act` is
+/// called with the position and a `std::type_identity` of the part's schema.
+template <class S>
+struct parts {};
+
+template <class S>
+concept has_parts = requires { parts<S>::by_position; };
+
+/// Whether `value`, about to be published to `endpoint`, a view or `not_held`,
+/// of the schema `S`, gives the part of it at `place` a value (END-4: "a write to
+/// an enclosing whole where it supplies that value").
+template <class S, class E, class V>
+bool supplies(const E& endpoint, const V& value, std::span<const i64> place) {
+    if constexpr (has_parts<S>) {
+        if (!place.empty()) {
+            return gives_value<S>::part(endpoint, value, place);
+        }
+    }
+    return gives_value<S>::of(endpoint, value);
+}
+
+/// END-11: the part of `endpoint` at `path` loses its value, and `endpoint` with
+/// it where that was its last valid part (END-7). Adds to `place` the positions
+/// that `path` names, an index from the end as the position it is.
+template <class E>
+void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64>& place,
+                   std::source_location where);
+
+/// Whether the part of `endpoint` at `place` is valid.
+template <class E>
+bool valid_at(const E& endpoint, std::span<const i64> place, std::source_location where) {
+    if constexpr (has_parts<schema_of<E>>) {
+        if (!place.empty()) {
+            bool found = false;
+            parts<schema_of<E>>::at(endpoint, place.front(), where, [&](i64, const auto& part) {
+                found = part.present() && valid_at(part.view(), place.subspan(1), where);
+            });
+            return found;
+        }
+    }
+    return fn_valid(endpoint);
+}
+
+} // namespace detail
+
+/// `invalidate(out.bid)` (END-11): the part of `out`, a node's result, that
+/// `path` leads to, a field or a position at each step, loses its value, as one
+/// that a delta names in `removed` does (TYPE-16i).
+template <class E>
+void invalidate_part(const E& out, std::initializer_list<i64> path,
+                     std::source_location where = std::source_location::current()) {
+    std::vector<i64> place;
+    detail::invalidate_at(out, std::span<const i64>{path.begin(), path.size()}, place, where);
+}
+
+/// The marks of what an evaluation has invalidated of its node's result (TIME-7,
 /// END-4): "No write follows an `invalidate` in one evaluation". Each write of
-/// a node that can do both goes through it, and one that would make the result
-/// valid again fails before it publishes, with
+/// a node that can do both goes through it, and one that would make an
+/// invalidated place valid again fails before it publishes, with
 /// `value.write_after_invalidate`. It lives in the evaluation alone.
 class Invalidation {
   public:
     /// `invalidate(out)` runs.
     void mark() { marked_ = true; }
 
+    /// `invalidate(out.bid)` runs (`invalidate_part`).
+    template <class E>
+    void part(const E& out, std::initializer_list<i64> path,
+              std::source_location where = std::source_location::current()) {
+        std::vector<i64> place;
+        detail::invalidate_at(out, std::span<const i64>{path.begin(), path.size()}, place, where);
+        places_.push_back(std::move(place));
+    }
+
     /// `value`, a value or a delta that is about to be published to `out`, the
-    /// result or a part of it. Fails where it would give that a value.
-    template <class E, class V>
+    /// result, or the part of it that the positions `At` lead to. Fails where
+    /// it would give an invalidated place a value.
+    template <std::size_t... At, class E, class V>
     V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
-        if (marked_ && gives_value<schema_of<E>>::of(out, static_cast<const std::remove_cvref_t<V>&>(value))) {
+        using S = schema_of<E>;
+        const auto& given = static_cast<const std::remove_cvref_t<V>&>(value);
+        if (marked_ && gives_value<S>::of(out, given)) {
             refuse(where);
+        }
+        if (!places_.empty()) {
+            constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
+            for (const std::vector<i64>& place : places_) {
+                const auto shared = std::min(to.size(), place.size());
+                if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
+                    continue;
+                }
+                // Written is the place or a part of it, or what holds it.
+                if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
+                    refuse_part(where);
+                }
+            }
         }
         return std::forward<V>(value);
     }
@@ -761,15 +871,29 @@ class Invalidation {
              where);
     }
 
+    [[noreturn]] static void refuse_part(std::source_location where) {
+        fail(codes::write_after_invalidate,
+             "a part of `out` is given a value after `invalidate` took it in the same evaluation", where);
+    }
+
     template <class E>
     void returned(const E& out, std::source_location where) const {
         if (marked_ && fn_valid(out)) {
             fn_invalidate(out);
             refuse(where);
         }
+        for (const std::vector<i64>& place : places_) {
+            if (detail::valid_at(out, place, where)) {
+                std::vector<i64> cleared;
+                detail::invalidate_at(out, place, cleared, where);
+                refuse_part(where);
+            }
+        }
     }
 
     bool marked_{};
+    /// The parts of the result that were invalidated alone.
+    std::vector<std::vector<i64>> places_{};
 };
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
@@ -779,6 +903,12 @@ template <class E>
     requires requires(const E& input) { input.active(); }
 bool fn_is_active(const E& input) {
     return input.active();
+}
+
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+bool fn_is_active(const Child<V>& input) {
+    return input.present() && input.view().active();
 }
 
 /// `is_active` of the node's direct input in `stop` (TIME-5: "Every input
@@ -799,6 +929,14 @@ void fn_activate(E& input) {
     input.make_active();
 }
 
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+void fn_activate(const Child<V>& input) {
+    if (input.present()) {
+        V{input.view().base().borrowed_ref()}.make_active();
+    }
+}
+
 /// `passivate<T>(input: endpoint<T>)` (END-5, TIME-3: "Passivating an input
 /// removes it as a wake source"): makes the node's direct input passive. It
 /// is read as it was: "Active and passive inputs read the same validity,
@@ -807,6 +945,14 @@ template <class E>
     requires requires(E& input) { input.make_passive(); }
 void fn_passivate(E& input) {
     input.make_passive();
+}
+
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+void fn_passivate(const Child<V>& input) {
+    if (input.present()) {
+        V{input.view().base().borrowed_ref()}.make_passive();
+    }
 }
 
 } // namespace hglrt

@@ -63,6 +63,8 @@ inline constexpr std::string_view switch_unmatched = "switch.unmatched";
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";
 /// A strict dictionary lookup or a read of an absent global store key (ERR-6, CAP-6).
 inline constexpr std::string_view missing_key = "value.missing_key";
+/// A struct's delta names in `removed` what is no field of it (TYPE-16i).
+inline constexpr std::string_view no_field = "value.no_field";
 /// An `any` holding an `f64`, or a value holding one, given as a set element or dictionary key (TYPE-1).
 inline constexpr std::string_view key_unstable = "key.unstable";
 /// A get or put expects another type than a global store entry holds (CAP-6).

@@ -14,7 +14,7 @@ use crate::emit::statements::Scope;
 use crate::runtime;
 
 use super::collection_of;
-use super::layouts::property_type;
+use super::layouts::{REMOVED_FIELDS, property_type};
 
 /// One value a constructor of a struct or a delta is given, in the
 /// order HGL evaluates it (TYPE-5, EXPR-2).
@@ -229,7 +229,7 @@ impl Emitter<'_> {
     /// `added` and `removed`, a dictionary's `updated` and `removed`, a
     /// list's `updated`, `removed` and `size_modified`, a nullable's
     /// `value`, which is the optional itself, and a struct's of the
-    /// field's name.
+    /// field's name, and after its fields' `removed` (TYPE-16i).
     pub(in crate::emit) fn field(
         &mut self,
         scope: &mut Scope,
@@ -272,7 +272,7 @@ impl Emitter<'_> {
                         ..
                     } => match hgl_lower::types::field_of(program, of, member) {
                         Some(field) => Some(identifier(&field.name)),
-                        None => return self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
+                        None => Some(REMOVED_FIELDS.to_string()),
                     },
                     _ => None,
                 };
@@ -280,12 +280,14 @@ impl Emitter<'_> {
                 match (&**of, member) {
                     (Type::Set(_), 0) => format!("({written}).added"),
                     (Type::Set(_) | Type::Dict { .. }, 1) => format!("({written}).removed"),
-                    (Type::Dict { .. }, 0) => format!("({written}).updated"),
+                    (Type::Dict { .. } | Type::Tuple(_), 0) => format!("({written}).updated"),
                     // A list's delta keeps its changes in order of their
                     // positions; HGL's `updated` and `removed` are a
                     // dictionary and a set, made where they are read.
                     (Type::List { .. }, 0) => format!("::{ns}::updated_of({written})"),
-                    (Type::List { .. }, 1) => format!("::{ns}::removed_of({written})"),
+                    (Type::List { .. } | Type::Tuple(_), 1) => {
+                        format!("::{ns}::removed_of({written})")
+                    }
                     (Type::List { .. }, 2) => format!("({written}).size_modified"),
                     // "the property `value`, a `delta<V>?`" (or a `W?` for
                     // `atomic<W?>`): the optional the delta holds.
@@ -385,6 +387,23 @@ impl Emitter<'_> {
                     vec![updated_ty, removed_ty, Type::Nullable(position)],
                 )
             }
+            Type::Tuple(positions) => {
+                let updated_ty = Type::updated_positions(positions);
+                let removed_ty = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::I64)));
+                let (Some(updated), Some(removed)) = (
+                    self.written_type(&updated_ty, value.at),
+                    self.written_type(&removed_ty, value.at),
+                ) else {
+                    return "0".to_string();
+                };
+                (
+                    vec![
+                        (updated.clone(), format!("{updated}{{}}")),
+                        (removed.clone(), format!("{removed}{{}}")),
+                    ],
+                    vec![updated_ty, removed_ty],
+                )
+            }
             Type::Nullable(inner) => (
                 vec![(ty.clone(), String::new())],
                 vec![property_type(inner)],
@@ -409,6 +428,12 @@ impl Emitter<'_> {
                     properties.push((property, "::std::nullopt".to_string()));
                     types.push(prop_ty);
                 }
+                let names = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::Str)));
+                let Some(removed) = self.written_type(&names, value.at) else {
+                    return "0".to_string();
+                };
+                properties.push((removed, "{}".to_string()));
+                types.push(names);
                 (properties, types)
             }
             _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
@@ -516,6 +541,11 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
+                let slots = empty.len();
+                self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
+            }
+            Type::Tuple(_) => {
+                let made = format!("::{}::tuple_delta_of<{ty}>", runtime::NAMESPACE);
                 let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }

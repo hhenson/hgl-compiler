@@ -218,6 +218,15 @@ analyser: done
 - In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
+- A test of a value, `shape is Round` (#2779), proves an immutable binding
+  not null where it holds, and an S where the type tested for is its own or
+  inherits from it: across `!` and the connectives, after a block, a `while`
+  or a branch that returns, and where the paths of an `if` or a `switch`
+  meet, as the struct that each has proved. What a null test proves follows
+  the same paths. A field, a `var`, a binding of a type parameter, a
+  connection and an endpoint of a struct are tested and not proved. A test
+  that can never hold is `type.mismatch`, and in an instance is false where
+  either type names a generic parameter.
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
@@ -225,9 +234,11 @@ lowering: done
 
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 
-hgraph: done
+hgraph: partial
 
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
+- Left: a test of a value, `shape is Round`, and a read of the struct it
+  proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 
 ## ERR-13

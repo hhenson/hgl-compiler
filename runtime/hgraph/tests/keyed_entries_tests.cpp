@@ -34,8 +34,8 @@ struct WriteTupleEntry {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TupleBookSchema> out) {
         using Delta = hglrt::dict_delta<str, TupleEntry>;
         const hglrt::delta_t<TupleEntry> part = step.value() == 0
-                                                    ? hglrt::delta_t<TupleEntry>{3, std::nullopt}
-                                                    : hglrt::delta_t<TupleEntry>{std::nullopt, 8};
+                                                    ? hglrt::delta_t<TupleEntry>{{3, std::nullopt}}
+                                                    : hglrt::delta_t<TupleEntry>{{std::nullopt, 8}};
         hglrt::keyed_publish(out, Delta{{{"A", part}}, {}});
     }
 };
