@@ -2599,6 +2599,8 @@ impl<'a> Typer<'a> {
     ) -> PlacedArguments {
         let generics = places.generics;
         let unresolved = Argument::Type(Type::Unknown);
+        let unfound = unfound(generics, &learned.found);
+        let awaited = awaited(places, given, &unfound);
         let placing = Placing {
             places,
             assigned: &given.assigned,
@@ -2607,7 +2609,8 @@ impl<'a> Typer<'a> {
             type_packs,
             pack_types: PackTypes::new(generics, type_packs),
             map: known_arguments(generics, &learned.found, &unresolved),
-            unfound: unfound(generics, &learned.found),
+            unfound,
+            awaited,
             open_packs,
             generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
             takes,
@@ -2732,6 +2735,7 @@ impl<'a> Typer<'a> {
             });
         if decided
             && !depends_on_instance
+            && !mentions(pattern, &placing.awaited)
             && !placing
                 .learned
                 .pending
@@ -3762,6 +3766,28 @@ struct FirstReading<'r> {
     widenable: Option<usize>,
 }
 
+/// Those of the `unfound` generic parameters that an ordinary argument can
+/// still supply, as its own type is not known yet: a call given a pack of the
+/// caller's has one only in the instance (GEN-7). One that is in error has its
+/// own report (ERR-9).
+fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec<Location> {
+    let open: Vec<&Type> = given
+        .assigned
+        .iter()
+        .zip(&given.values)
+        .filter(|(assigned, value)| {
+            !takes_its_type(&assigned.value) && value.as_ref().is_none_or(|value| !whole(&value.ty))
+        })
+        .filter_map(|(assigned, _)| Some(places.patterns[assigned.slot?]))
+        .filter(|pattern| !matches!(pattern, Type::Function(_)))
+        .collect();
+    unfound
+        .iter()
+        .copied()
+        .filter(|at| open.iter().any(|pattern| mentions(pattern, &[*at])))
+        .collect()
+}
+
 /// What the generic value parameters with defaults came to (GEN-8), as
 /// [`Inferred`] gives it on.
 struct SettledDefaults {
@@ -3797,6 +3823,8 @@ struct Placing<'r, 's> {
     map: Vec<(Location, &'r Argument)>,
     /// The parameters nothing resolved.
     unfound: Vec<Location>,
+    /// Those of `unfound` that an argument can still supply ([`awaited`]).
+    awaited: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
     /// True in a generic graph, which has instances that read again (GEN-7).
