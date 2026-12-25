@@ -25,7 +25,7 @@ fn quote(event: tuple<i64, i64>) -> str {
         let size = if valid(event[1]) { convert<str>(event[1]) } else { "unset" }
         if modified(event) {
             let change = delta_value(event)
-            return format("{} {} ticked {} {}", bid, size, text(change[0]), text(change[1]))
+            return format("{} {} ticked {} {}", bid, size, text(change.updated[0]), text(change.updated[1]))
         }
         return format("{} {}", bid, size)
     }

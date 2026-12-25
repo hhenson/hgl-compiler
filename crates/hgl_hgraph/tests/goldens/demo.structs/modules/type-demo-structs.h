@@ -80,6 +80,7 @@ struct MarketQuote_hgl
 {
     ::std::optional<::hgraph::Int> bid_hgl;
     ::std::optional<::hgraph::Int> ask_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct MarketQuote_hgl&, const struct MarketQuote_hgl&) = default;
 };
@@ -101,6 +102,7 @@ struct NotedQuote_hgl
 {
     ::std::optional<::hgraph::Int> bid_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct NotedQuote_hgl&, const struct NotedQuote_hgl&) = default;
 };
@@ -122,6 +124,7 @@ struct Inner_hgl
 {
     ::std::optional<::hgraph::Int> low_hgl;
     ::std::optional<::hgraph::Int> high_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Inner_hgl&, const struct Inner_hgl&) = default;
 };
@@ -143,6 +146,7 @@ struct Outer_hgl
 {
     ::std::optional<::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl> inner_hgl;
     ::std::optional<::hgraph::Int> size_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Outer_hgl&, const struct Outer_hgl&) = default;
 };
@@ -164,6 +168,7 @@ struct PlainQuote_hgl
 {
     ::std::optional<::hgraph::Int> bid_hgl;
     ::std::optional<::hgraph::Int> ask_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct PlainQuote_hgl&, const struct PlainQuote_hgl&) = default;
 };
@@ -185,6 +190,7 @@ struct Wrapped_hgl
 {
     ::std::optional<::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl> noted_hgl;
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Wrapped_hgl&, const struct Wrapped_hgl&) = default;
 };
@@ -206,6 +212,7 @@ struct Holding_hgl
 {
     ::std::optional<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl> quote_hgl;
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Holding_hgl&, const struct Holding_hgl&) = default;
 };

@@ -26,9 +26,7 @@ export struct Summary<T> {
 }
 
 /** The count, total and largest of the values seen so far. */
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
-    requires add_(T, T) -> T && lt_(T, T) -> bool
-{
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -231,8 +229,8 @@ test quotes_compare_by_their_own_equality_inside_values {
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
 /** Whether two lots match: an equal quote and the same quantity. */
-const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
-    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
 
 /** Compare fills in whole or fractional units. */
 const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
@@ -297,4 +295,16 @@ test the_larger_trade_keeps_its_own_type {
     let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
     let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
     assert larger_trade(near, far).months == 1
+}
+
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
 }

@@ -12,6 +12,27 @@ test a_struct {
     assert order.lots == 3
 }
 
+const GREETING: bytes = convert<bytes>("hello")
+
+test a_bytes_in_one_block {
+    let data = GREETING
+    assert data.is_contiguous
+}
+
+const fn spread<T>(levels: set<T>) -> i64 {
+    var count = 0
+    for level in levels { count += 1 }
+    return count
+}
+struct Limits<K, T> { sizes: dict<K, T> }
+
+test brackets_say_the_types {
+    assert spread([1, 2]) == 2
+    let limits = Limits(sizes: ["a": 1])
+    let sizes: dict<str, i64> = limits.sizes
+    assert sizes == ["a": 1]
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }
@@ -22,6 +43,25 @@ fn complete(quote: Quote) -> bool {
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+}
+
+fn kept(quote: Quote) -> Quote => quote
+fn gone(quote: Quote) -> set<str> {
+    when modified(quote) { return delta_value(quote).removed }
+}
+fn first_change(pair: tuple<i64, i64>) -> i64 {
+    when modified(pair) {
+        let first = delta_value(pair).updated[0]
+        if first != null { return first }
+    }
+}
+fn pair_kept(pair: tuple<i64, i64>) -> tuple<i64, i64> => pair
+
+test a_removed_part {
+    assert eval kept(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]
+    assert eval gone(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [[], ["ask"]]
+    assert eval pair_kept(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]) == [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]
+    assert eval first_change(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (null, 5)), delta<tuple<i64, i64>>(updated: (1, null))]) == [3, _, 1]
 }
 
 fn by_field(quote: Quote) -> i64 => quote.bid
@@ -122,7 +162,7 @@ fn or_null(quantity: i64) -> i64? {
 }
 fn present(p: i64?) -> i64 => not_null(p)
 
-fn listed(prices: dict<str, i64>) -> bool {
+fn entry_listed(prices: dict<str, i64>) -> bool {
     when all_valid(prices) {
         let r: result<i64, error> = prices["b"]
         return is_ok(r)
@@ -136,7 +176,7 @@ fn listed_price(prices: dict<str, i64>) -> i64 {
 }
 
 test an_entry_in_a_hook {
-    assert eval listed(prices: [["a": 1], ["b": 2]]) == [false, true]
+    assert eval entry_listed(prices: [["a": 1], ["b": 2]]) == [false, true]
     assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
     assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
 }
@@ -190,6 +230,13 @@ test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
+}
+
+const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+
+test one_branch_for_each_type {
+    assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
+    assert radius_of(7) == 0.0
 }
 
 operator priced<const rate: i64>(lots: i64) -> i64

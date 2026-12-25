@@ -39,7 +39,7 @@ const EXAMPLE: &str = concat!(
 
 /// The example, then `text` from its line 25.
 fn example(text: &str) -> Vec<String> {
-    module(&format!("{EXAMPLE}{text}")).summary()
+    module(&format!("{EXAMPLE}{text}")).judged()
 }
 
 /// GEN-10, GEN-5, GEN-16: the view of `Row` is `i64`, which `leaf` takes,
@@ -166,7 +166,7 @@ fn a_labelled_or_parenthesized_argument_is_no_name() {
         "    requires each T in field_types(S,) { leaf(T) -> str } => true\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:8:24 type/field_types.form GEN-10",
             "m.hgl:10:24 type/field_types.form GEN-10",
@@ -715,7 +715,7 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
             "    let o = OptionalRow<i64>()\n",
             "    let n: tuple<i64>? = o.cells\n",
             "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
-            "    let c: tuple<str?, str?, i64?>? = d.cells\n",
+            "    let c: delta<tuple<str, str, i64>>? = d.cells\n",
             "    let e = delta<Row<str, i64>>()",
         )),
     )]);
@@ -724,7 +724,7 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
         "m.hgl",
         &source(concat!(
             "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
-            "    let c: tuple<str?, str?, str?>? = d.cells",
+            "    let c: delta<tuple<str, str, str>>? = d.cells",
         )),
     )]);
     assert!(

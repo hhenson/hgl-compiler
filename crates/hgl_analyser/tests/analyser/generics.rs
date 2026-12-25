@@ -426,8 +426,8 @@ fn a_plain_parameter_is_what_its_signature_uses_it_as() {
         "struct Defaulted<N> { size: i64 = N }\n",
         "abstract struct Base<T> { id: T }\n",
         "struct Child<T> : Base<T> { extra: i64 }\n",
-        "fn first<T>(items: list<T>) -> T {}\n",
-        "fn result_only<T>() -> T {}\n",
+        "fn first<T>(items: list<T>) -> T { when {} }\n",
+        "fn result_only<T>() -> T { when {} }\n",
         "fn fixed<N>(items: list<f64, N + 1>) {}\n",
         "fn packed<T>(rest: ...T) {}\n",
         "const fn defaulted<N>(size: i64 = N * 2) -> i64 => size\n",
@@ -511,8 +511,7 @@ fn a_parameters_uses_agree_and_something_says_what_it_is() {
         "fn unused<T>(value: i64) {}\n",
         "struct Phantom<T> { width: i64 }\n",
         "const fn body_only<T>(value: i64) -> i64 {\n    let items: list<T> = []\n    return value\n}\n",
-        // A constraint may say what it is; that is for the pass that
-        // reads constraints.
+        // A constraint says what it is (#1369).
         "fn constrained<T>(value: i64) requires T in {i64, f64} {}\n",
     ));
     assert_eq!(
@@ -536,7 +535,7 @@ fn a_parameters_uses_agree_and_something_says_what_it_is() {
     assert_eq!(kinds(&checked, "both"), ["T:unsettled"]);
     assert_eq!(kinds(&checked, "unused"), ["T:unsettled"]);
     assert_eq!(kinds(&checked, "body_only"), ["T:unsettled"]);
-    assert_eq!(kinds(&checked, "constrained"), ["T:unsettled"]);
+    assert_eq!(kinds(&checked, "constrained"), ["T:type"]);
 }
 
 /// GEN-13: "an unresolved kind lacking a determining
@@ -999,7 +998,7 @@ fn a_constructors_fields_decide_a_parameter_as_a_calls_arguments_do() {
         ] {
             let checked = module(&format!(
                 "{declarations}{phase} made(round: Round, shape: Shape, real: f64) -> {result} {{\n    \
-                 let made = {made}\n    return made\n}}\n"
+                 let pair = {made}\n    return pair\n}}\n"
             ));
             assert_eq!(
                 checked.summary(),

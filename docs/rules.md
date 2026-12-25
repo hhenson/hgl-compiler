@@ -152,7 +152,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A `var` place beside an argument that runs statements, taken where the call is made | FN-15, EXPR-2 |
 | A node of scalars: its inputs' activity and validity, handlers in source order, `state` and `cache`, `start` and `stop` | FN-2, TIME-3, TIME-4, TIME-5, TIME-6 |
 | A `const` parameter of any ordinary value, given to a node, a source, a lifted call or a branch; a nullable one tested against null and read narrowed in a hook | FN-1, ERR-12 |
-| `return value`, `out = value`, `invalidate(out)` in a handler | TIME-7, FN-7, END-4 |
+| `return value`, `out = value`, `invalidate(out)`, `invalidate(out.bid)` in a handler | TIME-7, FN-7, END-4, END-11 |
 | A payload read; `valid`, `modified`, `delta_value` plain and into a `result`, `last_modified` of an input | TIME-1, END-1, END-2, END-3, END-6, ERR-14 |
 | `is_active`, `activate` and `passivate` of a direct input in a handler, `is_active` in `stop` too | TIME-9, END-5 |
 | A temporal value of an enum: read, published, replayed, recorded, wired as a constant | TYPE-7, TYPE-16 |
@@ -206,7 +206,7 @@ unsupported case blocks only the pieces that depend on it.
 | LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | END-3 to END-5, TIME-7 | Finish net changes. |
-| TYPE-16, OPS-4, FMT-5 | Track removals in struct and tuple deltas and implement nonempty tuple delta text. |
+| TYPE-16, END-3 | Name a lost child that is no scalar in the `removed` of a struct's and a tuple's delta. [#2026](https://github.com/hhenson/hgl-compiler/issues/2026) |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
 ## The hgraph target's runtime library
@@ -220,7 +220,7 @@ the runtime case counts.
 | --- | --- | --- | --- |
 | A keyed map preserves each window's held samples and reports only arrivals in the dictionary delta, including when a child publishes again | TYPE-11, END-3, MAP-10 | `keyed.h`, `windows.h` | `mapped_window_tests.cpp`, `demo.mapped_windows.hgl` |
 | A keyed child clearing its window discards the published history and pending exits while siblings still deliver their exits and arrivals | END-4, END-5, END-9, TYPE-11 | `keyed.h` | `demo.mapped_windows.hgl` |
-| A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
+| A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `key_ticks.h`, `key_forwards.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.key_wakes.hgl`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
 | A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value, also as a reader switches to another dictionary. A copy of a map's result that changes its source keeps neither a value nor a key of the one before, nor a value in a position or a member of a set | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl`, `demo.map_switches.hgl` |
 | A live map key switching to a fresh window publishes its first arrival without the previous window's samples or exit | CTRL-2, TYPE-11, END-9, MAP-10 | `map_entries.cpp` | `demo.mapped_windows.hgl` |
 | Invalidating a composite output or removing a list position discards descendant window samples and cancels their expiry | END-4, END-9, TYPE-11 | `endpoints.h`, `list_endpoints.h`, `windows.cpp` | `demo.window_invalidation.hgl` |
@@ -234,7 +234,7 @@ the runtime case counts.
 | `and_`, `or_`, `not_`, `all_`, `any_` | OPS-5 | `scalar.h` | `scalar_tests.cpp` |
 | A duration's `neg_`, `add_`, `sub_`, `mul_` by an `i64` or an `f64`, `div_` by a number or a duration under each zero policy it admits, and `floordiv_` of two: rounded to the microsecond, a tie to the even one, checked | OPS-1, OPS-10, NUM-12 | `temporal.h` | `temporal_tests.cpp` |
 | An instant moved by a duration, and the duration between two: `datetime`, `civil_datetime`, a `date` as a `civil_datetime`, a `zoned_datetime` in its zone; `date + time`; two zoned datetimes equal by instant and zone, or as UTC; a zone's literals, the offset one leaves out and its warning | OPS-1, OPS-2, OPS-10, TYPE-2, LEX-12, ERR-10 | `temporal.h` | `temporal_tests.cpp` |
-| `str` concatenation and repetition, a count below zero `numeric.out_of_range` | OPS-1 | `text.h` | `text_tests.cpp` |
+| `str` concatenation and repetition, a count below zero `numeric.out_of_range`; `bytes` concatenation | OPS-1 | `text.h` | `text_tests.cpp` |
 | Every `convert` of the scalars: those that cannot fail, and those that can under `invalid`, with `rounding` and `nan` | OPS-4, OPS-6, OPS-7, OPS-8 | `conversions.h` | `conversion_tests.cpp` |
 | A tenor, hgraph's `Tenor`: its arithmetic, count by count and checked; its order and `compare_`; its text; and the parts core's calendar candidates are written with, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-6, TEN-8, TEN-9 | `tenors.h` | `tenor_tests.cpp` |
 | `append`, `extend` | LIST-1, LIST-2, LIST-3 | `lists.h` | `capabilities_tests.cpp` |

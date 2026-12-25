@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
@@ -33,7 +34,10 @@ pub fn parse_file(
         Limits::default(),
         diagnostics,
     );
-    ParsedFile::new(file, &tree)
+    let mut parsed = ParsedFile::new(file, &tree);
+    // As the driver marks them: Core's own source is not warned of.
+    parsed.compiler_supplied = name.starts_with("<core>/");
+    parsed
 }
 
 /// Include the mandatory Core module (UNIT-11) and keep front-end reports in order.
@@ -148,6 +152,23 @@ impl Checked {
     pub fn summary(&self) -> Vec<String> {
         self.findings
             .iter()
+            .map(|finding| format!("{} {} {}", finding.at, finding.code, finding.rule))
+            .collect()
+    }
+
+    /// The findings apart from the warnings of a `requires` that does not
+    /// match its body (GEN-16i): a stub of these tests often states what its
+    /// body does not use, or uses with an option the test is about.
+    /// `requirement_matches_body.rs` tests the warnings.
+    pub fn judging(&self) -> impl Iterator<Item = &Finding> {
+        self.findings
+            .iter()
+            .filter(|finding| finding.rule != "GEN-16i")
+    }
+
+    /// [`Checked::summary`] of [`Checked::judging`].
+    pub fn judged(&self) -> Vec<String> {
+        self.judging()
             .map(|finding| format!("{} {} {}", finding.at, finding.code, finding.rule))
             .collect()
     }
@@ -627,6 +648,74 @@ pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
     found
 }
 
+/// Each candidate that the instances of `function` of module `m` select, its
+/// anonymous functions included: its role, its name with its generic
+/// arguments, and its parameter types.
+pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
+    monomorphise(&checked.program);
+    let program = &checked.program;
+    let module = program.modules.iter().position(|unit| unit.path == "m");
+    let module = module.expect("module m exists");
+    let declaration = program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == function)
+        .expect("the declaration exists");
+    let made = program
+        .instances()
+        .of_declaration((module, declaration))
+        .to_vec();
+    let mut found = Vec::new();
+    for id in made {
+        candidates_of(program, program.instance(id).body(), &mut found);
+    }
+    found
+}
+
+/// The candidates of [`selected_in_instances`] that `body` selects.
+fn candidates_of(program: &Program, body: &Body, found: &mut Vec<String>) {
+    walk_statement_nodes(&body.statements, &mut |node| {
+        let Node::Expression(Expr {
+            kind: ExprKind::Call { callee, .. },
+            ..
+        }) = node
+        else {
+            if let Node::Expression(value) = node
+                && let ExprKind::StaticCallable(callee) = &value.kind
+                && let Callee::Anonymous(function) = callee.as_ref()
+            {
+                candidates_of(program, &function.body, found);
+            }
+            return;
+        };
+        let Callee::Candidate {
+            module,
+            declaration,
+            generics,
+            ..
+        } = callee
+        else {
+            return;
+        };
+        let unit = &program.modules[*module];
+        let Detail::Callable(signature) = &unit.details[*declaration] else {
+            return;
+        };
+        let candidate = &unit.declarations[*declaration];
+        let role = candidate.kind.role().expect("a candidate has a role");
+        let generics: Vec<String> = generics.iter().map(ToString::to_string).collect();
+        let parameters = signature.parameters.iter();
+        let parameters: Vec<String> = parameters.map(|slot| slot.ty.to_string()).collect();
+        found.push(format!(
+            "{} {}<{}>({})",
+            role.as_str(),
+            candidate.name,
+            generics.join(", "),
+            parameters.join(", ")
+        ));
+    });
+}
+
 /// The locals of the function `name` of module `m` as `local: type`,
 /// parameters first; `_` for a type that is not known.
 pub fn locals(checked: &Checked, name: &str) -> Vec<String> {
@@ -925,4 +1014,23 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
             (target + 1, expected)
         })
         .collect()
+}
+
+/// Checks a complete module against its own `# expect-error` lines.
+#[track_caller]
+pub fn as_annotated(name: &str, text: &str) {
+    let checked = check(&[(name, text)]);
+    let mut found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let mut at = finding.at.rsplit(':');
+            let line = at.nth(1).and_then(|line| usize::from_str(line).ok());
+            (line.expect("a line"), finding.code.clone())
+        })
+        .collect();
+    found.sort();
+    let mut wanted = expected_rejections(text);
+    wanted.sort();
+    assert_eq!(found, wanted, "{}", checked.report);
 }

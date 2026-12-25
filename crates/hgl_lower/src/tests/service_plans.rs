@@ -312,6 +312,208 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
     assert!(unread("    bind fix", "quotes(s)").is_empty());
 }
 
+/// A module whose `N` is a constant that lowering does not work out, so a
+/// graph or an adaptor called with it has no instance (GEN-2, UNIT-13).
+const UNMADE: &str = r#"module m
+const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+subscribe quotes(symbol: str) -> f64
+subscribe lots<const K: i64>(symbol: str) -> f64
+channel wire(send: i64) -> i64
+operator score<T>(value: T, s: str) -> f64
+impl fn score(value: i64, s: str) -> f64 => quotes(s)
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+operator opened<A, R>(value: A) -> R
+impl const fn opened(value: i64) -> i64 => value
+fn summed<T, const K: i64>(value: T) -> f64 requires opened(T) {
+    let sum = opened(value) + opened(value)
+    1.0 * K
+}
+fn negated<T, const K: i64>(value: T) -> f64 requires opened(T) {
+    let less = -opened(value)
+    1.0 * K
+}
+fn send<T>(event: T) { audit(1.0) }
+fn sum<T>(a: T, b: T) -> T {
+    audit(1.0)
+    return a
+}
+fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
+fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
+fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
+impl fn score<T>(value: T, s: str) -> f64 => 1.0
+struct Lot { size: f64 }
+publish audit(event: f64)
+impl fn add_(lhs: Lot, rhs: Lot) -> f64 => quotes("a")
+impl fn neg_(value: Lot) -> f64 => quotes("a")
+operator pick<A, R>(value: A) -> R
+impl fn pick(value: i64) -> i64 => value
+impl fn pick<T>(value: T) -> str => "a"
+fn scored<const K: i64>(s: str) -> f64 => score(7, s) * K
+fn chosen<T, const K: i64>(value: T, s: str) -> f64 => score(pick(value), s) * K
+fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn often<const K: i64>(f: fn(str) -> f64, s: str) -> f64 => f(s) * K
+fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)
+fn picked(on: bool, s: str) -> f64 => if on { times<N>(s) } else { 0.0 }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+adaptor log serves audit { }
+adaptor fix_lots<const K: i64> serves lots<K> { lots = all(lots.keys) }
+adaptor client<const K: i64> serves lots<K> {
+    let got = quotes("a")
+    lots = all(lots.keys)
+}
+adaptor sent<const K: i64> serves lots<K> {
+    let got = wire(7)
+    lots = all(lots.keys)
+}
+"#;
+
+/// The failures of `UNMADE` with `entry` run in a test of `binds`, under
+/// `limits`: the code and the place of each.
+fn unmade_under(limits: CallableLimits, binds: &str, entry: &str) -> Vec<String> {
+    let text = format!(
+        "{UNMADE}fn entry(s: str) -> f64 => {entry}\n\
+         test t {{\n{binds}\n    let seen = eval entry([\"x\"])\n}}\n"
+    );
+    let failed = reported(&[("m.hgl", &text)], |program, diagnostics| {
+        crate::admit(program, limits, diagnostics);
+    });
+    let place = |line: &String| match line.split_once("`: ") {
+        Some((place, _)) => format!("{place}`"),
+        None => line.clone(),
+    };
+    failed.iter().map(place).collect()
+}
+
+fn unmade(binds: &str, entry: &str) -> Vec<String> {
+    unmade_under(LIMITS, binds, entry)
+}
+
+/// SVC-11 item 7, GEN-2, UNIT-13: a client in a graph that has no instance,
+/// as a value argument is not worked out, is not left out. The run fails,
+/// with a `bind` or with none, wherever the call stands.
+#[test]
+fn a_client_in_a_graph_with_no_instance_fails() {
+    for (entry, at) in [
+        ("times<N>(s)", "times<N>(s)"),
+        ("outer<N>(s)", "outer<N>(s)"),
+        ("once(times<N>, s)", "times<N>"),
+        ("picked(true, s)", "times<N>(s)"),
+        ("scored<N>(s)", "scored<N>(s)"),
+        ("chosen<i64, N>(1, s)", "chosen<i64, N>(1, s)"),
+    ] {
+        let told = format!("admission.graph_unmade SVC-11 `{at}`");
+        assert_eq!(unmade("", entry), [told], "{entry}");
+    }
+    let told = "admission.graph_unmade SVC-11 `times<N>(s)`";
+    assert_eq!(unmade("    bind fix", "times<N>(s)"), [told]);
+    assert_eq!(
+        unmade("", "times<2>(s)"),
+        ["admission.not_bound SVC-11 `quotes(s)`"],
+        "one that is made says what it calls"
+    );
+}
+
+/// A graph with no instance that calls no service leaves nothing unknown,
+/// and a service that it is given is a client of the body that gives it.
+#[test]
+fn a_graph_with_no_instance_and_no_client_is_admitted() {
+    assert!(unmade("", "plain<N>(s)").is_empty());
+    assert!(unmade("    bind fix", "often<N>(quotes, s)").is_empty());
+    assert_eq!(
+        unmade("", "often<N>(quotes, s)"),
+        ["admission.not_bound SVC-11 `quotes`"]
+    );
+}
+
+/// SVC-11 items 7 and 10, SVC-3b item 5: the clients and the channel calls of
+/// a bound adaptor that has no instance, with its arguments written or taken
+/// from the call that uses it. One that calls nothing is admitted.
+#[test]
+fn a_bound_adaptor_with_no_instance_fails() {
+    for (bind, entry) in [
+        ("bind client<N>", "lots<N>(s)"),
+        ("bind client<N>", "plain<2>(s)"),
+        ("bind client", "lots<N>(s)"),
+        ("bind sent<N>", "lots<N>(s)"),
+        ("bind sent", "lots<N>(s)"),
+    ] {
+        let told = format!("admission.graph_unmade SVC-11 `{bind}`");
+        assert_eq!(unmade(bind, entry), [told], "{bind}, {entry}");
+    }
+    assert!(unmade("bind fix_lots<N>", "lots<N>(s)").is_empty());
+    assert!(unmade("bind fix_lots", "lots<N>(s)").is_empty());
+}
+
+/// GEN-7: a symbol that a declared body leaves to its instances is taken to be
+/// of each graph that implements its operator.
+#[test]
+fn a_symbol_in_a_graph_with_no_instance_may_call_a_service() {
+    for entry in ["summed<i64, N>(1)", "negated<i64, N>(1)"] {
+        let told = format!("admission.graph_unmade SVC-11 `{entry}`");
+        assert_eq!(unmade("", entry), [told]);
+    }
+}
+
+/// FN-17: a function given to a graph with no instance has none itself, so
+/// its client is lost with the graph's body, and the graph is reported.
+#[test]
+fn a_function_given_to_a_graph_with_no_instance_fails() {
+    for given in ["times<2>", "fn(k: str) => times<2>(k)"] {
+        let entry = format!("often<N>({given}, s)");
+        let told = format!("admission.graph_unmade SVC-11 `{entry}`");
+        assert_eq!(unmade("", &entry), [told]);
+    }
+    assert!(unmade("", "often<N>(plain<2>, s)").is_empty());
+}
+
+/// CTRL-7: the pass asks for no instance of the child of a native `map` or
+/// `reduce` that it does not read. That is not one it could not make.
+#[test]
+fn a_child_that_is_not_asked_for_is_admitted() {
+    let run = |body: &str, input: &str, given: &str| {
+        let text = format!(
+            "{UNMADE}fn entry(xs: {input}) -> f64 {{\n    {body}\n}}\n\
+             test t {{\n    bind log\n    let seen = eval entry([{given}])\n}}\n"
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let row = ("list<f64, 2>", "[1.0, 2.0]");
+    for (body, (input, given)) in [
+        ("map(send<f64>, xs)\n    1.0", row),
+        (
+            "reduce{associative: true, commutative: true}(sum<f64>, xs, 0.0)",
+            dict,
+        ),
+        (
+            "reduce{associative: true, commutative: true}(fn(a: f64, b: f64) => sum<f64>(a, b), xs, 0.0)",
+            dict,
+        ),
+    ] {
+        let failed = run(body, input, given);
+        assert!(failed.is_empty(), "{body}, {input}: {failed:#?}");
+    }
+}
+
+/// FN-17: an instance that the target's limits decline is held to the same.
+#[test]
+fn a_client_in_a_graph_past_the_limits_fails() {
+    let small = CallableLimits { size: 1, ..LIMITS };
+    let entry = "beside(plain<2>, s)";
+    assert_eq!(
+        unmade_under(small, "", entry),
+        ["admission.graph_unmade SVC-11 `beside(plain<2>, s)`"]
+    );
+    assert_eq!(
+        unmade("", entry),
+        ["admission.not_bound SVC-11 `quotes(s)`"]
+    );
+}
+
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one
 /// instance".
 #[test]
@@ -568,6 +770,35 @@ fn arguments_that_a_generic_binding_does_not_admit_fail() {
         failed[0].starts_with("requires.unmet GEN-3 `sums`"),
         "{failed:#?}"
     );
+}
+
+/// SVC-35: "a run under `bind both` that calls `first<bool>()` alone fails
+/// admission: a `bool` has no `+`, which `sums` asks for".
+#[test]
+fn what_a_served_interface_asks_of_an_operator_is_met_by_the_instance() {
+    let run = |ty: &str| {
+        let text = format!(
+            "module m
+feed first<T>() -> T
+feed sums<T>() -> T requires add_(T, T) -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+adaptor both<T> serves first<T>, sums<T> {{
+    first = quiet(1)
+    sums = quiet(1)
+}}
+fn read() -> {ty} => first<{ty}>()
+test t {{
+    bind both
+    let seen = eval read()
+}}
+"
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    assert!(run("i64").is_empty());
+    let failed = run("bool");
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(failed[0].starts_with("requires.unmet"), "{failed:#?}");
 }
 
 /// GEN-13: a generic binding whose graph uses it again, for arguments that

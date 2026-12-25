@@ -52,7 +52,7 @@ fn a_delta_is_what_the_table_gives_for_its_type() {
             "e: f64",
             "f: delta<list<f64>>",
             "g: delta<list<Quote, 3>>",
-            "h: tuple<f64?, str?>",
+            "h: delta<tuple<f64, str>>",
             "i: delta<f64?>",
             "j: delta<list<f64?>>",
             "l: delta<set<str>>",
@@ -523,6 +523,105 @@ fn a_lists_delta_has_its_properties_and_a_constant_overlap_is_rejected() {
         locals(&checked, "uses")[1..],
         ["moved: dict<i64, i64>", "gone: set<i64>", "size: i64?",]
     );
+}
+
+/// TYPE-16i: "A struct's `removed` holds the name of each field ... A name
+/// in a struct's `removed` that is no field of the struct ... a constant one
+/// rejects (`member.unknown`)." TYPE-16h.2: an overlap "rejects only where a
+/// constant entry in `removed` names a field ... and the compiler can tell
+/// that the field's property ... cannot be null". TYPE-16i.7: "A struct with
+/// a field of its own named `removed` keeps that name for the field".
+#[test]
+fn a_structs_delta_names_the_fields_that_lost_their_value() {
+    let checked = module(concat!(
+        "struct Pair {\n    a: i64\n    b: i64\n    tag: i64?\n}\n",
+        "struct Own {\n    removed: i64\n}\n",
+        "const B: str = \"b\"\n",
+        "const fn uses(change: delta<Pair>, own: delta<Own>) -> i64 {\n",
+        "    let gone = change.removed\n",
+        "    let field = own.removed\n",
+        "    return 1\n",
+        "}\n",
+        // What only the run knows, and what may be null, is no overlap.
+        "const fn named(name: str) -> delta<Pair> => delta<Pair>(b: 1, removed: [name])\n",
+        "const fn may(b: i64?) -> delta<Pair> => delta<Pair>(b: b, removed: [\"b\"])\n",
+        "const fn nothing() -> delta<Pair> => delta<Pair>(b: null, removed: [\"b\"])\n",
+        "const fn other() -> delta<Pair> => delta<Pair>(a: 1, removed: {\"b\", \"tag\"})\n",
+        "const fn own() -> delta<Own> => delta<Own>(removed: 2)\n",
+        // Line 21 on: each a rejection.
+        "const fn both() -> delta<Pair> => delta<Pair>(b: 1, removed: [\"b\"])\n",
+        "const fn before() -> delta<Pair> => delta<Pair>(removed: [B], b: 1)\n",
+        "const fn null_set() -> delta<Pair> => delta<Pair>(tag: delta<i64?>(), removed: [\"tag\"])\n",
+        "const fn stranger() -> delta<Pair> => delta<Pair>(removed: [\"c\"])\n",
+        "const fn names() -> delta<Own> => delta<Own>(removed: [\"removed\"])\n",
+        "const fn numbers() -> delta<Pair> => delta<Pair>(removed: [1])\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:21:63 type/delta.overlap TYPE-16",
+            "m.hgl:22:66 type/delta.overlap TYPE-16",
+            "m.hgl:23:81 type/delta.overlap TYPE-16",
+            "m.hgl:24:61 name/member.unknown TYPE-16",
+            "m.hgl:25:55 type/type.mismatch EXPR-5",
+            "m.hgl:26:60 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert_eq!(
+        locals(&checked, "uses")[2..],
+        ["gone: set<str>", "field: i64?"]
+    );
+}
+
+/// GEN-7, TYPE-16h.2, TYPE-16i: a name or a position in `removed` that a generic
+/// value parameter gives is judged in each instance.
+#[test]
+fn a_generic_removal_is_judged_in_each_instance() {
+    let checked = module(concat!(
+        "struct Pair {\n a: i64\n b: i64\n}\n",
+        "const fn drop_at<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
+        "    delta<tuple<i64, i64>>(removed: [K])\n",
+        "const fn beside<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
+        "    delta<tuple<i64, i64>>(updated: (1, null), removed: [K])\n",
+        "const fn drop_name<const K: str>() -> delta<Pair> =>\n",
+        "    delta<Pair>(a: 1, removed: [K])\n",
+        "test t {\n",
+        "    let a = drop_at<1>()\n",
+        "    let b = drop_at<2>()\n",
+        "    let c = drop_at<-1>()\n",
+        "    let d = beside<1>()\n",
+        "    let e = beside<0>()\n",
+        "    let f = drop_name<\"b\">()\n",
+        "    let g = drop_name<\"missing\">()\n",
+        "    let h = drop_name<\"a\">()\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:13 type/delta.index_bounds TYPE-16",
+            "m.hgl:15:13 type/delta.index_bounds TYPE-16",
+            "m.hgl:17:13 type/delta.overlap TYPE-16",
+            "m.hgl:19:13 name/member.unknown TYPE-16",
+            "m.hgl:20:13 type/delta.overlap TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FMT-5, TYPE-16c: a tuple's delta has a text, and so has a collection's delta
+/// of tuples, one that names no change among them.
+#[test]
+fn a_tuples_delta_has_a_text() {
+    let checked = module(concat!(
+        "const fn none() -> str => convert<str>(delta<list<tuple<i64, i64>>>())\n",
+        "const fn one(change: delta<tuple<f64, str>>) -> str => convert<str>(change)\n",
+        "const fn alone(change: delta<tuple<f64>>) -> str => convert<str>(change)\n",
+        "const fn keyed(change: delta<dict<str, tuple<i64, i64?>>>) -> str => convert<str>(change)\n",
+        "const fn placed(change: delta<list<tuple<i64, i64>, 2>>) -> str => format(\"{}\", change)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
 /// TYPE-16 and EXPR-9: static overlap and bounds checks inspect entries

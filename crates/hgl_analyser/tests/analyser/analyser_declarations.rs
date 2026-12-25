@@ -25,4 +25,5 @@ mod rules;
 mod services;
 mod total;
 mod types;
+mod warnings;
 mod written_types;

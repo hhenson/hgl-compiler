@@ -1,0 +1,60 @@
+# hgl-rust: a Rust target and runtime beside hgraph
+
+Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A study changes when its slice starts.
+
+## Decided by the owner (25 December 2026)
+
+1. The compiler generates Rust, compiled together with the engine as a library. Native code becomes Rust as well.
+2. The target is called `hgl-rust` and stands beside hgraph. Work goes on for both. hgraph is the reliable base line the
+   new target is compared with.
+3. The aim is the lowest latency for each event. One thread for each graph, and many co-operating processes. Several threads
+   in one graph may come later, not at the start.
+4. Adaptors: a proactor on the loop of the engine for our own network and timers, own threads for vendor libraries, behind
+   one interface.
+5. Shared memory between processes on one machine, beside normal networking and in place of several threads. The model is a
+   log like Chronicle Queue. It carries bytes, and typed HGL values read in place.
+6. Compiled pieces are assembled when the program starts.
+7. The node structure and the value code move into shared lowering first, slice by slice, with the node IR at the centre.
+8. The engine lives in this repository under `runtime/rust` for now.
+9. One crate of value rules, shared by the constant evaluator and the engine, comes before the engine.
+10. A program reports the first failure in evaluation order, with file and line, the same on every target (hgl_spec#636).
+11. Memory representation and management need careful thought, with hgraph's good ideas. The type system must be extensible:
+    adding a type later must be as little work as possible.
+12. References are part of the design from the start, since they add much overhead and complexity.
+13. The design starts from the core patterns of hgraph and refines them. A departure from one needs a stated reason.
+14. The behaviour of the graph must be achieved exactly; the implementation is tuned to Rust and its limits. A pattern is
+    judged by the behaviour it guarantees.
+15. Four costs known from hgraph are the targets every slice is measured by: construction of the graph; initialisation and
+    binding of sub-graphs, above all in `map` and `reduce`; memory, for graphs of millions of nodes; scheduling in `map` and
+    its like.
+16. HGL gets no context as in hgraph: much complexity for limited value. Captured values of a function written in place,
+    `feed` and parameters with defaults cover the known uses.
+17. A nested graph (a branch, a member of a `map`, a step of `reduce`, a captured graph) runs inside its host node, at that
+    node's rank. It is a graph of its own, and its ranks are not seen outside. The order between the members of a `map` is
+    the implementation's and is not promised; a runner may evaluate them in parallel.
+18. The aim of the design is a plan that can be carried out without further decisions from the owner.
+
+## The design
+
+- [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
+- [PLAN.md](PLAN.md): the slices in order, each with its tests and budgets
+- [OPEN.md](OPEN.md): the owner's five answers, the architect's eighteen rulings, and what is taken as recommended
+
+Where a study and DESIGN.md differ, DESIGN.md holds.
+
+## Studies
+
+- [node-ir.md](node-ir.md): the node IR both targets are generated from
+- [engine-core.md](engine-core.md): storage, waking and the cycle
+- [memory-types.md](memory-types.md): memory layout, and what one new type costs
+- [references.md](references.md): references, and why each has one resolver
+- [scale.md](scale.md): construction, start and stop of children, memory and scheduling at millions of nodes
+- [dynamic-children.md](dynamic-children.md): branches, members of a `map`, steps of `reduce`
+- [services.md](services.md): services in one process and between processes
+- [shared-memory.md](shared-memory.md): the queue between processes on one machine
+- [hgraph-patterns.md](hgraph-patterns.md): what hgraph's core patterns teach, with the places in its source
+- [native-port.md](native-port.md): what native code there is to port
+- [operations.md](operations.md): building, running and watching such a program
+- [reviews](reviews): blind reviews of the first versions, and the answers. They read version 1 of the node IR and the engine.
+
+The benches and prototypes behind the figures are kept outside the repository.

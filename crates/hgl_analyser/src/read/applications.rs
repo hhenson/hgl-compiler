@@ -6,7 +6,7 @@ use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
-use crate::declared::{substitute_with_packs, substitute_within, weight};
+use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
@@ -1778,7 +1778,13 @@ impl Reader<'_> {
                 }
             }
         }
-        let value = read.and_then(|read| crate::constant::fit(read, expected, self.program));
+        let forwarded = expected
+            .filter(|_| place.is_some())
+            .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
+        let value = match forwarded {
+            Some(found) => Err(Fault::Mismatch(Some(Box::new(found)))),
+            None => read.and_then(|read| crate::constant::fit(read, expected, self.program)),
+        };
         let value = match value {
             // TYPE-18, GEN-8: a constant depending on `type(e)` cannot be
             // judged until declaration signatures, struct fields and body
@@ -1849,6 +1855,22 @@ impl Reader<'_> {
             text: self.text(node),
             value,
         }
+    }
+
+    /// EXPR-5, GEN-13a: the type for which a generic value parameter of
+    /// this declaration, passed on as `read`, is no value of `expected`:
+    /// that of its mark, or one its `requires` states (GEN-13b). A slot
+    /// of a type this pass does not read alone, a signature read before
+    /// the `requires`, and what the `requires` says of a type are for the
+    /// typing pass (`values/requirements/forwarded.rs`).
+    fn misforwarded(&self, read: &Typed, expected: &Type) -> Option<Type> {
+        let ConstantValue::Parameter { at, .. } = &read.value else {
+            return None;
+        };
+        let generic = self.generics.iter().find(|generic| generic.at == *at)?;
+        let stated = generic.stated_types.as_deref().unwrap_or_default();
+        let own: Vec<Location> = self.generics.iter().map(|generic| generic.at).collect();
+        unforwarded(read.ty(), stated, expected, &own).cloned()
     }
 
     /// The default of every generic parameter of `declaration` of

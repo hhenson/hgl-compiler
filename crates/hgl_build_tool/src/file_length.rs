@@ -120,8 +120,8 @@ impl ScanReport {
     }
 }
 
-/// The `[workspace]` table of the `Cargo.toml` in `dir`, if it has one (a `workspace` key
-/// that is a string names a package's workspace root and does not count).
+/// The top-level `[workspace]` table of the `Cargo.toml` in `dir`, if it has one. A
+/// top-level `workspace` of any other type is no workspace and does not count.
 fn workspace_table(dir: &Path) -> Option<toml::Table> {
     let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     match text.parse::<toml::Table>().ok()?.remove("workspace")? {
