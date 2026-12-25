@@ -15,7 +15,68 @@ runs its nodes once a cycle and sees one consistent set of values. The memory mo
 Marks: (run) is seen in a run of hgraph 0.9.41 or of the trial, (test) is a test in hgraph's `tests/cpp/test_mesh.cpp`,
 (read) is from hgraph's source, (proposed) is neither built nor run.
 
-## 1. Behaviour
+## 1. Shared members: the first requirement
+The owner, 25 December: "There are always shared nodes in these computations and we want an efficient means of computing this info."
+
+1. A shared member finishes at most once a cycle, however many read it and by however many paths, and only if it is new, an input of its
+   own ticked, or something it reads ticked or lost its value.
+2. Its readers read its one result where it lies. None has a copy.
+3. While the edges stay as they are, no member pauses. The order alone gives rule 1.
+4. It lives while somebody reads it or asks for it. A reader that leaves and one that comes in the same cycle do not rebuild it.
+
+The random runs of section 5 assert rule 1 for each member in each cycle. In a cycle that changes edges, a member may also look again at
+an edge that was set aside (section 3); in a million cycles one member ran for that reason alone.
+
+### What identifies a member
+**The mesh, the function and the value of the key. Nothing else**, so not who asks, and not the other arguments: they are the mesh's own and
+the same for every member. What makes two results differ belongs in the key: the curve of a scenario has the key `{ccy, scenario}`.
+A key that comes back after its member has stopped is a new member.
+
+| Who needs the same result | hgraph | Here |
+| --- | --- | --- |
+| Two members of one mesh | One member | One member (run) |
+| Two books: the same function and arguments, other keys | Two meshes, all of it computed twice (run, 0.9.37). Two calls that are equal in everything are one | One host with two sets of keys. Each result shows its own keys (host: run; the rule: for the owner) |
+| Two functions: `prices` and `risks` both need a curve | Each has its own, or `curves` is a mesh before both, which must be told its keys beforehand: `curves[k]` makes nothing there (read) | `curves` is a mesh of its own, and reading `curves[k]` in a member of the others asks for `k`. Wiring puts meshes that ask each other into **one host** (host: run; the rule: for the owner) |
+| The graph around the mesh | It reads the result, and cannot ask | The same. It adds the key to `keys`, and gets the same member |
+| A step that is the same for every member | Computed once for each member: 6 times where 2 would do (run) | The graph around computes it and passes it in. It is read in place |
+
+**One host with several functions** costs nothing: one order, one count and one list of edges, and for each function its own template, slots
+and type of result. The functions may read each other both ways. If a node of the graph around lies between two such meshes, reading the
+first and feeding the second, one host would wait for itself. Wiring reports that (proposed).
+
+### What carries over from hgraph's interning
+hgraph makes nodes one while wiring, by definition, inputs and scalar arguments. HGL says the same in FN-3, and that a child shares no node
+with another child.
+- **Inside a member:** all of it, once, in the template.
+- **Between members: the key table is the interner.** Function and arguments are the same for all members, so the key is all that is left of
+  "equal call". It is looked up when a selection gets a new key, and never in a steady tick.
+- **Equal nodes in two members stay two.** To join them while running, a node's identity would be its inputs, and these move with every
+  selection: a hash for each node at each start, and a node with state would split or merge at a move. Who wants a step shared makes it a
+  member, and its arguments the key.
+
+### Measured
+100 quotes, 1,000 curves and surfaces of 10 quotes each, 100,000 prices that read one of each. "Smallest" is worked out from the edges
+alone: the members that are new, or are reached by a tick. An evaluation is one walk of a member's graph, and one that ends in a pause
+counts; an observer counts them in hgraph, in a run of its own. Both programs give the same total after every cycle.
+
+| Event | Smallest | Trial: evaluations, pauses | hgraph 0.9.41: evaluations, pauses | Trial | hgraph |
+| --- | --- | --- | --- | --- | --- |
+| The first cycle | 101,132 | 102,175, 1,043 | 206,138, 105,006 | 50 to 62 ms | 4,500 ms |
+| One quote ticks | 18,913 | 18,913, **0** | 18,913, **0** | 9 to 11 ms | 300 to 460 ms |
+| All quotes tick | 101,132 | 101,132, **0** | 101,132, **0** | 68 to 77 ms | 2,000 ms |
+| One strike ticks | 1 | 1, 0 | 1, 0 | 1 to 2 us | 570 us |
+| A price moves to another curve | 1 | 1, 0 | 2, 1 | 2 us | 630 us |
+| The last reader of a curve moves away, another moves in | 2 | 2, 0 | 3, 1 | 3 us | 760 us |
+| The last reader leaves the book, another enters | 1 | 2, 1 | 12.6, 10.6: **the curve is built again** | 5 to 7 us | 2,200 us |
+| A new price asks for a new curve | 2 | 3, 1 | 13.2, 11.2 | 8 to 14 us | 2,200 us |
+
+- **In the steady state both make the smallest number of evaluations, and no pause.** The time is a cost for each member reached: 0.5 to
+  0.8 us in the trial, 16 to 24 us in hgraph. For what the factor is worth, see the end of section 6.
+- A new curve pauses once for each of its ten quotes in hgraph, and once in all here: the `map` inside goes on with its other members first.
+- The times hold with curves of 256 bytes read in place as well as with one number for each curve.
+- Steady ticks allocate nothing, but for buffers that grow at first.
+
+## 2. Behaviour
 In the traces a member is a number. Its value is its own number and the values it reads. `*` marks a tick.
 
 | # | Case | Trace | hgraph 0.9.41 | Here |
@@ -46,16 +107,16 @@ Three rules cover the table:
 
 A member that is left in a cycle may still run in it, and this is not promised either way.
 
-## 2. The engine
+## 3. The engine
 ### What the host holds
 The mesh is a host kind of its own. `map` and the others keep their code and pay nothing: a host whose members hold no selection
 of a mesh never sees the answer "waits".
 
 | By slot | |
 | --- | --- |
-| key index, generation, result column | As in `map` |
+| key index, generation, handle of the block | As in `map`: the result is a field of the member's own block |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one |
-| `needed: u32` | Who asks: `keys`, and each reader that is itself needed. A member with 0 does not run, and stops at the end of the host's turn |
+| `needed: u32` | Who asks: each set of `keys`, and each reader that is itself needed. A member with 0 does not run, and stops at the end of the host's turn. Not enough on a circle (below) |
 | `held: bool` | It is on a circle or reads one that is |
 | two list heads | The edges to its readers and to what it reads |
 
@@ -90,16 +151,19 @@ its due bits, and the piece that waited gets its own back (`dynamic-children.md`
 a `map` inside a member first goes on with its other due members and then answers "waits", so a basket of 500 new shares
 pauses once and not 500 times. Passes 1 and 2 and the epilogue of a nested host run once a cycle, however often it is entered.
 The walk tells the host whether it goes on, so there is no field for it in the frame. **What such a host needs after the pause
-lies in its frame, never in a local** (section 4, fault 1).
+lies in its frame, never in a local** (section 5, fault 1).
 
 ### Who holds whom
-Only weak designations between members. `needed` decides who lives, and the host alone changes it, between two walks. When it
-falls to 0, what the member reads loses one, and so on down. Stops happen at the end of the host's turn, so case 6 falls out.
+A selection holds a weak designation: slot and generation. `needed` decides who lives, and the host alone changes it, between two walks.
+When it falls to 0, what the member reads loses one, and so on down. Stops happen at the end of the host's turn, so case 6 falls out.
+Inside a mesh the generation never decides: an edge counts, so what a living member reads is alive (no stale one in a million random
+cycles). It is there for those who hold a member's result from outside.
 
 ### A circle
 A member that closes a circle is held: it runs no further in this cycle. Its readers look again, find that out, and are held as
-well, so nothing above a circle runs on an old price. The others go on. At the end, a held member that is still needed is the
-error, and one that is not needed stops like any other.
+well, so nothing above a circle runs on an old price. The others go on. At the end, a circle that somebody needs is the
+error, and one that nobody needs stops. **The count cannot tell the two apart:** members on a circle count each other. So, only in a cycle
+in which a member was held, the host looks up from it for one that `keys` asks for.
 
 ### Start, stop, checkpoint
 - The start of a mesh is case 1 with all keys at once: no special path. A member makes what it reads as it runs.
@@ -109,36 +173,38 @@ error, and one that is not needed stops like any other.
   depends on a rank.
 
 ### Memory
-The outer frame holds, in this order: the sources, what members may see (key index, ranks, results, edge targets), and the
-members. While a member runs it is exclusive and lies above; all it reads lies below and is shared. The split of #3018 gives
-exactly that, so **`mesh` needs no new view of the unsafe core**. A member never touches the host: it appends asks to a list,
-and the host applies them after the walk. A result of up to 16 bytes is copied into the column. A large one (a curve) needs a
-pointer there, or the "two frames at once" view that `dynamic-children.md` 5 names; that one can come later.
+The table of the host holds a handle to each member's block. While a member runs, its handle is taken out: the member is exclusive, and all
+others are shared, for the running one to read. So a result of any size is read where it lies, a curve like a number. With #3018, where
+each frame is an allocation of its own, this is safe Rust. **The slab of R1b.1 lays frames into chunks. There it takes one function of the
+unsafe core:** this slot to write, all others to read, and the same slot refused. A member never touches the host: it appends asks to a
+list, and the host applies them after the walk. Generated code sees an `In<T>` and does not learn where it leads (section 4, row 3).
 
 ### What stays out
 - A member does not read the mesh's own key set in the same cycle: that set depends on what the members ask. hgraph has it, and
   gives a change to a member that has already run one cycle later (hgraph#2334).
 - A selection stands in a graph, never inside a node's body, so no body waits.
 
-## 3. What versions 1 to 4 must not do
+## 4. What versions 1 to 4 must not do
 The twelve rows of comment 173307 on #3022 stand after the trial. The trial broke row 9 itself (fault 1).
 
-## 4. The trial
-About 400 lines of Rust by hand, on the memory module of #3018 unchanged. Not for the repository. A member is
-`switch(kind) { share | sum = map + reduce | option | one whose key follows a price }` and a node with state.
+## 5. The trial
+About 450 lines of Rust by hand, on the memory module of #3018 unchanged. Not for the repository. A member is
+`switch(kind) { share | sum = map + reduce | option | one whose key follows a price | deal on two curves }` and a node with state, or a curve,
+the second function of the same host. Two sets of keys ask.
 
 It is compared after every cycle with a model of about 40 lines that works everything out by recursion: values, ticks, losses,
 which members live, how often each node ran, and that nobody publishes twice. No difference is left in the final version:
 
 | Random run | Cycles | What was in them |
 | --- | --- | --- |
-| Edges reversed all the time, 4 to 15 members | 546,000 | 138,000 with a reversal, 462,000 pauses, 2,800 circles |
-| Edges in any direction, keys that follow a price | 3,030,000 | 92,000 circles, all found and none too many |
-| Downward edges, up to 60 ids | 144,000 | Kinds flip, sources lose their value |
-| A book of 1,000 and of 4,000 ids | 1,800 | Up to 2,452 members; baskets, positions, desks, kinds and keys change |
+| Edges reversed all the time, 4 to 15 members | 146,000 | 37,000 with a reversal, 124,000 pauses, 770 circles |
+| Edges in any direction, keys that follow a price, curves that read prices | 900,000 | 60,000 circles, all found and none too many |
+| Downward edges, up to 60 ids | 138,000 | Kinds flip, sources lose their value, two books ask |
+| A book of 1,000 and of 4,000 ids | 1,300 | Up to 2,452 members; baskets, positions, desks, kinds and keys change |
 
-Five faults planted on purpose are all caught. Not done: a run under Miri (not installed here), a failure inside a member, a mesh
-in a mesh, a checkpoint.
+The first version, which copied each result into its readers, ran 3.7 million cycles of the same kinds without curves, books up to 4,000 ids
+among them. Ten faults were planted on purpose in this version. Eight are caught. Two change nothing: a reader that is woken twice, and
+one that ignores the generation (section 3). Not done: a run under Miri (not installed here), a failure inside a member, a mesh in a mesh, a checkpoint.
 
 **What broke.** These are the tests a real slice needs first:
 1. A `switch` whose branch changed kept "the old value is lost" in a local. The new branch paused, and the loss was forgotten.
@@ -150,8 +216,12 @@ in a mesh, a checkpoint.
 5. Raising the reader each time made the reversal of a chain quadratic: 69 ms at a depth of 4,000. Putting the asked one lower
    where nothing else moves makes it 1.7 ms, and 2.7 ms at 8,000. A shape that is still quadratic may exist.
 6. The first tests did not see that a reader above a circle could run on an old price in the failing cycle.
+7. **The count let a circle live on.** 2 reads 1 twice, 1 begins to read 2, and the only one that asked for them lets go. Nobody needs the
+   two, but each counts the other, so the run ended with an error that rule 2 of section 2 forbids. The first version of the trial and of
+   this page had it. Reading one curve twice, as a deal does, made it common enough to be found, after 10,000 to 18,000 random runs of up to 60
+   cycles.
 
-## 5. Cost
+## 6. Cost
 The same book, with the same numbers in both programs, and the same totals after every cycle. Of N ids, 0.5 % are shares and 0.5 %
 volatilities, 1 % baskets of 15 shares, 5 % portfolios of 20 positions, then desks and one firm; the rest are options. Only
 the firm is asked for, so 642, 6,086 and 60,806 members live.
@@ -199,13 +269,14 @@ The first cycle:
 - One pause for every four to ten members made. After a change of edges, a reader does not pause if the asked member exists
   and lies below it. It pauses once if that member must be made or moved.
 
+The trial's figures here are from its first version. The version that reads in place gives the same within the noise.
+
 **Read these with care.** The trial is code by hand for one program, with no error paths, no traces and plain numbers; hgraph is a
 general engine. The factor between the two is an upper bound, and the shape of the curves is the result. The host was busy (load
 70 to 100 on 128 threads), and single times moved by up to a factor of two. The values at N = 100,000 in hgraph come from one run,
 the trial's are the middle of three.
 
-## 6. A slice for it, when it comes
+## 7. A slice for it, when it comes
 After R1b.2 and 4e. The host by itself (order, asks, `needed`, circles) with the model beside it, then the pause through each
-nested host, then `capture`, then checkpoints. Tests: the table of section 1, the six faults of section 4, and the random
-runs. Budgets: a tick that reaches 3 members costs the same at 1,000 and at 100,000 members but for the cache; the start costs
+nested host, then `capture`, then checkpoints. Tests: sections 1 and 2, the seven faults of section 5, and the random runs. Budgets: a tick that reaches 3 members costs the same at 1,000 and at 100,000 members but for the cache; the start costs
 per member no more than a `map`'s start and one more walk for each pause; `map` alone is not slower by any measurable amount.
