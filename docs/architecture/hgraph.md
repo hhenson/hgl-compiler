@@ -936,6 +936,7 @@ Abseil of its own shares nothing with the library's.
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
+| `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds`. No pinned core declares them yet | EXPR-35 |
 | `collection_operations.h` | `len` of a list (growing or fixed-size), a set, a dictionary, a `str` (UTF-8 code points) and a `bytes` (octets); `has` of a dictionary and of a set; `remove` of a dictionary key and of a set member | COLL-1 to COLL-5 |
 | `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
 | `key_forwards.h` | The nodes that copy a dictionary, or what holds one, to a result of a child graph's own and pass its keys on; `map_rows_split`, a map's split of a dictionary whose values hold dictionaries | SET-1, FN-9, MAP-2, MAP-8, MAP-10 |
@@ -984,7 +985,7 @@ template whose first argument is the type converted to,
 `convert_i64<f64>`, the `T` of `convert<T>(value)`; one that can fail
 takes `invalid` after it, `convert_str<i64, InvalidPolicy::fail>`. Core's
 enums that the natives take or give (`ZeroPolicy`, `CmpResult`,
-`Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`) are the library's, their members
+`Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`, `ClosedEnds`) are the library's, their members
 in core's order. One that can fail takes the place it is called from, a defaulted
 `std::source_location`, which its failure carries: the HGL file and line
 where the generated code sets them with `#line`, which `describe` says;
