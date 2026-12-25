@@ -208,7 +208,7 @@ test a_packed_dictionary_reports_a_partial_entry {
         delta<dict<str, tuple<i64, str>>>(updated: ["x": completed]),
     ]) == [false, true]
 }
-# eval-run: compiler, 15 tests: baseline 2026-12-06
+# eval-run: compiler, 16 tests: baseline 2026-12-06, and the bare entry of #1617
 
 # FN-19, TIME-1 and ERR-14: an entry read whole takes the form of its place.
 # Written bare it is the argument it is in parentheses, at each position.
