@@ -193,17 +193,8 @@ impl Emitter<'_> {
                     }
                     let port = names::temporary("input", self.temporary());
                     ports.push_str(&preludes(scope, outer, &indent));
-                    let items = if matches!(&replayed.trace, Trace::Value(_))
-                        && matches!(replayed.ty.omission_removed(), Type::Atomic(_))
-                        && let Some(delta) =
-                            self.written_type(&Type::delta(replayed.ty.clone()), replayed.at)
-                    {
-                        format!("{library}::replay_items_as<{delta}>({trace}, start_)")
-                    } else {
-                        format!("{library}::replay_items({trace}, start_)")
-                    };
                     ports.push_str(&format!(
-                        "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {items});\n"
+                        "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::replay_items({trace}, start_));\n"
                     ));
                     given.push((index, port));
                 }

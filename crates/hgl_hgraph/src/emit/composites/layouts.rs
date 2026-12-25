@@ -1288,14 +1288,28 @@ impl Emitter<'_> {
                 ));
             }
         } else if has_delta {
-            traits.push_str(&self.bundle_traits(
+            let bundle = self.bundle_traits(
                 index,
                 &qualified,
                 &delta,
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
-            ));
+            );
+            if !bundle.is_empty() {
+                traits.push_str(&bundle);
+            } else if read.members.is_empty() && !parents.is_empty() {
+                // TYPE-3, TST-4: an empty concrete descendant of an abstract
+                // struct has no nominal bundle, but naming it lets trace
+                // mismatches identify expected and observed values.
+                traits.push_str(&self.type_named_traits(
+                    index,
+                    &qualified,
+                    Some(delta.as_str()),
+                    &specialized,
+                    &parameters[..read.generics.len()],
+                ));
+            }
         } else if self_holding {
             traits.push_str(&self.type_named_traits(
                 index,

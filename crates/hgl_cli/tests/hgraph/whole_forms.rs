@@ -118,6 +118,6 @@ fn atomic_abstract_structs_run_on_the_sdk() {
     runs(
         "demo.atomic_abstract",
         include_str!("../fixtures/demo.atomic_abstract.hgl"),
-        7,
+        8,
     );
 }

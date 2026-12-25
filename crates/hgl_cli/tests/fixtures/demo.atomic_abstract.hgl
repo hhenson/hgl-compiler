@@ -229,6 +229,13 @@ fn tagged_tag(item: atomic<Tagged<str>>) -> str {
 
 fn labeled_tag(item: atomic<Labeled<str>>) -> str => tagged_tag(item)
 
+fn pair_names(items: list<atomic<Shape>>) -> str {
+    when all_valid(items) { return items[0].name + ":" + items[1].name }
+}
+
+fn shape_pair_names(first: atomic<Shape>, second: atomic<Shape>) -> str =>
+    pair_names([first, second])
+
 test optional_projected_lifted_empty_and_generic_abstract_atomics {
     let r = Round(name: "r", radius: 1.0)
     let s = Square(name: "s", sides: 4, side: 2.0)
@@ -236,8 +243,45 @@ test optional_projected_lifted_empty_and_generic_abstract_atomics {
     assert eval opt_names(step: [1, 0, 2]) == ["r", "none", "s"]
     assert eval projected_name(shape: [r, s]) == ["r", "s"]
     assert eval lifted_label(shape: [r, s]) == ["r", "s"]
+    assert eval shape_pair_names(first: [r, s], second: [s, r]) == ["r:s", "s:r"]
     assert eval legs(flag: [true, false]) == [Low(), High()]
     assert eval labeled_tag(item: [Labeled<str>(tag: "hi", count: 1)]) == ["hi"]
 }
 
-# eval-run: compiler, 7 tests: Hgraph target support for `atomic<Shape>`, `dict<K, atomic<Shape>>`, `atomic<Box>` with abstract fields, and `atomic<Child>` to `atomic<Parent>` conversion (#2778 part 1)
+# 8. Unbundled/empty fields inside abstract structs and generic descendants:
+#    `TaggedShape<Empty>` in value code (no `type_named<Empty>`), and whole
+#    trace comparisons of `atomic<Stamped>` and `atomic<StampedBox>` where
+#    `Stamped` carries an `Empty` field (#2778).
+struct Empty {}
+
+struct TaggedShape<T> : Shape {
+    tag: T
+}
+
+abstract struct Stamped {
+    marker: Empty
+}
+
+struct Dot : Stamped {
+    radius: f64
+}
+
+struct StampedBox {
+    stamped: Stamped
+}
+
+fn echo_stamped(stamped: atomic<Stamped>) -> atomic<Stamped> => stamped
+
+fn echo_stamped_box(box: atomic<StampedBox>) -> atomic<StampedBox> => box
+
+test empty_field_and_unbundled_abstract_traces {
+    let tagged = TaggedShape<Empty>(name: "ok", tag: Empty())
+    assert label_of(tagged) == "ok"
+    let d1 = Dot(marker: Empty(), radius: 1.0)
+    let d2 = Dot(marker: Empty(), radius: 2.0)
+    assert eval echo_stamped(stamped: [d1, d2]) == [d1, d2]
+    assert eval echo_stamped(stamped: [d1]) != [d2]
+    assert eval echo_stamped_box(box: [StampedBox(stamped: d1)]) == [StampedBox(stamped: d1)]
+}
+
+# eval-run: compiler, 8 tests: Hgraph target support for `atomic<Shape>`, `dict<K, atomic<Shape>>`, `list<atomic<Shape>>`, `atomic<Box>` with abstract fields, and `atomic<Child>` to `atomic<Parent>` conversion (#2778 part 1)

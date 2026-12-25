@@ -113,7 +113,7 @@ fn abstract_atomic_in(
     else {
         return false;
     };
-    if depth > 32 || !inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+    if !inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
         return false;
     }
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
@@ -1131,8 +1131,7 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        let is_abstract = inherited(program, self.module, index);
-        if (!is_abstract && read.members.is_empty()) || !bundle_generics(&read.generics) {
+        if read.members.is_empty() || !bundle_generics(&read.generics) {
             return String::new();
         }
         let generic = !parameters.is_empty();
@@ -1245,7 +1244,9 @@ impl Emitter<'_> {
             return String::new();
         };
         let is_abstract = inherited(program, self.module, index);
-        if (!is_abstract && read.members.is_empty()) || !bundle_generics(&read.generics) {
+        if (!is_abstract && read.parents.is_empty() && read.members.is_empty())
+            || !bundle_generics(&read.generics)
+        {
             return String::new();
         }
         let declaration = &declared.declarations[index];

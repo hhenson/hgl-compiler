@@ -66,6 +66,8 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
         "module m\n",
         "abstract struct Shape { name: str }\n",
         "struct Round : Shape { radius: f64 }\n",
+        "abstract struct Leg {}\n",
+        "struct Low : Leg {}\n",
         "struct Box { shape: Shape }\n",
         "fn names(shape: atomic<Shape>) -> str { when { return shape.name } }\n",
         "fn round_names(round: atomic<Round>) -> str => names(round)\n",
@@ -74,9 +76,11 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
         "fn opt(shape: atomic<Shape?>) -> bool { when { return shape == null } }\n",
     ));
     let shape = "::hgl::m_hgl::m_::Shape_hgl";
+    let low = "::hgl::m_hgl::m_::Low_hgl";
     let boxed = "::hgl::m_hgl::m_::Box_hgl";
     for expected in [
         format!("struct hglrt::type_named<{shape}>"),
+        format!("struct hglrt::type_named<{low}>"),
         format!("static constexpr auto members = ::std::tuple{{&{shape}::name_hgl}};"),
         format!("::hgraph::TS<{shape}>"),
         format!("::hglrt::atomic_parent<::hgraph::TS<{shape}>>(wiring_,"),
@@ -86,6 +90,10 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
     ] {
         assert!(unit.contains(&expected), "no `{expected}` in\n{unit}");
     }
+    assert!(
+        !unit.contains(&format!("native_bundle<{low}>")),
+        "empty concrete descendant must not emit a nominal bundle:\n{unit}"
+    );
 
     let plain = emit(&[(
         "m.hgl",
