@@ -228,7 +228,8 @@ fn module(test: &str) -> &str {
 }
 
 /// Compares two records. `pending` gives the cases a target does not run yet,
-/// which are no difference where that target's side lacks them.
+/// which are no difference where that target's side lacks them, and are one
+/// where it ran them: so its list only gets shorter.
 fn compare(
     left: &Record<'_>,
     right: &Record<'_>,
@@ -250,6 +251,18 @@ fn compare(
         .collect();
     let mut found = Comparison::default();
     for &name in &names {
+        for (side, record, listed) in [
+            ("left", left, &pending_left),
+            ("right", right, &pending_right),
+        ] {
+            if listed.contains(name) && ran(record, name) {
+                found.problems.push(format!(
+                    "{name}: ran on the {side}, and {} lists it as not run yet: \
+                     take it off the list",
+                    record.target.word()
+                ));
+            }
+        }
         let difference = match (ran(left, name), ran(right, name)) {
             (false, false) => continue,
             (true, true) => {

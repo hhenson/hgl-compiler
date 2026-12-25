@@ -8,14 +8,17 @@ const RECORD: &str = "target hgraph\n\
     test demo::c\nfailed 20\n";
 
 /// What two records are found to differ in, with `accepted` and no case
-/// pending but `demo::pending`.
+/// pending but `demo::pending` on hgl-rust.
 fn compared(left: &str, right: &str, accepted: &str) -> Comparison {
     let accepted = parse_accepted(accepted).unwrap();
     compare(
         &parse(left).unwrap(),
         &parse(right).unwrap(),
         &accepted,
-        |_| Ok(BTreeSet::from(["demo::pending".to_string()])),
+        |target| {
+            let listed = (target == CoreTarget::HglRust).then(|| "demo::pending".to_string());
+            Ok(listed.into_iter().collect())
+        },
     )
     .unwrap()
 }
@@ -123,10 +126,57 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
     assert!(compared(&not_run, &less, "").problems.is_empty());
 
     let more = format!("{RECORD}test demo::pending\npassed\n");
-    for (left, right) in [(more.as_str(), RECORD), (RECORD, more.as_str())] {
+    let rust = on_rust(RECORD);
+    let not_run = format!("{rust}test demo::pending\nnot run\n");
+    for (left, right) in [
+        (&more, &rust),
+        (&rust, &more),
+        (&more, &not_run),
+        (&not_run, &more),
+    ] {
         let found = compared(left, right, "");
         assert_eq!((found.pending, found.problems.len()), (1, 0), "{found:?}");
     }
+    // The list is that of the side that lacks the test, not of the other.
+    let found = compared(RECORD, &on_rust(&more), "");
+    assert_eq!((found.pending, found.only_right), (0, 1), "{found:?}");
+}
+
+/// The same record, written by hgl-rust.
+fn on_rust(record: &str) -> String {
+    record.replace("target hgraph\n", "target hgl-rust\n")
+}
+
+/// A test on the list of a target that did run it is a difference, on either
+/// side, whether or not the other side ran it and is equal, and no accepted
+/// difference excuses it (#3041).
+#[test]
+fn a_listed_test_that_ran_is_to_be_taken_off_the_list() {
+    let more = format!("{RECORD}test demo::pending\npassed\n");
+    let rust = on_rust(&more);
+    let problem = |side| {
+        format!(
+            "demo::pending: ran on the {side}, and hgl-rust lists it as not run yet: \
+             take it off the list"
+        )
+    };
+    assert_eq!(compared(&rust, &more, "").problems, [problem("left")]);
+    assert_eq!(compared(&more, &rust, "").problems, [problem("right")]);
+    assert_eq!(
+        compared(&rust, &rust, "").problems,
+        [problem("left"), problem("right")]
+    );
+    let found = compared(RECORD, &rust, "");
+    assert_eq!(
+        found.problems,
+        [problem("right"), "demo::pending: only on the right".into()]
+    );
+    let other = rust.replace("test demo::pending\npassed", "test demo::pending\nstopped");
+    let found = compared(&more, &other, &entry("demo::pending"));
+    assert_eq!(
+        (found.accepted, found.problems),
+        (1, vec![problem("right")])
+    );
 }
 
 /// An entry of a list of accepted differences.

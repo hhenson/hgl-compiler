@@ -3,121 +3,15 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, Driver, FOREVER, Failures, Fault, In, Next, NodeDesc, Out, Piece, Place, Plan, Run, Time,
-    Wakes, stored,
+    Cx, Driver, FOREVER, Failures, Fault, In, Next, NodeDesc, Out, Piece, Plan, Run, Time, Wakes,
+    stored,
 };
 
 use crate::common::START;
 pub use crate::common::Ticking;
+use crate::common::timed::AT;
+pub use crate::common::timed::{Given, List, MS, S};
 use crate::nodes::say;
-
-pub const MS: Time = 1000;
-pub const S: Time = 1000 * MS;
-
-/// Where these nodes are declared.
-const AT: Place = Place {
-    file: "timed.hgl",
-    line: 1,
-};
-
-/// The input lists of the tests. A node takes one by its index, as a `const`
-/// argument lies in the plan.
-#[derive(Clone, Copy)]
-pub enum List {
-    /// `[1, _, 2, _, _, 3]`
-    Alarm,
-    /// `[_, 1]`
-    Late,
-    /// `[1, 0]`
-    OneZero,
-    /// `[1, 0]` too, for a second source beside it.
-    Both,
-    /// The offsets that [`Asks`] turns into wakes. Moved later: only 1 + 6.
-    Later,
-    /// Moved earlier, from 0 + 9 to 1 + 2.
-    Earlier,
-    /// Moved earlier, then asked for again at 4, for 4 + 20.
-    Again,
-    /// Cancelled at 1.
-    Cleared,
-    /// Asked for before the time and at it.
-    Dropped,
-}
-
-impl List {
-    fn values(index: i64) -> &'static [Option<i64>] {
-        const ALL: [&[Option<i64>]; 9] = [
-            &[Some(1), None, Some(2), None, None, Some(3)],
-            &[None, Some(1)],
-            &[Some(1), Some(0)],
-            &[Some(1), Some(0)],
-            &[Some(3), Some(6)],
-            &[Some(9), Some(2)],
-            &[Some(9), Some(2), None, None, Some(20)],
-            &[Some(5), Some(0)],
-            &[Some(-1), Some(4), Some(-3)],
-        ];
-        ALL[index as usize]
-    }
-}
-
-stored! {
-    /// A source that gives a list, one position each microsecond from the
-    /// start on.
-    pub struct Given { at: i64, wakes: Wakes }
-}
-
-impl Given {
-    /// Asks for the next position that has a value.
-    fn ask(&mut self, list: i64, now: Time) {
-        let rest = &List::values(list)[self.at as usize..];
-        if let Some(gap) = rest.iter().position(Option::is_some) {
-            self.at += gap as i64;
-            self.wakes.at(now + gap as i64);
-        }
-    }
-}
-
-impl Piece for Given {
-    const DESC: &'static NodeDesc = &NodeDesc {
-        name: "given",
-        at: AT,
-    };
-    const STARTS: bool = true;
-    type Consts = i64;
-    type In = ();
-    type Out = i64;
-
-    fn init(_: &i64) -> Result<Self, Fault> {
-        Ok(Given {
-            at: 0,
-            wakes: Wakes::new(),
-        })
-    }
-    fn wakes(&mut self) -> Option<&mut Wakes> {
-        Some(&mut self.wakes)
-    }
-    fn start(&mut self, list: &i64, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.ask(*list, cx.now());
-        Ok(())
-    }
-    fn run(
-        &mut self,
-        list: &i64,
-        (): (),
-        out: &mut Out<'_, i64>,
-        cx: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        if self.wakes.delivered() {
-            if let Some(value) = List::values(*list)[self.at as usize] {
-                out.write(value);
-            }
-            self.at += 1;
-            self.ask(*list, cx.now() + 1);
-        }
-        Ok(())
-    }
-}
 
 stored! {
     /// Asks for a wake so long after each value it reads, 0 to cancel. It

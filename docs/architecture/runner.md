@@ -256,9 +256,11 @@ tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accep
 
 It prints the first difference of each test, then the counts. A test that ran
 on one side alone differs too, unless the other side's target lists it as not
-written yet (`unsupported_cases.toml`): it is then `pending`. One that ran on
-neither is not compared. The status is 0 where nothing differs, 1 where
-something does, and 2 where a file cannot be read or is no record.
+run yet (its `unsupported_cases.toml`): it is then `pending`. A test that ran
+on a target whose list has it is a difference: it is to be taken off the list.
+One that ran on neither is not compared. The status is 0 where nothing
+differs, 1 where something does, and 2 where a file cannot be read or is no
+record.
 
 `--accepted` names a list of the differences that are right, each with its
 test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
@@ -266,6 +268,39 @@ test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
 `crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry for
 a test that does not differ fails the comparison, where either record has a
 test of the same module.
+
+### The baseline programs
+
+The Rust engine (`hgl_engine`) runs no HGL yet. Its record is made from graphs
+wired by hand, and compared with hgraph's in every `cargo test`:
+
+| File | Holds |
+| --- | --- |
+| `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
+| `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
+| `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
+| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, writes the record `target hgl-rust` and runs `compare-records` |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
+
+`check-core --target` does not offer `hgl-rust`: no suite runs on it.
+
+To add a program:
+
+1. Write it in a module of `baseline/`, with a line for each test:
+   `test chain_10 { eval chain(n: 1000, length: 10) }`. One that fails stands
+   in `assert raises("CODE") { ... }`.
+2. Write hgraph's record again, with `HGL_HGRAPH_SDK` set, and read what
+   changed in it:
+   `hgl test runtime/rust/tests/baseline --target hgraph --record runtime/rust/tests/baseline/hgraph.txt`.
+   An SDK test of `crates/hgl_cli/tests/hgraph/records.rs` makes the record too
+   and fails where the file differs.
+3. Write its nodes in `tests/common/` and its row in `baseline.rs`. Where the
+   engine cannot run it yet, name the test in the engine's
+   `unsupported_cases.toml` instead. Once it runs, the comparison fails until
+   the name is taken off.
+
+The test writes results of type `i64` only. A cell that differs is a fault of
+one side: `accepted_differences.toml` takes it only with a rule and an issue.
 
 `hgl_build_tool check-core ... --record DIR` keeps the record of each of core's
 suites, `DIR/MODULE.txt`. No CI step does: a second run of the packs would

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use hgl_engine::{Fault, Storage, Wiring};
 
 use crate::common::{
-    Alone, Program, START, chain, chain_out, control, fan_out, mixed, stateful, stateful_out, step,
+    Alone, Program, START, Ticks, chain, chain_out, control, fan_out, mixed, stateful,
+    stateful_out, step,
 };
 
 /// Miri takes long, so there a run is short. Its cells are then compared with
@@ -18,13 +19,14 @@ const TICKS: i64 = if cfg!(miri) { 12 } else { 1000 };
 /// microseconds since the start, then `ended TEST`.
 fn record(test: usize, program: Program, storage: Storage) -> Vec<String> {
     let mut wiring = Wiring::new();
-    let source = program(&mut wiring, TICKS);
+    let source = wiring.node::<Ticks>(TICKS, ());
+    program(&mut wiring, source, TICKS);
     wiring.store(storage);
     let plan = Arc::new(wiring.plan());
     let mut run = Alone::start(&plan, START).expect("it starts");
     let mut lines = Vec::new();
     for time in 1..=TICKS {
-        run.wake(source);
+        run.wake(source.node());
         run.cycle(START + time).expect("no node fails");
         let result = run.result::<i64>().expect("it has a result");
         if result.modified()

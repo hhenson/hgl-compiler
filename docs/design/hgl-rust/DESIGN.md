@@ -156,7 +156,8 @@ checks it by layout id. A nested graph's plan is assembled once per call site; i
   input and one `const`: 40 in the block, 4 each for its place in the frame, its place in the block, the block's
   order by `seq`, and the `seq` of its wire. `drop`s are a list of their own.
 - The due set is a block of its own beside the frame, a level of words above each 64. Set bits are the only record of what
-  is left, so an instance may be walked more than once at one `now`.
+  is left, so an instance may be walked more than once at one `now`. For the root. With members (R1b.1) the words move
+  to the head of the frame, and the levels to the plan.
 
 ## 7. Values, validity, deltas
 **Behaviour.** A reader sees value, `valid`, `modified`, `last_modified`, and the NET change of the evaluation (END-3 to
