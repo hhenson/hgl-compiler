@@ -1867,7 +1867,10 @@ impl<'a> Typer<'a> {
             .iter()
             .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
             .count();
-        let exhaustive = default.is_some() || members.is_some_and(|count| covered == count);
+        // Both labels of a `bool` leave no value out (CTRL-6, CTRL-11).
+        let exhaustive = default.is_some()
+            || members.is_some_and(|count| covered == count)
+            || (of == Type::Scalar(Scalar::Bool) && bool_sides(&seen) == (true, true));
         let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
         if self.modes.graph() {
             let waits = open(&selector.ty) && default.is_none() && cases_return;
