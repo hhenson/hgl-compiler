@@ -31,7 +31,7 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
-use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
+use super::unification::{bare_parameter, is_unsaid, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -664,7 +664,8 @@ impl<'a> Typer<'a> {
         }
         let arguments = read.read.arguments;
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
-            let known = (&*read.read.found, &*read.inferred);
+            let resolved = &*read.read.omitted.resolved;
+            let known = (&*read.read.found, &*read.inferred, resolved);
             let laws = (&*read.unstated, &*read.taken);
             let place = (read.late, true);
             let left = self.unstated_left(callee, signature, &arguments, laws, known, place);
@@ -1040,7 +1041,8 @@ impl<'a> Typer<'a> {
     /// GEN-18b, condition 5: a law that an instance may yet settle keeps
     /// its default, whose value is not known, as the arguments read with it
     /// do. One that the place alone may settle has no value until it does.
-    /// Returns the defaults that are left unstated.
+    /// Returns the defaults that are left unstated, and what has no value but
+    /// theirs.
     fn settle_unstated(
         &self,
         call: FunctionCall<'_, 'a>,
@@ -1053,7 +1055,11 @@ impl<'a> Typer<'a> {
                 call.signature,
                 &read.read.arguments,
                 (&read.unstated, &read.taken),
-                (&read.read.found, &read.inferred),
+                (
+                    &read.read.found,
+                    &read.inferred,
+                    &read.read.omitted.resolved,
+                ),
                 (late, false),
             )
         };
@@ -1065,7 +1071,12 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        left(read, read.late)
+        let left = left(read, read.late);
+        // GEN-8: what follows such a law is as unresolved as the law is.
+        for &index in &left {
+            read.read.found[index] = None;
+        }
+        left
     }
 
     /// GEN-8: "A call rejects when it leaves a generic parameter
@@ -2641,13 +2652,17 @@ impl<'a> Typer<'a> {
     /// that waits for the types of an instance, or that a spread still
     /// `computed` may give, where its pattern does; or a parameter so open that
     /// an equality makes it follow.
+    ///
+    /// With them is each parameter whose one value is such a law's: `k` of
+    /// `law == k`, or of `const k: bool = law`. `resolved` is what the
+    /// `requires` and the defaults gave, not the call.
     fn unstated_left(
         &self,
         callee: (usize, usize),
         signature: &Signature,
         arguments: &[hir::Argument],
         (unstated, taken): (&[usize], &[usize]),
-        (found, inferred): (&[Option<Argument>], &[Option<Argument>]),
+        (found, inferred, resolved): (&[Option<Argument>], &[Option<Argument>], &[bool]),
         (place_unknown, computed): (bool, bool),
     ) -> Vec<usize> {
         if unstated.is_empty() {
@@ -2661,6 +2676,37 @@ impl<'a> Typer<'a> {
             .map(|(found, inferred)| found.clone().or_else(|| inferred.clone()))
             .collect();
         self.function_law_defaults(callee, signature, arguments, taken, &mut found);
+        // What each parameter may take its value from: the other side of an
+        // equality, or what its own default reads.
+        let mut sources = self.equated_parameters(declaration, generics);
+        for &index in taken {
+            if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
+            {
+                let reads = default.generic_reads(self.env.program);
+                let read = reads.filter_map(|at| generics.iter().position(|own| own.at == at));
+                sources.push((index, read.collect()));
+            }
+        }
+        // The unknown value of a law that is now without one is no value of
+        // what followed it, which would give it back to the law. One that the
+        // call gives, or that a type still to be known does, stays (ERR-9).
+        let mut valueless: Vec<bool> = (0..generics.len())
+            .map(|index| unstated.contains(&index) && found[index].is_none())
+            .collect();
+        // Each pass follows one more link of a chain, `law == k && k == j`.
+        for _ in 0..sources.len() {
+            for (follows, from) in &sources {
+                if resolved.get(*follows) == Some(&true)
+                    && from.iter().any(|&source| valueless[source])
+                    && matches!(&found[*follows], Some(Argument::Constant(constant))
+                        if matches!(constant.value, ConstantValue::Unknown)
+                            && !is_unsaid(constant))
+                {
+                    found[*follows] = None;
+                    valueless[*follows] = true;
+                }
+            }
+        }
         self.generic_value_equalities(declaration, generics, &mut found);
         let in_instance = !self.env.signature.generics.is_empty();
         let late = |slot: usize| {
@@ -2685,17 +2731,13 @@ impl<'a> Typer<'a> {
                         .any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
             })
             .collect();
-        let equated = self.equated_parameters(declaration, generics);
-        // Each pass settles one more link of a chain, `law == k && k == j`.
-        for _ in 0..equated.len() {
-            for (follows, sources) in &equated {
-                unsettled[*follows] |= sources.iter().any(|&source| unsettled[source]);
+        for _ in 0..sources.len() {
+            for (follows, from) in &sources {
+                unsettled[*follows] |= from.iter().any(|&source| unsettled[source]);
             }
         }
-        unstated
-            .iter()
-            .copied()
-            .filter(|&index| found[index].is_none() && !unsettled[index])
+        (0..generics.len())
+            .filter(|&index| valueless[index] && found[index].is_none() && !unsettled[index])
             .collect()
     }
 
