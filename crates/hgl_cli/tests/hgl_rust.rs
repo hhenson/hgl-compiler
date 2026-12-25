@@ -1,6 +1,6 @@
-//! `--target hgl-rust` the way a user would run it. The target writes no module
-//! yet (slice R2 of `docs/design/hgl-rust/PLAN.md`), so nothing here is built:
-//! `crates/hgl_rust_driver` tests the build on a program written by hand.
+//! `--target hgl-rust` the way a user would run it. The target does not write
+//! these programs yet (slice R2 of `docs/design/hgl-rust/PLAN.md`), so nothing
+//! here is built: `crates/hgl_rust_driver` tests that.
 
 mod common;
 
@@ -71,7 +71,8 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:1:8: the hgl-rust target does not write module `demo.one` yet\n\
+             {source}:6:5: the hgl-rust target does not write a statement of a test that is \
+             no bare `eval` yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -93,7 +94,8 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
 }
 
-/// `emit` reports each module once, and writes nothing.
+/// `emit` reports each form that is not written where it stands, and writes
+/// nothing.
 #[test]
 fn a_program_is_not_emitted() {
     let demo = Demo::new("emit");
@@ -114,7 +116,8 @@ fn a_program_is_not_emitted() {
     );
     let said = text(&output.stderr);
     let report = "error[build/target.unsupported]: the hgl-rust target does not write";
-    assert_eq!(said.matches(report).count(), 1, "{said}");
+    assert_eq!(said.matches(report).count(), 2, "{said}");
+    assert!(said.contains("the value function `yes` yet"), "{said}");
     assert!(!out.exists());
 }
 

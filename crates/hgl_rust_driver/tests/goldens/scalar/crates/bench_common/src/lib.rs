@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+#![allow(
+    dead_code,
+    non_snake_case,
+    unused_assignments,
+    unused_mut,
+    unused_variables
+)]
 //! Module `bench.common`. Written by the hgl compiler. Do not edit.
 
 use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Place, Wakes, Wire, Wiring, stored};

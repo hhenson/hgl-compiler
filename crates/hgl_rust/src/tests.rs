@@ -1,0 +1,447 @@
+//! What the transpiler writes, compared as text. The programs are analysed and
+//! lowered as `hgl` does it. `crates/hgl_rust_driver` compiles and runs some
+//! of them with Cargo.
+
+use std::fs;
+use std::path::Path;
+
+use hgl_analyser::{ParsedFile, analyse};
+use hgl_diagnostics::{Diagnostics, render};
+use hgl_lexer::{lex, literal};
+use hgl_lower::Lowered;
+use hgl_parser::{Entry, Limits, parse};
+use hgl_source::SourceMap;
+
+use crate::names::{Names, ProgramNames, crates, locals, type_name};
+use crate::program::{TestPiece, krate, main, pieces};
+use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
+
+/// Gives `look` the lowered program of `files`, each a name and its text.
+fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut parsed = Vec::new();
+    for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+        let file = sources.add(name, text).unwrap();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+        let limits = Limits::default();
+        let entry = Entry::SourceFile;
+        let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+    }
+    let program = analyse(&parsed, &mut diagnostics);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let said = render::to_string(&sources, &diagnostics);
+    assert!(!diagnostics.has_errors(), "{said}");
+    look(&lowered)
+}
+
+/// What is written for `files`, and each report: its line and what it is of.
+fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
+    lowered(files, |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        let output = transpile(lowered, &mut diagnostics);
+        let said = diagnostics.as_slice().iter();
+        let said = said.map(|report| said_at(lowered, report)).collect();
+        (output, said)
+    })
+}
+
+/// `LINE: WHAT` of a report that the target does not write something yet.
+fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
+    let what = report
+        .message
+        .strip_prefix("the hgl-rust target does not write ");
+    let what = what.and_then(|what| what.strip_suffix(" yet")).unwrap();
+    let line = lowered.program.line_of(report.primary).unwrap();
+    format!("{line}: {what}")
+}
+
+/// The only file written for the module text `source`, and the reports.
+fn module(source: &str) -> (String, Vec<String>) {
+    let (output, said) = written(&[("m.hgl", source)]);
+    let text = output.files.first().map(|file| file.text.clone());
+    (text.unwrap_or_default(), said)
+}
+
+fn golden(path: &str) -> String {
+    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_rust_driver/tests/goldens");
+    let text = fs::read_to_string(goldens.join("scalar").join(path)).unwrap();
+    text.replace("\r\n", "\n")
+}
+
+/// The golden is a program whose nodes and value functions are by hand (slices
+/// 2b and 3d). All the rest of it is what the emitter writes for its HGL.
+#[test]
+fn the_golden_is_what_is_written_but_for_its_nodes() {
+    let (common, scalar) = (golden("hgl/common.hgl"), golden("hgl/scalar.hgl"));
+    let files = [("hgl/common.hgl", &*common), ("hgl/scalar.hgl", &*scalar)];
+    lowered(&files, |lowered| {
+        let names = ProgramNames::of(lowered.program);
+        let index = |path| lowered.program.module_index(path).unwrap();
+        let (common, scalar) = (index("bench.common"), index("bench.scalar"));
+
+        // As if the nodes were written: every function of a graph, and the tests.
+        let made = pieces(lowered, &names, scalar);
+        let graphs: Vec<_> = made.declarations.iter().collect();
+        let graphs: Vec<_> = graphs
+            .into_iter()
+            .filter(|made| !made.text.is_empty())
+            .collect();
+        assert_eq!(graphs.len(), 3);
+        let tests: Vec<&TestPiece> = made.tests.iter().collect();
+        let (file, used) = krate(lowered, &names, scalar, &graphs, &tests);
+        assert_eq!(file.path, "crates/bench_scalar/src/lib.rs");
+        // The nodes use `hgl_value_rules` as well.
+        assert_eq!(used.uses, ["bench_common", "hgl_engine", "hgl_test_host"]);
+        let expected = golden(&file.path);
+        let mut rest = expected.as_str();
+        for part in file.text.split("\n\n") {
+            // The golden's nodes take more names of the engine.
+            if part.starts_with("use hgl_engine::") {
+                assert_eq!(part, "use hgl_engine::{Place, Wire, Wiring};");
+                continue;
+            }
+            let at = rest.find(part);
+            rest = &rest[at.unwrap_or_else(|| panic!("not in the golden:\n{part}"))..];
+        }
+
+        // Of the other module a node alone is there: the head is the same.
+        let (file, used) = krate(lowered, &names, common, &[], &[]);
+        assert_eq!(used.uses, ["hgl_engine"]);
+        assert!(golden(&file.path).starts_with(&file.text));
+
+        let identity = |name: &str| format!("bench.scalar::{name}");
+        let runs: Vec<_> = tests.iter().map(|test| &*test.function).collect();
+        let runs: Vec<_> = runs
+            .iter()
+            .map(|name| (identity(name), scalar, *name))
+            .collect();
+        let (file, used) = main(&names, &runs);
+        assert_eq!(file.path, "program/src/main.rs");
+        assert_eq!(file.text, golden(&file.path));
+        assert_eq!(used.uses, ["bench_scalar", "hgl_test_host"]);
+    });
+    // On its own the program reaches its nodes, and nothing of it is written.
+    let (output, said) = written(&files);
+    assert!(output.files.is_empty() && output.crates.is_empty());
+    assert_eq!(
+        said,
+        [
+            "5: the node `ticks`",
+            "14: the value function `mixed`",
+            "17: the node `check`",
+            "6: the value function `step`",
+            "10: the lifted call of `step`",
+        ]
+    );
+    // What a function names is looked at in the order of the modules, and the
+    // module of `ticks` is the first.
+    for test in &output.tests {
+        let blocked = test.blocked.as_ref().unwrap();
+        assert!(blocked.message.contains("does not write the node `ticks`"));
+        assert_eq!(test.statements.len(), 1);
+    }
+}
+
+/// A module's crate can be read back to its path, and stays clear of every
+/// crate that a program has anyway.
+#[test]
+fn two_modules_are_two_crates() {
+    let paths = [
+        "bench.common",
+        "a.b_c",
+        "a_b.c",
+        "core2",
+        "core",
+        "test",
+        "match",
+        "self",
+        "hgl.engine",
+        "hgl.program",
+        "a_",
+        "a._b",
+        "Case",
+        "case",
+        "tests",
+    ];
+    assert_eq!(
+        crates(paths.into_iter()),
+        [
+            "bench_common",
+            "a_b_1c",
+            "a_1b_c",
+            "core2",
+            "core_",
+            "test_",
+            "match_",
+            "self_",
+            "hgl_engine_",
+            "hgl_program_",
+            "a_1",
+            "a__1b",
+            "Case",
+            "case_",
+            "tests",
+        ]
+    );
+}
+
+/// An HGL name stays as it is where Rust and the generated code have no use for
+/// it, and two of them never become one.
+#[test]
+fn a_name_is_kept_where_it_can_be() {
+    let mut names = Names::default();
+    let given = [
+        ("a_", "a_"),
+        ("_a", "_a"),
+        ("a__b", "a__b"),
+        ("union", "union"),
+        ("temp", "temp"),
+        ("match", "match_"),
+        ("match_", "match__"),
+        ("self", "self_"),
+        ("Self", "Self_"),
+        ("crate", "crate_"),
+        ("wiring", "wiring_"),
+        ("at", "at_"),
+        ("Wire", "Wire_"),
+        ("In", "In_"),
+        ("None", "None_"),
+        ("temp0", "temp0_"),
+        ("temp0_", "temp0__"),
+        // Another declaration of that name.
+        ("a_", "a__"),
+    ];
+    for (hgl, rust) in given {
+        assert_eq!(names.give(hgl), rust, "{hgl}");
+    }
+    let bodies = ["x", "in", "y", "gen", "y"];
+    assert_eq!(locals(bodies.into_iter()), ["x", "in_", "y", "gen_", "y"]);
+    assert_eq!(type_name("running_sum"), "RunningSum");
+}
+
+/// The helpers of two tests may have one name (TST-1), and a call finds its own.
+/// A test may have the name of the function it calls.
+#[test]
+fn each_test_calls_its_own_helper() {
+    let (text, said) = module(
+        "module m\n\
+         fn quiet(const n: i64) { }\n\
+         test one {\n    fn own(const n: i64) { quiet(n) }\n    eval own(1)\n}\n\
+         test quiet {\n    fn own(const n: i64) { quiet(2) }\n    eval own(3)\n}\n",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "\nfn own(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, n);\n}\n",
+        "\nfn own_(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, 2);\n}\n",
+        "    pub fn one(test",
+        "            crate::own(wiring, 1);\n",
+        "    pub fn quiet(test",
+        "            crate::own_(wiring, 3);\n",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// A function that reaches a form left out is left out too, through any number
+/// of calls, and one beside it is written. The test names the first form that
+/// it needs, with its line.
+#[test]
+fn what_reaches_a_form_left_out_is_left_out() {
+    let source = "module m\n\
+        fn ticks(const n: i64) -> i64 { yield 1us: n }\n\
+        fn inner(const n: i64) -> i64 => ticks(n)\n\
+        fn outer(const n: i64) -> i64 => inner(n)\n\
+        fn text(value: str) -> str => value\n\
+        fn kept(value: i64) -> i64 => value\n\
+        export fn quiet(const n: i64) { for k in 0..<n { } }\n\
+        test reaches { eval outer(1) }\n\
+        test runs { eval quiet(1) }\n\
+        test asserts {\n    eval quiet(1)\n    assert true\n}\n\
+        test given { eval kept([1]) }\n\
+        test bounded { eval{length: 1us} quiet(1) }\n";
+    let blocked = lowered(&[("m.hgl", source)], |lowered| {
+        let output = transpile(lowered, &mut Diagnostics::new());
+        let tests = output.tests.iter().map(|test| {
+            let blocked = test.blocked.as_ref();
+            blocked.map(|report| said_at(lowered, report))
+        });
+        tests.collect::<Vec<_>>()
+    });
+    let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
+    assert_eq!(
+        blocked,
+        [
+            Some("2: the node `ticks`"),
+            None,
+            Some("12: a statement of a test that is no bare `eval`"),
+            Some("14: a trace given to an `eval`"),
+            Some("15: the bounds of a run"),
+        ]
+    );
+    let (output, said) = written(&[("m.hgl", source)]);
+    assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
+    let text = &output.files[0].text;
+    let functions = text.matches("fn ").count();
+    // `at`, `kept`, `quiet` and the one test.
+    assert_eq!(functions, 4, "{text}");
+    assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
+    // The `main` runs that test alone.
+    assert_eq!(output.files[1].text.matches("Test {").count(), 1);
+    assert!(output.files[1].text.contains("::m::tests::runs"));
+}
+
+/// EXPR-2: what the arguments wire is wired in the order written, and each
+/// argument stands at its parameter. A default comes after them.
+#[test]
+fn arguments_are_wired_as_written_and_given_by_parameter() {
+    let (text, said) = module(
+        "module m\n\
+         fn one(value: i64) -> i64 => value\n\
+         fn two(value: i64) -> i64 => value\n\
+         fn pair(left: i64, right: i64, const by: i64 = -7, const rate: f64 = 1.0) -> i64 => left\n\
+         fn swapped(value: i64) -> i64 => pair(right: one(value), rate: -0.5, left: two(value))\n",
+    );
+    assert_eq!(said, [""; 0]);
+    let expected = "fn swapped(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {\n    \
+                    let temp0 = crate::one(wiring, value);\n    \
+                    let temp1 = crate::two(wiring, value);\n    \
+                    crate::pair(wiring, temp1, temp0, -7, -0.5)\n}\n";
+    assert!(text.contains(expected), "{text}");
+}
+
+/// The values that are written: literals, with a minus or not, and locals.
+#[test]
+fn a_value_is_a_literal_or_a_local() {
+    let values = [
+        ("-9223372036854775808", "-9223372036854775808, 0.0, true"),
+        ("9223372036854775807", "9223372036854775807, 0.0, true"),
+        ("by, on: false", "by, 0.0, false"),
+        ("x: 1e300", "0, 1e300, true"),
+        ("x: -0.0", "0, -0.0, true"),
+        ("x: 100000.0", "0, 100000.0, true"),
+    ];
+    let mut source = String::from(
+        "module m\n\
+         fn taken(value: i64, const n: i64 = 0, const x: f64 = 0.0, const on: bool = true) \
+         -> i64 => value\n",
+    );
+    let others = [("by + 1", ""), ("x: 3", "")];
+    for (index, (hgl, _)) in values.iter().chain(&others).enumerate() {
+        source.push_str(&format!(
+            "fn f{index}(value: i64, const by: i64) -> i64 => taken(value, {hgl})\n"
+        ));
+    }
+    let (text, said) = module(&source);
+    let calls = text.lines().filter_map(|line| {
+        let given = line.strip_prefix("    crate::taken(wiring, value, ")?;
+        given.strip_suffix(')')
+    });
+    let rust: Vec<_> = values.iter().map(|(_, rust)| *rust).collect();
+    assert_eq!(calls.collect::<Vec<_>>(), rust);
+    let other = "an ordinary value that is no literal and no local";
+    assert_eq!(said, [format!("9: {other}"), format!("10: {other}")]);
+}
+
+/// CTRL-15, EXPR-16: a loop over a range wires in each pass. Its literals are
+/// `i64` also where nothing says so, and a `return` in it is Rust's.
+#[test]
+fn a_loop_over_a_range_is_rusts() {
+    let (text, said) = module(
+        "module m\n\
+         fn taken(value: i64, const n: i64) -> i64 => value\n\
+         fn looped(value: i64, const n: i64) -> i64 {\n    \
+             var last = value\n    \
+             for k in -3..<5000000000 { last = taken(last, k) }\n    \
+             for k in n..<4 { return last }\n    \
+             return value\n}\n",
+    );
+    assert_eq!(said, [""; 0]);
+    let expected = "    let mut last = value;\n    \
+                    for k in -3_i64..5000000000 {\n        \
+                    last = crate::taken(wiring, last, k);\n    }\n    \
+                    for k in n..4 {\n        return last;\n    }\n    value\n}\n";
+    assert!(text.contains(expected), "{text}");
+}
+
+/// What a crate does not use it does not name, and a place in another part of
+/// the module names that file (UNIT-1). No directory is in the code.
+#[test]
+fn a_crate_names_what_it_uses() {
+    let (text, _) = module("module m\nfn kept(value: bool) -> bool => value\n");
+    assert!(
+        text.contains("\nuse hgl_engine::{Wire, Wiring};\n\nfn kept("),
+        "{text}"
+    );
+    assert!(!text.contains("FILE") && !text.contains("mod tests"));
+
+    let (output, said) = written(&[
+        ("some/where/m.hgl", "module m\nfn quiet(const n: i64) { }\n"),
+        (
+            "some/where/more.hgl",
+            "module m part more\ntest a { eval quiet(1) }\n",
+        ),
+    ]);
+    assert_eq!(said, [""; 0]);
+    let text = &output.files[0].text;
+    assert!(text.contains("const FILE: &str = \"m.hgl\";"), "{text}");
+    let place = "test.eval(::hgl_engine::Place { file: \"more.hgl\", line: 2 }, |wiring| {";
+    assert!(text.contains(place), "{text}");
+    assert!(!text.contains("some"), "{text}");
+
+    // Nothing of a module that is all left out, and no program with no test.
+    let (output, _) = written(&[("m.hgl", "module m\nconst fn one() -> i64 => 1\n")]);
+    assert!(output.files.is_empty() && output.crates.is_empty());
+}
+
+/// Every other form is declined by name, where it stands, and nothing of its
+/// function is written.
+#[test]
+fn every_other_form_is_named() {
+    let (text, said) = module(
+        "module m
+fn expects(value: i64, const n: i64) -> i64
+    expect n > 0 raises \"numeric.out_of_range\"
+{
+    return value
+}
+fn constant(const n: i64) -> i64 => n
+fn adds(value: i64) -> i64 => value + 1
+fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
+fn generic<T>(value: T) -> T => value
+struct Point { x: i64 }
+fn counts(value: i64) -> i64 {
+    let n = 1 + 1
+    return value
+}
+fn chooses(value: i64, const on: bool) -> i64 {
+    var last = value
+    if on { last = constant(1) }
+    return last
+}
+fn first(value: list<i64, 2>) -> i64 => value[0]
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "3: an `expect` line",
+            "7: an ordinary value as a connection",
+            "8: the lifted call of `add_`",
+            "9: an `if` over a connection",
+            "10: the generic function `generic`",
+            "11: the struct `Point`",
+            "13: an ordinary statement in a graph",
+            "18: an `if` in a graph",
+            "21: the type `list<i64, 2>`",
+        ]
+    );
+    assert_eq!(text, "");
+}

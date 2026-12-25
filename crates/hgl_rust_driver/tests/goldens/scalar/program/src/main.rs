@@ -7,11 +7,11 @@ fn main() -> std::process::ExitCode {
     hgl_test_host::main(&[
         Test {
             name: "bench.scalar::chain_10",
-            body: bench_scalar::test_chain_10,
+            body: ::bench_scalar::tests::chain_10,
         },
         Test {
             name: "bench.scalar::chain_out_10",
-            body: bench_scalar::test_chain_out_10,
+            body: ::bench_scalar::tests::chain_out_10,
         },
     ])
 }

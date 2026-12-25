@@ -315,3 +315,39 @@ fn a_refused_run_prints_its_reason() {
     );
     assert_eq!(printed, format!("run unwritten(EVAL_TARGET {at})\n"));
 }
+
+/// TST-3, TST-8: a test that is `eval`s and nothing else gives their plans in
+/// the order it runs them, one written as another's trace not among them. Any
+/// other statement is named by its place.
+#[test]
+fn a_test_of_bare_evals_gives_their_plans_in_order() {
+    let source = "module m
+fn kept(value: i64) -> i64 => value
+test none { }
+test two {
+    eval kept([1])
+    eval kept(eval kept([2]))
+}
+test asserts {
+    eval kept([1])
+    assert eval kept([1]) == [1]
+}
+test binds {
+    let seen = eval kept([1])
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lines = |name: &str| {
+        let (module, test) = test_of(&program, name);
+        let line = |at| program.line_of(at).unwrap();
+        let plans = lowered.runs.bare(&program, module, test).map_err(line)?;
+        assert!(plans.iter().all(|(_, plan)| plan.is_ok()));
+        Ok(plans.iter().map(|(at, _)| line(*at)).collect())
+    };
+    assert_eq!(lines("none"), Ok(vec![]));
+    assert_eq!(lines("two"), Ok(vec![5, 6]));
+    assert_eq!(lines("asserts"), Err(10));
+    assert_eq!(lines("binds"), Err(13));
+}
