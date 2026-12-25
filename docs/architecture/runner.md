@@ -281,7 +281,7 @@ wired by hand, and compared with hgraph's in every `cargo test`:
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
 | `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
-| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, writes the record `target hgl-rust` and runs `compare-records` |
+| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, or for the `length` in its `eval`, writes the record `target hgl-rust` and runs `compare-records` |
 | `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.
