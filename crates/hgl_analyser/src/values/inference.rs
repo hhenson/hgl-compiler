@@ -28,7 +28,7 @@ use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{self, Expr, UnaryOperator, ValueCategory};
+use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::types::{
@@ -163,6 +163,8 @@ impl<'a> Typer<'a> {
                 Fact::Failure(local) => {
                     Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
+                // EXPR-34: a connection in composition is proved no struct.
+                Fact::Struct(..) => None,
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)
@@ -2422,6 +2424,7 @@ impl<'a> Typer<'a> {
             values: &given.values,
             reflections: &packs.bound,
             widths: captures_width,
+            placed: &learned.placed,
         };
         // GEN-17: a pack no tuple captures is bound by the first function
         // argument that reflects it, and the others are held to it.
@@ -3011,6 +3014,11 @@ impl<'a> Typer<'a> {
                 .slot
                 .is_some_and(|index| places.slots[index].type_pack.is_some())
         {
+            // GEN-7, FN-19: an entry of the enclosing declaration's own
+            // pack has its type in the instance, which reads the call again.
+            if self.awaits_pack_entry(&argument.value) {
+                return true;
+            }
             // GEN-8: each captured argument must resolve its own
             // type. Report an unresolved pack unless an earlier
             // error in the argument already explains it (ERR-9).
@@ -3031,6 +3039,25 @@ impl<'a> Typer<'a> {
             && matches!(&argument.value.kind, hir::ExprKind::Trace(cells)
                 if cells.iter().all(|cell| cell.value.is_none()));
         !empty_trace
+    }
+
+    /// GEN-7: true where the type of `value` waits for the pack entries an
+    /// instance of the enclosing declaration gives: it reads one, itself or
+    /// through a local whose own type is still open.
+    fn awaits_pack_entry(&self, value: &Expr) -> bool {
+        let packed = |parameter: &Parameter| parameter.pack.is_some();
+        if self.env.inputs.pack_inputs.is_some()
+            || !self.env.signature.parameters.iter().any(packed)
+        {
+            return false;
+        }
+        let mut awaits = false;
+        value.walk(&mut |part| {
+            awaits |= hir::needs_pack_inputs(part)
+                || matches!(part.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
+                    && !whole(&part.ty);
+        });
+        awaits
     }
 
     /// GEN-1c: widens the struct `found` holds where a later argument of type
@@ -3662,6 +3689,9 @@ struct Learned<'s> {
     /// The generic parameters an argument decided: what the call
     /// writes, or its place expects, is not widened (GEN-2).
     by_argument: Vec<bool>,
+    /// The generic parameters the call writes, or its place gives whole,
+    /// before any argument (GEN-2b.1).
+    placed: Vec<bool>,
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
@@ -3684,6 +3714,10 @@ impl Learned<'_> {
     fn new(found: Vec<Option<Argument>>) -> Self {
         Learned {
             by_argument: vec![false; found.len()],
+            placed: found
+                .iter()
+                .map(|value| matches!(value, Some(Argument::Type(ty)) if whole(ty)))
+                .collect(),
             found,
             late: HashSet::new(),
             reopened: Vec::new(),

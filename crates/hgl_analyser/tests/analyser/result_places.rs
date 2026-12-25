@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{Checked, body, module};
+use common::{Checked, body, check, module};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Raise, Stmt, Value, walk_statements};
 use hgl_analyser::{Argument, Detail, Scalar, Type};
 
@@ -513,4 +513,49 @@ const fn make(items: result<list<i64>, error>) -> i64 {
         }
     });
     assert_eq!(constructs, 1);
+}
+
+/// EXPR-3, EXPR-5, TIME-7: a part of `out` takes a value of its own type, so
+/// a delta that changes some positions of a nullable tuple (TYPE-16) is given
+/// to no element, entry or field. A whole tuple and a `null` are.
+#[test]
+fn a_part_of_out_that_is_a_nullable_tuple_takes_a_whole_value() {
+    for (result, place) in [
+        ("list<tuple<i64, str>?>", "out[0]"),
+        ("dict<str, tuple<i64, str>?>", "out[s]"),
+        ("dict<str, list<tuple<i64, str>?>>", "out[s][0]"),
+        ("Row", "out.pair"),
+        ("list<Row>", "out[0].pair"),
+    ] {
+        let reported = |value: &str| {
+            let source = format!(
+                "module m
+struct Row {{ pair: tuple<i64, str>?
+    n: i64 }}
+fn f(x: i64, s: str) -> {result} {{
+    inject out
+    when {{
+        let partial: delta<tuple<i64, str>> = (x, null)
+        {place} = {value}
+    }}
+}}
+"
+            );
+            check(&[("m.hgl", &source)]).summary()
+        };
+        for delta in [
+            "partial",
+            "(x, null)",
+            "delta<tuple<i64, str>?>(value: partial)",
+        ] {
+            let found = reported(delta);
+            assert!(
+                matches!(&found[..], [only] if only.contains("type/type.mismatch")),
+                "{place} = {delta}: {found:?}"
+            );
+        }
+        for whole in ["(x, s)", "null"] {
+            assert_eq!(reported(whole), [""; 0], "{place} = {whole}");
+        }
+    }
 }

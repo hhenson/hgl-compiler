@@ -3,17 +3,6 @@ module sheet.not_yet_run
 # What `hgl check` takes and the hgraph target does not write. A test that
 # comes to run fails the page's test, and its row is then corrected.
 
-const fn sum(bid: i64?, ask: i64?) -> i64 {
-    if bid != null { return bid }
-    if ask != null { return ask }
-    return 0
-}
-fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
-
-test a_nullable_parameter {
-    assert eval outer(bids: [["a": 1]], asks: [["b": 2]]) == [["a": 1, "b": 2]]
-}
-
 const fn plus(total: i64, item: i64) -> i64 => total + item
 fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
 
@@ -37,4 +26,13 @@ fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last
 
 test a_window_given_whole {
     let seen = eval relayed(price: [1, 2])
+}
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+
+const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+
+test the_struct_a_value_holds {
+    assert radius(Round(name: "disc", radius: 2.0)) == 2.0
 }

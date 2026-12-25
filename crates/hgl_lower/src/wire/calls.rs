@@ -230,9 +230,23 @@ impl Builder<'_, '_> {
                         );
                     }
                 }
+                if held.widened.contains(&position) {
+                    of = self.push(
+                        value.at,
+                        Wired::View {
+                            of: Ok(of),
+                            ty: parameter.ty.clone(),
+                        },
+                        &parameter.ty,
+                        false,
+                    );
+                }
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))
+            } else if leaves_out(&parameter.ty, value) {
+                let ty = parameter.ty.clone();
+                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
@@ -247,6 +261,26 @@ impl Builder<'_, '_> {
                         ty: Type::Signal,
                     },
                     &Type::Signal,
+                    false,
+                ));
+            }
+            // TYPE-3, TYPE-9: a held input of `atomic<Child>` (as in `map` or
+            // `capture`) given to an `atomic<Parent>` parameter converts each
+            // whole publication to the parent struct.
+            if given.is_some()
+                && !parameter.constant
+                && reading.is_none()
+                && Self::widens_atomic_struct(&value.ty, &parameter.ty)
+                && let Ok(of) = from
+            {
+                let target = parameter.ty.omission_removed();
+                from = Ok(self.push(
+                    value.at,
+                    Wired::View {
+                        of: Ok(of),
+                        ty: target.clone(),
+                    },
+                    target,
                     false,
                 ));
             }
@@ -393,6 +427,13 @@ impl Builder<'_, '_> {
             None => Err(Unwritten::new(at, &reasons::WIRE_TEMPORAL)),
         }
     }
+}
+
+/// True where `value`, written for a temporal parameter of `ty`, is the
+/// argument left out (UNIT-8): a `null` where the type is a `V?` of a V that
+/// is no ordinary value, whose `?` says only that (TYPE-14).
+fn leaves_out(ty: &Type, value: &Expr) -> bool {
+    !std::ptr::eq(ty, ty.omission_removed()) && matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
 impl Input {

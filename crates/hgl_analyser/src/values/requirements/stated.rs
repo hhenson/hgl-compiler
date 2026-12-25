@@ -116,7 +116,7 @@ impl Typer<'_> {
     /// The parts of `condition`, the `requires` of `callee`, that the body's
     /// own `requires` states as a conjunct, with `generics` in place.
     /// GEN-7c: each holds for everything the body admits.
-    pub(super) fn stated_parts(
+    pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
         generics: &[Argument],
@@ -289,8 +289,8 @@ impl Typer<'_> {
     }
 
     /// Whether two operands are one constant. A value the body passes on is
-    /// the body's where both declare one type for it, so that no conversion
-    /// comes between them (EXPR-5).
+    /// the body's where both declare one type for it, or the callee none, so
+    /// that no conversion comes between them (EXPR-5).
     fn same_value(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> Option<bool> {
         if let Some(at) = self.value_name(callee) {
             let slot = given.parameters.iter().position(|slot| slot.at == at)?;
@@ -303,7 +303,8 @@ impl Typer<'_> {
                 return None;
             };
             let ty = substitute_within(ty, &given.map());
-            let one = ty == Type::Unknown && *own_ty == Type::Unknown
+            // A bare `N` of the callee has the type of the value it is given.
+            let one = ty == Type::Unknown
                 || whole(&ty) && whole(own_ty) && same_type(&ty, own_ty) == Some(true);
             return Some(one && self.value_name(own) == Some(passed));
         }
@@ -502,10 +503,11 @@ fn structs_named(program: &Program, condition: &SourceUse) -> Vec<Type> {
     found
 }
 
-/// What the equality or the membership `node` comes to by a `T is S` that the
-/// caller states of a type it names, `of_caller` reading each operand: under
-/// `T is Flat` no T is a `Round` that inherits from `Shape` alone (GEN-7c,
-/// condition 2).
+/// What the equality or the membership `node` comes to for a type that names a
+/// parameter of the caller, `of_caller` reading each operand: false where no
+/// instance makes the two one type, and by a `T is S` that the caller states:
+/// under `T is Flat` no T is a `Round` that inherits from `Shape` alone
+/// (GEN-7c, condition 2).
 pub(super) fn stated_equality(
     node: &SourceUse,
     program: &Program,
@@ -516,6 +518,10 @@ pub(super) fn stated_equality(
     let symbolic = |operand: &SourceUse| of_caller(operand).filter(names_parameter);
     let is = |ty: &Type, other: &SourceUse| {
         let other = of_caller(other)?;
+        // GEN-7c: no `list<U>` is an `i64`, whatever the instance gives U.
+        if !identity::types_may_meet(ty, &other, &|at| program.is_type_pack(at)) {
+            return Some(false);
+        }
         (whole(&other) && !names_parameter(&other))
             .then(|| Questions::new(program).answer(ty, &other, Question::Equal))?
     };
@@ -995,7 +1001,7 @@ impl Subject<'_> {
 
 /// Whether `ty` is an abstract struct. `None` where it is not known, as of a
 /// type that an instance gives.
-fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
     if matches!(
         ty,
         Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)

@@ -11,7 +11,7 @@ use crate::body::terms::{
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerRole, TermId, TokenSite, Use, WrittenForm};
 use crate::program::{Binding, DeclarationKind, LocalKind, Role as BindingRole};
-use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type};
+use crate::types::{Argument, CallArguments, DeltaInput, GenericKind, InstantiationCheck, Type};
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
@@ -162,6 +162,13 @@ impl Reader<'_> {
                 {
                     self.outermost(node);
                 }
+                // EXPR-34: "`T is S` asks the same of a type".
+                Term::Ref(NameKey::Lexical(_)) if self.tested_type(node) => {
+                    if !self.read.contains_key(&node.term) {
+                        let ty = self.named(node, Position::PLAIN);
+                        self.record(node, self.span(node), ty);
+                    }
+                }
                 Term::Apply {
                     head: Head::Primitive(Primitive::Specialize),
                     ..
@@ -219,6 +226,46 @@ impl Reader<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// EXPR-34: whether `used` is the left side of an `is` and names a type
+    /// by itself: a type parameter, or a struct. One with its generic
+    /// arguments, and a pack's member, are types wherever they are written.
+    fn tested_type(&self, used: Use) -> bool {
+        let body = self.body();
+        let tested = body
+            .parents
+            .parent(used.term)
+            .is_some_and(|(parent, edge)| {
+                edge == walk::Edge::Input(0)
+                    && matches!(
+                        body.term(parent.term),
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                            ..
+                        }
+                    )
+            });
+        tested
+            && match self.binding(used) {
+                // GEN-13: a generic value parameter is a value.
+                Some(Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                }) => self.generics.iter().any(|generic| {
+                    // GEN-13a, condition 4: one whose kind nothing
+                    // determines is what the call supplies.
+                    generic.at == *at && !matches!(generic.kind, GenericKind::Value(_))
+                }),
+                Some(Binding::Declarations {
+                    module,
+                    declarations,
+                }) => declarations.iter().any(|&index| {
+                    self.program.modules[*module].declarations[index].kind
+                        == DeclarationKind::Struct
+                }),
+                _ => false,
+            }
     }
 
     /// True when the type `used` stands inside another type, or in a
