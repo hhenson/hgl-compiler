@@ -149,6 +149,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/source_yields.rs"]
+mod source_yields;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
