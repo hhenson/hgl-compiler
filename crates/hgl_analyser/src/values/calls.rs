@@ -2076,6 +2076,7 @@ impl<'a> Typer<'a> {
         let place_unknown = expected.is_some_and(|ty| self.place_settles_late(ty));
         let unresolved: Vec<&str> = generics
             .iter()
+            .enumerate()
             .zip(&found)
             .zip(&type_packs)
             .filter(|((_, found), pack)| {
@@ -2085,14 +2086,16 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
-            .filter(|generic| {
+            // GEN-3: nor a law that follows a parameter the place may settle.
+            .filter(|(index, _)| !unstated.contains(index) || left.contains(index))
+            .filter(|(_, generic)| {
                 !place_unknown
                     || !signature
                         .result
                         .as_ref()
                         .is_some_and(|result| mentions(result, &[generic.at]))
             })
-            .map(|generic| generic.name.as_str())
+            .map(|(_, generic)| generic.name.as_str())
             .collect();
         let unreported = !faulty && self.results.diagnostics.len() == reported;
         let judged = unreported && !unknown && !wait_for_pack;

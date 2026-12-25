@@ -519,12 +519,25 @@ fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows
             "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
              const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, []), (Box<true>(x: 1), [1]))\n"
         ));
+        // The same where each argument has its type and the place alone waits.
+        accepted.push(format!(
+            "const fn by_place<T, K, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T, y: list<K>) -> tuple<Box<k>, list<K>> requires {condition} => (Box<k>(x: 1), y)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a, [1]), (Box<true>(x: 1), [1]))\n"
+        ));
+        accepted.push(format!(
+            "const fn by_place<T, const k: bool, {more}{law}>(f: const fn(T, T) -> T, a: T) -> Box<k> requires {condition} => Box<k>(x: 1)\n\
+             const fn outer({plain}, a: i64) -> i64 => tell(by_place(f, a), Box<true>(x: 1))\n"
+        ));
     }
     accepted.push(format!(
         "const fn spread<T, const k: bool, {law}, ...Ts>(f: const fn(T, T) -> T, a: T, b: Box<k>, xs: ...{{Ts}}) -> bool requires law == k => law\n\
          const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool => spread(f, a, ...{{for k in arg_keys(Ts): xs[k]}})\n"
     ));
     // An equality of another parameter settles nothing of the law.
+    rejected.push(format!(
+        "const fn apart<const k: bool, {law}>({plain}) -> Box<k> requires k == true => Box<k>(x: 1)\n\
+         const fn outer({plain}) -> i64 => tell(apart(f), Box<true>(x: 1))\n"
+    ));
     rejected.push(format!(
         "const fn apart<K, const k: bool = true, {law}>({plain}, y: list<K>) -> tuple<Box<k>, list<K>> requires k == true => (Box<k>(x: 1), y)\n\
          const fn outer({plain}) -> i64 => tell(apart(f, []), (Box<true>(x: 1), [1]))\n"
