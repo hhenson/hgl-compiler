@@ -225,11 +225,21 @@ impl<'a> Typer<'a> {
         laws: &[(crate::body::Site, Option<bool>)],
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
+        // GEN-7b: a candidate whose condition on a pack the body states of
+        // the pack it gives on takes every pack that the body admits.
+        let callee = (module, declaration);
+        let stated = if packs_pass_on(type_packs, &self.env.generic_locations()) {
+            let (_, condition) = required(self.env.program, callee)?;
+            self.stated_parts(callee, (generics, type_packs), &condition)
+        } else {
+            Vec::new()
+        };
         self.requires_for_trial(
-            (module, declaration),
+            callee,
             (generics, type_packs),
             None,
             TrialFacts {
+                stated: &stated,
                 laws,
                 options,
                 supplied_packs: true,
@@ -785,7 +795,7 @@ impl<'a> Typer<'a> {
                 }
                 hir::Answer::Unread
             }
-            Some(Answered::Unmet) | None => hir::Answer::Unread,
+            Some(Answered::StatedOfMember | Answered::Unmet) | None => hir::Answer::Unread,
         }
     }
 
@@ -1433,7 +1443,7 @@ impl<'a> Typer<'a> {
             // not say the bare `window(T)`, which asks for the
             // operator's default, is callable.
             let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
-            let stated = self.requirements().into_iter().find(|requirement| {
+            let states = |requirement: &Requirement| {
                 requirement.operator == operator
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
@@ -1446,9 +1456,14 @@ impl<'a> Typer<'a> {
                             .is_none_or(|asked| self.admits(asked, &stated)),
                         None => false,
                     }
-            });
-            if let Some(stated) = stated {
+            };
+            if let Some(stated) = self.requirements().iter().find(|one| states(one)) {
                 return Some(Answered::Stated(stated.index));
+            }
+            let named: Vec<_> = types.iter().copied().chain(result).collect();
+            if self.member_requirements(&named).iter().any(states) {
+                self.solver.note_provisional();
+                return Some(Answered::StatedOfMember);
             }
         }
         // In a graph the candidates of a call are the temporal ones

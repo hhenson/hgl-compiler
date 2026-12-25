@@ -13,6 +13,7 @@ mod identity;
 mod instances;
 mod line_reports;
 mod omitted;
+mod pack_keys;
 mod rejections;
 mod solving;
 mod stated;
@@ -1084,7 +1085,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let mut combinations = self.admitted_trials(&domains, &memberships);
-        let stated = self.stated_parts(callee, generics, condition);
+        let stated = self.stated_parts(callee, (generics, type_packs), condition);
         if !memberships.is_empty() && combinations.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
@@ -2379,6 +2380,86 @@ impl<'a> Typer<'a> {
                     result,
                 });
                 index += 1;
+            }
+        }
+        found
+    }
+
+    /// GEN-7, GEN-10: the named operator requirements that the enclosing
+    /// declaration states of a member of its own packs that `types` name, by
+    /// an `each` over the pack's types or keys. Of a member the pack may not
+    /// have it states nothing. No position among the declaration's
+    /// requirements answers one: each instance does (GEN-7e).
+    fn member_requirements(&self, types: &[&Type]) -> Vec<Requirement> {
+        let program = self.env.program;
+        let members = RefCell::new(Vec::new());
+        for ty in types {
+            ty.any_part(
+                &|part| {
+                    let mut members = members.borrow_mut();
+                    if let Type::PackMember { pack, key, .. } = part
+                        && guaranteed_member(program, *pack, key)
+                        && !members.contains(part)
+                    {
+                        members.push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+        }
+        let members = members.into_inner();
+        let Some(condition) = (!members.is_empty())
+            .then(|| self.env.declaration.written_condition(program))
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        let mut quantifiers = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|node| node.quantifier() == Some(CollectionMode::All),
+            &mut quantifiers,
+        );
+        let mut found = Vec::new();
+        for each in quantifiers {
+            let (Some((view, name)), Some(body), Some(bound)) = (
+                each.iteration_domain().and_then(pack_view),
+                each.iteration_body(),
+                each.quantifier_name(),
+            ) else {
+                continue;
+            };
+            let Some(Binding::Local { at: over, .. }) = self.binding(&name) else {
+                continue;
+            };
+            if self.binding(&view).is_some() {
+                continue;
+            }
+            for member in &members {
+                let Type::PackMember { pack, key, .. } = member else {
+                    continue;
+                };
+                if pack != over {
+                    continue;
+                }
+                let one = if view.bare_name() == Some("types") {
+                    Argument::Type(member.clone())
+                } else {
+                    Argument::Constant(key.clone())
+                };
+                let binding = [(Location::new(self.env.file, bound.span), one)];
+                let stated = self.stated_guarantees(&body, &binding);
+                found.extend(
+                    stated
+                        .into_iter()
+                        .map(|(operator, operands, result)| Requirement {
+                            index: usize::MAX,
+                            operator,
+                            operands,
+                            result,
+                        }),
+                );
             }
         }
         found
@@ -3811,6 +3892,9 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
+        if keys.iter().any(|key| key.misread_in(&read.ty)) {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -4285,13 +4369,32 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
+    /// GEN-7c: what the key is, where `argument` only finds the type of the
+    /// entry: a pack passed on stands as one entry for any number of keys.
+    stands_for: Option<Argument>,
 }
 
 impl ConstraintKey<'_> {
+    /// The name as an operand of a relation.
+    fn operand(&self) -> &Argument {
+        self.stands_for.as_ref().unwrap_or(&self.argument)
+    }
+
     fn value(&self) -> Option<&ConstantValue> {
-        match &self.argument {
+        match self.operand() {
             Argument::Constant(constant) => Some(&constant.value),
             Argument::Type(_) | Argument::NoResult => None,
+        }
+    }
+
+    /// Whether `ty` names the key other than to find a member, `Field<k>`,
+    /// where it is not the key that `argument` holds.
+    fn misread_in(&self, ty: &Type) -> bool {
+        self.stands_for.is_some() && {
+            let member = |_, _: &str, key: &Constant| {
+                (key.value.names_one_of(&[self.at])).then_some(Type::Unknown)
+            };
+            mentions(&substitute_with_members(ty, &[], &member, 1), &[self.at])
         }
     }
 }
@@ -4475,7 +4578,7 @@ fn holds_with_packs(
             let option = SourceUse::bare_name;
             // GEN-3: two operands of which one is computed, `n + 1 == 3`.
             let equal = |left: &SourceUse, right: &SourceUse| {
-                let keys: Vec<_> = keys.iter().map(|key| (key.at, &key.argument)).collect();
+                let keys: Vec<_> = keys.iter().map(|key| (key.at, key.operand())).collect();
                 (of.equal)(left, right, &keys)
             };
             let within = node.predicate() == Some(Predicate::Membership);
@@ -4787,26 +4890,24 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
-        for (position, key) in pack.keys.iter().enumerate() {
-            let value = match key {
-                hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
-                hir::PackKey::Position(position) => {
-                    ConstantValue::Int(i64::try_from(*position).ok()?)
-                }
+        for pass in pack_keys::passes(of.program, pack) {
+            let key = &pack.keys[pass.entry];
+            let named = |value| {
+                let text = bound.text.as_ref().to_string();
+                Argument::Constant(Constant { text, value })
             };
+            let value = pack_keys::value(key)?;
             nested.push(ConstraintKey {
                 name: bound.text.as_ref(),
                 at,
-                argument: Argument::Constant(Constant {
-                    text: bound.text.as_ref().to_string(),
-                    value,
-                }),
+                stands_for: (pass.value.same(&value) != Some(true)).then(|| named(pass.value)),
+                argument: named(value),
                 // GEN-17: the pass's key names an entry of the pack, which
                 // the nullable-tie replay reads as it reads the pack.
                 entry: pack_at.map(|pack| PackEntry {
                     name: at,
                     pack,
-                    position,
+                    position: pass.entry,
                     key: Some(key.clone()),
                 }),
             });
@@ -4822,9 +4923,10 @@ fn each_holds(
             let checked = holds_with_packs(&body, &here, Some(scope), &nested);
             nested.pop();
             match checked {
-                Some(value) if value == existential => return Some(value),
-                Some(_) => {}
-                None => held = None,
+                // A decisive answer needs a key that every instance has.
+                Some(value) if value == existential && pass.exists => return Some(value),
+                Some(value) if value != existential => {}
+                _ => held = None,
             }
         }
         return held;
