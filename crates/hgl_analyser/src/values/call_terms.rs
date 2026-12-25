@@ -3,7 +3,7 @@
 use crate::hir::{Expr, ExprKind};
 use crate::program_tables::{Given, Key, Selecting};
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Pack, Signature, Type};
-use crate::values::{Candidate, SourceUse};
+use crate::values::SourceUse;
 use std::collections::HashSet;
 
 /// What an argument of a call is given to in a candidate.
@@ -294,7 +294,7 @@ impl OperatorOptions<'_> {
 
 pub(super) fn options_of<'a>(
     public: &'a Signature,
-    candidates: &[Candidate<'a>],
+    candidates: &[(usize, usize, &'a Signature)],
 ) -> OperatorOptions<'a> {
     let mut options = OperatorOptions {
         selecting: HashSet::new(),

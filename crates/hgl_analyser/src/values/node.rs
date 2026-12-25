@@ -993,13 +993,6 @@ impl<'a> Typer<'a> {
             || self.taken(whole, &value.ty).is_some()
     }
 
-    /// True when the function acknowledges the warning `code` (ERR-10):
-    /// "At a named function, `@suppress_warning(\"node.no_activation\")`
-    /// acknowledges the dormant-node warning for that declaration."
-    fn acknowledges(&self, code: &str) -> bool {
-        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
-    }
-
     /// What a `return` to a `ref` result of type `result`, or `out =` of
     /// one, is given at `node`. FN-16: "A `return` to a `ref` result is
     /// given an expression that names an endpoint: a temporal input of

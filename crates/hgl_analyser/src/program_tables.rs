@@ -175,6 +175,22 @@ pub struct Obligation {
     pub need: Need,
 }
 
+/// GEN-16i: what the reading of a body where it is declared says of the
+/// named operator requirements its declaration states.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequirementUses {
+    /// The requirements that state a use, whatever options either names, by
+    /// their positions among those of the declaration.
+    pub(crate) stated: std::collections::HashSet<usize>,
+    /// The uses of an operator that no requirement states, by the operator
+    /// and where the first operand is written.
+    pub(crate) apart: std::collections::HashSet<((usize, usize), Location)>,
+    /// The requirement that states the call of another operator, by the
+    /// position of the one that call's candidate asks for (GEN-7b,
+    /// condition 6). The first such call stands.
+    pub(crate) asked: std::collections::HashMap<usize, String>,
+}
+
 /// The uses each declaration's admission deferred to its instances, by
 /// where the declaration is written ([`Program::defer_to_instances`](crate::Program::defer_to_instances)).
 #[derive(Debug, Clone, Default)]

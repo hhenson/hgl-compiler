@@ -9,6 +9,7 @@ use super::{
 };
 use crate::body::{Site, terms::Predicate};
 use crate::hir;
+use crate::program::Program;
 use crate::program_tables::Entry;
 use crate::types::Argument;
 use crate::values::{SourceUse, Typer};
@@ -25,6 +26,26 @@ pub(super) struct ToldOfCallee {
     pub(super) unvalued: Option<super::Unvalued>,
 }
 
+/// The conjuncts of the `requires` of `callee` that hold a named operator
+/// requirement. A conjunct is a term that `&&` joins, or the whole condition.
+pub(super) fn operator_conjuncts(program: &Program, callee: (usize, usize)) -> Vec<SourceUse> {
+    let Some((_, condition)) = required(program, callee) else {
+        return Vec::new();
+    };
+    let mut conjuncts = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut conjuncts,
+    );
+    conjuncts.retain(|conjunct| {
+        conjunct
+            .operations()
+            .any(|node| node.constraint_call() && named_operator(program, &node).is_some())
+    });
+    conjuncts
+}
+
 impl Typer<'_> {
     /// GEN-7c, condition 6: the conjuncts of the `requires` of `callee` that
     /// hold a named operator requirement and name what the body's generic
@@ -37,7 +58,7 @@ impl Typer<'_> {
     ) -> Vec<SourceUse> {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
-        let Some((parameters, condition)) = required(program, callee) else {
+        let Some((parameters, _)) = required(program, callee) else {
             return Vec::new();
         };
         if own.is_empty()
@@ -59,18 +80,8 @@ impl Typer<'_> {
                 .collect();
             passes_on(given, &own) || reflects(given, &own) || packs_pass_on(&packs, &own)
         };
-        let mut conjuncts = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|node| node.predicate() != Some(Predicate::And),
-            &mut conjuncts,
-        );
-        conjuncts.retain(|conjunct| {
-            conjunct
-                .operations()
-                .any(|node| node.constraint_call() && named_operator(program, &node).is_some())
-                && conjunct.generic_reads(program).any(decided)
-        });
+        let mut conjuncts = operator_conjuncts(program, callee);
+        conjuncts.retain(|conjunct| conjunct.generic_reads(program).any(decided));
         conjuncts
     }
 

@@ -7,6 +7,7 @@ mod categories;
 mod constants;
 mod deferred;
 mod equated;
+mod excluded;
 mod fields;
 mod finite;
 mod identity;
@@ -19,6 +20,7 @@ mod rejections;
 mod solving;
 mod stated;
 mod type_pass;
+mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
 pub(super) use constants::{
@@ -32,6 +34,8 @@ pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
+pub(super) use unmatched::Incomplete;
+pub(crate) use unmatched::warn_unmatched;
 
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
@@ -2602,24 +2606,29 @@ impl<'a> Typer<'a> {
         }
         stating.retain(|said| said.asking.options.is_empty());
         let result = said_result(&stating).ok()?;
+        let left_out = (!options.is_empty()).then(|| Incomplete::of(options, &stating));
         let chosen = stating
             .into_iter()
             .find(|said| said.required.result == result)?;
-        Some(chosen.required)
+        Some(Required {
+            incomplete: left_out.flatten().map(Box::new),
+            ..chosen.required
+        })
     }
 
     /// GEN-7b, conditions 4 to 7: what a use of `operator` that a
     /// requirement of the body states gives there, whatever options either
     /// names. The requirements that name the options of the use decide its
     /// type, and where none does, all that state it. It is unknown where
-    /// those write different results or none. `None` where no requirement
-    /// states the use.
+    /// those write different results or none. Beside it is what
+    /// `requires.incomplete` says of the use, where none names its options
+    /// (GEN-16i). `None` where no requirement states the use.
     pub(super) fn stated_use(
         &mut self,
         (operator, public): (OperatorRef, &Signature),
         given: &[Given],
         (requested, expected): (Option<&Type>, Option<&Type>),
-    ) -> Option<Type> {
+    ) -> Option<(Type, Option<Incomplete>)> {
         let operands: Vec<&Given> = given
             .iter()
             .filter(|argument| argument.key.generic_parameter(public).is_none())
@@ -2629,15 +2638,17 @@ impl<'a> Typer<'a> {
             return None;
         }
         let options = self.call_asking((operator, public), given).options;
+        let mut incomplete = None;
         if stating.iter().any(|said| said.asking.options == options) {
             stating.retain(|said| said.asking.options == options);
+        } else {
+            incomplete = Incomplete::of(options, &stating);
         }
-        Some(
-            said_result(&stating)
-                .ok()
-                .flatten()
-                .unwrap_or(Type::Unknown),
-        )
+        let gives = said_result(&stating)
+            .ok()
+            .flatten()
+            .unwrap_or(Type::Unknown);
+        Some((gives, incomplete))
     }
 
     /// The requirements of the body that state a call of `operator` with the
@@ -2660,6 +2671,14 @@ impl<'a> Typer<'a> {
         else {
             return Vec::new();
         };
+        let requirements = self.requirements();
+        if !requirements
+            .iter()
+            .any(|requirement| requirement.operator == operator)
+        {
+            return Vec::new();
+        }
+        self.note_apart((operator, public), given, &requirements);
         // EXPR-2: "Named arguments use the selected public callable's
         // parameter names". Each argument is given to one of the
         // operator's own parameters, by its position or by that
@@ -2708,7 +2727,7 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        for requirement in self.requirements() {
+        for requirement in requirements {
             // One that names a generic parameter of the declaration,
             // among the types it is supplied with or in its result:
             // `make() -> T`.
@@ -2716,7 +2735,17 @@ impl<'a> Typer<'a> {
                 .operands
                 .iter()
                 .chain(&requirement.result)
-                .any(|ty| mentions(ty, &own));
+                .any(|ty| mentions(ty, &own))
+                // Or only in an option: `paced{mode: M}(i64)` (GEN-16h).
+                || requirement
+                    .asking
+                    .options
+                    .iter()
+                    .any(|option| match &option.given {
+                        Argument::Type(ty) => mentions(ty, &own),
+                        Argument::Constant(constant) => constant.value.names_one_of(&own),
+                        _ => false,
+                    });
             if requirement.operator != operator
                 || requirement.operands.len() != ordered.len()
                 || !generic
@@ -2812,6 +2841,7 @@ impl<'a> Typer<'a> {
                 result: requirement.result.or(asks),
                 operands: requirement.operands,
                 places: places.clone(),
+                incomplete: None,
             };
             found.push(Stating {
                 required,
@@ -2823,6 +2853,9 @@ impl<'a> Typer<'a> {
         // type is reported where it does not fit.
         if found.iter().any(|said| said.gives) {
             found.retain(|said| said.gives);
+        }
+        for said in &found {
+            self.note_stated(said.required.index);
         }
         found
     }
@@ -2836,14 +2869,21 @@ impl<'a> Typer<'a> {
         operands: &[&Type],
         result: Option<&Type>,
     ) -> bool {
-        self.requirements().iter().any(|requirement| {
+        let requirements = self.requirements();
+        let stating = requirements.iter().filter(|requirement| {
             requirement.operator == operator
                 && requirement.operands.iter().eq(operands.iter().copied())
                 && match (&requirement.result, result) {
                     (Some(stated), Some(result)) => self.admits(result, stated),
                     _ => true,
                 }
-        })
+        });
+        let mut states = false;
+        for requirement in stating {
+            self.note_stated(requirement.index);
+            states = true;
+        }
+        states
     }
 }
 
@@ -3097,6 +3137,8 @@ pub(super) struct Required {
     pub(super) operands: Vec<Type>,
     /// Each argument's two positions, in written argument order.
     pub(super) places: Vec<RequiredPlace>,
+    /// GEN-16i: how it differs from the use in the options they name.
+    pub(super) incomplete: Option<Box<Incomplete>>,
 }
 
 /// Where one argument of a call that a requirement supplies goes.

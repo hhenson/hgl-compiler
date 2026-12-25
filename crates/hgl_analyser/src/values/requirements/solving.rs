@@ -1497,17 +1497,9 @@ impl<'a> Typer<'a> {
         // GEN-16b: a graph's requirement asks for a candidate of either
         // kind, as a call in it does (GEN-5a), and any other for a value
         // candidate, whatever body names the declaration.
-        let mut candidates = self.requirement_candidates(operator, asking.temporal);
-        candidates.retain(|&(module, declaration, _)| {
-            // GEN-16: "A candidate that marks a parameter `var`
-            // (FN-15) answers no requirement: a requirement supplies
-            // types, and no place."
-            !matches!(
-                program.modules[module].details.get(declaration),
-                Some(Detail::Callable(signature))
-                    if signature.parameters.iter().any(|parameter| parameter.var)
-            )
-        });
+        // A `var` mark drops none (condition 3): what a body gives it is
+        // judged against the candidate its instance selects (GEN-16g).
+        let candidates = self.requirement_candidates(operator, asking.temporal);
         if unreadable(public, &candidates) {
             self.solver.note_misdeclared();
             return None;

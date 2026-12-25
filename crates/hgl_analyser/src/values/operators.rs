@@ -652,6 +652,12 @@ impl<'a> Typer<'a> {
             given.retain(value_argument);
             let at = Location::new(self.env.file, name.span);
             self.report_per_instance(at);
+            // GEN-16i, condition 2: a membership may make the use known.
+            if let Some(incomplete) = &result.incomplete
+                && self.finite_domains().memberships().is_empty()
+            {
+                self.warn_incomplete(at, operator, incomplete);
+            }
             let called = self.call_required(
                 operator,
                 result,
@@ -737,7 +743,10 @@ impl<'a> Typer<'a> {
             (Form::Named, written, named),
             (untold, provisional),
         ) {
-            Settled::Deferred(ty) => return (self.unselected(given, Form::Named), ty),
+            Settled::Deferred(ty) => {
+                self.note_selected((operator, public), &given, &selected, &ty);
+                return (self.unselected(given, Form::Named), ty);
+            }
             Settled::Rejected(report) => {
                 // GEN-16: a cycle an earlier pass of the call reported
                 // is not reported again.
@@ -775,7 +784,12 @@ impl<'a> Typer<'a> {
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
-            Settled::Elsewhere | Settled::Provisional => {}
+            Settled::Provisional => {
+                if let Some(ty) = selected[0].result().cloned() {
+                    self.note_selected((operator, public), &given, &selected, &ty);
+                }
+            }
+            Settled::Elsewhere => {}
         }
         // An argument could not be tried once the function's readings
         // were used up (`REREADS`): the call is then not judged.

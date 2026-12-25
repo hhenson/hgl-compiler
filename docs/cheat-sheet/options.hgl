@@ -121,3 +121,10 @@ test your_own {
     assert scaled(3) == 6
     assert scaled{by: 3}(3) == 9
 }
+
+const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.5} b
+
+test required_options {
+    assert near(1.0, 1.25)
+    assert !near(1.0, 2.0)
+}

@@ -104,6 +104,32 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    // GEN-16i: warnings, which the text says beside each.
+    (
+        "examples.generic_operator_option",
+        &[(6, "warning/requires.incomplete")],
+    ),
+    (
+        "examples.requirement_callable",
+        &[(29, "warning/requires.unused")],
+    ),
+    ("examples.field_types", &[(29, "warning/requires.unused")]),
+    (
+        "examples.field_types_view",
+        &[(22, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_repeat",
+        &[(19, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_matches_body",
+        &[
+            (8, "warning/requires.unused"),
+            (11, "warning/requires.incomplete"),
+            (16, "warning/requires.excluded"),
+        ],
+    ),
 ];
 
 /// Examples that import another example of their own document: the

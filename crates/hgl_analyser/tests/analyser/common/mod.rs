@@ -33,7 +33,10 @@ pub fn parse_file(
         Limits::default(),
         diagnostics,
     );
-    ParsedFile::new(file, &tree)
+    let mut parsed = ParsedFile::new(file, &tree);
+    // As the driver marks them: Core's own source is not warned of.
+    parsed.compiler_supplied = name.starts_with("<core>/");
+    parsed
 }
 
 /// Include the mandatory Core module (UNIT-11) and keep front-end reports in order.
@@ -148,6 +151,23 @@ impl Checked {
     pub fn summary(&self) -> Vec<String> {
         self.findings
             .iter()
+            .map(|finding| format!("{} {} {}", finding.at, finding.code, finding.rule))
+            .collect()
+    }
+
+    /// The findings apart from the warnings of a `requires` that does not
+    /// match its body (GEN-16i): a stub of these tests often states what its
+    /// body does not use, or uses with an option the test is about.
+    /// `requirement_matches_body.rs` tests the warnings.
+    pub fn judging(&self) -> impl Iterator<Item = &Finding> {
+        self.findings
+            .iter()
+            .filter(|finding| finding.rule != "GEN-16i")
+    }
+
+    /// [`Checked::summary`] of [`Checked::judging`].
+    pub fn judged(&self) -> Vec<String> {
+        self.judging()
             .map(|finding| format!("{} {} {}", finding.at, finding.code, finding.rule))
             .collect()
     }

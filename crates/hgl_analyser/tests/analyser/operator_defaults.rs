@@ -135,7 +135,7 @@ const fn explicit() -> bool => given(false)
 const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:2:32 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -155,7 +155,7 @@ const fn accepted() -> i64 => forward(5)
 const fn rejected() -> i64 => forward(false)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:5:80 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -175,7 +175,7 @@ const fn first() -> i64 => pick(1)
 const fn second() -> i64 => pick(2)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:4:46 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -222,7 +222,7 @@ const fn explicit() -> bool => pick{fallback: false}(true)
 const fn rejected() -> bool => pick(false)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:8:32 operator/operator.no_candidate GEN-5",
             "m.hgl:9:32 operator/operator.no_candidate GEN-5",
@@ -375,7 +375,7 @@ const fn accepted() -> f64 => literal(false)
 const fn rejected() -> f64 => binding(false, 3)",
     );
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:5:99 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -392,7 +392,7 @@ impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: 3}(value)
 const fn accepted() -> i64 => forward(false)",
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(checked.judged().is_empty(), "{}", checked.report);
 }
 
 #[test]

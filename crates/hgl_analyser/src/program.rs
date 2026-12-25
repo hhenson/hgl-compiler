@@ -169,6 +169,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// What the reading of each body says of the requirements its
+    /// declaration states (GEN-16i).
+    pub(crate) requirement_uses:
+        std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found

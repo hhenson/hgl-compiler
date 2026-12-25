@@ -612,6 +612,40 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
+    /// [`Typer::note_asked`] of the one candidate `selected` for a use that
+    /// gives `ty`.
+    pub(super) fn note_selected(
+        &mut self,
+        (operator, public): (OperatorRef, &Signature),
+        given: &[Given],
+        selected: &[Chosen<'_>],
+        ty: &Type,
+    ) {
+        if let [chosen] = selected {
+            let callee = (chosen.module, chosen.declaration, &chosen.generics[..]);
+            self.note_asked((operator, public), given, (callee, ty));
+        }
+    }
+
+    /// Whether a type of the arguments `given` names a generic parameter
+    /// of `own`.
+    fn generic_operands(&self, given: &[Given], own: &[Location]) -> bool {
+        // GEN-17: a function type that reflects a pack of this declaration
+        // names it, as a generic input does.
+        let reflects_own = |ty: &Type| {
+            ty.any_part(
+                &|part| {
+                    matches!(part, Type::Function(function)
+                        if function.named_pack.as_ref().is_some_and(|pack| own.contains(&pack.at)))
+                },
+                &|_| false,
+            )
+        };
+        given
+            .iter()
+            .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
+    }
+
     /// What a call of `operator` with the arguments `given`, which asks
     /// `wanted` of its result, comes to in the body of the generic
     /// declaration being read, where which candidates admit it is not
@@ -658,27 +692,16 @@ impl<'a> Typer<'a> {
         if own.is_empty() {
             return Settled::Elsewhere;
         }
-        // GEN-17: a function type that reflects a pack of this declaration
-        // names it, as a generic input does.
-        let reflects_own = |ty: &Type| {
-            ty.any_part(
-                &|part| {
-                    matches!(part, Type::Function(function)
-                        if function.named_pack.as_ref().is_some_and(|pack| own.contains(&pack.at)))
-                },
-                &|_| false,
-            )
-        };
-        let generic_operands = given
-            .iter()
-            .any(|given| mentions(given.ty(), &own) || reflects_own(given.ty()));
-        if !generic_operands
+        if !self.generic_operands(given, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !given.iter().any(|given| {
                 self.source_constant(given.source(), None)
                     .is_ok_and(|value| value.names_one_of(&own))
             })
         {
+            if let Some(public) = program_callable(self.env.program, operator) {
+                self.note_elsewhere((operator, public), given);
+            }
             return Settled::Elsewhere;
         }
         self.report_per_instance(name);
@@ -689,7 +712,24 @@ impl<'a> Typer<'a> {
             Some(public) => self.stated_use((operator, public), given, (requested, wanted.place)),
             None => None,
         };
-        if let Some(gives) = stated {
+        if let Some((gives, incomplete)) = stated {
+            // GEN-16i, condition 2: no warning where something else in the
+            // `requires`, as a membership may, makes the use known with its
+            // options.
+            if let Some(incomplete) = incomplete {
+                let mark = self.mark();
+                let known = self.select_as_listed(
+                    operator,
+                    given,
+                    (wanted, requested, operator_generics),
+                    (form, at, name),
+                    (untold, None),
+                );
+                self.take_back(mark, false);
+                if !matches!(known, Settled::Deferred(_)) {
+                    self.warn_incomplete(name, operator, &incomplete);
+                }
+            }
             self.results.record_selection(Selecting {
                 at,
                 name,
@@ -708,6 +748,28 @@ impl<'a> Typer<'a> {
             });
             return Settled::Deferred(gives);
         }
+        self.select_as_listed(
+            operator,
+            given,
+            (wanted, requested, operator_generics),
+            (form, at, name),
+            (untold, provisional),
+        )
+    }
+
+    /// [`Typer::select_per_instance`] for a call that names a generic
+    /// parameter of the declaration, by what its `requires` states beside
+    /// named operator requirements.
+    fn select_as_listed(
+        &mut self,
+        operator: OperatorRef,
+        given: &[Given],
+        (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        (form, at, name): (Form, Location, Location),
+        (untold, provisional): (bool, Option<&mut Chosen<'a>>),
+    ) -> Settled {
+        let own: Vec<_> = self.env.generic_locations();
+        let generic_operands = self.generic_operands(given, &own);
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
@@ -1100,6 +1162,7 @@ impl<'a> Typer<'a> {
             result,
             operands,
             places,
+            incomplete: _,
         } = required;
         let public = match &self.env.program.modules[operator.module].details[operator.declaration]
         {

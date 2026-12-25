@@ -418,8 +418,11 @@ fn cores_append_and_extend_take_a_place() {
 /// takes, and each candidate says which of its own is `var`. The mark
 /// takes no part in selecting a candidate (GEN-5): a call of an
 /// operator is resolved as any other, and the candidate it resolves to
-/// says which of its arguments are places." GEN-16: "A candidate that
-/// marks a parameter `var` (FN-15) answers no requirement".
+/// says which of its arguments are places." GEN-16b, condition 3: "A
+/// requirement gives no connection, so a `var` mark drops no value
+/// candidate", and GEN-16g: "A body is still checked against the candidate
+/// its instance selects (GEN-7, I2): where that one marks a parameter
+/// `var`, the argument given is a place".
 #[test]
 fn a_value_candidate_says_which_of_its_arguments_are_places() {
     let checked = module(concat!(
@@ -447,9 +450,9 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
         "impl fn tick(var value: i64) -> i64 {\n",
         "    when { return value }\n",
         "}\n",
-        // Line 23: a requirement supplies types, and no place.
-        "const fn filled<C>(values: C) -> i64 requires push(C, i64) { return 1 }\n",
-        "const fn asks() -> i64 => filled([1])\n",
+        // Line 23: the requirement holds, and the body gives a place.
+        "const fn filled<C>(values: C) -> C requires push(C, i64) { var c = values; push(c, 1); return c }\n",
+        "const fn asks() -> list<i64> => filled([1])\n",
         // Line 25: a `var` parameter is always given, though its type
         // is written `T?`: the candidate is selected, and then asks for
         // it.
@@ -469,8 +472,26 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
             "m.hgl:15:10 name/binding.immutable FN-15",
             "m.hgl:18:18 function-kind/parameter.var FN-15",
             "m.hgl:20:14 function-kind/parameter.var FN-15",
-            "m.hgl:24:27 constraint/requires.unmet GEN-3",
             "m.hgl:30:5 type/argument.missing FN-15",
         ]
     );
+}
+
+/// GEN-16b, condition 3, and GEN-16g, condition 3: the requirement holds
+/// though the candidate takes a place, and the body that gives none is
+/// rejected in its instance, at the call that made it.
+#[test]
+fn a_required_candidate_is_given_a_place_in_each_instance() {
+    let checked = module(concat!(
+        "operator push<C, V>(values: C, item: V)\n",
+        "impl const fn push(var values: list<i64>, item: i64) { append(values, item) }\n",
+        "impl const fn push(values: str, item: i64) { print(values) }\n",
+        "const fn filled<C>(values: C) -> i64 requires push(C, i64) {\n",
+        "    push(values, 1)\n",
+        "    return 1\n",
+        "}\n",
+        "const fn text() -> i64 => filled(\"a\")\n",
+        "const fn numbers() -> i64 => filled([1])\n",
+    ));
+    assert_eq!(checked.summary(), [""]);
 }

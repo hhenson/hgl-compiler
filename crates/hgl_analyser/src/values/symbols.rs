@@ -1758,10 +1758,16 @@ impl<'a> Typer<'a> {
                     } else {
                         ty
                     };
+                    self.note_selected((operator, public), &given, &selected, &ty);
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
-                Settled::Provisional => untold = false,
+                Settled::Provisional => {
+                    untold = false;
+                    if let Some(ty) = selected[0].result().cloned() {
+                        self.note_selected((operator, public), &given, &selected, &ty);
+                    }
+                }
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")

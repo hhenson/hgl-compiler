@@ -2226,7 +2226,7 @@ fn a_graphs_requirement_takes_a_temporal_candidate() {
         "fn unstated<T>(a: T) -> T => held(a)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:18:30 operator/operator.no_candidate GEN-5"]
     );
 }
@@ -2551,8 +2551,7 @@ fn a_function_comparison_requirement_does_not_read_operands() {
     ));
     assert_eq!(
         checked
-            .findings
-            .iter()
+            .judging()
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         ["constraint/requires.unmet", "constraint/requires.unmet"],
@@ -2835,7 +2834,7 @@ fn a_call_in_a_generic_body_is_answered_by_what_the_body_states() {
         "const fn shown<T>(value: T) -> str requires show(T) -> str => show(value)\n",
         "const fn whatever<U>(value: U) -> str => shown(value)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.judged(), NONE);
     assert_eq!(answers(&checked, "outer"), ["stated 1"]);
     assert_eq!(answers(&checked, "top"), ["neg_(i64), fuse(i64, i64)"]);
     assert_eq!(answers(&checked, "whatever"), ["show(T)"]);
@@ -2884,7 +2883,7 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
         "fn wired(a: f64, b: f64) -> f64 => identity_sum(a, b)\n",
         "fn texts(a: str, b: str) -> str => identity_sum(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.judged(), NONE);
     assert_eq!(answers(&checked, "identity_sum"), ["none"]);
     // TYPE-9: `atomic<f64>` normalizes to `f64` before matching, and a `str`'s
     // to `str`. So core's candidate for an `atomic<L>` takes both, and is more
@@ -3144,7 +3143,7 @@ fn a_call_checks_each_type_its_pack_requires() {
         "const fn empty_condition() -> i64 => needs_judgment()\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:11:28 constraint/requires.unmet GEN-3",
             "m.hgl:12:34 constraint/requires.unmet GEN-3",
@@ -3224,10 +3223,11 @@ fn an_application_that_does_not_meet_a_structs_requires_is_rejected() {
 }
 
 /// GEN-7: "A generic body is checked under its stated requirements". A
-/// call there whose types name the body's own generic parameter meets a
-/// named operator requirement where the body states it, and does not
-/// where it states none. A membership the body does not state is not
-/// known to hold either, and the call rejects where the body is declared
+/// call there whose types name the body's own generic parameter leaves a
+/// named operator requirement of its callee to each instance, whether or
+/// not the body states it (GEN-7c, condition 6). A membership the body does
+/// not state is not known to hold, and the call rejects where the body is
+/// declared
 /// (GEN-7: "It is judged once, where it is declared, by what its
 /// `requires` states"; hhenson/hgl_spec#144).
 #[test]
@@ -3242,7 +3242,8 @@ fn a_call_in_a_generic_body_meets_what_the_body_states() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:40 constraint/requires.unmet GEN-7",
+            // GEN-16i: `stated` states what `twice` uses.
+            "m.hgl:4:44 warning/requires.unused GEN-16i",
             "m.hgl:6:38 constraint/requires.unmet GEN-7",
         ]
     );
