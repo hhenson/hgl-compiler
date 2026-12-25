@@ -279,7 +279,7 @@ impl<'a> Typer<'a> {
                 written.iter().map(|(key, node, _)| (key, node)),
                 &mut explicit,
             );
-        written.extend(values_after_name(public, &sources));
+        written.extend(values_after_name(public, &sources, &explicit));
         if replay.is_some() && named_generics {
             let map: Vec<_> = self
                 .env
@@ -2352,22 +2352,28 @@ fn with_operator_packs(
 
 /// GEN-8c: the values a call writes after the operator's name, each as the
 /// argument that gives it by name. A candidate then takes either spelling
-/// before its own default (GEN-8d).
+/// before its own default (GEN-8d). `read` is what each came to: one that
+/// is no value of its parameter was reported where it is written (ERR-9).
 fn values_after_name(
     public: &Signature,
     sources: &[Option<super::Written<'_>>],
+    read: &[Option<Argument>],
 ) -> Vec<(Key, SourceUse, Option<Expr>)> {
     public
         .written_generics()
         .into_iter()
-        .map(|index| &public.generics[index])
         // A pack takes every argument written from its place on (GEN-8b).
-        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .take_while(|&index| !matches!(public.generics[index].kind, GenericKind::Pack { .. }))
         .zip(sources)
-        .filter(|(generic, _)| matches!(generic.kind, GenericKind::Value(_)))
-        .filter_map(|(generic, source)| {
+        .filter(|(index, _)| {
+            matches!(public.generics[*index].kind, GenericKind::Value(_))
+                && matches!(&read[*index], Some(Argument::Constant(constant))
+                    if !matches!(constant.value, ConstantValue::Unknown))
+        })
+        .filter_map(|(index, source)| {
             let node = (*source)?.retain();
-            Some((Key::Generic(generic.name.clone()), node, None))
+            let name = public.generics[index].name.clone();
+            Some((Key::Generic(name), node, None))
         })
         .collect()
 }

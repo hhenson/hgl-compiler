@@ -181,6 +181,14 @@ impl const fn cost<const rate: i64>(spools: any) -> i64 requires rate == 4 => 4\
         checked.summary(),
         ["m.hgl:5:45 name/argument.duplicate EXPR-2"]
     );
+    // One that is no value of its type is reported once, where it is written.
+    let checked = module(
+        "operator cost<const rate: i64>(spools: i64) -> i64
+impl const fn cost<const rate: i64 = 11>(spools: i64) -> i64 => spools * rate
+const fn mistyped() -> i64 => cost<\"a\">(5)",
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
 }
 
 /// EXPR-5, GEN-8 (#974, the owner's ruling of 27 November 2026): a generic
