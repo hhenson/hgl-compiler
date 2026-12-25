@@ -259,6 +259,9 @@ impl<'a> Typer<'a> {
         }
         let requirements = if type_packs.is_empty() {
             self.answers(module, declaration, &generics)
+        } else if tested && self.results.diagnostics.len() == reported {
+            // GEN-10, GEN-16: beside a type pack, once its types are settled.
+            self.scalar_answers((module, declaration), &generics, &type_packs)
         } else {
             Vec::new()
         };

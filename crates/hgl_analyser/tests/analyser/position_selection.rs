@@ -231,3 +231,160 @@ const fn run_it() -> str => show(["{}", "b"])
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// A core whose `at_position` takes a position of any type, and whose
+/// `under` gives each entry through it at `"x"`.
+const KEYED_CORE: &str = concat!(
+    "module core\n",
+    "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+    "export operator under<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
+    "impl fn under<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>\n",
+    "    f(...{for arg in arg_keys(Ps): if arg in arg_keys(As) { at_position<Ps[arg]>(args[arg], \"x\") }})\n",
+);
+
+/// MAP-2, FN-17 (#2719): a whole argument, a function included, reads no
+/// entry, so a map by key selects it under its `str` key.
+#[test]
+fn a_whole_argument_is_selected_under_a_key() {
+    let checked = check(&[
+        ("core.hgl", KEYED_CORE),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn kept(member: i64, other: i64) -> i64 => member\n",
+                "fn stepped(member: i64, step: fn(i64) -> i64) -> i64 => step(member)\n",
+                "fn twice(x: i64) -> i64 => x\n",
+                "fn values() -> i64 => under(kept, 1, 2)\n",
+                "fn function() -> i64 => under(stepped, 1, twice)\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// MAP-2 (#2719): a split `list<P, N>` is read at an `i64`, whatever type
+/// core declares for the position. A whole argument is still held to a
+/// position declared `i64`.
+#[test]
+fn a_position_of_another_type_is_rejected() {
+    let split = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+            "fn entry(items: list<i64, 2>) -> i64 => at_position<i64>(items, 1)\n",
+            "fn keyed(items: list<i64, 2>) -> i64 => at_position<i64>(items, \"x\")\n",
+        ),
+    )]);
+    assert_eq!(
+        split.summary(),
+        ["core.hgl:4:65 type/type.mismatch EXPR-5"],
+        "{}",
+        split.report
+    );
+    let declared = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A>(arg: A, const at: i64) -> P\n",
+            "fn entry(item: i64) -> i64 => at_position<i64>(item, 1)\n",
+            "fn keyed(item: i64) -> i64 => at_position<i64>(item, \"x\")\n",
+        ),
+    )]);
+    assert_eq!(
+        declared.summary(),
+        ["core.hgl:4:54 type/type.mismatch EXPR-5"],
+        "{}",
+        declared.report
+    );
+}
+
+/// MAP-2, GEN-2 (#2719): a whole argument's generic `at` takes a key whose
+/// type is known. A `null`, an empty list and a function are none, by
+/// position or by name: the call is reported, not selected.
+#[test]
+fn a_position_of_no_known_type_is_rejected() {
+    let checked = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+            "const fn twice(x: i64) -> i64 => x * 2\n",
+            "fn known(item: i64) -> i64 => at_position<i64>(item, [1])\n",
+            "fn nothing(item: i64) -> i64 => at_position<i64>(item, null)\n",
+            "fn empty(item: i64) -> i64 => at_position<i64>(item, [])\n",
+            "fn named(item: i64) -> i64 => at_position<i64>(at: null, arg: item)\n",
+            "fn function(item: i64) -> i64 => at_position<i64>(item, twice)\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "core.hgl:5:33 operator/operator.no_candidate GEN-5",
+            "core.hgl:6:31 operator/operator.no_candidate GEN-5",
+            "core.hgl:7:31 operator/operator.no_candidate GEN-5",
+            "core.hgl:8:57 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report
+    );
+    // A candidate that takes any position does not let one through.
+    let implemented = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+            "impl fn at_position<P, I>(arg: P, at: I) -> P => arg\n",
+            "fn nothing(item: i64) -> i64 => at_position<i64>(item, null)\n",
+            "fn empty(item: i64) -> i64 => at_position<i64>(item, [])\n",
+        ),
+    )]);
+    assert_eq!(
+        implemented.summary(),
+        [
+            "core.hgl:4:33 operator/operator.no_candidate GEN-5",
+            "core.hgl:5:31 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        implemented.report
+    );
+}
+
+/// GEN-2, GEN-8 (#2719): a whole argument's `at` is held to the type core
+/// declares, with the generic arguments the call writes in place: a
+/// `list<I>` takes a list alone, and a written `i64?` types a `null`.
+#[test]
+fn a_whole_argument_s_position_is_held_to_its_declared_type() {
+    let compound = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: list<I>) -> P\n",
+            "fn listed(item: i64) -> i64 => at_position<i64>(item, [1, 2])\n",
+            "fn single(item: i64) -> i64 => at_position<i64>(item, 1)\n",
+        ),
+    )]);
+    assert_eq!(
+        compound.summary(),
+        ["core.hgl:4:32 operator/operator.no_candidate GEN-5"],
+        "{}",
+        compound.report
+    );
+    let written = check(&[(
+        "core.hgl",
+        concat!(
+            "module core\n",
+            "operator at_position<P, A, I>(arg: A, at: I) -> P\n",
+            "fn nullable(item: i64) -> i64 => at_position<i64, i64, i64?>(item, null)\n",
+            "fn widened(item: i64) -> i64 => at_position<i64, i64, f64>(item, 1)\n",
+            "fn other(item: i64) -> i64 => at_position<i64, i64, str>(item, 1)\n",
+        ),
+    )]);
+    assert_eq!(
+        written.summary(),
+        ["core.hgl:5:64 type/type.mismatch EXPR-5"],
+        "{}",
+        written.report
+    );
+}

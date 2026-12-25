@@ -41,6 +41,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/generator.h>
 #include <hglrt/keyed.h>
+#include <hglrt/key_forwards.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/list_endpoints.h>

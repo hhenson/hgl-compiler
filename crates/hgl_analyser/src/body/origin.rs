@@ -117,7 +117,7 @@ written_forms! {
         DeltaConstructor = DeltaConstructor, TypeCall = TypeCall, TypeOf = TypeOfExpr,
         Fn = FnExpr, LambdaParam = LambdaParam, If = IfExpr, Eval = EvalExpr,
         Run = RunExpr, Block = Block, Call = CallExpr, Index = IndexExpr,
-        Member = MemberExpr, Unary = UnaryExpr, Binary = BinaryExpr,
+        Member = MemberExpr, Unary = UnaryExpr, Binary = BinaryExpr, Is = IsExpr,
         OperatorConfig = OperatorConfig, ConfigArg = ConfigArg, ArgList = ArgList,
         Arg = Arg, PackSpreadArg = PackSpreadArg,
         LocalDecl = LocalDecl, Assign = AssignStmt, Return = ReturnStmt,

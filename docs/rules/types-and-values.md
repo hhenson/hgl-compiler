@@ -56,6 +56,7 @@ analyser: partial
 lowering: partial
 
 - Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -64,7 +65,12 @@ hgraph: partial
   generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
-- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
+- Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
+  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
+  with hgraph as an atomic value and converting `atomic<Child>` connections with
+  `hglrt::atomic_parent` (#2778 part 1).
+- Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
+  structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -224,7 +230,7 @@ analyser: partial
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
-- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -308,7 +314,11 @@ hgraph: partial
   struct connection whose field is a `TS<Optional<Order>>` child, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
-- Left: Reports abstract temporal structs, structs with unsupported generic value
+- Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
+  a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
+  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
+  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+- Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a
   bundled list's or window's element,
@@ -443,7 +453,7 @@ parser: done
 
 - `endpoint<T>` is a type of one argument; `ref` starts no type, so `ref<f64>`, `list<ref<f64>>` and `ref<ref<f64>>` are syntax errors
 
-analyser: done
+analyser: partial
 
 - Native value declarations accept an endpoint as the element of a positional or named endpoint pack under FN-8. Endpoint types in ordinary storage and results reject.
 
@@ -453,6 +463,8 @@ analyser: done
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
+- A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
+- Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
 
 lowering: partial
 

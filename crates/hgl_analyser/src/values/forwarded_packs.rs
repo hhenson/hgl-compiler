@@ -50,7 +50,7 @@ pub(crate) fn defer_pack_branch_reports(
         let found: Vec<_> = file
             .items
             .iter()
-            .flat_map(|&owner| super::pack_key_branches(store, owner))
+            .flat_map(|&owner| super::selected_branches(program, owner))
             .map(|branch| (store.origin(branch).span, branch))
             .collect();
         if !found.is_empty() {

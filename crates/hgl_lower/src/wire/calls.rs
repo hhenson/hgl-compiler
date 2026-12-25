@@ -232,6 +232,17 @@ impl Builder<'_, '_> {
                         );
                     }
                 }
+                if held.widened.contains(&position) {
+                    of = self.push(
+                        value.at,
+                        Wired::View {
+                            of: Ok(of),
+                            ty: parameter.ty.clone(),
+                        },
+                        &parameter.ty,
+                        false,
+                    );
+                }
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))
@@ -249,6 +260,26 @@ impl Builder<'_, '_> {
                         ty: Type::Signal,
                     },
                     &Type::Signal,
+                    false,
+                ));
+            }
+            // TYPE-3, TYPE-9: a held input of `atomic<Child>` (as in `map` or
+            // `capture`) given to an `atomic<Parent>` parameter converts each
+            // whole publication to the parent struct.
+            if given.is_some()
+                && !parameter.constant
+                && reading.is_none()
+                && Self::widens_atomic_struct(&value.ty, &parameter.ty)
+                && let Ok(of) = from
+            {
+                let target = parameter.ty.omission_removed();
+                from = Ok(self.push(
+                    value.at,
+                    Wired::View {
+                        of: Ok(of),
+                        ty: target.clone(),
+                    },
+                    target,
                     false,
                 ));
             }
