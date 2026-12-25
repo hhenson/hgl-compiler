@@ -44,7 +44,7 @@ Row row_of(std::size_t size) {
 
 /// The slice of a list as core's loop makes it. A position outside the row would fail.
 Row taken(const Row& row, End begin, End end, i64 step, ClosedEnds closed = ClosedEnds::begin) {
-    const auto [first, count] = hglrt::fn_slice_walk(row, begin, end, step, closed);
+    const auto [first, count] = hglrt::fn_slice_walk(row, step, closed, begin, end);
     Row out;
     for (i64 k = 0; k < count; ++k) {
         out.push_back(row.at(static_cast<std::size_t>(first + k * step)));
@@ -179,12 +179,12 @@ TEST_CASE("a slice of a list takes what the specification's examples show (EXPR-
 
 TEST_CASE("the first position and the count of an empty slice are 0") {
     using Walk = std::tuple<i64, i64>;
-    CHECK(hglrt::fn_slice_walk(row_of(6), 3, 1, 1, ClosedEnds::begin) == Walk{0, 0});
-    CHECK(hglrt::fn_slice_walk(row_of(6), 3, 3, 1, ClosedEnds::end) == Walk{0, 0});
-    CHECK(hglrt::fn_slice_walk(row_of(6), 99, none, 1, ClosedEnds::begin) == Walk{0, 0});
-    CHECK(hglrt::fn_slice_walk(Row{}, none, none, -1, ClosedEnds::both) == Walk{0, 0});
+    CHECK(hglrt::fn_slice_walk(row_of(6), 1, ClosedEnds::begin, 3, 1) == Walk{0, 0});
+    CHECK(hglrt::fn_slice_walk(row_of(6), 1, ClosedEnds::end, 3, 3) == Walk{0, 0});
+    CHECK(hglrt::fn_slice_walk(row_of(6), 1, ClosedEnds::begin, 99, none) == Walk{0, 0});
+    CHECK(hglrt::fn_slice_walk(Row{}, -1, ClosedEnds::both, none, none) == Walk{0, 0});
     // A fixed-size list has the walk of any other (TYPE-10).
-    CHECK(hglrt::fn_slice_walk(std::array<i64, 3>{1, 2, 3}, none, none, -2, ClosedEnds::begin) == Walk{2, 2});
+    CHECK(hglrt::fn_slice_walk(std::array<i64, 3>{1, 2, 3}, -2, ClosedEnds::begin, none, none) == Walk{2, 2});
 }
 
 TEST_CASE("every slice takes what Python's takes (EXPR-35, conditions 2 and 3)") {
@@ -234,8 +234,8 @@ TEST_CASE("the smallest and the largest i64 are ends and steps (EXPR-35, conditi
     CHECK(taken(row, none, none, least) == Row{15});
     CHECK(taken(row, 2, none, least) == Row{12});
     CHECK(taken(row, 2, none, most, ClosedEnds::end).empty());
-    CHECK(hglrt::fn_slice_str("aé€", none, none, least, ClosedEnds::begin) == "€");
-    CHECK(hglrt::fn_slice_bytes(bytes{"PING"}, most, least, least, ClosedEnds::begin) == bytes{"G"});
+    CHECK(hglrt::fn_slice_str("aé€", least, ClosedEnds::begin, none, none) == "€");
+    CHECK(hglrt::fn_slice_bytes(bytes{"PING"}, least, ClosedEnds::begin, most, least) == bytes{"G"});
 }
 
 TEST_CASE("a step of 0 fails, of an empty row too (EXPR-35, condition 4)") {
@@ -245,21 +245,21 @@ TEST_CASE("a step of 0 fails, of an empty row too (EXPR-35, condition 4)") {
             const str text{text_of(row)};
             const bytes data{std::string{text_of(row)}};
             const auto where = std::source_location::current();
-            check_step_fails([&] { (void)hglrt::fn_slice_walk(row, none, none, 0, closed, where); }, where.line());
-            check_step_fails([&] { (void)hglrt::fn_slice_str(text, none, none, 0, closed, where); }, where.line());
-            check_step_fails([&] { (void)hglrt::fn_slice_bytes(data, 1, 1, 0, closed, where); }, where.line());
+            check_step_fails([&] { (void)hglrt::fn_slice_walk(row, 0, closed, none, none, where); }, where.line());
+            check_step_fails([&] { (void)hglrt::fn_slice_str(text, 0, closed, none, none, where); }, where.line());
+            check_step_fails([&] { (void)hglrt::fn_slice_bytes(data, 0, closed, 1, 1, where); }, where.line());
         }
     }
     // Left out, the place is the caller's.
     constexpr unsigned line = __LINE__ + 1;
-    check_step_fails([] { (void)hglrt::fn_slice_walk(Row{}, none, none, 0, ClosedEnds::begin); }, line);
-    check_step_fails([] { (void)hglrt::fn_slice_str("", none, none, 0, ClosedEnds::begin); }, line + 1);
-    check_step_fails([] { (void)hglrt::fn_slice_bytes(bytes{}, none, none, 0, ClosedEnds::begin); }, line + 2);
+    check_step_fails([] { (void)hglrt::fn_slice_walk(Row{}, 0, ClosedEnds::begin, none, none); }, line);
+    check_step_fails([] { (void)hglrt::fn_slice_str("", 0, ClosedEnds::begin, none, none); }, line + 1);
+    check_step_fails([] { (void)hglrt::fn_slice_bytes(bytes{}, 0, ClosedEnds::begin, none, none); }, line + 2);
 }
 
 TEST_CASE("a position in a text counts characters (EXPR-35)") {
     const auto slice = [](const char* text, End begin, End end, i64 step = 1) {
-        return hglrt::fn_slice_str(text, begin, end, step, ClosedEnds::begin);
+        return hglrt::fn_slice_str(text, step, ClosedEnds::begin, begin, end);
     };
     CHECK(slice("abcdef", 2, 5) == "cde");
     CHECK(slice("abcdef", -2, none) == "ef");
@@ -270,19 +270,19 @@ TEST_CASE("a position in a text counts characters (EXPR-35)") {
     CHECK(slice("a€😀b", none, none, 2) == "a😀");
     CHECK(slice("", none, none, -1).empty());
     // A zero octet is a character as any other.
-    CHECK(hglrt::fn_slice_str(str{"a\0b", 3}, none, none, -1, ClosedEnds::begin) == str{"b\0a", 3});
+    CHECK(hglrt::fn_slice_str(str{"a\0b", 3}, -1, ClosedEnds::begin, none, none) == str{"b\0a", 3});
 }
 
 TEST_CASE("a text and a bytes are sliced as a list of their elements is") {
     for (const ClosedEnds closed : all_closed) {
         const auto same = [closed](const Row& row, End begin, End end, i64 step) {
             const Row part = taken(row, begin, end, step, closed);
-            REQUIRE(hglrt::fn_slice_str(str{text_of(row)}, begin, end, step, closed) == text_of(part));
+            REQUIRE(hglrt::fn_slice_str(str{text_of(row)}, step, closed, begin, end) == text_of(part));
             const std::string octets(row.begin(), row.end());
             const std::string wanted(part.begin(), part.end());
             // Text of one byte to a character has a way of its own.
-            REQUIRE(hglrt::fn_slice_str(str{octets}, begin, end, step, closed) == wanted);
-            REQUIRE(hglrt::fn_slice_bytes(bytes{std::string{octets}}, begin, end, step, closed) ==
+            REQUIRE(hglrt::fn_slice_str(str{octets}, step, closed, begin, end) == wanted);
+            REQUIRE(hglrt::fn_slice_bytes(bytes{std::string{octets}}, step, closed, begin, end) ==
                     bytes{std::string{wanted}});
             return part;
         };
@@ -309,7 +309,7 @@ TEST_CASE("a slice of a bytes in several blocks takes the octets across them") {
                 for (const i64 value : taken(positions, begin, end, step)) {
                     wanted.push_back(octets[static_cast<std::size_t>(value - 10)]);
                 }
-                REQUIRE(hglrt::fn_slice_bytes(data, begin, end, step, ClosedEnds::begin).text() == wanted);
+                REQUIRE(hglrt::fn_slice_bytes(data, step, ClosedEnds::begin, begin, end).text() == wanted);
             }
         }
     }
@@ -322,7 +322,7 @@ TEST_CASE("a slice of a bytes shares its blocks, but for a short end of one (hgl
     const auto whole = blocks_of(data);
     REQUIRE(whole.size() == 2);
     const auto slice = [&](End begin, End end, i64 step = 1) {
-        return hglrt::fn_slice_bytes(data, begin, end, step, ClosedEnds::begin);
+        return hglrt::fn_slice_bytes(data, step, ClosedEnds::begin, begin, end);
     };
     SUBCASE("all of it") {
         const bytes part = slice(none, none);

@@ -43,8 +43,8 @@ std::size_t backward(std::string_view text, std::size_t at, std::uint64_t count)
 
 } // namespace
 
-detail::slice_positions detail::walk_of(std::size_t size, std::optional<i64> begin, std::optional<i64> end, i64 step,
-                                        ClosedEnds closed, std::source_location where) {
+detail::slice_positions detail::walk_of(std::size_t size, i64 step, ClosedEnds closed, std::optional<i64> begin,
+                                        std::optional<i64> end, std::source_location where) {
     if (step == 0) {
         fail(codes::out_of_range, "the step of a slice is 0", where);
     }
@@ -97,11 +97,11 @@ detail::slice_positions detail::walk_of(std::size_t size, std::optional<i64> beg
     return {first, count};
 }
 
-str fn_slice_str(const str& text, std::optional<i64> begin, std::optional<i64> end, i64 step, ClosedEnds closed,
+str fn_slice_str(const str& text, i64 step, ClosedEnds closed, std::optional<i64> begin, std::optional<i64> end,
                  std::source_location where) {
     const std::string_view octets{text};
     const auto size = static_cast<std::size_t>(len_str(octets, where));
-    const detail::slice_positions taken = detail::walk_of(size, begin, end, step, closed, where);
+    const detail::slice_positions taken = detail::walk_of(size, step, closed, begin, end, where);
     if (taken.count == 0) {
         return str{};
     }
@@ -135,9 +135,9 @@ str fn_slice_str(const str& text, std::optional<i64> begin, std::optional<i64> e
     return out;
 }
 
-bytes fn_slice_bytes(const bytes& data, std::optional<i64> begin, std::optional<i64> end, i64 step, ClosedEnds closed,
+bytes fn_slice_bytes(const bytes& data, i64 step, ClosedEnds closed, std::optional<i64> begin, std::optional<i64> end,
                      std::source_location where) {
-    const detail::slice_positions taken = detail::walk_of(data.size(), begin, end, step, closed, where);
+    const detail::slice_positions taken = detail::walk_of(data.size(), step, closed, begin, end, where);
     const auto first = static_cast<std::size_t>(taken.first);
     const auto count = static_cast<std::size_t>(taken.count);
     if (step == 1 || count <= 1) {
