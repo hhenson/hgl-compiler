@@ -370,11 +370,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.requires_parent",
-        "GEN-3e: `requires T is Shape` (#2773)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_nullable_fits",
         "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
     ),

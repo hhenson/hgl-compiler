@@ -929,7 +929,7 @@ fn an_open_result_callback_tests_its_requires_before_its_parts() {
             "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
         ),
     ));
-    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    assert_eq!(declared.judged(), NONE, "{}", declared.report);
 }
 
 /// GEN-17, OPS-2: a callback read against a reflected template waits
