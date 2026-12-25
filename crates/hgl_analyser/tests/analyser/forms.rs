@@ -1483,3 +1483,57 @@ fn a_configured_call_of_an_if_is_judged() {
         checked.report
     );
 }
+
+/// EXPR-35: a slice parses and has no type yet (#2936). Each is reported
+/// once, wherever it stands, and what it holds is still resolved.
+#[test]
+fn a_slice_is_reported_as_unsupported() {
+    let checked = module(concat!(
+        "const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n",
+        "const fn turned(xs: list<i64>) -> list<i64> => xs[::-1][1:3]\n",
+        "const fn every(xs: list<i64>, a: i64) -> list<i64> {\n",
+        "    let some = xs[a::lost]\n",
+        "    return some\n",
+        "}\n",
+        "fn last(xs: list<i64, 3>) -> list<i64, 2> => xs[-2:]\n",
+        "test slices {\n",
+        "    assert [1, 2, 3][1:3] == [2, 3]\n",
+        "}\n",
+    ));
+    let slice = |at: &str| format!("m.hgl:{at} local:type/slice.unsupported EXPR-35");
+    assert_eq!(
+        checked.summary(),
+        [
+            slice("2:35"),
+            slice("2:60"),
+            slice("3:48"),
+            slice("3:48"),
+            slice("5:16"),
+            "m.hgl:5:22 name/name.unknown UNIT-10".to_string(),
+            slice("8:46"),
+            slice("10:12"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-35, condition 7: an assignment to a slice is the parser's to
+/// report, and nothing is said of it a second time.
+#[test]
+fn an_assignment_to_a_slice_is_reported_once() {
+    let text = concat!(
+        "module m\n",
+        "const fn f(var xs: list<i64>, ys: list<i64>) -> list<i64> {\n",
+        "    xs[1:3] = ys\n",
+        "    return xs\n",
+        "}\n",
+    );
+    let checked = check_broken(&[("m.hgl", text)]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:9 parse/syntax.expected_token EXPR-35"],
+        "{}",
+        checked.report
+    );
+}
