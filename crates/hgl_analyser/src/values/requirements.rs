@@ -2712,22 +2712,22 @@ impl<'a> Typer<'a> {
             if !supplied {
                 continue;
             }
-            // GEN-5: "Match candidates against the requested output
-            // before inputs". Of two requirements supplied alike, the
-            // one whose arrow gives what the call's place expects is
-            // the call: under `convert(T) -> i64 && convert(T) -> f64`
-            // a place that expects an `f64` takes the second.
-            let gives = match (wanted, requirement.result.as_ref().or(asks.as_ref())) {
-                (Some(wanted), Some(result)) => self.admits(wanted, result),
-                _ => true,
-            };
             // What the call gives: what its arrow states, or where it
             // states none what the operator's defaults make its result, or
             // what the operator declares for the types supplied.
             let result = requirement
                 .result
                 .or(asks)
-                .or_else(|| self.declared_result(public, &requirement.operands));
+                .or_else(|| declared_result(public, &requirement.operands));
+            // GEN-5: "Match candidates against the requested output
+            // before inputs". Of two requirements supplied alike, the
+            // one that gives what the call's place expects is the
+            // call: under `convert(T) -> i64 && convert(T) -> f64`
+            // a place that expects an `f64` takes the second.
+            let gives = match (wanted, result.as_ref()) {
+                (Some(wanted), Some(result)) => self.admits(wanted, result),
+                _ => true,
+            };
             let required = Required {
                 index: requirement.index,
                 result,
@@ -2743,36 +2743,74 @@ impl<'a> Typer<'a> {
         }
         first
     }
+}
 
-    /// GEN-6d, GEN-16: the result the operator's declaration gives for
-    /// the types `operands` a requirement supplies, which every candidate
-    /// gives: the `list<T>` of `listed<V>(value: V) -> list<V>` under
-    /// `requires listed(T)`. `None` where they do not decide it, as the
-    /// `R` of `shown<V, R>(value: V) -> R`.
-    fn declared_result(&self, public: &Signature, operands: &[Type]) -> Option<Type> {
-        let result = public.result.as_ref()?;
-        let mut found = vec![None; public.generics.len()];
-        let supplied = requirement_inputs(public, operands);
-        self.infer_operator_inputs(public, &mut found, &supplied);
-        let decided: Vec<(Location, &Argument)> = public
-            .generics
-            .iter()
-            .zip(&found)
-            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-            .collect();
-        let undecided: Vec<Location> = public
-            .generics
-            .iter()
-            .zip(&found)
-            .filter(|(_, argument)| argument.is_none())
-            .map(|(generic, _)| generic.at)
-            .collect();
-        if mentions(result, &undecided) {
-            return None;
-        }
-        let given = substitute_within(result, &decided);
-        whole(&given).then_some(given)
+/// GEN-6d, GEN-16: the result that every candidate which meets a
+/// requirement supplied with the types `operands` gives, as the operator
+/// declares it: the `Point` of `as_point<T>(value: T) -> Point`, and the
+/// `T` of `first<V>(items: list<V>) -> V` under `requires first(list<T>)`.
+///
+/// `None` where candidates may differ, and each instance tells (GEN-7g):
+///
+/// - A declared `R?` or `result<R, error>`, for which one may give an R.
+/// - One that names a generic no operand decides, or decides only where
+///   the operand may be widened (GEN-16c): under `requires listed(T)` a
+///   `listed<V>(value: V) -> list<V>` may have a candidate that takes a
+///   `T?`, or a struct that `T` inherits from, and gives a list of those.
+fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
+    let result = public.result.as_ref()?;
+    if matches!(result, Type::Nullable(_) | Type::Result { .. }) {
+        return None;
     }
+    if let Some(result) = determined_public_result(public) {
+        return Some(result);
+    }
+    // What stands within one of these is not widened.
+    let exact: Vec<(&Type, &Type)> = public
+        .parameters
+        .iter()
+        .zip(requirement_inputs(public, operands))
+        .filter_map(|(parameter, operand)| Some((&parameter.ty, operand?)))
+        .filter(|(pattern, _)| {
+            matches!(
+                pattern,
+                Type::List { .. }
+                    | Type::Set(_)
+                    | Type::Dict { .. }
+                    | Type::Tuple(_)
+                    | Type::Named { .. }
+            )
+        })
+        .collect();
+    let mut found = vec![None; public.generics.len()];
+    for (pattern, operand) in &exact {
+        super::unification::infer(pattern, operand, &public.generics, &mut found);
+    }
+    let decided: Vec<(Location, &Argument)> = public
+        .generics
+        .iter()
+        .zip(&found)
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+        .collect();
+    // A size or a pack, and a type nothing above decides, is left open.
+    let open: Vec<Location> = public
+        .generics
+        .iter()
+        .zip(&found)
+        .filter(|(generic, argument)| {
+            !matches!(argument, Some(Argument::Type(_)))
+                || matches!(generic.kind, GenericKind::Pack { .. })
+        })
+        .map(|(generic, _)| generic.at)
+        .collect();
+    let agrees = exact.iter().all(|(pattern, operand)| {
+        same_type(&substitute_within(pattern, &decided), operand) == Some(true)
+    });
+    if !agrees || mentions(result, &open) {
+        return None;
+    }
+    let given = substitute_within(result, &decided);
+    whole(&given).then_some(given)
 }
 
 /// The public result fixed independently of the operator's generics. An open

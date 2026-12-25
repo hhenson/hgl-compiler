@@ -846,10 +846,12 @@ fn recovered_dictionary_check_ignores_a_non_pair() {
     }
 }
 
-/// GEN-2, GEN-6, FN-17: an integer literal decides a generic parameter of
-/// the operator for no callback that names it: each candidate reads the
-/// callback with what its own parameters make of the literal, wherever the
-/// literal stands among the arguments (#823).
+/// GEN-2b, GEN-6, FN-17: each candidate reads a callback with what its own
+/// parameters make of an integer literal given beside it, not with the `i64`
+/// the literal is alone, whether the call's place says the result or nothing
+/// does (#823). The candidate's own parameters are decided in declared order:
+/// where the literal's comes before the items, it decides an `i64`, as for the
+/// same call of an operator or a function that takes no callback.
 #[test]
 fn a_literal_beside_a_callback_takes_the_candidates_type() {
     let declared = concat!(
@@ -858,22 +860,42 @@ fn a_literal_beside_a_callback_takes_the_candidates_type() {
         "    f(items[0], items[1])\n",
         "operator tb<V, C>(f: fn(V, V) -> V, zero: V, items: C) -> V\n",
         "impl const fn tb<V>(f: const fn(V, V) -> V, zero: V, items: list<V>) -> V => f(items[0], zero)\n",
+        "operator tc<V, C>(zero: V, items: C) -> V\n",
+        "impl const fn tc<V>(zero: V, items: list<V>) -> V => items[0]\n",
         "const fn plus<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
     );
+    let no_candidate = ["m.hgl:10:22 operator/operator.no_candidate GEN-5"];
+    let one = |text: &str, expected: &[&str]| {
+        let checked = module(&format!("{declared}{text}\n"));
+        assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
+    };
     for callback in ["add_", "plus", "fn(a, b) => a + b"] {
+        // Nothing but the arguments says what `V` is.
         for call in [
-            format!("const fn given() -> f64 => ta({callback}, [1.5, 2.0], 1)"),
-            format!("const fn given() -> f64 => ta({callback}, [1.5, 2.0], -1)"),
-            format!("const fn given() -> f64 => tb({callback}, 1, [1.5, 2.0])"),
-            format!("const fn given() -> i64 => ta({callback}, [1, 2], 1)"),
+            format!("ta({callback}, [1.5, 2.0], 1) == 3.5"),
+            format!("ta({callback}, [1.5, 2.0], -1) == 3.5"),
+            format!("ta({callback}, [1, 2], 1) == 3"),
+            format!("tb({callback}, 1, [1, 2]) == 2"),
+            format!("tb({callback}, 1.0, [1.5, 2.0]) == 2.5"),
         ] {
-            let checked = module(&format!("{declared}{call}\n"));
-            assert_eq!(checked.summary(), NONE, "{call}: {}", checked.report);
+            one(&format!("test given {{ assert {call} }}"), &NONE);
+        }
+        one(
+            &format!("test given {{ let x = tb({callback}, 1, [1.5, 2.0]) }}"),
+            &no_candidate,
+        );
+        // The call's place says it first.
+        for call in [
+            format!("ta({callback}, [1.5, 2.0], 1)"),
+            format!("tb({callback}, 1, [1.5, 2.0])"),
+        ] {
+            one(&format!("const fn given() -> f64 => {call}"), &NONE);
         }
     }
+    one("test given { let x = tc(1, [1.5, 2.0]) }", &no_candidate);
     // A literal of another type is still refused.
-    let checked = module(&format!(
-        "{declared}const fn given() -> i64 => ta(add_, [1, 2], 1.5)\n"
-    ));
-    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    one(
+        "test given { let x = ta(add_, [1, 2], 1.5) }",
+        &no_candidate,
+    );
 }

@@ -6790,18 +6790,17 @@ fn a_struct_applied_in_a_generic_argument_is_held_to_its_requires() {
 }
 
 /// GEN-6d, GEN-7a, GEN-16: a requirement that writes no arrow gives the
-/// body the result the operator declares for the types it supplies, which
-/// every candidate gives. A field the result lacks is `member.unknown` where
-/// the body is declared (EXPR-7). A result no input decides stays unknown
-/// (#2767).
+/// body the result the operator declares, where every candidate gives it for
+/// the types supplied. A field the result lacks is `member.unknown` where the
+/// body is declared (EXPR-7). A result no input decides stays unknown (#2767).
 #[test]
 fn a_requirement_with_no_arrow_gives_the_operators_declared_result() {
     let declared = concat!(
         "struct Point {\n    x: i64\n}\n",
         "operator as_point<T>(value: T) -> Point\n",
         "impl const fn as_point(value: i64) -> Point => Point(x: value)\n",
-        "operator listed<V>(value: V) -> list<V>\n",
-        "impl const fn listed(value: i64) -> list<i64> => [value]\n",
+        "operator front<V>(items: list<V>) -> V\n",
+        "impl const fn front(items: list<i64>) -> i64 => items[0]\n",
         "operator made<V, R>(value: V) -> R\n",
         "impl const fn made(value: i64) -> Point => Point(x: value)\n",
     );
@@ -6811,7 +6810,7 @@ fn a_requirement_with_no_arrow_gives_the_operators_declared_result() {
             None,
         ),
         (
-            "const fn first<T>(v: T) -> T requires listed(T) => listed(v)[0]",
+            "const fn first<T>(v: list<T>) -> T requires front(list<T>) => front(v)",
             None,
         ),
         (
@@ -6827,13 +6826,74 @@ fn a_requirement_with_no_arrow_gives_the_operators_declared_result() {
             Some("m.hgl:11:67 name/member.unknown EXPR-7"),
         ),
         (
-            "const fn first<T>(v: T) -> i64 requires listed(T) => listed(v)[0]",
-            Some("m.hgl:11:54 type/type.mismatch EXPR-5"),
+            "const fn first<T>(v: list<T>) -> i64 requires front(list<T>) => front(v)",
+            Some("m.hgl:11:65 type/type.mismatch EXPR-5"),
         ),
     ] {
         let checked = module(&format!("{declared}{body}\n"));
         let expected: Vec<_> = expected.into_iter().collect();
         assert_eq!(checked.summary(), expected, "{body}: {}", checked.report);
+    }
+}
+
+/// GEN-6d, GEN-7g, GEN-16c: a requirement with no arrow leaves the result to
+/// each instance where a candidate may give another than the one declared for
+/// the types supplied: it may take one of them widened, or give an R for a
+/// declared `R?`. Of two requirements supplied alike, the one that gives what
+/// the place expects is the call (GEN-5).
+#[test]
+fn a_requirement_with_no_arrow_leaves_a_result_candidates_may_vary() {
+    let declared = concat!(
+        "abstract struct Shape {\n    x: i64\n}\n",
+        "struct Round : Shape {\n    r: i64\n}\n",
+        "operator mix<V>(a: V, b: V) -> V\n",
+        "impl const fn mix(a: f64, b: f64) -> f64 => a + b\n",
+        "impl const fn mix(a: Shape, b: Shape) -> Shape => b\n",
+        "operator listed<V>(value: V) -> list<V>\n",
+        "impl const fn listed(value: Shape) -> list<Shape> => [value]\n",
+        "operator present<V>(value: V?) -> list<V>\n",
+        "impl const fn present(value: i64?) -> list<i64> => []\n",
+        "operator paired<V>(value: tuple<V?, i64>) -> V\n",
+        "impl const fn paired(value: tuple<i64?, i64>) -> i64 => value[1]\n",
+        "operator maybe<V>(value: V) -> Round?\n",
+        "impl const fn maybe(value: i64) -> Round => Round(x: value, r: 1)\n",
+    );
+    for (body, call) in [
+        (
+            "const fn f<T>(a: T, b: f64) -> f64 requires mix(T, f64) => mix(a, b)",
+            "f(1.5, 2.5) == 4.0",
+        ),
+        (
+            "const fn f<T>(a: T, b: Shape) -> Shape requires mix(T, Shape) => mix(a, b)",
+            "f(Round(x: 1, r: 1), Round(x: 2, r: 1)).x == 2",
+        ),
+        (
+            "const fn f<T>(a: f64, b: T) -> T requires mix(f64, T) => mix(a, b)",
+            "f(1.5, 2.5) == 4.0",
+        ),
+        (
+            "const fn f<T>(v: T) -> list<Shape> requires listed(T) => listed(v)",
+            "f(Round(x: 1, r: 1))[0].x == 1",
+        ),
+        (
+            "const fn f<T>(v: T) -> list<i64> requires present(T) => present(v)",
+            "f(1) == []",
+        ),
+        (
+            "const fn f<T>(v: tuple<T, i64>) -> i64 requires paired(tuple<T, i64>) => paired(v)",
+            "true",
+        ),
+        (
+            "const fn f<T>(v: T) -> list<Round> requires maybe(T) => [maybe(v)]",
+            "f(1)[0].x == 1",
+        ),
+        (
+            "const fn f<T>(v: T) -> Round requires maybe(T) && maybe(T) -> Round => maybe(v)",
+            "f(1).x == 1",
+        ),
+    ] {
+        let checked = module(&format!("{declared}{body}\ntest t {{ assert {call} }}\n"));
+        assert_eq!(checked.summary(), NONE, "{body}: {}", checked.report);
     }
 }
 
