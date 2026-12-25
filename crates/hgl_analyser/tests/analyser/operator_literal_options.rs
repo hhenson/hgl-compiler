@@ -2,7 +2,10 @@
 
 use crate::common;
 
-use common::check;
+use common::{check, module};
+
+/// No findings.
+const NONE: [&str; 0] = [];
 
 const DECLARATIONS: &str = concat!(
     "module m\n",
@@ -841,4 +844,36 @@ fn recovered_dictionary_check_ignores_a_non_pair() {
             checked.report
         );
     }
+}
+
+/// GEN-2, GEN-6, FN-17: an integer literal decides a generic parameter of
+/// the operator for no callback that names it: each candidate reads the
+/// callback with what its own parameters make of the literal, wherever the
+/// literal stands among the arguments (#823).
+#[test]
+fn a_literal_beside_a_callback_takes_the_candidates_type() {
+    let declared = concat!(
+        "operator ta<V, C>(f: fn(V, V) -> V, items: C, zero: V? = null) -> V\n",
+        "impl const fn ta<V>(f: const fn(V, V) -> V, items: list<V>, zero: V? = null) -> V =>\n",
+        "    f(items[0], items[1])\n",
+        "operator tb<V, C>(f: fn(V, V) -> V, zero: V, items: C) -> V\n",
+        "impl const fn tb<V>(f: const fn(V, V) -> V, zero: V, items: list<V>) -> V => f(items[0], zero)\n",
+        "const fn plus<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
+    );
+    for callback in ["add_", "plus", "fn(a, b) => a + b"] {
+        for call in [
+            format!("const fn given() -> f64 => ta({callback}, [1.5, 2.0], 1)"),
+            format!("const fn given() -> f64 => ta({callback}, [1.5, 2.0], -1)"),
+            format!("const fn given() -> f64 => tb({callback}, 1, [1.5, 2.0])"),
+            format!("const fn given() -> i64 => ta({callback}, [1, 2], 1)"),
+        ] {
+            let checked = module(&format!("{declared}{call}\n"));
+            assert_eq!(checked.summary(), NONE, "{call}: {}", checked.report);
+        }
+    }
+    // A literal of another type is still refused.
+    let checked = module(&format!(
+        "{declared}const fn given() -> i64 => ta(add_, [1, 2], 1.5)\n"
+    ));
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
 }
