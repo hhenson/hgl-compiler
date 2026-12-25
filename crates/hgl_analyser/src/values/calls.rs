@@ -37,8 +37,8 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes};
-use super::unification::{tuple_pack_cardinality, type_pack};
+use super::slots::{Slot, Takes, takes_any_size};
+use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
@@ -1104,6 +1104,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                any_size: takes_any_size(&parameter.ty),
             })
             .collect();
         let options: Vec<_> = signature
@@ -1636,6 +1637,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
+                    any_size: takes_any_size(&parameter.ty),
                 })
                 .collect();
             let reported = self.results.diagnostics.len();
@@ -1746,6 +1748,11 @@ impl<'a> Typer<'a> {
                 written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
+                // GEN-2b: what the call writes and what its place expects
+                // are found already, and no argument is read yet.
+                any_size: takes_any_size(&parameter.ty)
+                    || bare_parameter(&parameter.ty, generics)
+                        .is_some_and(|index| found[index].is_some()),
             })
             .collect();
         let patterns: Vec<Type> = signature
@@ -1758,6 +1765,10 @@ impl<'a> Typer<'a> {
             patterns: patterns.iter().collect(),
             generics,
             settled: !computed && !expected.is_some_and(open),
+            open_result: signature
+                .result
+                .as_ref()
+                .filter(|_| !computed && expected.is_some_and(open)),
             aside: &value_names,
             values: &values,
             written_pack: written_pack
@@ -2615,6 +2626,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed,
+                    any_size: takes_any_size(&parameter.ty),
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
                 let pattern = bind_settled_packs(&parameter.ty, given, &packs);
@@ -2784,6 +2796,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                any_size: false,
             };
             self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
         }
@@ -3956,6 +3969,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed: false,
+                    any_size: false,
                 }
             })
             .collect();
@@ -3972,6 +3986,7 @@ impl<'a> Typer<'a> {
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
                     settled,
+                    open_result: None,
                     aside: &[],
                     values: &[],
                     written_pack: None,

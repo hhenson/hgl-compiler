@@ -3236,7 +3236,12 @@ impl<'a> Typer<'a> {
         let dependent = functions
             .clone()
             .filter(|(_, (argument, _))| argument.dependent_callback.is_some());
-        let other = functions.filter(|(_, (argument, _))| argument.dependent_callback.is_none());
+        // GEN-2: the others are tried in the order the candidate declares
+        // them, whatever order the call names them in.
+        let mut other: Vec<_> = functions
+            .filter(|(_, (argument, _))| argument.dependent_callback.is_none())
+            .collect();
+        other.sort_by_key(|(_, (_, slot))| slot.parameter());
         for (position, (given, slot)) in dependent.chain(other) {
             let parameter = signature.parameters.get(slot.parameter()?)?;
             let map: Vec<_> = generics
@@ -4253,6 +4258,9 @@ impl CallbackRequest<'_> {
                 (Some(expected), Some(actual)) => {
                     agree(expected, actual)
                         && self.result_shapes.iter().all(|shape| agree(shape, actual))
+                }
+                (None, Some(actual)) if self.open_result => {
+                    self.result_shapes.iter().all(|shape| agree(shape, actual))
                 }
                 (None, None) => true,
                 _ => false,

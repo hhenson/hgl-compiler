@@ -712,3 +712,57 @@ fn a_list_of_another_size_is_no_argument() {
         );
     }
 }
+
+/// TYPE-10, GEN-2b: a connection of a fixed-size list fits an input declared
+/// `list<T>` or `list<T>?` of a graph, a node and a lifted value function,
+/// and one the call writes as such a list.
+#[test]
+fn an_unsized_input_takes_a_fixed_list_connection() {
+    let checked = module(
+        "fn first(xs: list<f64>) -> f64 => xs[0]
+fn head<T>(xs: list<T>) -> T => xs[0]
+fn maybe(xs: list<f64>? = null) -> f64 => 1.0
+fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
+const fn value(xs: list<f64>) -> f64 => xs[0]
+const fn value_maybe(xs: list<f64>?) -> i64 => 1
+fn same<T>(a: T, b: T) -> i64 => 1
+fn to_graph(p: list<f64, 2>) -> f64 => first(p)
+fn to_generic(p: list<f64, 2>) -> f64 => head(p)
+fn to_nullable(p: list<f64, 2>) -> f64 => maybe(p)
+fn to_node(p: list<f64, 2>) -> f64 => node(p)
+fn to_value(p: list<f64, 2>) -> f64 => value(p)
+fn to_value_nullable(p: list<f64, 2>) -> i64 => value_maybe(p)
+fn to_written(p: list<f64>, q: list<f64, 2>) -> i64 => same<list<f64>>(p, q)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-2b, condition 3: a parameter an argument decided takes no list of
+/// another size. Another element type, a list inside a list and a result
+/// are no unsized parameter either.
+#[test]
+fn a_fixed_list_connection_fits_no_other_place() {
+    let checked = module(
+        "fn same<T>(a: T, b: T) -> i64 => 1
+const fn value_same<T>(a: T, b: T) -> i64 => 1
+fn deep(xs: list<list<f64>>) -> f64 => xs[0][0]
+fn first(xs: list<f64>) -> f64 => xs[0]
+fn decided(p: list<f64>, q: list<f64, 2>) -> i64 => same(p, q)
+fn decided_lifted(p: list<f64>, q: list<f64, 2>) -> i64 => value_same(p, q)
+fn inner(p: list<list<f64, 2>, 3>) -> f64 => deep(p)
+fn element(p: list<i64, 2>) -> f64 => first(p)
+fn whole(p: list<f64, 2>) -> list<f64> => p",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:61 type/type.mismatch EXPR-5",
+            "m.hgl:7:74 type/type.mismatch EXPR-5",
+            "m.hgl:8:51 type/type.mismatch EXPR-5",
+            "m.hgl:9:45 type/type.mismatch EXPR-5",
+            "m.hgl:10:43 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report,
+    );
+}

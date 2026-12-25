@@ -1,5 +1,7 @@
 //! TYPE-10, GEN-5d: a fixed-size list given to an unsized parameter
 //! (hgl-compiler#2376). The two lists have different C++ types.
+//! A connection of one reaches a lifted value function (hgl-compiler#1047),
+//! and is reported at a temporal input (hgl-compiler#1045).
 
 use super::emit;
 
@@ -46,4 +48,40 @@ fn lifted(a: i64, const v: list<i64, 2>) -> i64 => a + maybe(v)
         assert!(body.contains(&format!("-> {list} {{")), "{body}");
         assert!(body.contains(".emplace_back(entry_hgl);"), "{body}");
     }
+}
+
+/// TYPE-10, FN-12: a lifted value function takes a fixed-size list's
+/// connection. A graph's or a node's unsized input is a growing list, which
+/// hgraph gives no fixed one to, so the call is reported and not written.
+#[test]
+fn a_fixed_list_connection_at_a_temporal_input_is_reported() {
+    let lifted = emit(&[(
+        "m.hgl",
+        "module m
+const fn value(xs: list<f64>) -> f64 => xs[0]
+fn to_value(p: list<f64, 2>) -> f64 => value(p)
+",
+    )]);
+    assert!(lifted.reported.is_empty(), "{:?}", lifted.reported);
+    let temporal = emit(&[(
+        "m.hgl",
+        "module m
+fn first(xs: list<f64>) -> f64 => xs[0]
+fn maybe(xs: list<f64>? = null) -> f64 => 1.0
+fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
+fn to_graph(p: list<f64, 2>) -> f64 => first(p)
+fn to_nullable(p: list<f64, 2>) -> f64 => maybe(p)
+fn to_node(p: list<f64, 2>) -> f64 => node(p)
+",
+    )]);
+    let refused = "the hgraph target does not write a connection of a fixed-size list given to \
+                   an unsized `list<T>` input yet";
+    assert_eq!(
+        temporal.reported,
+        [
+            format!("m.hgl:5:46 {refused}"),
+            format!("m.hgl:6:49 {refused}"),
+            format!("m.hgl:7:44 {refused}"),
+        ]
+    );
 }

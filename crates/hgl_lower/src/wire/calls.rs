@@ -213,7 +213,9 @@ impl Builder<'_, '_> {
             let given = held.given.iter().position(|&p| p == position);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if let Some(index) = given {
+            let mut from = if !parameter.constant && fixed_for_unsized(&parameter.ty, &value.ty) {
+                Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
+            } else if let Some(index) = given {
                 let mut of = Operand::Input { index };
                 // ERR-7: reads without a consuming node belong inside the boundary.
                 if held.raw.contains(&position) && reading.is_none() {
@@ -260,13 +262,8 @@ impl Builder<'_, '_> {
             }
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
             if parameter.constant
-                && let (
-                    Type::List { size: None, .. },
-                    Type::List {
-                        element,
-                        size: Some(_),
-                    },
-                ) = (unwidened(&parameter.ty), &value.ty)
+                && fixed_for_unsized(&parameter.ty, &value.ty)
+                && let Type::List { element, .. } = &value.ty
             {
                 input.entries = Some((
                     Type::List {
@@ -413,6 +410,17 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
+fn fixed_for_unsized(parameter: &Type, given: &Type) -> bool {
+    matches!(
+        (unwidened(parameter), given.omission_removed()),
+        (
+            Type::List { size: None, .. },
+            Type::List { size: Some(_), .. }
+        )
+    )
 }
 
 pub(crate) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {

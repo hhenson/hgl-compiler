@@ -858,9 +858,7 @@ fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<Check
             ExprKind::Call {
                 callee, arguments, ..
             } => (callee, program.known_const_inputs(callee, arguments)),
-            ExprKind::StaticCallable(callee) => {
-                (&**callee, crate::program_tables::ReadInputs::default())
-            }
+            ExprKind::StaticCallable(callee) => (&**callee, program.known_reference_inputs(callee)),
             _ => return,
         };
         calls.push((value.at, CallableSource::of(callee), constants));
@@ -888,7 +886,7 @@ impl CallableCheck {
                         callee, arguments, ..
                     } => (callee, program.known_const_inputs(callee, arguments)),
                     ExprKind::StaticCallable(callee) => {
-                        (&**callee, crate::program_tables::ReadInputs::default())
+                        (&**callee, program.known_reference_inputs(callee))
                     }
                     _ => return,
                 };

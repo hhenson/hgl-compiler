@@ -92,7 +92,7 @@ impl Program {
         callee: &Callee,
         arguments: &[Argument],
     ) -> Result<Vec<ConstInput>, ConstInputFault> {
-        let known = self.read_const_inputs(callee, arguments, false);
+        let known = self.read_const_inputs(callee, Some(arguments), false);
         if let Some(limit) = known.limit {
             return Err(limit);
         }
@@ -114,15 +114,23 @@ impl Program {
     /// Analysis can check the known inputs even when another input remains
     /// unread. Lowering requires the complete set through `call_const_inputs`.
     pub(crate) fn known_const_inputs(&self, callee: &Callee, arguments: &[Argument]) -> ReadInputs {
-        self.read_const_inputs(callee, arguments, true)
+        self.read_const_inputs(callee, Some(arguments), true)
+    }
+
+    /// The const inputs of the instance a function given as an argument
+    /// makes: its configuration takes its defaults, which no function type
+    /// supplies (FN-17, FN-18). Its other inputs are the calls' to give.
+    pub(crate) fn known_reference_inputs(&self, callee: &Callee) -> ReadInputs {
+        self.read_const_inputs(callee, None, true)
     }
 
     fn read_const_inputs(
         &self,
         callee: &Callee,
-        arguments: &[Argument],
+        given: Option<&[Argument]>,
         check_store: bool,
     ) -> ReadInputs {
+        let arguments = given.unwrap_or_default();
         use ConstInputFault::{ReaderLimit, TextLimit, Unread};
 
         let Some((module, declaration)) = callee.declaration() else {
@@ -151,7 +159,13 @@ impl Program {
         let mut ordered: Vec<_> = demand
             .iter()
             .filter_map(|(&slot, &demand)| {
-                if demand == Demand::StoreKey && !check_store {
+                if demand == Demand::StoreKey && !check_store
+                    || given.is_none()
+                        && !signature
+                            .parameters
+                            .get(slot)
+                            .is_some_and(|parameter| parameter.configuration)
+                {
                     return None;
                 }
                 // CAP-6/TIME-12: conditional discovery can supersede StoreKey

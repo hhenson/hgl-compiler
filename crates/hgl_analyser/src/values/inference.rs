@@ -2722,6 +2722,24 @@ impl<'a> Typer<'a> {
             let from = (reported, placeless);
             self.report_open_argument(node, (pattern, slot), decided, open, from);
         }
+        // GEN-8: a place not known yet can still decide what the result names.
+        let decided = places.settled
+            || places.open_result.is_some_and(|result| {
+                !placing
+                    .unfound
+                    .iter()
+                    .any(|at| mentions(pattern, &[*at]) && mentions(result, &[*at]))
+            });
+        if decided
+            && !depends_on_instance
+            && !placing
+                .learned
+                .pending
+                .iter()
+                .any(|at| mentions(pattern, &[*at]))
+        {
+            self.report_open_function(node, (pattern, &placing.unfound), &argument.value);
+        }
         argument.pack = pack.as_ref().map(|(_, key)| key.clone());
         if let Some(parameter) = slot.type_pack
             && !whole(&argument.value.ty)
@@ -2995,6 +3013,46 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// FN-17, GEN-8: a function given bare takes its input types from the
+    /// function type, and nothing is guessed where the settled call leaves
+    /// one open. A result alone still open is the function's own to give.
+    fn report_open_function(
+        &mut self,
+        node: &SourceUse,
+        (pattern, unfound): (&Type, &[Location]),
+        value: &Expr,
+    ) {
+        let Type::Function(template) = pattern else {
+            return;
+        };
+        let open = match &value.ty {
+            Type::Function(actual) => !actual.ordinary_parameters().all(|input| whole(input.ty())),
+            _ => template
+                .ordinary_parameters()
+                .any(|input| mentions(input.ty(), unfound)),
+        };
+        if open && !self.reported_within(node) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                "the call does not determine every type in this function argument".to_string(),
+                "FN-17",
+            ));
+        }
+    }
+
+    /// True where an error is already reported inside `node` (ERR-9).
+    fn reported_within(&self, node: &SourceUse) -> bool {
+        let span = node.span();
+        self.results.diagnostics.as_slice().iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == self.env.file
+                && report.primary.span.start >= span.start
+                && report.primary.span.end <= span.end
+        })
+    }
+
     /// True where `argument` has no whole type and is neither `null` nor
     /// `.member`, which have none of their own.
     fn leaves_type_unknown(
@@ -3014,13 +3072,7 @@ impl<'a> Typer<'a> {
             // GEN-8: each captured argument must resolve its own
             // type. Report an unresolved pack unless an earlier
             // error in the argument already explains it (ERR-9).
-            let span = assigned.value.span();
-            return self.results.diagnostics.as_slice().iter().any(|report| {
-                report.severity == Severity::Error
-                    && report.primary.file == self.env.file
-                    && report.primary.span.start >= span.start
-                    && report.primary.span.end <= span.end
-            });
+            return self.reported_within(&assigned.value);
         }
         // Gaps in a homogeneous packed trace give no evidence for
         // inference. GEN-8 reports an unresolved generic at the call.
@@ -3569,6 +3621,9 @@ pub(super) struct Places<'s> {
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
     pub(super) settled: bool,
+    /// The callee's result, where the place this call stands in is not
+    /// known yet: that place can still decide what the result names (GEN-8).
+    pub(super) open_result: Option<&'s Type>,
     /// The names that are no place's: a named argument under one gives
     /// a generic value parameter of the callee (GEN-8), and is read
     /// with the call's generic arguments.
