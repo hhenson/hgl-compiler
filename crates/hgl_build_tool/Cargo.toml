@@ -27,3 +27,4 @@ walkdir.workspace = true
 # itself does not use the engine.
 [dev-dependencies]
 hgl_engine = { path = "../../runtime/rust" }
+hgl_test_host = { path = "../../runtime/rust/test_host" }

@@ -104,7 +104,8 @@ Without `--target`, `hgl test` calls `run` with none, and every test is
 `not run`. `hgl test --target hgraph` does not call `run`: the hgraph
 build driver calls `hgl_runner::prepare_all` for the checked cases and
 the surviving program, then writes, builds, launches and reports the
-tests itself (`crates/hgl_hgraph_driver/src/hgraph.rs`).
+tests itself (`crates/hgl_driver/src/launch.rs`). The hgl-rust driver does
+the same with Cargo: see [The hgl-rust target](cli.md#the-hgl-rust-target).
 
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`
@@ -152,7 +153,7 @@ Whole-file cases (TST-18) rebuild the tree with the missing file present.
 
 ## The record of a run
 
-`hgl test --target hgraph --record FILE` writes what each run of a test
+`hgl test --target TARGET --record FILE` writes what each run of a test
 published, so that two targets can be compared cell by cell. The help does
 not show it: it is for the compiler's own checks. The outcomes, what is
 printed and the exit status are those without it. `FILE` is made, or
@@ -242,8 +243,9 @@ The test host writes the lines of the runs into its results file, between
 `start N` and the outcome, with the test's number after the first word and the
 line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
-(`crates/hgl_hgraph_driver/src/hgraph/record.rs`). A target that writes a test
-host of its own may do otherwise: the file is what is compared.
+(`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
+(`runtime/rust/test_host`) has the same command line and results file, but its
+lines are those of the HGL source, and it writes cells of `i64` results only.
 
 `hgl_build_tool compare-records LEFT RIGHT [--accepted FILE]` compares two:
 
@@ -279,7 +281,7 @@ wired by hand, and compared with hgraph's in every `cargo test`:
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
 | `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
-| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, writes the record `target hgl-rust` and runs `compare-records` |
+| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, writes the record `target hgl-rust` and runs `compare-records` |
 | `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.

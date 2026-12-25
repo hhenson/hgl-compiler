@@ -21,11 +21,11 @@ use common::keyed::{self, checked, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, START, Ticking, every};
+use common::{Program, Ticking, every};
 use hgl_engine::{
-    Cx, Dict, Driver, FOREVER, Failures, Fault, In, Join, Next, NodeDesc, Out, Piece, Plan, Run,
-    Stored, Time, Wire, Wiring, stored,
+    Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Stored, Time, Wire, Wiring, stored,
 };
+use hgl_test_host::{published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
 #[expect(
@@ -449,24 +449,6 @@ macro_rules! published {
 published!(Published, Dict<i64>);
 published!(PublishedRows, Dict<Dict<i64>>);
 
-/// Simulates a graph, and writes a `cell` for each value that its `i64` result
-/// or its [`Published`] publishes.
-fn simulate(plan: &Arc<Plan>, record: &mut String) -> Result<(), Failures> {
-    let mut run = Run::start(plan, START, FOREVER)?;
-    while let Next::Cycle(now) = run.next(Driver::Simulation) {
-        let done = run.cycle(now);
-        // What a cycle published before it failed is in the record too.
-        let result = run.root().result::<i64>();
-        let value = result.filter(|result| result.modified());
-        let value = value.and_then(|result| result.value().map(i64::to_string));
-        for text in value.into_iter().chain(PUBLISHED.take()) {
-            writeln!(record, "cell {} {text}", now - START).unwrap();
-        }
-        done?;
-    }
-    run.end().map_err(|first| Failures { first, stop: None })
-}
-
 /// Writes the record of the tests of a module.
 fn record(name: &str, cases: &[Case], record: &mut String) {
     let source = fs::read_to_string(baseline().join(format!("{name}.hgl"))).unwrap();
@@ -478,7 +460,12 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
         writeln!(record, "test bench.{name}::{test}\neval {line}").unwrap();
         let mut wiring = Wiring::new();
         wire(&mut wiring);
-        let failed = simulate(&Arc::new(wiring.plan()), record).err();
+        let failed = simulate(&Arc::new(wiring.plan()), |time, run| {
+            for text in published(run).into_iter().chain(PUBLISHED.take()) {
+                writeln!(record, "cell {time} {text}").unwrap();
+            }
+        })
+        .err();
         let code = failed.map(|failed| failed.first.code);
         match code {
             Some(code) => writeln!(record, "broke {code}").unwrap(),

@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 #[test]
 fn cli_sources_do_not_name_target_dependencies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let names = ["cmake", "ninja", "hgraph"];
+    let names = ["cmake", "ninja", "hgraph", "hgl-rust", "hgl_rust"];
     let mut violations = Vec::new();
 
     for entry in WalkDir::new(&root).min_depth(1).sort_by_file_name() {

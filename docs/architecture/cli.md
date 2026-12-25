@@ -36,10 +36,45 @@ the default driver, and the compiler version text. The interface, shared
 program preparation, and reports live in `hgl_driver`. `build --clean`
 calls the driver's `clean` operation, which clears generated artifacts
 and rebuilds while holding the same workspace lock. The hgraph
-implementation lives in `hgl_hgraph_driver`.
+implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
+`hgl_rust_driver`. What both share of a test run is in `hgl_driver`: the
+cases, their launch and time limit (`launch`), the results file and the
+[record](runner.md#the-record-of-a-run).
 
 The integration test `target_boundary` checks filenames and contents under
-`crates/hgl_cli/src` for `cmake`, `ninja`, and `hgraph`, ignoring case.
+`crates/hgl_cli/src` for `cmake`, `ninja`, `hgraph`, `hgl-rust` and `hgl_rust`,
+ignoring case.
+
+## The hgl-rust target
+
+`--target hgl-rust` is accepted, and neither the help nor the list of possible
+values names it: its transpiler writes no module yet
+([the plan](../design/hgl-rust/PLAN.md), slice R2).
+
+| Command | What it does |
+| --- | --- |
+| `test` | Checks the rejection cases. Writes the program as a Cargo workspace, builds it and runs its tests; Cargo is not started where no selected test can run |
+| `emit --out DIR` | Writes all that `test` builds from, so that `cargo build --offline` works in `DIR` |
+| `build`, `run`, `prepare`, `test --debug-build` | Say that the target does not write this yet, with status 2, and write nothing |
+
+- **Workspace.** A generated crate for each module, one executable for the
+  program's tests, and the engine, the test host and `hgl_value_rules`, which
+  `hgl` carries (`hgl_rust::runtime`). No other crate is needed, and nothing is
+  fetched. The driver writes the manifests.
+- **Place.** `--keep DIR`, or a directory for the program's roots under
+  `hgl-rust` in the cache that hgraph's builds use (`HGL_NATIVE_CACHE`). Its
+  lock is held from the first write to the last test. A file with the same text
+  is not written again, and Cargo knows what is new: there is no stamp.
+- **Build.** `cargo build --offline --target-dir DIR/target`, with `--jobs`
+  passed on. `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are taken out of its
+  environment. Generated crates have `opt-level` 0 and the carried ones 3.
+- **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
+  built, the `rust-version` of the carried crates. A newer one is accepted.
+
+Where the build fails, each test is `not run`, with status 2, and the reason:
+there is no `cargo` on the `PATH`; the Rust found is older than the oldest one;
+or the code that `hgl` wrote does not compile, which is a fault of `hgl`, with
+the workspace's path and the compiler's errors.
 
 ## Preparing providers
 
