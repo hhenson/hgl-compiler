@@ -8,7 +8,7 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 December, on the issue | The spelling ("In HGL"). Which keys a result shows, that a mesh without `keys` takes them as a `map` does, that equal calls are one mesh, and that any reader may ask a mesh by key, a `map` too (section 1) |
+| Decided by the owner, 25 December, on the issue | The spelling ("In HGL"). Which keys a result shows, that a mesh without `keys` takes them as a `map` does, with the same setting `join`, that equal calls are one mesh, and that any reader may ask a mesh by key, a `map` too (section 1) |
 | Proposed, in no rule yet | A read by key in no `map` and no `mesh` asks as well; which read asks; what is reported when a whole reader stands before one who asks (section 1). A circle is the failure of the mesh as a whole (case 8), and one that nobody needs is none (case 9). What the call refuses ("What stays out") |
 | Where `mesh` departs from a rule that stands | MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members |
 
@@ -108,7 +108,7 @@ were requested."
 
 | Asked for by | Where it shows |
 | --- | --- |
-| `keys` of the call, or without it the split dictionaries (MAP-5) | In the result of that call |
+| `keys` of the call, or without it the join of the split dictionaries (MAP-5) | In the result of that call |
 | A read by key of the result, from outside: `curves["USD"]` in `map(price, terms, curves)` | In the result of the call that was read, while somebody reads it so |
 | A member, through its `self` parameter: `others["a"]` | For the members only, not in the result: a total must not change when a basket gets another share |
 
@@ -123,8 +123,9 @@ let london = mesh{keys: london_ids, key: "id", self: "others"}(price, terms, spo
 let tokyo = mesh{keys: tokyo_ids, key: "id", self: "others"}(price, terms, spots)
 ```
 The owner: one shared mesh, and no setting for it. The rule has to say:
-- **What "equal" is.** What FN-3 asks of two calls that share a node, with `keys` left out: the same function with the same settings, and
-  inputs that are the same endpoints. Equal values from two endpoints are not enough.
+- **What "equal" is.** What FN-3 asks of two calls that share a node, with `keys` and `join` left out, since these two only say which keys a
+  call provides: the same function with the same other settings, and inputs that are the same endpoints. Equal values from two endpoints
+  are not enough.
 - **Where.** Within one graph. A mesh inside a member of a `map` is that member's own, and so is one in a branch of a temporal `if` or
   `switch`, or in a `capture`: a child shares no node with the graph around it (FN-3).
 - **State.** A member goes on for whoever asks later. A book that joins sees the average that began with the first.
@@ -164,11 +165,22 @@ it when nobody reads it any more. **A `map` can do this, and it needs no `self` 
   mesh{key: "id", self: "others"}(curve, quotes)               # 1,000 curves
   mesh{keys: {,}, key: "id", self: "others"}(curve, quotes)    # two
   ```
-  **Who forgets the empty `keys` gets the right numbers by key, and more work.** The result as a whole then shows all 1,000, and a member with
-  state has begun earlier.
-- **Over several dictionaries** MAP-5 takes the join of their keys, `.inner` by default, and hgraph the union (read). `price` without `keys` would have
-  only the ids that are in `terms` and in `spots`: the shares.
-- **For the rule text:** MAP-3 wants a split argument even where `keys` is given. hgraph takes a function of the key alone (read).
+  **Who forgets the empty `keys` gets the right numbers by key, and more work.** The result as a whole then shows all 1,000, a member with
+  state has begun earlier, and a failure or a circle in one of the 998 that nobody reads ends the run.
+- **Over several dictionaries** the setting `join` of MAP-5 says which keys, as for `map`. `.inner` is the default. `.outer` is what hgraph does (read).
+  In `book`, `terms` has every id and `spots` only the shares:
+  ```hgl
+  mesh{key: "id", self: "others"}(price, terms, spots)                  # the ids in both: the shares
+  mesh{key: "id", self: "others", join: .outer}(price, terms, spots)    # the ids in either: the options too
+  ```
+  What a member sees where a dictionary has no entry for its id (MAP-8; run with a `map`):
+  - **An option, which is not in `spots`:** `spot` has no value. Only the arm `.share` reads it, so the option has its price. Under `.inner`
+    an option that somebody asks for by key sees the same: the join did not choose that key, so what MAP-8 says of `.inner` does not reach it.
+    The rule text should say so.
+  - **An id that is only in `spots`,** under `.outer`: `terms` has no value, so no arm is chosen. The result has the key, and no value for it
+    (MAP-10). `join: .left` takes the keys of `terms` alone, and has no such member.
+- **For the rule text:** MAP-3 wants a split argument even where `keys` is given. hgraph takes a function of the key alone (read). The architect
+  proposes that a `mesh` with `keys` needs none. That goes to the owner with the rule text.
 
 ### The whole of a result comes after all who ask it
 Who reads a result as a whole (a total, a loop, `keys(curves)`, a split argument, an output of the graph) sees all that it shows. So that reader
@@ -286,8 +298,8 @@ of a mesh never sees the answer "waits".
 | --- | --- |
 | key index, generation, handle of the block | As in `map`. The result column is the slab itself (DESIGN.md 9): entry k is the result field of member k |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one |
-| `needed: u32` | Who asks: each set of `keys`, and each reader that is itself needed. A member with 0 does not run, and stops at the end of the host's turn. Not enough on a circle (below) |
-| `provided` and `asked`, for each call | Whether the key is in the `keys` of that call, and how many readers outside ask that call for it. Its result is a view of the slab that shows the slots with either. The closing piece compares that with what was shown before the cycle |
+| `needed: u32` | Who asks: each call that provides the key, and each reader that is itself needed. A member with 0 does not run, and stops at the end of the host's turn. Not enough on a circle (below) |
+| `provided` and `asked`, for each call | Whether that call provides the key, by `keys` or by its join, and how many readers outside ask that call for it. Its result is a view of the slab that shows the slots with either. The closing piece compares that with what was shown before the cycle |
 | `held: bool` | It is on a circle or reads one that is |
 | two list heads | The edges to its readers and to what it reads |
 
@@ -483,7 +495,9 @@ random runs. These shapes must be among them:
 - an alias that moves, small and large, and one behind it that moves in the same cycle: the delta counts from what was shown before, and the
   member that was named begins to read the alias in that very cycle;
 - a key that enters and leaves a result, by `keys` and by a read, while its member lives for another reader: the member does not run;
-- two equal calls, one that joins later, and two where the keys of one depend on the other;
+- two equal calls, one that joins later, two where the keys of one depend on the other, and two that differ in `join` alone;
+- each `join` over two dictionaries, with a key that leaves one of them: under `.outer` the member lives on and loses that input, under `.inner`
+  its entry goes, and it lives on only if somebody asks for it;
 - a reader outside that waits, twice in a row too; two hosts that ask one call, with a value of the first going into the second; one that
   leaves a circle in the cycle that closes it; the whole of a result after its last reader by key; the error where that cannot be, also by way
   of a second mesh;
