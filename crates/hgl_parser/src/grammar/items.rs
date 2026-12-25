@@ -446,6 +446,9 @@ impl Parser<'_> {
                 self.expected("`{`");
             }
         } else if self.eat(KwAs) {
+            if self.at(Ident) {
+                self.declare_alias();
+            }
             self.expect_name("a name");
         } else {
             self.expected("`::` or `as`");
