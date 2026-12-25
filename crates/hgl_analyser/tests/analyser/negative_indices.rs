@@ -1,0 +1,394 @@
+//! Negative indices on tuples, positional packs, and temporal child guards
+//! (EXPR-7, EXPR-3, GEN-17a condition 5, FN-19 condition 1, TIME-4, TYPE-16f;
+//! hgl-compiler#2934).
+
+use hgl_analyser::hir::{ExprKind, Node, Value, walk_statement_nodes};
+
+use super::common::{Checked, body, check, module};
+
+fn messages(checked: &Checked) -> Vec<&str> {
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect()
+}
+
+fn accepts(source: &str) {
+    let checked = check(&[("m.hgl", source)]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+fn rejects(source: &str, code: &str) {
+    let checked = check(&[("m.hgl", source)]);
+    assert!(
+        checked.findings.iter().any(|finding| finding.code == code),
+        "expected {code}, got:\n{}",
+        checked.report
+    );
+}
+
+/// EXPR-7, EXPR-3, FN-1, UNIT-13: negative constant indices on tuples count
+/// from the end across value code, constant expressions, module constants,
+/// graphs, hooks, `state`, `out`, and `atomic<tuple<...>>`.
+#[test]
+fn tuple_negative_indices_work_in_value_graph_hook_and_atomic_places() {
+    let checked = module(concat!(
+        "const LAST: i64 = -1\n",
+        "const PAIR: tuple<i64, str> = (1, \"a\")\n",
+        "const TAIL: str = PAIR[-1]\n",
+        "const HEAD: i64 = PAIR[-2]\n",
+        "const fn swapped(pair: tuple<i64, str>) -> tuple<i64, str> {\n",
+        "    var next = pair\n",
+        "    next[-2] += 1\n",
+        "    next[-1] = \"b\"\n",
+        "    return next\n",
+        "}\n",
+        "const fn shifted(pair: tuple<i64, str>) -> i64 => pair[1 - 3]\n",
+        "const fn by_const(pair: tuple<i64, str>) -> str => pair[LAST]\n",
+        "const fn by_generic<const N: i64>(pair: tuple<i64, str>) -> str => pair[N]\n",
+        "const fn generic_call() -> str => by_generic<-1>((1, \"a\"))\n",
+        "fn name_of(price: f64, name: str) -> str => (price, name)[-1]\n",
+        "fn renamed(pair: tuple<i64, str>, name: str) -> tuple<i64, str> {\n",
+        "    var next = pair\n",
+        "    next[-1] = name\n",
+        "    return next\n",
+        "}\n",
+        "fn on_state(v: str) -> str {\n",
+        "    state seen: tuple<i64, str> = (0, \"\")\n",
+        "    when {\n",
+        "        seen[-1] = v\n",
+        "        return seen[-1]\n",
+        "    }\n",
+        "}\n",
+        "fn on_out(v: str) -> tuple<i64, str> {\n",
+        "    inject out\n",
+        "    when {\n",
+        "        out[-1] = v\n",
+        "    }\n",
+        "}\n",
+        "fn atomic_read(pair: atomic<tuple<i64, str>>) -> str => pair[-1]\n",
+        "fn atomic_first(pair: atomic<tuple<i64, str>>) -> i64 => pair[-2]\n",
+        "fn atomic_assign(pair: atomic<tuple<i64, str>>, name: str) -> atomic<tuple<i64, str>> {\n",
+        "    var next = pair\n",
+        "    next[-1] = name\n",
+        "    return next\n",
+        "}\n",
+        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn atomic_settled(pair: atomic<tuple<i64, str>>) -> str => tail(pair)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+
+    // Downstream stages must see only non-negative literal positions `0..len`.
+    for (name, expected) in [("shifted", vec![0i64]), ("by_const", vec![1i64])] {
+        let hir = body(&checked, name);
+        let mut positions = Vec::new();
+        walk_statement_nodes(&hir.statements, &mut |node| {
+            if let Node::Expression(expr) = node
+                && let ExprKind::Index { index, .. } = &expr.kind
+                && let ExprKind::Literal(Value::Int(position)) = index.kind
+            {
+                positions.push(position);
+            }
+        });
+        assert_eq!(positions, expected, "folded positions in `{name}`");
+    }
+}
+
+/// EXPR-7: out-of-range negative tuple indices still reject with `tuple.index`,
+/// with the valid range shown for non-empty tuples and a clean empty message.
+/// On `atomic<tuple<i64, str>>`, `pair[-1]` is a `str`, so typing it against
+/// `i64` rejects with `type.mismatch` rather than `tuple.index` (#2067).
+#[test]
+fn tuple_negative_index_rejections_and_messages() {
+    let checked = module(concat!(
+        "const fn too_low(pair: tuple<i64, str>) -> i64 => pair[-3]\n",
+        "const fn empty_low() -> i64 => ()[-1]\n",
+        "fn atomic_wrong(pair: atomic<tuple<i64, str>>) -> i64 => pair[-1]\n",
+        "fn atomic_low(pair: atomic<tuple<i64, str>>) -> i64 => pair[-3]\n",
+        "fn atomic_write_wrong(pair: atomic<tuple<i64, str>>, n: i64) -> atomic<tuple<i64, str>> {\n",
+        "    var next = pair\n",
+        "    next[-1] = n\n",
+        "    return next\n",
+        "}\n",
+        "fn atomic_write_low(pair: atomic<tuple<i64, str>>, s: str) -> atomic<tuple<i64, str>> {\n",
+        "    var next = pair\n",
+        "    next[-3] = s\n",
+        "    return next\n",
+        "}\n",
+        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn settled_wrong(pair: atomic<tuple<str, i64>>) -> str => tail(pair)\n",
+        "fn low3<T>(x: T) -> str => x[-3]\n",
+        "fn settled_low(pair: atomic<tuple<i64, str>>) -> str => low3(pair)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:56 type/tuple.index EXPR-7",
+            "m.hgl:3:35 type/tuple.index EXPR-7",
+            "m.hgl:4:58 type/type.mismatch EXPR-5",
+            "m.hgl:5:61 type/tuple.index EXPR-7",
+            "m.hgl:8:16 type/type.mismatch EXPR-5",
+            "m.hgl:13:10 type/tuple.index EXPR-7",
+            "m.hgl:17:59 type/type.mismatch EXPR-5",
+            "m.hgl:19:57 type/tuple.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+    let msgs = messages(&checked);
+    assert_eq!(
+        msgs[0],
+        "a tuple's index is a constant, here one of -2 to 1: it selects the element's type"
+    );
+    assert_eq!(
+        msgs[1],
+        "the empty tuple has no elements; no index selects one"
+    );
+    assert_eq!(
+        msgs[3],
+        "a tuple's index is a constant, here one of -2 to 1: it selects the element's type"
+    );
+}
+
+/// EXPR-7, GEN-10: negative indices on tuples containing type packs select
+/// fixed-length and guaranteed tail elements, and reject undetermined positions.
+#[test]
+fn tuple_pack_negative_indices() {
+    accepts(concat!(
+        "module m\n",
+        "struct P { x: i64 }\n",
+        "const fn need_struct<T>(x: T) -> bool requires T in struct => true\n",
+        "const fn fixed_last<...Ts{2}>(value: tuple<...Ts>) -> bool {\n",
+        "    let y = value[-1]\n",
+        "    return true\n",
+        "}\n",
+        "const fn tail_last<T, ...Ts>(value: tuple<...Ts, T>) -> T => value[-1]\n",
+        "const fn universal_last<...Us{1:*}>(x: tuple<...Us>) -> bool\n",
+        "    requires each U in types(Us) { U in struct } => need_struct(x[-1])\n",
+        "test t {\n",
+        "    assert fixed_last((1, \"a\"))\n",
+        "    assert tail_last((1, 2, \"a\")) == \"a\"\n",
+        "    assert tail_last((\"only\",)) == \"only\"\n",
+        "    assert universal_last((P(x: 1), P(x: 2)))\n",
+        "}\n",
+    ));
+    rejects(
+        "module m\nconst fn fixed_low<...Ts{2}>(value: tuple<...Ts>) -> bool { let y = value[-3]\n return true }",
+        "type/tuple.index",
+    );
+    rejects(
+        "module m\nconst fn open_last<...Ts>(value: tuple<...Ts>) -> bool { let y = value[-1]\n return true }",
+        "type/tuple.index",
+    );
+    rejects(
+        "module m\nconst fn before_tail<T, ...Ts>(value: tuple<...Ts, T>) -> T => value[-2]",
+        "type/tuple.index",
+    );
+}
+
+/// GEN-17a condition 5, FN-19 condition 1: positional packs (`...T` and `...Ts`)
+/// count negative indices from the end; out-of-range (including empty pack)
+/// rejects with `pack.name`; key membership `-1 in arg_keys(Ts)` stays false.
+#[test]
+fn positional_pack_negative_indices() {
+    let accepted = module(concat!(
+        "const LAST: i64 = -1\n",
+        "const fn latest(values: ...i64) -> i64 => values[-1]\n",
+        "const fn first_from_end(values: ...i64) -> i64 => values[-2]\n",
+        "const fn aliased(values: ...i64) -> i64 {\n",
+        "    let kept = values\n",
+        "    return kept[-1]\n",
+        "}\n",
+        "const fn hetero_last<...Ts>(values: ...Ts) -> Ts[LAST] => values[-1]\n",
+        "const fn pick<const K: i64, ...Ts>(values: ...Ts) -> Ts[K] => values[K]\n",
+        "const fn no_negative_key<...Ts>(values: ...Ts) -> bool\n",
+        "    requires !(LAST in arg_keys(Ts)) => true\n",
+        "fn node_latest(xs: ...i64) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[-1] }\n",
+        "}\n",
+        "fn node_equiv(xs: ...i64) -> i64 {\n",
+        "    when valid(xs[1]) { return xs[-1] }\n",
+        "}\n",
+        "fn wire(a: i64, b: i64) -> i64 => node_latest(a, b) + node_equiv(a, b)\n",
+        "test ok {\n",
+        "    assert latest(4, 5) == 5\n",
+        "    assert first_from_end(4, 5) == 4\n",
+        "    assert aliased(4, 5) == 5\n",
+        "    assert hetero_last(1, \"a\") == \"a\"\n",
+        "    assert pick<-1>(1, \"a\") == \"a\"\n",
+        "    assert pick<-2>(1, \"a\") == 1\n",
+        "    assert no_negative_key(1, \"a\")\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "const fn latest(values: ...i64) -> i64 => values[-1]\n",
+        "const fn too_low(values: ...i64) -> i64 => values[-3]\n",
+        "const fn pick<const K: i64, ...Ts>(values: ...Ts) -> Ts[K] => values[K]\n",
+        "test empty { assert latest() == 0 }\n",
+        "test low { assert too_low(4, 5) == 0 }\n",
+        "test hetero_low { assert pick<-3>(1, \"a\") == 1 }\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:5:21 type/pack.name GEN-17",
+            "m.hgl:6:19 type/pack.name GEN-17",
+            "m.hgl:7:26 type/pack.name GEN-17",
+        ],
+        "{}",
+        rejected.report
+    );
+    assert_eq!(
+        messages(&rejected),
+        [
+            "pack `values` has no member under `-1`",
+            "pack `values` has no member under `-3`",
+            "pack `Ts` has no member under `-3`",
+        ]
+    );
+}
+
+/// GEN-17a condition 5: a pack declared with braces (`...{...}` or
+/// `...{As for f}`) or made by a loop (FN-19a) never counts negative indices
+/// from the end, even when given only positional arguments: a key stays a key.
+#[test]
+fn braced_and_loop_packs_still_refuse_negative_keys() {
+    let checked = module(concat!(
+        "const LAST: i64 = -1\n",
+        "const fn braced_hetero<...As>(args: ...{As}) -> i64 => args[-1]\n",
+        "const fn braced_type<...As>(args: ...{As}) -> As[LAST] => args[LAST]\n",
+        "const fn target(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn dependent<...As>(f: const fn(...{As}) -> i64, args: ...{As for f}) -> i64 => args[-1]\n",
+        "const fn dependent_type<...As>(f: const fn(...{As}) -> i64, args: ...{As for f}) -> As[LAST] => args[LAST]\n",
+        "const fn looped<...Ts>(values: ...Ts) -> i64 {\n",
+        "    let made = {for k in arg_keys(Ts): values[k]}\n",
+        "    return made[-1]\n",
+        "}\n",
+        "test t {\n",
+        "    assert braced_hetero(a: 1, b: 2) == 2\n",
+        "    assert braced_type(a: 1, b: 2) == 2\n",
+        "    assert dependent(target, 1, 2) == 2\n",
+        "    assert dependent_type(target, 1, 2) == 2\n",
+        "    assert looped(1, 2) == 2\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:12 type/pack.name GEN-17",
+            "m.hgl:14:12 type/pack.name GEN-17",
+            "m.hgl:15:12 type/pack.name GEN-17",
+            "m.hgl:16:12 type/pack.name GEN-17",
+            "m.hgl:17:12 type/pack.name GEN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-4: for a tuple or a fixed-length list `list<T, N>`, a negative constant
+/// index maps to the same guard key as its non-negative position. For a growing
+/// list `list<T>` or a dictionary, `xs[2]` and `xs[-1]` are not one position
+/// and must still reject with `payload.unguarded`.
+#[test]
+fn guard_keys_normalize_negative_positions_for_tuples_and_fixed_lists_only() {
+    let accepted = module(concat!(
+        "fn fixed_pos_then_neg(xs: list<i64, 3>) -> i64 {\n",
+        "    when valid(xs[2]) { return xs[-1] }\n",
+        "}\n",
+        "fn fixed_neg_then_pos(xs: list<i64, 3>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[2] }\n",
+        "}\n",
+        "fn fixed_modified(xs: list<i64, 3>) -> i64 {\n",
+        "    when modified(xs[-3]) { return xs[0] }\n",
+        "}\n",
+        "fn tuple_three(t: tuple<i64, i64, i64>) -> i64 {\n",
+        "    when valid(t[2]) { return t[-1] }\n",
+        "}\n",
+        "fn last_change(pair: tuple<i64, i64>) -> i64 {\n",
+        "    when modified(pair[-1]) { return pair[1] }\n",
+        "}\n",
+        "fn bound_alias(pair: tuple<i64, i64>) -> i64 {\n",
+        "    when valid(pair[-1]) {\n",
+        "        let second = pair[1]\n",
+        "        return second\n",
+        "    }\n",
+        "}\n",
+        "fn growing_same_written(xs: list<i64>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[-1] }\n",
+        "}\n",
+        "fn dict_same_written(d: dict<i64, i64>) -> i64 {\n",
+        "    when valid(d[-1]) { return d[-1] }\n",
+        "}\n",
+        "fn deferred_child<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][2]) { return items[0][-1] }\n",
+        "}\n",
+        "fn wire_fixed(xs: list<i64, 3>) -> i64 => deferred_child(xs)\n",
+        "fn wire_tuple(t: tuple<i64, i64, i64>) -> i64 => deferred_child(t)\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn growing_pos_then_neg(xs: list<i64>) -> i64 {\n",
+        "    when valid(xs[2]) { return xs[-1] }\n",
+        "}\n",
+        "fn growing_neg_then_pos(xs: list<i64>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[2] }\n",
+        "}\n",
+        "fn fixed_wrong_pos(xs: list<i64, 3>) -> i64 {\n",
+        "    when valid(xs[1]) { return xs[-1] }\n",
+        "}\n",
+        "fn tuple_wrong_pos(pair: tuple<i64, i64>) -> i64 {\n",
+        "    when valid(pair[0]) { return pair[-1] }\n",
+        "}\n",
+        "fn dict_diff_key(d: dict<i64, i64>) -> i64 {\n",
+        "    when valid(d[1]) { return d[-1] }\n",
+        "}\n",
+        "fn pack_wrong_len(xs: ...i64) -> i64 {\n",
+        "    when valid(xs[1]) { return xs[-1] }\n",
+        "}\n",
+        "fn wire_three(a: i64, b: i64, c: i64) -> i64 => pack_wrong_len(a, b, c)\n",
+        "fn deferred_child<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][2]) { return items[0][-1] }\n",
+        "}\n",
+        "fn wire_growing(xs: list<i64>) -> i64 => deferred_child(xs)\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:3:32 phase/payload.unguarded TIME-1",
+            "m.hgl:6:33 phase/payload.unguarded TIME-1",
+            "m.hgl:9:32 phase/payload.unguarded TIME-1",
+            "m.hgl:12:34 phase/payload.unguarded TIME-1",
+            "m.hgl:15:31 phase/payload.unguarded TIME-1",
+            "m.hgl:20:49 phase/payload.unguarded TIME-4",
+            "m.hgl:24:42 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// TYPE-16f condition 4: a position used as a dictionary key in a delta stays
+/// refused when below zero.
+#[test]
+fn delta_negative_positions_stay_refused() {
+    let checked = module(concat!(
+        "const fn growing() -> delta<list<i64>> => delta<list<i64>>(updated: [-1: 5])\n",
+        "const fn fixed() -> delta<list<i64, 3>> => delta<list<i64, 3>>(updated: [-1: 5])\n",
+        "const fn removed_tuple() -> delta<tuple<i64, str>> => delta<tuple<i64, str>>(removed: [-1])\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:70 type/delta.index_bounds TYPE-16",
+            "m.hgl:3:74 type/delta.index_bounds TYPE-16",
+            "m.hgl:4:88 type/delta.index_bounds TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}

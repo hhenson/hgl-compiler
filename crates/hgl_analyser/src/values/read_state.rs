@@ -175,7 +175,13 @@ impl WrittenStep {
     fn may_be(&self, guard: &Self) -> bool {
         match (self, guard) {
             (Self::Member(read), Self::Member(guard)) => read == guard,
-            (Self::Constant(read), Self::Constant(guard)) => read.equals(guard) != Some(false),
+            (Self::Constant(read), Self::Constant(guard)) => {
+                read.equals(guard) != Some(false)
+                    || matches!(
+                        (read, guard),
+                        (ConstantValue::Int(a), ConstantValue::Int(b)) if (*a >= 0) != (*b >= 0)
+                    )
+            }
             // GEN-8c: the instance says which member it is.
             (Self::InstanceMember(_), Self::Member(_) | Self::InstanceMember(_))
             | (Self::Member(_), Self::InstanceMember(_)) => true,
@@ -360,6 +366,8 @@ pub(super) struct PackAsRead {
     pub(super) read: Option<Vec<Type>>,
     /// GEN-17: each type's name or position, in the same order.
     pub(super) keys: Vec<PackKey>,
+    /// GEN-17a, condition 5: true when the pack was declared by position.
+    pub(super) positional: bool,
 }
 
 /// What the requirements of the conditions being judged do about ties.

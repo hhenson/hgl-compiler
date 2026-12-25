@@ -3440,15 +3440,21 @@ enum CategorySubject<'a> {
     },
 }
 
-/// GEN-7 and GEN-10: only an existing member inherits universal facts.
-/// A known nonnegative key must be below the pack's effective minimum.
+/// GEN-7, GEN-10 and GEN-17a: only an existing member inherits universal facts.
+/// A non-negative key must be below the pack's effective minimum; in a pack
+/// declared by position, a negative key counts from the end within that minimum.
 fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool {
     let ConstantValue::Int(position) = key.value else {
         return false;
     };
-    u64::try_from(position).ok().is_some_and(|position| {
-        pack_lengths(program, pack).is_some_and(|(minimum, _)| position < minimum)
-    })
+    let Some((minimum, _)) = pack_lengths(program, pack) else {
+        return false;
+    };
+    if position >= 0 {
+        u64::try_from(position).is_ok_and(|position| position < minimum)
+    } else {
+        !super::pack_lengths::keyed_by_name(program, pack) && position.unsigned_abs() <= minimum
+    }
 }
 
 /// Facts implied by a true clause: the subject is in one of a set of

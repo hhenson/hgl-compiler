@@ -534,7 +534,34 @@ impl<'a> Typer<'a> {
         let written = self.retained_operand(Read::Key, index.at)?;
         let value = self.read_value(written, Some(&key)).ok()?;
         match label(self.env.program, &value, &key)? {
-            LabelValue::Int(value) => Some(Step::Position(value)),
+            LabelValue::Int(value) => {
+                // TIME-4: a position below zero counts from the end where the
+                // type fixes the size (a tuple or a fixed-length list), so
+                // `xs[2]` and `xs[-1]` map to one guard key; an unsized list
+                // and a dictionary keep the written integer.
+                let normalized = if value < 0 {
+                    let length = match of {
+                        Type::Tuple(elements) => {
+                            super::pack_lengths::exact_tuple_length(self.env.program, elements)
+                                .and_then(|len| usize::try_from(len).ok())
+                        }
+                        Type::List {
+                            size: Some(size), ..
+                        } => match size.value {
+                            ConstantValue::Int(len) => usize::try_from(len).ok(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    length
+                        .and_then(|len| crate::hir::resolve_index(value, len))
+                        .and_then(|pos| i64::try_from(pos).ok())
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
+                Some(Step::Position(normalized))
+            }
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
             _ => None,
         }

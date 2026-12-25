@@ -143,22 +143,103 @@ pub(super) fn keyed_by_name(program: &Program, at: Location) -> bool {
         })
 }
 
+/// The exact number of elements in `elements` where every pack marker in it
+/// has a fixed length (`minimum == maximum`), or `None` if any pack's length
+/// can vary (GEN-10, EXPR-7).
+pub(super) fn exact_tuple_length(program: &Program, elements: &[Type]) -> Option<u64> {
+    let mut total = 0u64;
+    for ty in elements {
+        let spread = match ty {
+            Type::Parameter { at, .. } => Some(*at),
+            Type::Expansion { pack, pattern } if pack_name(pattern, *pack).is_some() => Some(*pack),
+            _ => None,
+        };
+        let step = match spread {
+            Some(at) => match pack_lengths(program, at) {
+                Some((minimum, Some(maximum))) if minimum == maximum => minimum,
+                Some(_) => return None,
+                None => 1,
+            },
+            None => 1,
+        };
+        total = total.checked_add(step)?;
+    }
+    Some(total)
+}
+
+/// EXPR-7: the non-negative position `position` resolves to in a tuple whose
+/// total length is fixed, or `None` if `position` is below zero on a tuple
+/// with variable length or lies outside the tuple.
+pub(super) fn resolved_tuple_position(
+    program: &Program,
+    elements: &[Type],
+    position: i64,
+) -> Option<i64> {
+    if position >= 0 {
+        return Some(position);
+    }
+    let total = exact_tuple_length(program, elements)?;
+    let resolved = total.checked_sub(position.unsigned_abs())?;
+    i64::try_from(resolved).ok()
+}
+
 /// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
 /// one tuple element. A guaranteed member retains its source and key for
 /// specialization; a position that can cross a variable boundary is unknown.
+/// A position below zero counts from the end.
 pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64) -> Option<Type> {
-    let mut remaining = u64::try_from(position).ok()?;
-    for ty in elements {
-        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
-        // each the pattern with one of the pack's types in it.
-        let spread = match ty {
+    fn spread_of(ty: &Type) -> Option<(Location, String, Option<&Type>)> {
+        match ty {
             Type::Parameter { at, name } => Some((*at, name.clone(), None)),
             Type::Expansion { pack, pattern } => {
                 pack_name(pattern, *pack).map(|name| (*pack, name, Some(pattern.as_ref())))
             }
             _ => None,
-        };
-        if let Some((at, name, pattern)) = spread
+        }
+    }
+    if position < 0 {
+        // Walk from the end; `unsigned_abs() - 1` avoids overflowing `i64::MIN`.
+        let mut remaining = position.unsigned_abs() - 1;
+        for ty in elements.iter().rev() {
+            if let Some((at, name, pattern)) = spread_of(ty)
+                && let Some((minimum, maximum)) = pack_lengths(program, at)
+            {
+                if remaining < minimum {
+                    let key = if maximum == Some(minimum) {
+                        i64::try_from(minimum - 1 - remaining).ok()?
+                    } else {
+                        i64::try_from(remaining + 1).ok()?.checked_neg()?
+                    };
+                    let member = Type::PackMember {
+                        pack: at,
+                        name,
+                        key: Constant {
+                            text: key.to_string(),
+                            value: ConstantValue::Int(key),
+                        },
+                    };
+                    return Some(match pattern {
+                        Some(pattern) => expand_pattern(pattern, at, &member),
+                        None => member,
+                    });
+                }
+                if maximum != Some(minimum) {
+                    return None;
+                }
+                remaining -= minimum;
+            } else if remaining == 0 {
+                return Some(ty.clone());
+            } else {
+                remaining -= 1;
+            }
+        }
+        return None;
+    }
+    let mut remaining = u64::try_from(position).ok()?;
+    for ty in elements {
+        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
+        // each the pattern with one of the pack's types in it.
+        if let Some((at, name, pattern)) = spread_of(ty)
             && let Some((minimum, maximum)) = pack_lengths(program, at)
         {
             if remaining < minimum {

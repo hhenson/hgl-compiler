@@ -1272,6 +1272,10 @@ pub struct GenericParameter {
     pub stated_types: Option<Vec<Type>>,
     /// GEN-1: every occurrence in the signature is a result position.
     pub result_only: bool,
+    /// GEN-17a: true for a type pack whose entries can be keyed by name
+    /// (`...{As}` or a reflected `fn(...{Ps})`), where negative indices stay
+    /// keys instead of counting from the end.
+    pub keyed_by_name: bool,
 }
 
 /// What a generic parameter is declared as (GEN-13).

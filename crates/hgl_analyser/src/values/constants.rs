@@ -17,7 +17,7 @@ use super::Typer;
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
-use super::pack_lengths::tuple_element;
+use super::pack_lengths::{resolved_tuple_position, tuple_element};
 use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
@@ -652,7 +652,12 @@ impl<'a> Typer<'a> {
         match self.constant_index(index, written) {
             Ok(ConstantValue::Int(position)) => {
                 if let Some(ty) = tuple_element(self.env.program, elements, position) {
-                    index.kind = ExprKind::Literal(Value::Int(position));
+                    // EXPR-7: normalize negative indices to their non-negative
+                    // position when the tuple's length is fixed so downstream
+                    // stages see only `0..len`.
+                    let resolved = resolved_tuple_position(self.env.program, elements, position)
+                        .unwrap_or(position);
+                    index.kind = ExprKind::Literal(Value::Int(resolved));
                     index.ty = INTEGER.clone();
                     return ty;
                 }
@@ -712,7 +717,8 @@ impl<'a> Typer<'a> {
                     "the empty tuple has no elements; no index selects one".to_string()
                 } else {
                     format!(
-                        "a tuple's index is a constant, here one of 0 to {}: it selects the element's type",
+                        "a tuple's index is a constant, here one of -{} to {}: it selects the element's type",
+                        elements.len(),
                         elements.len() - 1
                     )
                 },

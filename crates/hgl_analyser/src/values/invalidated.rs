@@ -583,6 +583,7 @@ impl Handler<'_> {
                 ConstantValue::Int(size) => Some(size),
                 _ => None,
             },
+            Type::Tuple(elements) => i64::try_from(elements.len()).ok(),
             _ => None,
         };
         Some(match count {

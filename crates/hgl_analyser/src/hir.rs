@@ -2188,6 +2188,38 @@ impl TypePackArgument {
                 _ => None,
             })
     }
+
+    /// GEN-17a, condition 5: in a pack declared by position, a negative
+    /// integer index counts from the end; in a named pack, a key is taken
+    /// as written.
+    pub(crate) fn member_at(
+        &self,
+        key: &crate::types::ConstantValue,
+        positional: bool,
+    ) -> Option<&Type> {
+        use crate::types::ConstantValue;
+
+        if positional
+            && let ConstantValue::Int(given) = key
+            && *given < 0
+        {
+            let resolved = resolve_index(*given, self.types.len())?;
+            return self.member(&ConstantValue::Int(i64::try_from(resolved).ok()?));
+        }
+        self.member(key)
+    }
+}
+
+/// EXPR-7, GEN-17a: the zero-based position `index` names in a sequence
+/// of `length` elements, where a position below zero counts from the end.
+pub(crate) fn resolve_index(index: i64, length: usize) -> Option<usize> {
+    if index >= 0 {
+        usize::try_from(index).ok().filter(|&at| at < length)
+    } else {
+        // Compute the positive distance in `u64` so `i64::MIN` cannot overflow.
+        let from_end = usize::try_from(index.unsigned_abs()).ok()?;
+        length.checked_sub(from_end)
+    }
 }
 
 /// What answers a requirement a call's callee states (GEN-16).

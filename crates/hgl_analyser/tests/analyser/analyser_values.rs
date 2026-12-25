@@ -14,6 +14,7 @@ mod empty_tuples;
 mod is_tests;
 mod left_out_offsets;
 mod lifted_ties;
+mod negative_indices;
 mod nullable_comparisons;
 mod operator_symbols;
 mod reference_results;
