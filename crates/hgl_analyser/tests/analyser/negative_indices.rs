@@ -600,3 +600,122 @@ fn tuple_expansion_index_reports_expanded_bounds() {
         ]
     );
 }
+
+/// FN-19, TIME-1, TIME-4: a read of `items[-1]` keeps its relative selector
+/// where no guard of the pack can match it, whichever side is written from the
+/// end: a pack of two entries has no entry that is both first and last.
+#[test]
+fn a_pack_entry_from_the_end_is_admitted_only_where_a_length_matches() {
+    let accepted = module(concat!(
+        "fn hetero_one<...Ts{1}>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][0]) && valid([]) { return items[-1][0] }\n",
+        "}\n",
+        "fn wire_one(xs: list<i64, 3>) -> i64 => hetero_one(xs)\n",
+        "fn hetero_any<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][0]) && valid([]) { return items[-1][0] }\n",
+        "}\n",
+        "fn wire_any(xs: list<i64, 3>) -> i64 => hetero_any(xs)\n",
+        "fn whole_entry<...Ts{1}>(items: ...Ts) -> i64 {\n",
+        "    when all_valid(items[0]) && valid(items[0][1]) { return items[-1][0] }\n",
+        "}\n",
+        "fn wire_whole(xs: list<i64, 3>) -> i64 => whole_entry(xs)\n",
+        "fn second_of_two<...Ts{2}>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[1][0]) && valid([]) { return items[-1][0] }\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn hetero_two<...Ts{2}>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][0]) && valid([]) { return items[-1][0] }\n",
+        "}\n",
+        "fn reversed_two<...Ts{2}>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1][0]) && valid([]) { return items[0][0] }\n",
+        "}\n",
+        "fn homo_two(items: ...i64{2}) -> i64 {\n",
+        "    when valid(items[0]) && valid([]) { return items[-1] }\n",
+        "}\n",
+        "fn nothing_guards<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid([]) { return items[-1][0] }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:3:51 phase/payload.unguarded TIME-4",
+            "m.hgl:6:52 phase/payload.unguarded TIME-4",
+            "m.hgl:9:48 phase/payload.unguarded TIME-4",
+            "m.hgl:12:29 phase/payload.unguarded TIME-4",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-7a, TIME-1, TIME-4: a guard written from the other end waits for the
+/// instance only where one set of lengths meets every step of the path at once.
+#[test]
+fn dependent_positions_need_one_length_that_meets_every_step() {
+    let accepted = module(concat!(
+        "fn ends<...Ts{1:*}>(xs: tuple<...Ts>) -> i64 {\n",
+        "    when valid(xs[0]) { return one(xs[-1]) }\n",
+        "}\n",
+        "fn call_ends(xs: tuple<i64>) -> i64 => ends(xs)\n",
+        "fn square<const N: i64>(xs: list<list<i64, N>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-1] }\n",
+        "}\n",
+        "fn call_square(xs: list<list<i64, 3>, 3>) -> i64 => square(xs)\n",
+        "fn apart<const N: i64, const M: i64>(xs: list<list<i64, N>, M>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn call_apart(xs: list<list<i64, 4>, 3>) -> i64 => apart(xs)\n",
+        "fn stepped<const N: i64>(xs: list<list<i64, N + 1>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn call_stepped(xs: list<list<i64, 4>, 3>) -> i64 => stepped<3>(xs)\n",
+        "fn same_path<const N: i64>(xs: list<list<i64, N>, N>) -> i64 {\n",
+        "    when valid(xs[1][-2]) { return xs[1][-2] }\n",
+        "}\n",
+        "const fn one<T>(value: T) -> i64 => 1\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn ends<...Ts>(xs: tuple<i64, ...Ts, i64>) -> i64 {\n",
+        "    when valid(xs[0]) { return xs[-1] }\n",
+        "}\n",
+        "fn ends_reversed<...Ts>(xs: tuple<i64, ...Ts, i64>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[0] }\n",
+        "}\n",
+        "fn at_least_two<...Ts{2:*}>(xs: tuple<...Ts>) -> i64 {\n",
+        "    when valid(xs[0]) { return one(xs[-1]) }\n",
+        "}\n",
+        "fn square<const N: i64>(xs: list<list<i64, N>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-2] }\n",
+        "}\n",
+        "fn stepped<const N: i64>(xs: list<list<i64, N + 1>, N>) -> i64 {\n",
+        "    when valid(xs[1][2]) { return xs[-2][-1] }\n",
+        "}\n",
+        "fn outside<const N: i64>(xs: list<list<i64, N>, N>) -> i64 {\n",
+        "    when valid(xs[5][2]) { return xs[5][-1] }\n",
+        "}\n",
+        "fn whole<const N: i64>(xs: list<list<list<i64, 2>, N>, N>) -> i64 {\n",
+        "    when all_valid(xs[1][2]) { return xs[-2][-2][0] }\n",
+        "}\n",
+        "const fn one<T>(value: T) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:3:32 phase/payload.unguarded TIME-1",
+            "m.hgl:6:33 phase/payload.unguarded TIME-1",
+            "m.hgl:9:36 phase/payload.unguarded TIME-1",
+            "m.hgl:12:35 phase/payload.unguarded TIME-1",
+            "m.hgl:15:35 phase/payload.unguarded TIME-1",
+            "m.hgl:18:35 phase/payload.unguarded TIME-1",
+            "m.hgl:21:39 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}
