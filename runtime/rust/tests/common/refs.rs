@@ -13,7 +13,7 @@ use hgl_engine::{
 };
 
 use super::members::Act::{Clear, Remove, Set};
-use super::members::{Act, MAP, Shown, dict, drive, gives, maybe};
+use super::members::{Act, INNER, MAP, Shown, Silent, dict, drive, gives, maybe};
 
 /// A node of these programs.
 pub const fn desc(name: &'static str, line: u32) -> NodeDesc {
@@ -33,6 +33,16 @@ node! {
             let high_one = flag.value().is_some_and(|flag| *flag != 0);
             out.name(if high_one { high.get() } else { low.get() });
         }
+    }
+}
+
+node! {
+    /// The same, when it is given another reference too.
+    Follows, 7, {},
+    (flag: i64, low: Named<i64>, high: Named<i64>) -> Ref<i64>,
+    |_own, out, _cx| {
+        let high_one = flag.value().is_some_and(|flag| *flag != 0);
+        out.name(if high_one { high.get() } else { low.get() });
     }
 }
 
@@ -258,7 +268,7 @@ fn sampled(wiring: &mut Wiring, take: &str, target: Wire<i64>) -> Wire<i64> {
 }
 
 /// All cases, by name.
-pub const CASES: [(&str, fn()); 14] = [
+pub const CASES: [(&str, fn()); 16] = [
     ("picks", picks),
     ("relays", relays),
     ("selections", selections),
@@ -273,6 +283,8 @@ pub const CASES: [(&str, fn()); 14] = [
     ("moves in the cycle of an end", moves_in_the_cycle_of_an_end),
     ("two results", two_results),
     ("one endpoint twice", one_endpoint_twice),
+    ("a pick of a pick", a_pick_of_a_pick),
+    ("a key without a value", a_key_without_a_value),
 ];
 
 /// Core: `a_reader_is_undisturbed_by_a_designation_given_again`,
@@ -716,6 +728,55 @@ fn two_results() {
     shows("1 _ 2 _ _ 3", |wiring| counts(wiring).0);
     shows("101 202 305 406 507 602", |wiring| counts(wiring).1);
     shows("1 2 5 6 7 2", |wiring| counts(wiring).2);
+}
+
+/// What a reference names keeps its place among the candidates of the next one,
+/// whichever parameter that is.
+fn a_pick_of_a_pick() {
+    shows("9 2 3 8 5", |wiring| {
+        let inner = picked(wiring, ["0 1 0 _ 1", "1 _ 3 _ _", "2 _ _ _ 5"]);
+        let (flag, x) = (row(wiring, "0 1 _ 0 1"), row(wiring, "9 _ _ 8 _"));
+        // Its candidates are `x`, and then the two of `inner`. It follows the
+        // reference, so that `inner` moves it too.
+        let outer = wiring.node::<Follows>((), (flag, x, inner));
+        let relayed = wiring.follow(outer);
+        let relayed = wiring.node::<Relay>((), (relayed,));
+        read::<Item>(wiring, relayed)
+    });
+}
+
+/// A key that comes without a value is a child all the same, and is named (MAP-10,
+/// TIME-10). So a follower of the reference hears that it comes and goes.
+fn a_key_without_a_value() {
+    let entries = |wiring: &mut Wiring| {
+        let a = keyed(
+            wiring,
+            &[&[Clear], &[Set(1, 5)], &[Set(1, 20)], &[Remove(1)]],
+        );
+        // It gives nothing up to 10.
+        wiring.map(INNER, Join::Inner, (a,), |inner, (v,)| {
+            inner.node::<Silent>((), (v,))
+        })
+    };
+    shows("11 21 _ 31", |wiring| {
+        let (d, one) = (entries(wiring), row(wiring, "1"));
+        let selected = wiring.select(d, one);
+        wiring.node::<CountRef>((), (selected,))
+    });
+    shows("_ _ 20 -1", |wiring| {
+        let (d, one) = (entries(wiring), row(wiring, "1"));
+        let selected = wiring.select(d, one);
+        wiring.node::<Activity>((), (selected,))
+    });
+    let mut wiring = Wiring::new();
+    let (d, who) = (entries(&mut wiring), keyed(&mut wiring, &[&[Set(7, 1)]]));
+    let made = wiring.map(MAP, Join::Inner, (who,), |inner, (k,)| {
+        let d = inner.outer_dict(d);
+        let selected = inner.select(d, k);
+        inner.node::<CountRef>((), (selected,))
+    });
+    wiring.result(made);
+    gives::<Dict<i64>>(wiring, &["0 {7: 11}", "1 {7: 21}", "3 {7: 31}"]);
 }
 
 /// Two parameters that are given the same connection name one endpoint. From one
