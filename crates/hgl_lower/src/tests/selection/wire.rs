@@ -199,6 +199,7 @@ fn held_inputs_are_named_without_rewiring() {
             given: &[2, 0],
             defaults: &[5],
             raw: &[],
+            widened: &[],
         },
     )
     .unwrap();

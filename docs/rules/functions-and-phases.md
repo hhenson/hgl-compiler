@@ -111,6 +111,7 @@ hgraph: partial
 - An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
   nullable-returning value function, is evaluated where the graph is built and held as the
   `std::optional` it gives (EXPR-14, ERR-6).
+- The node calls the instance that the call's own arguments select, also where a constant of the graph decides it, as the pattern of a `format` does (GEN-2, FMT-3, #745).
 - Left: the forms the `lowering` entry reports.
 
 ## FN-7

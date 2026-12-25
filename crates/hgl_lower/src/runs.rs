@@ -575,6 +575,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 given: &positions,
                 defaults: &defaults,
                 raw: &[],
+                widened: &[],
             },
         )
     } else {
