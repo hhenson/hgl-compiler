@@ -154,19 +154,8 @@ void detail::renewed(const hgraph::TSOutputView& part) {
 }
 
 void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
-    const auto* schema = child.schema();
-    if (schema->kind == hgraph::TSTypeKind::TSD) {
-        // A saved reference can designate an entry at any depth.
-        const auto entries = child.as_dict();
-        for (const auto key : entries.keys()) {
-            withdraw_leaving(entries.at(key));
-        }
-    } else if (schema->kind == hgraph::TSTypeKind::TSB || schema->kind == hgraph::TSTypeKind::TSL) {
-        const auto size = child.data_view().indexed_child_count();
-        for (std::size_t index = 0; index < size; ++index) {
-            withdraw_leaving(child.indexed_child_at(index));
-        }
-    }
+    // hgraph's clear reaches the entries, positions and fields of `child` at
+    // every depth, and wakes the readers of each.
     if (child.valid()) {
         withdraw(child);
     }

@@ -716,6 +716,10 @@ hgraph: partial
 - A reader observes the designated input, fixed-list or growing-list child, tuple or struct
   field, or dictionary entry, of an input that is a `ref` parameter or not, through the
   reference port, including changes caused by rebinding or removing the target.
+- An entry or a position that leaves its collection is cleared first, with all it holds, by the writer of
+  the dictionary, growing list or map result (`detail::withdraw_leaving`). An active ordinary reader of a saved reference
+  is woken once and sees no value or time; the reference is not written, so a `ref` follower stays quiet
+  (END-4, TIME-10, hgl_core#690, #2342). Left: a collection that a node of hgraph's own writes.
 - A keyed map's `ref` reader observes a change of the selected entry's designation.
   Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
@@ -1226,6 +1230,7 @@ lowering: partial
 hgraph: partial
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
+- The result over positions is a copy that HGL's own node writes (`published_map_positions`), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
 - Left: the join of lengths for several growing lists (#370).
 
 ## MAP-7

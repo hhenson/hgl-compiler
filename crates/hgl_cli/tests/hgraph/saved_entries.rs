@@ -7,6 +7,11 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 
 const SOURCE: &str = r#"module demo.saved_entries
 
+struct Quote {
+    bid: f64
+    sizes: list<f64>
+}
+
 fn hold(poke: i64, ref price: f64) -> ref f64 {
     when modified(poke) { return price }
 }
@@ -43,6 +48,35 @@ fn itself(book: dict<str, f64>) -> dict<str, f64> {
 }
 fn mapped_nested(poke: i64, books: dict<i64, dict<str, f64>>) -> bool => is_live(hold(poke, map(itself, books)[1]["a"]))
 fn child(poke: i64, book: dict<str, f64>) -> bool => is_live(hold(poke, book["a"]))
+fn quotes(xs: list<f64>) -> Quote {
+    when { return Quote(bid: 1.0, sizes: xs) }
+}
+fn same(xs: list<f64>) -> list<f64> {
+    when { return xs }
+}
+fn row(x: f64) -> dict<str, f64> {
+    when {
+        if x > 5.0 { return ["a": x, "b": x] }
+        return ["b": x]
+    }
+}
+fn holds(poke: i64, ref book: dict<str, f64>) -> ref dict<str, f64> {
+    when modified(poke) { return book }
+}
+fn book_live(book: dict<str, f64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+fn echo(books: dict<str, dict<str, f64>>) -> dict<str, dict<str, f64>> {
+    when { return books }
+}
+fn in_struct(poke: i64, xs: list<f64>) -> bool => is_live(hold(poke, quotes(xs).sizes[1]))
+fn in_rows(poke: i64, xs: list<list<f64>>) -> bool => is_live(hold(poke, map(same, xs)[0][1]))
+fn in_row_dict(poke: i64, xs: list<f64>) -> bool => is_live(hold(poke, map(row, xs)[0]["a"]))
+fn row_dict_gone(poke: i64, xs: list<f64>) -> bool => is_live(hold(poke, map(row, xs)[1]["a"]))
+fn in_mapped_list(poke: i64, xs: dict<i64, list<f64>>) -> bool => is_live(hold(poke, map(same, xs)[1][1]))
+fn deep(poke: i64, xs: dict<str, dict<str, dict<str, f64>>>) -> bool => is_live(hold(poke, xs["x"]["y"]["z"]))
+fn saved_book(poke: i64, books: dict<str, dict<str, f64>>) -> bool => book_live(holds(poke, books["x"]))
+fn mapped_whole(xs: list<f64>) -> list<f64> => map(twice, xs)
 fn in_a_map(poke: i64, books: dict<i64, dict<str, f64>>) -> dict<i64, bool> => map(child, poke, books)
 
 test an_entry {
@@ -68,6 +102,27 @@ test a_mapped_position { assert eval mapped_position(poke: [1], prices: [[1.0, 2
 test a_mapped_nested_entry {
     assert eval mapped_nested(poke: [1], books: [[1: ["a": 1.0, "b": 2.0]], [1: ["b": 2.0]]]) == [true, false]
 }
+test a_position_within {
+    assert eval in_struct(poke: [1], xs: [[1.0, 2.0], [1.0]]) == [true, false]
+    assert eval in_rows(poke: [1], xs: [[[1.0, 2.0]], [[1.0]]]) == [true, false]
+    assert eval in_mapped_list(poke: [1], xs: [[1: [1.0, 2.0]], [1: [1.0]]]) == [true, false]
+}
+test an_entry_of_a_position {
+    assert eval in_row_dict(poke: [1], xs: [[9.0], [1.0]]) == [true, false]
+    assert eval row_dict_gone(poke: [1], xs: [[9.0, 9.0], [9.0]]) == [true, false]
+}
+test an_entry_at_depth {
+    assert eval deep(poke: [1], xs: [["x": ["y": ["z": 1.0]]], []]) == [true, false]
+    assert eval deep(poke: [1], xs: [["x": ["y": ["z": 1.0]]], ["x": []]]) == [true, false]
+}
+test an_entry_that_is_a_dictionary {
+    assert eval saved_book(poke: [1], books: [["x": ["a": 1.0]], []]) == [true, false]
+    assert eval saved_book(poke: [1], books: [["x": []], []]) == [true, false]
+}
+test the_change_is_the_same {
+    assert eval echo(books: [["x": ["a": 1.0, "b": 2.0], "y": []], ["x": ["b": 2.0]], []]) == [["x": ["a": 1.0, "b": 2.0], "y": []], ["x": ["b": 2.0]], []]
+    assert eval mapped_whole(xs: [[1.0, 2.0], [1.0], [], [3.0]]) == [[2.0, 4.0], [2.0], [], [6.0]]
+}
 test within_a_map {
     assert eval in_a_map(poke: [1], books: [[1: ["a": 1.0, "b": 2.0]], [1: ["b": 2.0]]]) == [[1: true], [1: false]]
 }
@@ -90,7 +145,7 @@ fn a_saved_entry_is_lost_in_the_removal_cycle() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 8 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 13 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }
