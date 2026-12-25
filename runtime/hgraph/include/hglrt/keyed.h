@@ -373,18 +373,14 @@ struct endpoint_read<hgraph::TSS<K>> {
 
     template <class E>
     static set_delta<K> delta(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_delta(); }) {
-            return endpoint.staged_delta();
-        } else {
-            set_delta<K> change;
-            for (const auto& member : detail::viewed(endpoint).added()) {
-                change.added.insert(keyed_detail::key_of<K>(member));
-            }
-            for (const auto& member : detail::viewed(endpoint).removed()) {
-                change.removed.insert(keyed_detail::key_of<K>(member));
-            }
-            return change;
+        set_delta<K> change;
+        for (const auto& member : detail::viewed(endpoint).added()) {
+            change.added.insert(keyed_detail::key_of<K>(member));
         }
+        for (const auto& member : detail::viewed(endpoint).removed()) {
+            change.removed.insert(keyed_detail::key_of<K>(member));
+        }
+        return change;
     }
 };
 
@@ -427,29 +423,23 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 
     template <class E>
     static delta_type delta(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_delta(); }) {
-            return endpoint.staged_delta();
-        } else {
-            delta_type change;
-            for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
-                // TYPE-11, CTRL-2: a window can tick with no arrival.
-                if (detail::has_update(child)) {
-                    change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
-                }
+        delta_type change;
+        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+            // TYPE-11, CTRL-2: a window can tick with no arrival.
+            if (detail::has_update(child)) {
+                change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
-            keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
-                change.removed.insert(keyed_detail::key_of<K>(key));
-            });
-            return change;
         }
+        keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
+            change.removed.insert(keyed_detail::key_of<K>(key));
+        });
+        return change;
     }
 
     /// TIME-7: no key came or went, and each entry that ticks does so for
     /// what left a window in it alone.
     template <class E>
-    static bool only_departures(const E& endpoint)
-        requires(!requires { endpoint.staged_delta(); })
-    {
+    static bool only_departures(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
         const auto data = view.data_view();
         if (data.structural_delta_current(view.evaluation_time())) {
@@ -973,7 +963,8 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
 }
 
 /// Hold the changes of a multiply written keyed result until the evaluation
-/// ends. Within the evaluation, the endpoint reads its staged state and delta.
+/// ends. Within the evaluation, `valid` and `all_valid` read what the writes so
+/// far have made. Its delta exists only once the evaluation has ended (TIME-9).
 template <class O>
 class KeyedEvaluation {
   public:
@@ -986,14 +977,6 @@ class KeyedEvaluation {
     /// Whether an earlier action in this evaluation established validity.
     bool valid() const { return wrote_ || output_.valid(); }
 
-    /// Whether the staged writes would publish a tick on top of `output_`.
-    bool modified() const { return staged_tick() || output_.modified(); }
-
-    /// Time of the most recent staged or already published change.
-    hgraph::DateTime last_modified_time() const {
-        return staged_tick() ? output_.evaluation_time() : output_.last_modified_time();
-    }
-
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
         requires requires(const keyed_detail::KeyedWrites<schema>& writes, const O& output) {
@@ -1001,15 +984,6 @@ class KeyedEvaluation {
         }
     {
         return whole_.has_value() || staged_.all_valid(output_, wrote_);
-    }
-
-    /// END-3: the effective delta accumulated so far in this evaluation.
-    Delta staged_delta() const {
-        if (!wrote_) {
-            return endpoint_read<schema>::delta(output_);
-        }
-        materialize_whole();
-        return staged_.delta();
     }
 
     /// END-4: drop what is staged, and clear what the output holds. No write
