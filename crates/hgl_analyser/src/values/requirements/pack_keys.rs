@@ -5,6 +5,7 @@
 
 use super::ConstraintKey;
 use super::identity::types_may_meet;
+use super::solving::strip_null;
 use crate::declared::{names_parameter, substitute_with_members};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::pack_types::type_pack_bounds;
@@ -21,8 +22,11 @@ use std::cell::{Cell, RefCell};
 ///
 /// It is read first by the lengths the caller's pack can have. Some conditions
 /// that way cannot judge: a member that instances take from different entries,
-/// and two types that differ as they are written but may be one in an instance.
-/// A condition that comes to one is read again by the entries (#3010).
+/// `strip_null` of a caller's type, and two types that differ as they are
+/// written but may be one in an instance. A condition that comes to one is
+/// read again by the entries (#3010). So is one that has an answer although a
+/// member in it was not read: some readers go on with the type as it is
+/// written, which says nothing of whether an instance has the member.
 #[derive(Default)]
 pub(super) struct Way {
     /// Each entry is one type and has one key, its place in the list. A
@@ -30,12 +34,19 @@ pub(super) struct Way {
     /// instance.
     by_entries: Cell<bool>,
     unjudged: Cell<bool>,
+    unread: Cell<bool>,
 }
 
 impl Way {
     /// Notes that the lengths do not judge the condition.
     fn note(&self) {
         self.unjudged.set(true);
+    }
+
+    /// Notes a type that is not read, for a member or a key that instances
+    /// differ in.
+    fn skipped(&self) {
+        self.unread.set(true);
     }
 
     /// GEN-7c: `alike`, what is read of `left` and `right`, noting where the
@@ -66,14 +77,15 @@ impl Way {
     }
 
     /// What `judge` says of a condition: by the lengths, or, where those do
-    /// not judge it, by the entries, once `again` has undone the first reading.
+    /// not judge it or judge it by a type not read, by the entries, once
+    /// `again` has undone the first reading.
     pub(super) fn verdict(
         &self,
         judge: &dyn Fn() -> Option<bool>,
         again: &dyn Fn(),
     ) -> Option<bool> {
         let held = judge();
-        if !self.unjudged.get() {
+        if !self.unjudged.get() && !(self.unread.get() && held.is_some()) {
             return held;
         }
         again();
@@ -531,7 +543,21 @@ impl Reading<'_> {
             })
         };
         let ty = substitute_with_members(ty, &[], &member, 1);
-        (!lost.get() && !mentions(&ty, &untold)).then_some(ty)
+        if lost.get() || mentions(&ty, &untold) {
+            self.way.skipped();
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// GEN-3: `ty` with each `strip_null(T)` in it read. `None` where a T is
+    /// a caller's, which is noted where the call passes a pack on.
+    pub(super) fn stripped(&self, ty: Type) -> Option<Type> {
+        let stripped = strip_null(ty);
+        if stripped.is_none() && self.packs.iter().any(|(_, pack)| forwards(pack)) {
+            self.way.note();
+        }
+        stripped
     }
 
     /// The elements of the caller's packs that `ty`, written in the callee,

@@ -3813,14 +3813,14 @@ fn requires_holds(
     let way = pack_keys::Way::default();
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
-        let ty = pack_keys::Reading {
+        let reading = pack_keys::Reading {
             program,
             way: &way,
             packs: pack_types.bindings(),
             map: &map,
             keys,
-        }
-        .entered(&read.ty)?;
+        };
+        let ty = reading.entered(&read.ty)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -3828,7 +3828,7 @@ fn requires_holds(
         match pack_types.project(&ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
-            Ok(ty) => strip_null(ty),
+            Ok(ty) => reading.stripped(ty),
             Err(fault) => {
                 if let Some(target) = place.member_fault {
                     target.borrow_mut().get_or_insert(fault);

@@ -653,3 +653,109 @@ fn a_condition_that_lengths_do_not_judge_is_read_by_the_entries() {
         }
     }
 }
+
+/// GEN-3, GEN-7c, GEN-17: a condition is not met by the form of a type that
+/// is not read, `strip_null(U)` or a member that an instance may not have.
+/// Such a verdict is the entries' to give (#3010).
+#[test]
+fn a_type_that_is_not_read_meets_no_condition_by_its_form() {
+    let source = |condition: &str, (generics, inputs, given): (&str, &str, &str)| {
+        format!(
+            "module m\nenum Color {{ Red }}\nabstract struct Base {{ b: i64 }}\n\
+             struct Point {{ x: i64 }}\n\
+             const fn inner<...Ts, ...Vs, const N: i64 = 1>(x: tuple<...Ts>, y: tuple<...Vs>)\n    \
+             -> i64 requires {condition} => 1\n\
+             const fn outer<{generics}>({inputs}) -> i64 => inner({given})\n"
+        )
+    };
+    let each = |condition: &str| format!("each k in arg_keys(Ts) {{ {condition} }}");
+    let any = |condition: &str| format!("any k in arg_keys(Ts) {{ {condition} }}");
+    let unmet = "constraint/requires.unmet";
+    for (given, category) in [
+        ("Point?", "struct"),
+        ("Color?", "enum"),
+        ("Base?", "abstract struct"),
+    ] {
+        let condition = format!("!(strip_null(Vs[k]) in {category})");
+        // The second key of the pack is no entry, so it does not meet the `any`.
+        let two = format!("x: tuple<...Us>, y: tuple<{given}, ...Us>");
+        rejects(&source(&any(&condition), ("...Us{2}", &two, "x, y")), unmet);
+        let apart = format!("x: tuple<...Us>, y: tuple<{given}, ...Ws>");
+        let apart = ("...Us, ...Ws", apart.as_str(), "x, y");
+        rejects(&source(&each(&condition), apart), unmet);
+        let nested = format!("each A in types(Ts) {{ {} }}", each(&condition));
+        rejects(&source(&nested, apart), unmet);
+        let other = ("...Us{2}", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y");
+        accepts(&source(&any(&condition), other));
+        accepts(&source(&each(&condition), other));
+    }
+    let either = "!(strip_null(Vs[k]) in struct || strip_null(Vs[k]) in abstract struct)";
+    let two = (
+        "...Us{2}",
+        "x: tuple<...Us>, y: tuple<Point?, ...Us>",
+        "x, y",
+    );
+    rejects(&source(&any(either), two), unmet);
+    // A set leaves out an alternative that supplies no type.
+    let two = ("...Us{2}", "x: tuple<...Us>, y: tuple<i64?, ...Us>", "x, y");
+    let left_out = "!(type(N) in {strip_null(Vs[k]), str})";
+    rejects(&source(&any(left_out), two), unmet);
+
+    // `Vs` is empty, so no instance with a member in `Ts` has `Vs[k]`. Each
+    // call `one7(x, ())` has its own condition, and each is rejected.
+    for member in [
+        "list<Vs[k]>",
+        "set<Vs[k]>",
+        "tuple<Vs[k]>",
+        "Vs[k]?",
+        "strip_null(Vs[k])",
+        "list<strip_null(Vs[k])>",
+    ] {
+        let mut conditions = Vec::new();
+        for condition in [
+            format!("!({member} in struct)"),
+            format!("!({member} in enum)"),
+            format!("!({member} in abstract struct)"),
+            format!("{member} != i64"),
+            format!("!({member} in {{i64, str}})"),
+            format!("!({member} is i64)"),
+        ] {
+            conditions.extend([
+                each(&condition),
+                format!("each A in types(Ts) {{ {} }}", each(&condition)),
+                format!("each A in types(Ts) {{ {} }}", any(&condition)),
+                each(&format!("each F in field_types(Point) {{ {condition} }}")),
+            ]);
+        }
+        let mut source = String::from("module m\nstruct Point { x: i64 }\n");
+        for (at, condition) in conditions.iter().enumerate() {
+            source += &format!(
+                "const fn one{at}<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
+                 requires {condition} => 1\n\
+                 const fn outer{at}<...Us>(x: tuple<...Us>) -> i64 => one{at}(x, ())\n"
+            );
+        }
+        let checked = check(&[("m.hgl", &source)]);
+        for (at, condition) in conditions.iter().enumerate() {
+            let call = format!("one{at}(x, ())");
+            let mut findings = checked.findings.iter();
+            assert!(
+                findings.any(|finding| {
+                    finding.primary == call
+                        && (finding.code == "type/pack.name" || finding.code == unmet)
+                }),
+                "{condition}: {}",
+                checked.report
+            );
+        }
+    }
+    let none = ("...Us", "x: tuple<...Us>", "x, ()");
+    for condition in ["list<Vs[k]> != i64", "!(list<Vs[k]> in struct)"] {
+        accepts(&source(
+            &each(condition),
+            ("...Us", "x: tuple<...Us>", "x, x"),
+        ));
+        let guarded = format!("!(k in arg_keys(Vs)) || {condition}");
+        accepts(&source(&each(&guarded), none));
+    }
+}
