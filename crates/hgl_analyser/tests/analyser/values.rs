@@ -6192,6 +6192,35 @@ fn running<...As>(at: i64, items: ...As) -> i64 {
     );
 }
 
+/// GEN-19b, GEN-8c, TIME-1: under a guard on a child of an unfitted entry
+/// the written member read is judged as the dot is. A name each instance
+/// gives can be the guarded child's, so its instance judges it.
+#[test]
+fn a_guard_on_an_unfitted_child_judges_a_written_member_read() {
+    let checked = module(
+        r#"struct Quote {
+    bid: i64
+    ask: i64
+}
+fn same<...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], "bid") }
+}
+fn other<...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], "ask") }
+}
+fn named<const f: str, ...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], f) }
+}
+fn wired(x: Quote) -> i64 => named<"bid">(q: x)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:54 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TIME-1, TIME-4 and GEN-7 (#806): each form of guard an instance accepts
 /// is accepted where it is declared, with a call of it and with none. An
 /// atomic entry has no child, so its element needs no guard of its own.
