@@ -12,6 +12,9 @@ use hgl_engine::{
     Sched, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
+pub mod keyed;
+#[macro_use]
+pub mod members;
 pub mod said;
 pub mod timed;
 

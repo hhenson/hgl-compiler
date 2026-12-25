@@ -280,7 +280,7 @@ wired by hand, and compared with hgraph's in every `cargo test`:
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
 | `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
 | `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, writes the record `target hgl-rust` and runs `compare-records` |
-| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.
 
@@ -299,8 +299,15 @@ To add a program:
    `unsupported_cases.toml` instead. Once it runs, the comparison fails until
    the name is taken off.
 
-The test writes results of type `i64` only. A cell that differs is a fault of
-one side: `accepted_differences.toml` takes it only with a rule and an issue.
+The test writes results of type `i64`, and dictionaries of them, also in a
+dictionary. The engine's keys are of `i64` so far, so for a `str` key the test
+wires a number and writes its letter. A node reads the dictionary and writes the
+cell, as core's `record` does on hgraph. So where a `map` fails there is no cell
+for that cycle, though its result holds what the other members wrote (MAP-12): a
+node that fails wakes no reader.
+
+A cell that differs is a fault of one side: `accepted_differences.toml` takes it
+only with a rule and an issue.
 
 `hgl_build_tool check-core ... --record DIR` keeps the record of each of core's
 suites, `DIR/MODULE.txt`. No CI step does: a second run of the packs would

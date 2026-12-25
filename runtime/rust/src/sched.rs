@@ -14,7 +14,8 @@ use crate::wakes::Found;
 pub const FOREVER: Time = 9_223_286_400_000_000;
 
 /// The number of an instance. A run never gives one twice, so what was meant
-/// for an instance that ended does not reach the one in its place.
+/// for an instance that ended does not reach the one in its place. The members
+/// of a `map` have numbers of their own, which only their host knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct InstanceId(pub(crate) u64);
 
@@ -147,8 +148,9 @@ impl Sched {
         self.began == Some(now)
     }
 
-    pub(crate) fn hint(&mut self, at: Time, hint: Hint) {
-        self.hints.push(at, hint);
+    /// The queue, for the wakes of an instance.
+    pub(crate) fn queue(&mut self) -> &mut Hints {
+        &mut self.hints
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -156,23 +158,8 @@ impl Sched {
     /// CRUN-4).
     pub fn next(&mut self, held: &mut impl Instances, driver: Driver) -> Next {
         self.began = None;
-        let hint = self.first_wake(held);
+        let hint = self.hints.first_wake(|at, hint| find(held, at, hint));
         choose(driver, hint, self.earliest, self.end)
-    }
-
-    /// The earliest time at which a node wakes.
-    fn first_wake(&mut self, held: &mut impl Instances) -> Option<Time> {
-        while let Some((at, hint)) = self.hints.first() {
-            match find(held, at, hint) {
-                Found::Due => return Some(at),
-                Found::Later(later) => {
-                    self.hints.drop_first();
-                    self.hints.push(later, hint);
-                }
-                Found::Nothing => self.hints.drop_first(),
-            }
-        }
-        None
     }
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
@@ -185,18 +172,9 @@ impl Sched {
         );
         self.earliest = now + 1;
         self.began = Some(now);
-        while let Some((at, hint)) = self.hints.first()
-            && at <= now
-        {
-            self.hints.drop_first();
-            match find(held, at, hint) {
-                Found::Due => {
-                    if let Some(instance) = held.instance(hint.instance) {
-                        instance.add_due(hint.node);
-                    }
-                }
-                Found::Later(later) => self.hints.push(later, hint),
-                Found::Nothing => {}
+        while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
+            if let Some(instance) = held.instance(hint.instance) {
+                instance.add_due(hint.node);
             }
         }
     }

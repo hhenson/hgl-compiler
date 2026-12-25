@@ -229,6 +229,7 @@ The program of the first three is `bill` of `examples.captured_lifetimes` (ERR-8
 | No setting | `capture{restart: bool}`, default true | Ruled by the owner |
 | At a change of target, a child of a list, a tuple or a struct that the new target lacks silently stops being valid; hgraph names a lost child for a TSD only (the program of C16) | It is removed in the delta, as a key of a `dict` is (CTRL-13, hgl_spec#648) | Ruled by the owner |
 | A branch, a `map` or a `capture` that holds a sink is dropped where nothing reads its result, and the sink with it | It stays with its sink (FN-3, hgl_spec#643 item 2; hgl-compiler#3016) | To be validated |
+| In `stop`, a member of a `map` whose key left still finds the entry valid (the program of hgl-compiler#2151) | The entry is invalid where its own dictionary lost the key (MAP-7) | To be validated |
 
 hgraph is not changed. For the hgraph target the compiler declines `restart: false` with a clear message; a plain `capture`
 there keeps today's behaviour until the compiler follows. The text has landed (hgl_spec#645).

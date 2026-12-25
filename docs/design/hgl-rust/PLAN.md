@@ -45,10 +45,10 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | --- | --- |
 | Every effect of a piece goes through `Cx`; no global, no thread-local, no `static` in generated code | Several runs in one test, a parallel runner later |
 | A place (`at`) on every failing operation, kept through every lowering step | ERR-17: file and line equal on both targets |
-| Every graph is a template with ports; the root is one without; links are relative; upward only by `OuterOff` | Cost 2: a member's start binds nothing |
+| Every graph is a template with ports; the root is one without; links are relative; upward only by one that says how many hosts | Cost 2: a member's start binds nothing |
 | A holder keeps slot and generation or a path, never an address; nothing is freed inside a cycle | References; the unsafe core's proof |
 | `In<T>` and `Out<T>` are the only door to a value and its times | Stamp width, layout and values in shared memory can change in the emitter alone |
-| Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3, END-11; the trade acceptor's market data costs nothing |
+| Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3; the trade acceptor's market data costs nothing |
 | `init` apart from `restore`; an image holds nothing that owns memory | Cost 2; a checkpoint stays possible |
 | One routine for a walk cut short, clearing the due words below | A wake lost for ever otherwise (lifecycle L2) |
 | The contract speaks of pieces, one node each | Merging, if agreed, rebuilds no generated code |
@@ -75,7 +75,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | R1b.1 | M | One `map` member by hand: slab, image, `init`s, hooks, generation, three passes, drain, `cx.outer` | hgraph's record of `baseline/keyed.hgl`; the `children` model, 40 seeds | G2, G4 gates; B a key reported (bench: 95 to 109) | R1a.3 |
 | R1b.2 | M | One reference by hand: `RefSlot`, resolver, watch, wanted key, inbox | Rows 1, 8, 11, 12 of references against the model; Miri: a stale designation meets no new occupant | watch 24 B; ns a reader at 1 and 1,000 readers reported | R1b.1 |
 | H1 | S | Record mode and compare tool in the compiler's tests; the list of pending cases per target | hgraph against itself: equal records twice | none | release 2026.12.14 |
-| H2 (#3041) | S | The baseline programs and hgraph's record of them in `runtime/rust/tests/baseline`; the engine's record from the hand-written nodes, compared in every `cargo test`; the engine's list of pending cases | `scalar.hgl` and the programs of R1a.3 equal; `keyed.hgl` and the programs of R1b.1 pending until it lands | the time of the SDK test that makes hgraph's record again, reported | H1, R1a.3 |
+| H2 (#3041) | S | The baseline programs and hgraph's record of them in `runtime/rust/tests/baseline`; the engine's record from the hand-written nodes, compared in every `cargo test`; the engine's list of pending cases | `scalar.hgl` and the programs of R1a.3 equal, and since R1b.1 `keyed.hgl` and `children.hgl` too: all 33, none pending | the time of the SDK test that makes hgraph's record again, reported | H1, R1a.3 |
 | X1 | M | The reference interpreter for scalars over N1 to N5: a trial, in tests only. No slice waits for it; after stage 2 it stays only if it found faults the comparison with hgraph missed | the scalar pack: hgraph's records against the reference's | 100,000 node evaluations a second | N5, V1 |
 | R2 | M | Emitter for scalar nodes: pieces, value functions, wiring; `null_sink` and the sinks from HGL (FN-3); `Typed` reports "not written" | Record of `scalar.hgl`: generated against hgraph; `invoice` of hgl_spec#643 with and without `null_sink` | G1 on generated code | N5, R1a.3, V1 |
 | R3 | M | `--target hgl-rust` in the CLI: cargo offline, vendored crates, a named oldest toolchain, newer ones accepted (OPEN.md A5); the test host | `hgl test` on the scalar cases, both targets | build time of the baseline program reported | R2 (starts on a hand-made crate after R1a.2) |

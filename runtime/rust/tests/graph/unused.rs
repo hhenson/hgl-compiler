@@ -82,11 +82,15 @@ fn prices(plan: Plan, x: NodeId) -> (Vec<i64>, Option<Failure>) {
     (seen, failed)
 }
 
+/// What each frame of up to 64 nodes begins with: the time of its start, and
+/// one word for what is due. Without a node there is no such word.
+const HEAD: u64 = 16;
+
 #[test]
 fn an_unused_node_is_left_out() {
     let (plan, x) = invoice(false);
     // The source alone: a stamp and an `i64`.
-    assert_eq!((plan.nodes(), plan.frame_bytes()), (1, 16));
+    assert_eq!((plan.nodes(), plan.frame_bytes()), (1, HEAD + 16));
     assert_eq!(prices(plan, x), (vec![5, 0, 2], None));
 }
 
@@ -95,7 +99,7 @@ fn a_sink_keeps_what_it_reads() {
     let (plan, x) = invoice(true);
     // The source, `charge` with its count, and the stamp of the sink. Its
     // input is passive, and keeps `charge` all the same.
-    assert_eq!((plan.nodes(), plan.frame_bytes()), (3, 16 + 24 + 8));
+    assert_eq!((plan.nodes(), plan.frame_bytes()), (3, HEAD + 16 + 24 + 8));
     let (seen, failed) = prices(plan, x);
     assert_eq!(seen, [5]);
     let failed = failed.expect("it fails on 0");
@@ -129,7 +133,7 @@ fn a_graph_of_no_use_is_empty() {
     let mut wiring = Wiring::new();
     let source = wiring.node::<Play>(1, ());
     let plan = wiring.plan();
-    assert_eq!((plan.nodes(), plan.frame_bytes()), (0, 0));
+    assert_eq!((plan.nodes(), plan.frame_bytes()), (0, 8));
     let mut run = Alone::start(&Arc::new(plan), 5).expect("it starts");
     run.wake(source.node());
     run.cycle(10).expect("no node fails");
