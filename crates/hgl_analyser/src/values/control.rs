@@ -1808,7 +1808,7 @@ impl<'a> Typer<'a> {
         if self.modes.graph() && self.category(&selector) == ValueCategory::Connection {
             self.flow.enter_runtime_branch();
         }
-        let (of, members) = self.switch_type(&selector);
+        let (of, _) = self.switch_type(&selector);
         // ERR-3: where the selector is a direct guard, its two sides
         // prove the tag; each case selects one of them (CTRL-6). A
         // saved bool, a test of anything else, or a test of a
@@ -1985,43 +1985,36 @@ impl<'a> Typer<'a> {
                 _ => {}
             }
         }
-        let covered = seen
-            .iter()
-            .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
-            .count();
         // Both labels of a `bool` leave no value out (CTRL-6, CTRL-11).
-        let covers = default.is_some()
-            || members.is_some_and(|count| covered == count)
-            || (of == Type::Scalar(Scalar::Bool) && bool_sides(&seen) == (true, true));
+        let left_out = self.values_left_out(&of, &seen);
+        let covers = default.is_some() || left_out == Some(0);
         // GEN-7: or they do in each instance that keeps its labels
-        // distinct, which every instance judges for itself (I8).
+        // distinct, which every instance judges for itself (I8). One that
+        // repeats a label has rejected for it: the value that label leaves
+        // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
-        let distinct = !covers && {
-            let left_out = match (&of, members) {
-                (Type::Scalar(Scalar::Bool), _) => {
-                    let (taken_true, taken_false) = bool_sides(&seen);
-                    usize::from(!taken_true) + usize::from(!taken_false)
-                }
-                (_, Some(count)) => count.saturating_sub(covered),
-                _ => usize::MAX,
-            };
-            // An instance that repeats a label has rejected for it: the
-            // value that label leaves out is no second error (ERR-9).
-            let settled = if declared {
-                cases
-                    .iter()
-                    .filter(|case| settled_by_instance(case))
-                    .count()
-            } else {
-                repeats
-            };
-            settled > 0 && settled >= left_out
+        let settled = if declared {
+            cases
+                .iter()
+                .filter(|case| settled_by_instance(case))
+                .count()
+        } else {
+            repeats
         };
+        let distinct = !covers && settled > 0 && left_out.is_some_and(|left| settled >= left);
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
+        // GEN-7, I3: a candidate each instance selects gives the selector
+        // a type of its own, whose values may be more or fewer.
+        let provisional =
+            declared && default.is_none() && self.provisional_type(&selector, 0).is_some();
+        if covers && provisional {
+            self.defer_use(node, Entry::ResultUse, at);
+        }
         let exhaustive = covers || distinct;
-        let waits = !exhaustive && self.switch_waits_for_instance(&selector.ty, &cases);
+        let waits = !exhaustive
+            && self.switch_waits_for_instance((&selector.ty, provisional), &cases, &seen);
         if ends.is_empty() || !(exhaustive || waits) {
             self.flow.resume(&before, before_returned, false);
         } else if exhaustive {
@@ -2031,10 +2024,10 @@ impl<'a> Typer<'a> {
             // out, which each instance judges where that says more (I3).
             // The return stays pending: `returning_tails` carries it.
             self.flow.resume(&before, before_returned, false);
-            let left_out = self.flow.assigned().to_vec();
+            let unproved = self.flow.assigned().to_vec();
             self.flow.join_cases(&ends);
             let assigned = self.flow.assigned().to_vec();
-            if assigned != left_out {
+            if assigned != unproved {
                 self.defer_use(node, Entry::ResultUse, at);
             }
             self.flow.resume(&assigned, before_returned, false);
@@ -2092,20 +2085,50 @@ impl<'a> Typer<'a> {
         self.returning_statement(body.last()).map(<[_]>::to_vec)
     }
 
+    /// CTRL-6: how many values of `ty`, a `bool` or an enum, the labels in
+    /// `seen` do not name. `None` for a type labels cannot cover.
+    fn values_left_out(&self, ty: &Type, seen: &[(ConstantValue, Location)]) -> Option<usize> {
+        if *ty == Type::Scalar(Scalar::Bool) {
+            let (taken_true, taken_false) = bool_sides(seen);
+            return Some(usize::from(!taken_true) + usize::from(!taken_false));
+        }
+        let covered = seen
+            .iter()
+            .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
+            .count();
+        (self.enum_members(ty)).map(|members| members.saturating_sub(covered))
+    }
+
     /// CTRL-6, GEN-7: whether an instance that settles the type of the
     /// `selector` can still prove that the cases leave no value out.
     /// Only a generic declaration body can be specialized; `any` never
     /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
-    fn switch_waits_for_instance(&self, selector: &Type, cases: &[hir::Case]) -> bool {
-        matches!(selector, Type::Unknown | Type::Parameter { .. })
+    /// Where a label says the type, too few labels cover it in no instance
+    /// (GEN-7a); an implied one, `.buy`, takes its value there (TYPE-7),
+    /// and says only the `provisional` type of a selector that has one.
+    fn switch_waits_for_instance(
+        &self,
+        (selector, provisional): (&Type, bool),
+        cases: &[hir::Case],
+        seen: &[(ConstantValue, Location)],
+    ) -> bool {
+        let coverable = |case: &hir::Case| {
+            !matches!(
+                case.value,
+                Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
+            ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
+        };
+        let settled = (cases.iter())
+            .filter(|case| case.label.ty == Type::Unknown || settled_by_instance(case))
+            .count();
+        (provisional || matches!(selector, Type::Unknown | Type::Parameter { .. }))
             && !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
-            && cases.iter().all(|case| {
-                !matches!(
-                    case.value,
-                    Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
-                ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
-            })
+            && cases.iter().all(coverable)
+            && (provisional
+                || (cases.iter())
+                    .find_map(|case| self.values_left_out(&case.label.ty, seen))
+                    .is_none_or(|left_out| settled >= left_out))
     }
 
     /// The switches the return of a body that ends in `tail` waits for:

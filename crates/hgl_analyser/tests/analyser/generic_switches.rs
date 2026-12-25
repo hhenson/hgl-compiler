@@ -161,13 +161,15 @@ fn a_deferred_selector_assigns_and_returns_through_an_outer_switch() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// CTRL-6, CTRL-11, GEN-7: with the `false` arm removed no value is given for
-/// it, and the instance that settles the selector rejects.
+/// CTRL-6, CTRL-11, GEN-7a: with the `false` arm removed no instance gives a
+/// value for it, so the declaration rejects, called or not. An implied member
+/// says no type (TYPE-7), and the instance that settles it rejects.
 #[test]
-fn a_deferred_selector_with_an_arm_missing_rejects_in_the_instance() {
+fn a_deferred_selector_with_an_arm_missing_rejects() {
     let checked = module(&format!(
         "{PREDICATE}{}",
         concat!(
+            "enum Side { buy, sell }\n",
             "fn assigned<T>(const input: T, x: i64) -> i64 {\n",
             "    let side = if predicate(input) { true }\n",
             "    var y: i64\n",
@@ -181,23 +183,106 @@ fn a_deferred_selector_with_an_arm_missing_rejects_in_the_instance() {
             "        default: return x\n",
             "    }\n",
             "}\n",
-            "fn unassigned<T>(const input: T, x: i64) -> i64 {\n",
-            "    let side = if predicate(input) { true }\n",
+            "fn implied<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Side.buy }\n",
             "    var y: i64\n",
-            "    switch side {\n        case true: y = x\n        case false: let z = x\n    }\n",
+            "    switch side { case .buy: y = x }\n",
             "    return y\n",
             "}\n",
-            "fn a(x: i64) -> i64 => assigned(1, x)\n",
-            "fn b(x: i64) -> i64 => nested(1, 0, x)\n",
+            "fn a(x: i64) -> i64 => implied(1, x)\n",
         )
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:25:12 name/binding.unassigned EXPR-3",
-            "m.hgl:27:24 name/binding.unassigned EXPR-3",
-            "m.hgl:28:24 type/return.missing FN-7"
+            "m.hgl:10:12 name/binding.unassigned EXPR-3",
+            "m.hgl:12:4 type/return.missing FN-7",
+            "m.hgl:25:24 name/binding.unassigned EXPR-3"
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, I3: a value function's selector whose candidate each instance
+/// selects returns and assigns there, in an anonymous function too; an
+/// instance of another type that the labels do not cover rejects.
+#[test]
+fn a_value_function_waits_for_a_deferred_selector() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "enum Wide { buy, sell, hold }\n",
+        "operator side<T, R>(value: T) -> R\n",
+        "impl const fn side<T>(value: T) -> Wide => Wide.buy\n",
+        "impl const fn side(value: i64) -> Side => Side.buy\n",
+        "const fn returned<T>(value: T) -> i64 {\n",
+        "    let chosen = side(value)\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "}\n",
+        "const fn assigned<T>(value: T, flag: bool) -> i64 {\n",
+        "    let chosen = side(value)\n",
+        "    var y: i64\n",
+        "    if flag {\n",
+        "        switch chosen {\n            case .buy: y = 1\n            case .sell: y = 2\n        }\n",
+        "    } else { y = 3 }\n",
+        "    return y\n",
+        "}\n",
+        "const fn a() -> i64 => returned(1) + assigned(1, true)\n",
+        "const fn b() -> i64 => returned(\"s\")\n",
+        "const fn c() -> i64 => assigned(\"s\", true)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:26:24 type/return.missing FN-7",
+            "m.hgl:27:24 name/binding.unassigned EXPR-3"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, I3: cases that cover the provisional type of a selector need not
+/// cover the one an instance gives it.
+#[test]
+fn an_instance_with_more_values_than_the_provisional_type_rejects() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "enum Wide { buy, sell, hold }\n",
+        "operator side<T, R>(value: T) -> R\n",
+        "impl const fn side<T>(value: T) -> Side => Side.buy\n",
+        "impl const fn side(value: i64) -> Wide => Wide.buy\n",
+        "const fn returned<T>(value: T) -> i64 {\n",
+        "    let chosen = side(value)\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "}\n",
+        "const fn a() -> i64 => returned(\"s\")\n",
+        "const fn b() -> i64 => returned(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:15:24 type/return.missing FN-7"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-6, FN-17c: the same holds in an anonymous function of the body.
+#[test]
+fn an_anonymous_function_returns_through_generic_labels() {
+    let checked = module(concat!(
+        "const fn apply(f: const fn(b: bool) -> i64, b: bool) -> i64 => f(b)\n",
+        "const fn picked<const Key: bool>(v: bool) -> i64 => apply(fn(b) {\n",
+        "    switch b {\n        case Key: return 1\n        case !Key: return 2\n    }\n",
+        "}, v)\n",
+        "const fn half<const Key: bool>(v: bool) -> i64 => apply(fn(b) {\n",
+        "    switch b { case Key: return 1 }\n",
+        "}, v)\n",
+        "const fn a() -> i64 => picked<true>(true)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:57 type/return.missing FN-7"],
         "{}",
         checked.report
     );
