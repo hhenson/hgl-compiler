@@ -1269,7 +1269,7 @@ hgraph: partial
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
 - The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
-- A key without a value that comes or goes in a row, or in a dictionary inside a child's list, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
+- A key without a value that comes or goes in a row, or in a dictionary inside a child's list, struct or tuple, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
 - The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
 - A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
@@ -1285,7 +1285,7 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370). A child's struct or tuple with a dictionary in it is not written (#2834).
+- Left: other native result shapes (#370).
 
 ## MAP-11
 

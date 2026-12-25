@@ -21,7 +21,7 @@ fn keys_wake_a_reader_for_their_changes_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("executable cases: 22 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 26 passed, 0 failed, 0 not run\n"),
         "{stdout}{}",
         text(&output.stderr)
     );

@@ -1,5 +1,5 @@
 module demo.key_wakes
-# eval-run: compiler, 22 tests: the key set nodes of the runtime library, over dictionaries that change (#2060, #2507)
+# eval-run: compiler, 26 tests: the key set nodes of the runtime library, over dictionaries that change (#2060, #2507)
 
 # SET-1, TIME-7, TIME-10: `keys` of a dictionary given for another publishes
 # its change of membership, and is silent where it has none (hgl-compiler#2060).
@@ -231,5 +231,46 @@ fn grown_keys(d: dict<str, list<dict<i64, i64>>>) -> set<i64> => keys(map(first_
 test a_silent_key_in_a_growing_list {
     assert eval grown_keys(d: [{"a": [{1: 4}]},
         delta<dict<str, list<dict<i64, i64>>>>(updated: {"a": delta<list<dict<i64, i64>>>(updated: [0: delta<dict<i64, i64>>(updated: {3: 0})])})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# A dictionary in a struct and in a tuple that a child gives (TYPE-9).
+struct Book {
+    rows: dict<i64, i64>
+    n: i64
+}
+fn booked(row: dict<i64, i64>) -> Book => Book(rows: inner(row), n: 1)
+fn rows_of(book: Book) -> dict<i64, i64> => book.rows
+fn copy_book(book: Book) -> Book => book
+fn booked_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(booked, d)["a"].rows)
+test a_silent_key_in_a_struct {
+    assert eval booked_keys(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
+        == [{1,}, delta<set<i64>>(added: {3,})]
+}
+fn booked_twice(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(rows_of, map(copy_book, map(booked, d)))["a"])
+test a_silent_key_in_a_struct_mapped_twice {
+    assert eval booked_twice(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 6})})])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(removed: {1,}), _]
+}
+fn copied_books(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> set<i64> {
+    let x = map(booked, a)
+    let y = map(booked, b)
+    return keys(map(rows_of, if first { x } else { y })["a"])
+}
+test a_silent_key_in_a_struct_under_a_split {
+    assert eval copied_books(first: [true, _, false], a: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}), _], b: [{"a": {9: 0}}])
+        == [{1,}, delta<set<i64>>(added: {3,}), delta<set<i64>>(added: {9,}, removed: {1, 3})]
+}
+fn paired(row: dict<i64, i64>) -> tuple<dict<i64, i64>, i64> => (inner(row), 1)
+fn first_pair(pair: tuple<dict<i64, i64>, i64>) -> dict<i64, i64> => pair[0]
+fn paired_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(first_pair, map(paired, d))["a"])
+test a_silent_key_in_a_tuple {
+    assert eval paired_keys(d: [{"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})])
         == [{1,}, delta<set<i64>>(added: {3,})]
 }
