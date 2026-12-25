@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::{Checked, body, check, locals, module};
+use common::{Checked, body, check, locals, module, selected_in_instances};
 use hgl_analyser::Detail;
 use hgl_analyser::hir::{
     Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
@@ -2002,7 +2002,15 @@ fn a_requirement_is_chosen_by_the_result_asked_for() {
         "const fn neither<T>(a: T) -> str\n",
         "    requires measure(T) -> i64 && measure(T) -> f64 => measure(a)\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:12:56 type/type.mismatch EXPR-5"]);
+    // The one not chosen states no use (GEN-16i, condition 3).
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:14 warning/requires.unused GEN-16i",
+            "m.hgl:6:35 warning/requires.unused GEN-16i",
+            "m.hgl:12:56 type/type.mismatch EXPR-5",
+        ]
+    );
     assert_eq!(locals(&checked, "either")[1..], ["real: f64", "first: _"]);
 }
 
@@ -2232,6 +2240,89 @@ fn a_graphs_requirement_takes_a_temporal_candidate() {
     );
 }
 
+/// GEN-16b, condition 5: an anonymous value function of a graph takes a value
+/// candidate, whichever kind answers the graph's requirement. An `i64` has
+/// both, an `f64` a temporal one alone.
+#[test]
+fn a_value_function_in_a_graph_takes_a_value_candidate() {
+    let checked = module(concat!(
+        "operator tick<V>(value: V) -> V\n",
+        "impl fn tick(value: i64) -> i64 { when { return value } }\n",
+        "impl const fn tick(value: i64) -> i64 => value\n",
+        "impl fn tick(value: f64) -> f64 { when { return value } }\n",
+        "const fn apply<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
+        "fn inside<T>(x: T) -> T requires tick(T) -> T => apply(fn(v: T) => tick(v), x)\n",
+        "fn outside<T>(x: T) -> T requires tick(T) -> T => tick(x)\n",
+        "fn whole(n: i64) -> i64 => inside(n)\n",
+        "fn wired(n: i64) -> i64 => outside(n)\n",
+        "fn real(x: f64) -> f64 => inside(x)\n",
+        "fn wired_real(x: f64) -> f64 => outside(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:27 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        selected_in_instances(&checked, "inside"),
+        ["value tick<>(i64)"]
+    );
+    assert_eq!(
+        selected_in_instances(&checked, "outside"),
+        ["temporal tick<>(i64)", "temporal tick<>(f64)"]
+    );
+}
+
+/// GEN-7b, condition 5: a call that gives an option the operator itself
+/// declares, a generic value parameter or a configuration one, selects its
+/// candidate with it in each instance, and not the one that answers the
+/// requirement that leaves it out. GEN-16i, condition 2: it is warned of,
+/// whatever else a membership lists, and not where one makes it known.
+#[test]
+fn an_option_of_the_operator_selects_in_each_instance() {
+    let checked = module(concat!(
+        "enum Mode { fast, slow }\n",
+        "operator paced<T, const mode: Mode = .fast>(value: T) -> T\n",
+        "impl const fn paced<const mode: Mode>(value: i64) -> i64 requires mode == .fast => value\n",
+        "impl const fn paced<const mode: Mode>(value: i64) -> i64 requires mode == .slow => value\n",
+        "impl const fn paced<const mode: Mode>(value: f64) -> f64 requires mode == .fast => value\n",
+        "const fn named<T>(value: T) -> T requires paced(T) -> T => paced{mode: .slow}(value)\n",
+        "const fn placed<T>(value: T) -> T requires paced(T) -> T => paced<T, .slow>(value)\n",
+        "const fn exact<T>(value: T) -> T requires paced{mode: .slow}(T) -> T => paced{mode: .slow}(value)\n",
+        "const fn beside<T, U>(value: T, u: U) -> T requires paced(T) -> T && U in {i64, str} => paced{mode: .slow}(value)\n",
+        "const fn listed<T>(value: T) -> T requires paced(T) -> T && T in {i64} => paced{mode: .slow}(value)\n",
+        "const fn plain<T>(value: T) -> T requires paced(T) -> T => paced(value)\n",
+        "const fn uses() -> i64 => named(1) + placed(1) + exact(1) + beside(1, 2) + listed(1) + plain(1)\n",
+        "const fn lacks() -> f64 => named(1.5)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:60 warning/requires.incomplete GEN-16i",
+            "m.hgl:8:61 warning/requires.incomplete GEN-16i",
+            "m.hgl:10:89 warning/requires.incomplete GEN-16i",
+            "m.hgl:14:28 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    for (function, mode) in [
+        ("named", "slow"),
+        ("placed", "slow"),
+        ("exact", "slow"),
+        ("beside", "slow"),
+        ("listed", "slow"),
+        ("plain", "fast"),
+    ] {
+        assert_eq!(
+            selected_in_instances(&checked, function),
+            [format!("value paced<Mode.{mode}>(i64)")],
+            "{function}"
+        );
+    }
+}
+
 /// GEN-7: a generic body's call of a candidate that requires an
 /// operation of its parameter is admitted where the body's own
 /// requirements state that operation, and rejected where they do not.
@@ -2288,7 +2379,11 @@ fn a_required_operator_accepts_well_typed_configuration() {
         "{}",
         checked.report
     );
-    assert_eq!(callees(&checked, "configured"), ["pick"]);
+    // GEN-7b, condition 5: each instance selects with the option.
+    assert_eq!(
+        selected_in_instances(&checked, "configured"),
+        ["value pick<>(i64?, i64)", "value pick<>(bool?, bool)"]
+    );
 }
 
 /// GEN-7, FN-3: "Any body calls an operator; in a runtime body or a

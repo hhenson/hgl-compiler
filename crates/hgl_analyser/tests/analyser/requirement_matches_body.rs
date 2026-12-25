@@ -55,6 +55,40 @@ fn a_requirement_that_states_no_use_is_warned_of() {
     );
 }
 
+/// GEN-16i, condition 3: one requirement of an operator states a use and
+/// another none, and an integer literal is no operand of a type that takes
+/// none (EXPR-5).
+#[test]
+fn a_requirement_beside_another_of_its_operator_is_warned_of() {
+    assert_found(
+        &[
+            "const fn one<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U => a + a",
+            "const fn both<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U {",
+            "    let other = b + b",
+            "    return a + a",
+            "}",
+            "const fn fixed<T>(a: T) -> T requires add_(i64, i64) -> i64 && add_(T, T) -> T => a + a",
+            "const fn whole<T>(a: T) -> i64 requires add_(list<T>, list<T>) -> list<T> => 1 + 2",
+            // The literal may be the `f64` that is asked for.
+            "const fn real<T>(a: T) -> f64 requires add_(f64, f64) -> f64 => 1 + 2.5",
+            // Given as a function, beside a use by a symbol.
+            "const fn apply<T>(f: const fn(T, T) -> T, a: T) -> T => f(a, a)",
+            "const fn given<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U => apply(add_, a)",
+            // What one use gives is not known where it is declared.
+            "const fn open<T, U>(a: T, b: U) -> T requires add_(T, T) -> T && add_(U, U) -> U {",
+            "    let other = [b, b][0] + b",
+            "    return a + a",
+            "}",
+        ],
+        &[
+            "m.hgl:2:65 warning/requires.unused GEN-16i",
+            "m.hgl:7:39 warning/requires.unused GEN-16i",
+            "m.hgl:8:41 warning/requires.unused GEN-16i",
+            "m.hgl:11:67 warning/requires.unused GEN-16i",
+        ],
+    );
+}
+
 /// GEN-16i, conditions 3, 5 and 7: none for a requirement under `!`, beside
 /// `||` or in an `any`, for a candidate, for a declaration with no HGL body
 /// or for one that acknowledges it.
@@ -128,6 +162,30 @@ fn a_use_with_other_options_than_stated_is_warned_of() {
             "{named}: {}",
             checked.report
         );
+    }
+}
+
+/// GEN-16i, condition 2: an operator given as a function gives no option, so
+/// one whose requirement names an option is warned of at its name.
+#[test]
+fn an_operator_given_under_a_requirement_with_options_is_warned_of() {
+    let checked = assert_found(
+        &[
+            "const fn combine<T>(f: const fn(T, T) -> T, a: T, b: T) -> T => f(a, b)",
+            "const fn summed<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T => combine(add_, a, b)",
+            "const fn exact<T>(a: T, b: T) -> T requires add_(T, T) -> T => combine(add_, a, b)",
+            // A membership makes the use known.
+            "const fn listed<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T && T in {i64, f64} => combine(add_, a, b)",
+            "@suppress_warning(\"requires.incomplete\")",
+            "const fn quiet<T>(a: T, b: T) -> T requires add_{invalid: .identity}(T, T) -> T => combine(add_, a, b)",
+        ],
+        &["m.hgl:3:93 warning/requires.incomplete GEN-16i"],
+    );
+    for named in [
+        "names the option `invalid`, which this use does not give",
+        "write `requires add_(T, T) -> T`",
+    ] {
+        assert!(checked.report.contains(named), "{}", checked.report);
     }
 }
 

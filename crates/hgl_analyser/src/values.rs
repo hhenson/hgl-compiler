@@ -598,6 +598,7 @@ pub(crate) fn check(
         // type, whatever its declaration is: a function, a candidate,
         // an operator, or the contract of a native one.
         let mut defaults = Vec::with_capacity(module.declarations.len());
+        let mut default_selected = Vec::with_capacity(module.declarations.len());
         selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
             if module.has_paired_default_names() {
@@ -642,10 +643,11 @@ pub(crate) fn check(
             defaults.push(read);
             let calls = selecting.take();
             if declaration.kind == DeclarationKind::Operator {
-                // The operator has no body. Its inherited defaults use
-                // this table when specialized in that scope (UNIT-7).
-                selected[position].extend(calls);
+                // The operator has no body: its defaults are what it
+                // selects (UNIT-7).
+                selected[position].extend(calls.iter().cloned());
             }
+            default_selected.push(calls);
         }
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
@@ -696,6 +698,7 @@ pub(crate) fn check(
         program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;
         program.modules[index].expect_selecting = expect_selected;
+        program.modules[index].default_selecting = default_selected;
         program.modules[index]
             .direct_anonymous
             .extend(direct.into_inner());

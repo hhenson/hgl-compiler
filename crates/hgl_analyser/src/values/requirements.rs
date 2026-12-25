@@ -35,6 +35,7 @@ pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
 pub(super) use unmatched::Incomplete;
+use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;
 
 pub(crate) use categories::Categories;
@@ -2573,9 +2574,10 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-7b, conditions 5 and 7: a use that gives an option, one that only
     /// requirements with options state, and one that several state with
-    /// different results are none of this, and nor is one of an operator of
-    /// which a candidate takes a place. [`Typer::stated_use`] says what those
-    /// come to, and each instance selects their candidate.
+    /// different results are none of this. Nor is one of an operator of which
+    /// a candidate takes a place, nor one in the value code of a graph.
+    /// [`Typer::stated_use`] says what those come to, and each instance
+    /// selects their candidate.
     pub(super) fn required(
         &mut self,
         operator: OperatorRef,
@@ -2595,6 +2597,12 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
+        // GEN-16b, condition 5: what answers a graph's requirement may be a
+        // temporal candidate, and an anonymous value function takes a value
+        // one.
+        if !self.modes.graph() && self.env.declaration_phase() == Some(Phase::Graph) {
+            return None;
+        }
         let mut stating = self.stating(operator, given, (requested, expected), written);
         // GEN-16g, condition 3: where the candidate that an instance selects
         // takes a place, what the body gives it is one (FN-15). A `var` mark
@@ -2602,42 +2610,36 @@ impl<'a> Typer<'a> {
         if stating.is_empty() || options::takes_place(self.env.program, operator) {
             return None;
         }
-        let options = self
-            .call_asking((operator, public), given.iter().copied())
-            .options;
-        if !options.is_empty() && stating.iter().any(|said| said.asking.options == options) {
+        let asked = self.call_asking((operator, public), given.iter().copied());
+        if !asked.options.is_empty() {
             return None;
         }
         stating.retain(|said| said.asking.options.is_empty());
         let result = said_result(&stating).ok()?;
-        let left_out = (!options.is_empty()).then(|| Incomplete::of(options, &stating));
-        let chosen = stating
+        stating
             .into_iter()
-            .find(|said| said.required.result == result)?;
-        Some(Required {
-            incomplete: left_out.flatten().map(Box::new),
-            ..chosen.required
-        })
+            .map(|said| said.required)
+            .find(|required| required.result == result)
     }
 
     /// GEN-7b, conditions 4 to 7: what a use of `operator` that a
     /// requirement of the body states gives there, whatever options either
     /// names. The requirements that name the options of the use decide its
     /// type, and where none does, all that state it. It is unknown where
-    /// those write different results or none. Beside it is what
-    /// `requires.incomplete` says of the use, where none names its options
-    /// (GEN-16i). `None` where no requirement states the use.
+    /// those write different results or none. `None` where no requirement states the use. `written` is as
+    /// for [`Typer::required`].
     pub(super) fn stated_use(
         &mut self,
         (operator, public): (OperatorRef, &Signature),
         given: &[Given],
         (requested, expected): (Option<&Type>, Option<&Type>),
-    ) -> Option<(Type, Option<Incomplete>)> {
+        written: Option<&[Option<Argument>]>,
+    ) -> Option<StatedUse> {
         let operands: Vec<&Given> = given
             .iter()
             .filter(|argument| argument.key.generic_parameter(public).is_none())
             .collect();
-        let mut stating = self.stating(operator, &operands, (requested, expected), None);
+        let mut stating = self.stating(operator, &operands, (requested, expected), written);
         if stating.is_empty() {
             return None;
         }
@@ -2652,7 +2654,12 @@ impl<'a> Typer<'a> {
             .ok()
             .flatten()
             .unwrap_or(Type::Unknown);
-        Some((gives, incomplete))
+        let first = stating.into_iter().next()?;
+        Some(StatedUse {
+            gives,
+            operands: first.required.operands,
+            incomplete,
+        })
     }
 
     /// The requirements of the body that state a call of `operator` with the
@@ -2845,7 +2852,6 @@ impl<'a> Typer<'a> {
                 result: requirement.result.or(asks),
                 operands: requirement.operands,
                 places: places.clone(),
-                incomplete: None,
             };
             found.push(Stating {
                 required,
@@ -2858,23 +2864,25 @@ impl<'a> Typer<'a> {
         if found.iter().any(|said| said.gives) {
             found.retain(|said| said.gives);
         }
-        for said in &found {
-            self.note_stated(said.required.index);
+        if let Some(at) = first_operand(public, given) {
+            self.note_stated(operator, at, found.iter().map(|said| said.required.index));
         }
         found
     }
 
-    /// GEN-7b, conditions 4 and 5: whether the body's `requires` states a use
-    /// of `operator` as a function that takes `operands` and gives `result`,
-    /// whatever options the requirement names.
+    /// GEN-7b, conditions 4 and 5: whether the body's `requires` states the
+    /// use, at `at`, of `operator` as a function that takes `operands` and
+    /// gives `result`, whatever options the requirement names. It gives no
+    /// option: beside it is what `requires.incomplete` says of the use, where
+    /// each that states it names one (GEN-16i, condition 2).
     pub(super) fn states_function(
         &self,
-        operator: OperatorRef,
+        (operator, at): (OperatorRef, Location),
         operands: &[&Type],
         result: Option<&Type>,
-    ) -> bool {
+    ) -> (bool, Option<Incomplete>) {
         let requirements = self.requirements();
-        let stating = requirements.iter().filter(|requirement| {
+        let stating = requirements.into_iter().filter(|requirement| {
             requirement.operator == operator
                 && requirement.operands.iter().eq(operands.iter().copied())
                 && match (&requirement.result, result) {
@@ -2882,13 +2890,34 @@ impl<'a> Typer<'a> {
                     _ => true,
                 }
         });
-        let mut states = false;
-        for requirement in stating {
-            self.note_stated(requirement.index);
-            states = true;
-        }
-        states
+        let stating: Vec<Stating> = stating
+            .map(|requirement| Stating {
+                required: Required {
+                    index: requirement.index,
+                    result: requirement.result,
+                    operands: requirement.operands,
+                    places: Vec::new(),
+                },
+                asking: requirement.asking,
+                gives: true,
+            })
+            .collect();
+        self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
+        let complete = stating.iter().any(|said| said.asking.options.is_empty());
+        let incomplete = (!complete).then(|| Incomplete::of(Vec::new(), &stating));
+        (!stating.is_empty(), incomplete.flatten())
     }
+}
+
+/// What the requirements that state a use say of it ([`Typer::stated_use`]).
+pub(super) struct StatedUse {
+    /// The type of the use, unknown where they do not give one.
+    pub(super) gives: Type,
+    /// The types the first of them is supplied with.
+    pub(super) operands: Vec<Type>,
+    /// GEN-16i, condition 2: what `requires.incomplete` says of the use,
+    /// where none names its options.
+    pub(super) incomplete: Option<Incomplete>,
 }
 
 /// A requirement of the body that states a use of its operator (GEN-7b).
@@ -3146,8 +3175,6 @@ pub(super) struct Required {
     pub(super) operands: Vec<Type>,
     /// Each argument's two positions, in written argument order.
     pub(super) places: Vec<RequiredPlace>,
-    /// GEN-16i: how it differs from the use in the options they name.
-    pub(super) incomplete: Option<Box<Incomplete>>,
 }
 
 /// Where one argument of a call that a requirement supplies goes.

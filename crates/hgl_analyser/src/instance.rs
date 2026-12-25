@@ -73,6 +73,9 @@ struct InstanceArguments<'a> {
     /// The calls of what is placed that each instance selects for itself
     /// (GEN-7): the body's, or its `expect` lines' (FN-20).
     selections: &'a [crate::values::Selecting],
+    /// Whether nothing else reports what `selections` reject: the calls of a
+    /// default are in no body (GEN-7e).
+    unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
 }
@@ -199,7 +202,11 @@ impl Program {
             constants: &[],
             test_candidates: None,
             requirements: &requirements,
-            selections: selecting(self, operator),
+            selections: self.modules[operator.0]
+                .default_selecting
+                .get(operator.1)
+                .map_or(&[], Vec::as_slice),
+            unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -303,6 +310,7 @@ impl Program {
             test_candidates: inputs.test_candidates,
             requirements,
             selections: selecting(self, (module, declaration)),
+            unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -510,6 +518,7 @@ impl Program {
             instance.test_candidates,
             instance.selections,
             body,
+            instance.unwalked.then_some(instance.diagnostics),
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);

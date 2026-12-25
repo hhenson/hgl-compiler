@@ -12,8 +12,8 @@ use super::fit::{fixed_list_for_parameter, placed, whole};
 use super::inference::{fixed, mentions};
 use super::modes::Modes;
 use super::operators::has_generic_configuration_default;
-use super::requests::from_place;
-use super::requirements::{Required, passes_value_on, requirement_inputs};
+use super::requests::{Unfit, from_place};
+use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
 use super::selection::Settled;
 use super::slots::Takes;
 use super::unification::{infer, type_pack};
@@ -32,12 +32,15 @@ use std::collections::HashSet;
 /// for `generics`, the call of the candidate that each of `calls`, the
 /// calls it selects for each instance ([`Selecting`]), selects there: as
 /// the call would be read with those types in place (GEN-5). `calls` are
-/// the declaration's body's ([`Module::selecting`]) or its `expect`
-/// lines' ([`Module::expect_selecting`]). `after` is given each call so
+/// the declaration's body's ([`Module::selecting`]), its `expect` lines'
+/// ([`Module::expect_selecting`]) or its defaults'. `after` is given each call so
 /// put, for the instance's arguments to be put in place in what it
 /// holds. A call that selects no one candidate is left with no callee;
 /// the analyser has reported it (`instances_hold`).
 /// Returns the calls that changed the result type used to check their uses.
+///
+/// `unwalked` takes the reports of what is in no body, a default: nothing
+/// else reads its calls in an instance (GEN-7e).
 ///
 /// [`Module::selecting`]: crate::program::Module::selecting
 /// [`Module::expect_selecting`]: crate::program::Module::expect_selecting
@@ -50,6 +53,7 @@ pub(crate) fn select_in_instance(
     test_candidates: Option<crate::TestCandidateScope>,
     calls: &[Selecting],
     body: &mut hir::Body,
+    unwalked: Option<&std::cell::RefCell<hgl_diagnostics::Diagnostics>>,
     after: &dyn Fn(&mut Expr),
 ) -> Vec<Location> {
     let unit = &program.modules[module];
@@ -68,7 +72,7 @@ pub(crate) fn select_in_instance(
     let signature = in_instance(declared, &map);
     let (written, arguments) = super::tables(unit);
     let selecting = std::cell::RefCell::new(Vec::new());
-    // What is reported here has been reported where the program was
+    // What a body reports here has been reported where the program was
     // checked, if it is to be at all.
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let found = super::Tables {
@@ -134,10 +138,15 @@ pub(crate) fn select_in_instance(
             .iter()
             .map(|argument| argument.value.clone())
             .collect();
-        let AtInstance::Selected(chosen, given) =
-            typer.select_at_instance(call, selection_env.instance(), packs, Some(values))
-        else {
-            return;
+        let selected =
+            typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
+        let (chosen, given) = match selected {
+            AtInstance::Selected(chosen, given) => (chosen, given),
+            AtInstance::Rejected(report) => {
+                typer.results.diagnostics.emit(report);
+                return;
+            }
+            AtInstance::Untold => return,
         };
         let operator_generics = call
             .operator_generics
@@ -180,17 +189,38 @@ pub(crate) fn select_in_instance(
             retagged.insert(local);
         }
     });
-    if !retagged.is_empty() {
-        hir::walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
-                && retagged.contains(&local)
-            {
-                expression.ty = typer.flow.locals()[local].ty.clone();
-            }
-        });
-    }
     body.locals = typer.flow.take_locals();
+    retype_locals(body, &retagged);
+    pass_on(&diagnostics, unwalked);
     changed_results
+}
+
+/// Emits each of `reports` in `to` as well, where there is one.
+fn pass_on(
+    reports: &hgl_diagnostics::Diagnostics,
+    to: Option<&std::cell::RefCell<hgl_diagnostics::Diagnostics>>,
+) {
+    if let Some(to) = to {
+        for report in reports.as_slice() {
+            to.borrow_mut().emit(report.clone());
+        }
+    }
+}
+
+/// Gives each read in `body` of a local in `changed` the type that the
+/// local has now.
+fn retype_locals(body: &mut hir::Body, changed: &HashSet<usize>) {
+    if changed.is_empty() {
+        return;
+    }
+    let locals = &body.locals;
+    hir::walk_statements_mut(&mut body.statements, &mut |expression| {
+        if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
+            && changed.contains(&local)
+        {
+            expression.ty = locals[local].ty.clone();
+        }
+    });
 }
 
 /// The candidate a call selected, as [`Typer::called`] gives it arguments.
@@ -891,10 +921,24 @@ impl<'a> Typer<'a> {
         // options either names, and each instance selects its candidate with
         // the options given (GEN-7e).
         let stated = match program_callable(self.env.program, operator) {
-            Some(public) => self.stated_use((operator, public), given, (requested, wanted.place)),
+            Some(public) => self.stated_use(
+                (operator, public),
+                given,
+                (requested, wanted.place),
+                wanted.said,
+            ),
             None => None,
         };
-        if let Some((gives, incomplete)) = stated {
+        if let Some(StatedUse {
+            gives,
+            operands,
+            incomplete,
+        }) = stated
+        {
+            let sides = (&operands[..], Some(&gives).filter(|gives| whole(gives)));
+            if !self.public_configuration_fits(operator, given, sides, operator_generics) {
+                return Settled::Deferred(gives);
+            }
             // GEN-16i, condition 2: no warning where something else in the
             // `requires`, as a membership may, makes the use known with its
             // options.
@@ -1325,6 +1369,94 @@ impl<'a> Typer<'a> {
         value
     }
 
+    /// The generic arguments of a use of the operator `public` under a
+    /// requirement of `operands` that gives `result`, `written` being what
+    /// the call says of them.
+    fn required_generics(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        (operands, result): (&[Type], Option<&Type>),
+        mut written: Vec<Argument>,
+    ) -> Result<Vec<Argument>, Unfit> {
+        let implicit_configuration =
+            written.is_empty() && has_generic_configuration_default(public);
+        if !implicit_configuration && written.is_empty() {
+            return Ok(written);
+        }
+        // The requirement supplies the ordinary operand types. A brace
+        // entry is checked against those types (FN-18), so it cannot
+        // redefine the generic type of an ordinary operand.
+        let mut inferred = vec![None; public.generics.len()];
+        from_place(public, result, &mut inferred);
+        let supplied = requirement_inputs(public, operands, &[]);
+        if implicit_configuration {
+            // A symbol has no written generic arguments. Resolve defaults
+            // in the public signature with the requirement's operand types.
+            let requested = self.output_requested(operator, public, inferred, &supplied, false);
+            return match requested.unfit {
+                Some(unfit) => Err(unfit),
+                None => Ok(requested.generics),
+            };
+        }
+        self.infer_operator_inputs(public, &mut inferred, &supplied);
+        for (argument, found) in written.iter_mut().zip(inferred) {
+            if let Some(found) = found {
+                *argument = found;
+            }
+        }
+        Ok(written)
+    }
+
+    /// FN-18: whether each configuration argument among `given` fits the
+    /// parameter that the operator itself declares, where a requirement of
+    /// `operands` that gives `result` states the use. Each instance selects
+    /// by the candidates' own parameters, and does not ask this. One that
+    /// does not fit is reported.
+    fn public_configuration_fits(
+        &mut self,
+        operator: OperatorRef,
+        given: &[Given],
+        (operands, result): (&[Type], Option<&Type>),
+        written: &[Argument],
+    ) -> bool {
+        let Some(public) = program_callable(self.env.program, operator) else {
+            return true;
+        };
+        let configured: Vec<_> = given
+            .iter()
+            .filter_map(|given| {
+                let parameter = &public.parameters[given.key.public_parameter(public)?];
+                parameter.configuration.then_some((given, parameter))
+            })
+            .collect();
+        if configured.is_empty() {
+            return true;
+        }
+        let supplied = (operands, result);
+        let Ok(generics) = self.required_generics(operator, public, supplied, written.to_vec())
+        else {
+            return true;
+        };
+        let map: Vec<_> = fixed(&public.generics).zip(&generics).collect();
+        let reported = self.results.diagnostics.len();
+        let mark = self.mark();
+        for (given, parameter) in configured {
+            let ty = substitute_within(&parameter.ty, &map);
+            let place = format!("configuration parameter `{}`", parameter.name);
+            self.argument_value(given.clone(), &ty, &place);
+        }
+        let reports = self.results.diagnostics.as_slice()[reported..].to_vec();
+        // The arguments stand as they were read, for each instance to fit.
+        if self.take_back(mark, false) {
+            return true;
+        }
+        for report in reports {
+            self.results.diagnostics.emit(report);
+        }
+        false
+    }
+
     /// The call of an operation the enclosing declaration requires
     /// (GEN-7): of the type the requirement's arrow states, and of no
     /// known type where it states none. No candidate is selected: that
@@ -1344,38 +1476,18 @@ impl<'a> Typer<'a> {
             result,
             operands,
             places,
-            incomplete: _,
         } = required;
         let public = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(public) => public,
             _ => unreachable!("a requirement names an operator signature"),
         };
-        let implicit_configuration =
-            operator_generics.is_empty() && has_generic_configuration_default(public);
-        if implicit_configuration || !operator_generics.is_empty() {
-            // The requirement supplies the ordinary operand types. A
-            // brace entry is checked against those types (FN-18), so it
-            // cannot redefine the generic type of an ordinary operand.
-            let mut inferred = vec![None; public.generics.len()];
-            from_place(public, result.as_ref(), &mut inferred);
-            let supplied = requirement_inputs(public, &operands, &[]);
-            if implicit_configuration {
-                // A symbol has no written generic arguments. Resolve defaults
-                // in the public signature with the requirement's operand types.
-                let requested = self.output_requested(operator, public, inferred, &supplied, false);
-                if let Some(unfit) = requested.unfit {
-                    self.results.diagnostics.emit(unfit.diagnostic(public, at));
-                    return (self.unselected(given, form), Type::Unknown);
-                }
-                operator_generics = requested.generics;
-            } else {
-                self.infer_operator_inputs(public, &mut inferred, &supplied);
-                for (argument, found) in operator_generics.iter_mut().zip(inferred) {
-                    if let Some(found) = found {
-                        *argument = found;
-                    }
-                }
+        let supplied = (&operands[..], result.as_ref());
+        match self.required_generics(operator, public, supplied, operator_generics) {
+            Ok(generics) => operator_generics = generics,
+            Err(unfit) => {
+                self.results.diagnostics.emit(unfit.diagnostic(public, at));
+                return (self.unselected(given, form), Type::Unknown);
             }
         }
         let map: Vec<_> = fixed(&public.generics).zip(&operator_generics).collect();

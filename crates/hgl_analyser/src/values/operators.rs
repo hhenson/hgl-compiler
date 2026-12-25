@@ -635,13 +635,11 @@ impl<'a> Typer<'a> {
         // is of the call as it asks: one that gives another output than
         // the call requests, its defaults included, is not this call.
         // Named public generics are already in `written_generics` (GEN-8).
-        let value_argument = |argument: &Given| argument.key.generic_parameter(public).is_none();
+        // One written is an option too, and so none of this: each instance
+        // selects with it (GEN-7b, condition 5).
         if let Some(result) = self.required(
             operator,
-            &given
-                .iter()
-                .filter(|argument| value_argument(argument))
-                .collect::<Vec<_>>(),
+            &given.iter().collect::<Vec<_>>(),
             (
                 requested.as_ref(),
                 replay.map_or(expected, |call| call.source_expected),
@@ -651,15 +649,8 @@ impl<'a> Typer<'a> {
             // OPS-2: the call holds; its reflected callbacks are part
             // checked.
             self.check_reflected_public_callbacks(public, &given, None);
-            given.retain(value_argument);
             let at = Location::new(self.env.file, name.span);
             self.report_per_instance(at);
-            // GEN-16i, condition 2: a membership may make the use known.
-            if let Some(incomplete) = &result.incomplete
-                && self.finite_domains().memberships().is_empty()
-            {
-                self.warn_incomplete(at, operator, incomplete);
-            }
             let called = self.call_required(
                 operator,
                 result,

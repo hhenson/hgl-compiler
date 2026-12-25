@@ -182,9 +182,10 @@ pub(crate) struct RequirementUses {
     /// The requirements that state a use, whatever options either names, by
     /// their positions among those of the declaration.
     pub(crate) stated: std::collections::HashSet<usize>,
-    /// The uses of an operator that no requirement states, by the operator
-    /// and where the first operand is written.
-    pub(crate) apart: std::collections::HashSet<((usize, usize), Location)>,
+    /// The uses of an operator of which it is known which requirements state
+    /// them, or that none does: by the operator and where the first operand
+    /// is written, or the operator's name where it is given as a function.
+    pub(crate) judged: std::collections::HashSet<((usize, usize), Location)>,
     /// The requirement that states the call of another operator, by the
     /// position of the one that call's candidate asks for (GEN-7b,
     /// condition 6). The first such call stands.

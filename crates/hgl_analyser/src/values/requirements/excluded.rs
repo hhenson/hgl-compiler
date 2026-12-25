@@ -45,11 +45,6 @@ pub(super) struct Asked {
     of: HashMap<Declared, Rc<Vec<Reached>>>,
 }
 
-/// How many calls a body reaches are followed for one declaration. GEN-13
-/// bounds the instances of a program, and a search past this gives no
-/// warning.
-const FOLLOWED: usize = 1_000;
-
 /// Warns of each type or value that a membership of `condition`, the
 /// `requires` of `declared`, lists and every call rejects.
 pub(super) fn warn(
@@ -155,7 +150,9 @@ fn conjuncts_reached(
             continue;
         }
         seen.push(made.clone());
-        if seen.len() > FOLLOWED {
+        // GEN-13: no more are followed for one declaration than the instances
+        // it may have, and a search past that gives no warning.
+        if seen.len() > crate::INSTANCES {
             break;
         }
         let parameters: Vec<Location> = match program.modules[made.callee.0]

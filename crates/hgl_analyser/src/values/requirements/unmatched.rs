@@ -15,8 +15,8 @@ use crate::body::{Use, walk};
 use crate::hir;
 use crate::program::{Binding, Declaration, Program};
 use crate::program_tables::Given;
-use crate::types::{Argument, ConstantValue, Signature, Type};
-use crate::values::fit::{is_integer_literal, whole};
+use crate::types::{Argument, ConstantValue, Scalar, Signature, Type};
+use crate::values::fit::{is_integer_literal, not_null, whole};
 use crate::values::requirement_solver::RequiredOption;
 use crate::values::{SourceUse, Typer};
 use crate::{codes, warning};
@@ -28,17 +28,30 @@ impl Typer<'_> {
         self.env.instance().is_empty() && !self.modes.trying_member()
     }
 
-    /// Records that the requirement at `index` states a use of the body.
-    pub(super) fn note_stated(&self, index: usize) {
-        if self.reads_declared() {
-            self.env
-                .program
-                .requirement_uses
-                .borrow_mut()
-                .entry(self.env.declaration.typing_owner())
-                .or_default()
-                .stated
-                .insert(index);
+    /// Records that the requirements at `indexes`, and no others, state the
+    /// use of `operator` whose first operand, or whose name, is at `at`.
+    pub(super) fn note_stated(
+        &self,
+        operator: OperatorRef,
+        at: Location,
+        indexes: impl IntoIterator<Item = usize>,
+    ) {
+        if !self.reads_declared() {
+            return;
+        }
+        let mut indexes = indexes.into_iter().peekable();
+        if indexes.peek().is_none() {
+            return;
+        }
+        let mut recorded = self.env.program.requirement_uses.borrow_mut();
+        let recorded = recorded
+            .entry(self.env.declaration.typing_owner())
+            .or_default();
+        recorded.stated.extend(indexes);
+        // The passes of a loop over fields read one use for several types.
+        if self.flow.bound().is_empty() {
+            let operator = (operator.module, operator.declaration);
+            recorded.judged.insert((operator, at));
         }
     }
 
@@ -72,7 +85,12 @@ impl Typer<'_> {
                         return true;
                     };
                     if is_integer_literal(&argument.value) {
-                        matches!(stated, Type::Parameter { .. })
+                        // EXPR-5: it is an `i64`, or an `f64` where one is
+                        // expected.
+                        !matches!(
+                            not_null(Some(stated)),
+                            Some(Type::Scalar(Scalar::I64 | Scalar::F64))
+                        )
                     } else {
                         !argument.by_place
                             && !argument.retried
@@ -81,7 +99,7 @@ impl Typer<'_> {
                     }
                 })
         };
-        let Some((_, first)) = operands.first() else {
+        let Some(at) = first_operand(public, given) else {
             return;
         };
         if requirements
@@ -95,8 +113,8 @@ impl Typer<'_> {
                 .borrow_mut()
                 .entry(self.env.declaration.typing_owner())
                 .or_default()
-                .apart
-                .insert(((operator.module, operator.declaration), first.value.at));
+                .judged
+                .insert(((operator.module, operator.declaration), at));
         }
     }
 
@@ -171,10 +189,14 @@ impl Typer<'_> {
         operator: OperatorRef,
         found: &Incomplete,
     ) {
-        if !self.reads_declared() || self.acknowledges(codes::REQUIRES_INCOMPLETE) {
+        let program = self.env.program;
+        let part = &self.env.module.files[self.env.declaration.file];
+        if !self.reads_declared()
+            || self.acknowledges(codes::REQUIRES_INCOMPLETE)
+            || program.body_tree.files[part.header].compiler_supplied
+        {
             return;
         }
-        let program = self.env.program;
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
         let write = requirement_text(name, &found.options, &found.operands, found.result.as_ref());
         self.results.diagnostics.defer_warning(
@@ -208,13 +230,13 @@ pub(in crate::values) struct Incomplete {
 
 impl Incomplete {
     /// What `stating` leave out of a use that gives `options`, none of them
-    /// naming the same. `None` where a constant the use gives is not worked
-    /// out, which is reported itself.
+    /// naming the same. `None` where a constant or a type the use gives is
+    /// not worked out, which is reported itself.
     pub(super) fn of(options: Vec<RequiredOption>, stating: &[Stating]) -> Option<Self> {
         let said = stating.first()?;
-        let unread = |option: &RequiredOption| {
-            matches!(&option.given, Argument::Constant(constant)
-                if matches!(constant.value, ConstantValue::Unknown))
+        let unread = |option: &RequiredOption| match &option.given {
+            Argument::Constant(constant) => matches!(constant.value, ConstantValue::Unknown),
+            _ => !whole(&option.ty),
         };
         if options.iter().any(unread) {
             return None;
@@ -251,6 +273,17 @@ impl Incomplete {
             options,
         })
     }
+}
+
+/// Where the first operand of a call of the operator `public` with the
+/// arguments `given` is written: what tells one use of it from another.
+/// `None` for a call with none.
+pub(super) fn first_operand(public: &Signature, given: &[&Given]) -> Option<Location> {
+    let first = given.iter().find(|argument| {
+        let parameter = argument.key.public_parameter(public);
+        parameter.is_some_and(|index| !public.parameters[index].configuration)
+    })?;
+    Some(first.value.at)
 }
 
 /// A requirement as it is written: `eq_{abs: f64}(T, T) -> bool`.
@@ -340,10 +373,11 @@ fn unused(
 ) {
     let recorded = program.requirement_uses.borrow();
     let recorded = recorded.get(&declaration.typing_owner());
-    let apart = |operator: OperatorRef| {
+    let judged = |operator: OperatorRef| {
         recorded.map_or(0, |found| {
             let operator = (operator.module, operator.declaration);
-            found.apart.iter().filter(|(of, _)| *of == operator).count()
+            let uses = found.judged.iter();
+            uses.filter(|(of, _)| *of == operator).count()
         })
     };
     let mut report = |call: &SourceUse, operator: OperatorRef, instead: Option<String>| {
@@ -378,7 +412,7 @@ fn unused(
             continue;
         };
         if recorded.is_some_and(|found| found.stated.contains(&index))
-            || written_uses(program, declaration, operator) > apart(operator)
+            || written_uses(program, declaration, operator) > judged(operator)
         {
             continue;
         }

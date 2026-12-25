@@ -680,6 +680,10 @@ pub struct Module {
     /// (FN-20): the calls of its conditions that a membership authorises,
     /// whose candidate each instance selects as it places its lines.
     pub(crate) expect_selecting: Vec<Vec<crate::program_tables::Selecting>>,
+    /// [`Module::selecting`] for each callable's defaults (UNIT-8), whose
+    /// calls select where a call that leaves a default out places it
+    /// ([`Program::specialize_parameter_default`]).
+    pub(crate) default_selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
