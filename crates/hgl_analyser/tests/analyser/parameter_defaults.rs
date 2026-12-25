@@ -414,9 +414,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
 fn an_omitted_default_rereads_a_pack_key_loop() {
     let checked = module(concat!(
         "const fn count<...Ps>{value: i64 = {\n",
-        "    var count = 0\n",
-        "    for key in arg_keys(Ps) { count += 1 }\n",
-        "    count\n",
+        "    var passes = 0\n",
+        "    for key in arg_keys(Ps) { passes += 1 }\n",
+        "    passes\n",
         "}}(items: ...Ps) -> i64 => value\n",
         "const fn zero() -> i64 => count()\n",
         "const fn two() -> i64 => count(10, 20)\n",

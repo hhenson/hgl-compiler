@@ -504,3 +504,30 @@ fn a_required_candidate_is_given_a_place_in_each_instance() {
         checked.report
     );
 }
+
+/// FN-15, FN-16: a binder the parser found no name for moves no mark to the
+/// parameter after it: each is reported at the mark written before its own
+/// name (#1528).
+#[test]
+fn a_nameless_binder_moves_no_mark() {
+    let checked = common::check_broken(&[(
+        "m.hgl",
+        "module m\nfn both(var, var x: i64) {}\nfn other(ref, var x: i64) { when { } }\nfn signal_mark(var, ref s: signal) { when { } }\nfn window_mark(var, ref w: rolling_window<i64, 2>) { when { } }\n",
+    )]);
+    let marks: Vec<(&str, &str)> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.at.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("m.hgl:2:14", "var"),
+            ("m.hgl:3:15", "var"),
+            ("m.hgl:4:21", "ref"),
+            ("m.hgl:5:21", "ref"),
+        ],
+        "{}",
+        checked.report
+    );
+}

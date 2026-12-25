@@ -171,6 +171,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         field_name_arguments: Default::default(),
         hidden_callables: Default::default(),
         hidden_callable_sites: Default::default(),
+        hidden_declarations: Default::default(),
         decisions: Vec::new(),
         bindings: Default::default(),
         pack_key_loops: Default::default(),
