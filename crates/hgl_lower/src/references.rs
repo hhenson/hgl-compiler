@@ -2557,11 +2557,13 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::DeferredEnumFrom(inner)
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
+            | ExprKind::StructTest { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
             | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }

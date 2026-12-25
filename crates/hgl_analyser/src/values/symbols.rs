@@ -1303,6 +1303,12 @@ impl<'a> Typer<'a> {
             (false, true) => left,
             _ => return false,
         };
+        // EXPR-34: a struct that is proved says nothing of null. The read
+        // inside says whether a test has refined a `T?`.
+        let operand = match &operand.kind {
+            ExprKind::ProvedStruct(read) => read,
+            _ => operand,
+        };
         let refined = matches!(
             operand.kind,
             ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)

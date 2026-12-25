@@ -18,7 +18,7 @@ use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
 use super::slots::Takes;
-use super::{Typer, Written};
+use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
     agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
@@ -705,10 +705,21 @@ impl<'a> Typer<'a> {
         false
     }
 
+    /// GEN-3e: whether `ty` is `parent` or inherits from it, where that is
+    /// known or the `requires` says so.
+    pub(super) fn is_or_stated(&self, ty: &Type, parent: &Type) -> bool {
+        is_or_inherits(self.env.program, ty, parent) == Some(true) || self.stated_as(ty, parent)
+    }
+
+    /// What holds where `paths` meet ([`facts_met`]).
+    pub(super) fn facts_met(&self, paths: &[&[Fact]]) -> Vec<Fact> {
+        facts_met(&|ty, parent| self.is_or_stated(ty, parent), paths)
+    }
+
     /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
-    fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+    pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
         let over = (self.flow.field_names().iter())
             .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
         let stated_of = |of: &StatedOf| match (of, over) {
@@ -822,6 +833,35 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
         return Some(true);
     }
     told.then_some(false)
+}
+
+/// What holds where `paths` meet: each fact that all of them have (ERR-3,
+/// ERR-12), and of a binding's structs, with `within` as GEN-3e's relation,
+/// EXPR-34's: "the struct that one of them has proved and each other has proved
+/// too, as that struct or as one that inherits from it." The closest of a
+/// binding comes last. Of two that are apart the rule names neither.
+pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]) -> Vec<Fact> {
+    let gives = |found: &Fact, fact: &Fact| match (found, fact) {
+        (Fact::Struct(at, found), Fact::Struct(local, ty)) => at == local && within(found, ty),
+        _ => found == fact,
+    };
+    let mut met: Vec<&Fact> = Vec::new();
+    for fact in paths.iter().copied().flatten() {
+        let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
+        if !met.contains(&fact) && paths.iter().all(on_each) {
+            met.push(fact);
+        }
+    }
+    let apart = |one: &Fact, other: &Fact| {
+        matches!((one, other), (Fact::Struct(at, _), Fact::Struct(local, _)) if at == local)
+            && !gives(one, other)
+            && !gives(other, one)
+    };
+    let mut kept = met.clone();
+    kept.retain(|fact| !met.iter().any(|other| apart(fact, other)));
+    // The structs of a binding are now one line of parents.
+    kept.sort_by_key(|fact| met.iter().filter(|above| gives(fact, above)).count());
+    kept.into_iter().cloned().collect()
 }
 
 /// Gives `visit` each struct that `ty` inherits from until it answers

@@ -140,6 +140,9 @@ struct Branch {
     assigned: Vec<bool>,
     /// True when every path through it has returned.
     returned: bool,
+    /// What it has proved of values at its end, the condition's own facts
+    /// among them (EXPR-34, ERR-12).
+    proved: Vec<Fact>,
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
@@ -241,11 +244,11 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> (Expr, Outcome) {
         let at = node.at();
-        // ERR-12: what a null test proves inside the block holds to its
-        // end.
+        // EXPR-34, condition 4: "The proof follows paths": what the block
+        // proves of a value holds after it.
         let frame = self.flow.present().len();
         let (expression, outcome) = self.block_read(node, expected, value_use, at, fit);
-        self.flow.cut_facts(frame);
+        self.flow.end_block(frame);
         (expression, outcome)
     }
 
@@ -372,12 +375,14 @@ impl<'a> Typer<'a> {
         let frame = self.flow.present().len();
         self.flow.prove(proved.iter().cloned());
         let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
+        let proved = self.flow.proved_since(frame);
         self.flow.cut_facts(frame);
         Branch {
             value,
             outcome,
             assigned: self.flow.assigned().to_vec(),
             returned: self.flow.returned(),
+            proved,
         }
     }
 
@@ -438,21 +443,31 @@ impl<'a> Typer<'a> {
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
                     let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(kind, branches, expected, value_use, node);
+                    return self.instance_branches(
+                        kind,
+                        branches,
+                        (expected, value_use, fit),
+                        node,
+                    );
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
                 let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(kind, branches, expected, value_use, node);
+                return self.instance_branches(kind, branches, (expected, value_use, fit), node);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             let branches = (&then, otherwise.as_ref());
-            return self.instance_branches(ExprKind::Unread, branches, expected, value_use, node);
+            return self.instance_branches(
+                ExprKind::Unread,
+                branches,
+                (expected, value_use, fit),
+                node,
+            );
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
             // checked in the pass's lexical scope before it is folded: the
@@ -605,10 +620,20 @@ impl<'a> Typer<'a> {
         let else_returned = other
             .as_ref()
             .map_or(before_returned, |other| other.returned);
+        // EXPR-34, ERR-12: what is proved of a value is followed to the end
+        // of a branch, and "where paths meet" is what each has proved.
+        let of_else = other.as_ref().map(|other| other.proved.as_slice());
         if then.returned && !else_returned {
-            self.flow.prove(when_false);
+            self.flow.prove(when_false.iter().cloned());
+            self.flow
+                .prove(of_else.into_iter().flatten().cloned().collect::<Vec<_>>());
         } else if else_returned && !then.returned && other.is_some() {
-            self.flow.prove(when_true);
+            self.flow.prove(when_true.iter().cloned());
+            self.flow.prove(then.proved.iter().cloned());
+        } else if !then.returned && !else_returned {
+            let of_else = of_else.unwrap_or(&when_false);
+            let met = self.facts_met(&[&then.proved, of_else]);
+            self.flow.prove(met);
         }
 
         // What is assigned after: by every branch that does not return.
@@ -798,12 +823,15 @@ impl<'a> Typer<'a> {
         // ERR-12: the body is reached only where the condition holds,
         // so what it proves is not null is not null there.
         let frame = self.flow.present().len();
-        if let Some(condition) = &condition {
-            let (when_true, _) = self.null_tests(condition);
-            self.flow.prove(when_true);
-        }
+        let (when_true, when_false) =
+            (condition.as_ref()).map_or_else(Default::default, |it| self.null_tests(it));
+        self.flow.prove(when_true);
         let body = self.loop_body(node.iteration_body().as_ref());
         self.flow.cut_facts(frame);
+        // EXPR-34, ERR-12: the loop is left only where its condition does
+        // not hold, however often the body has run.
+        self.flow.prove(when_false);
+        self.flow.end_block(frame);
         Stmt::While {
             condition,
             body,
@@ -955,6 +983,9 @@ impl<'a> Typer<'a> {
         }
         // GEN-7: the passes exist only where the pack is known.
         let Some(pack) = self.iterable_pack(iterable) else {
+            self.name_pass_tests(name, node.iteration_body(), |typer, body| {
+                typer.loop_body(Some(body));
+            });
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1078,17 +1109,20 @@ impl<'a> Typer<'a> {
     }
 
     /// An `if` whose branch only an instance selects: neither branch is
-    /// read here, and a `var` either assigns is taken as assigned, for
-    /// the instance to check again with the branch it selects (CTRL-11,
-    /// CTRL-16).
+    /// judged here ([`Typer::name_tests`] reads them for their tests alone),
+    /// and a `var` either assigns is taken as assigned, for the instance to
+    /// check again with the branch it selects (CTRL-11, CTRL-16).
     fn instance_branches(
         &mut self,
         kind: ExprKind,
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
-        expected: Option<&Type>,
-        value_use: ValueUse,
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
     ) -> (Expr, Outcome, Use) {
+        let branches = [Some(then), otherwise].into_iter().flatten().cloned();
+        self.name_tests(branches, |typer, branch| {
+            typer.flow_with_fit(branch, expected, value_use, fit);
+        });
         self.flow.record_unread();
         for assignment in then
             .operations()
@@ -1775,7 +1809,8 @@ impl<'a> Typer<'a> {
         // What is assigned at the end of each case, whether it has
         // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
-        let mut end_facts: Vec<(&[Fact], bool)> = Vec::new();
+        // The case's body adds what it proves of values (EXPR-34, ERR-12).
+        let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
@@ -1893,16 +1928,16 @@ impl<'a> Typer<'a> {
                         Some(Label::Bool(false)) => &when_false,
                         _ => &[],
                     };
-                    // What a case's own body proves holds in no other
-                    // case and of itself after the `switch`; what the
-                    // selector proves in the case survives it on paths
-                    // that do not return (ERR-3).
+                    // What a case proves holds in no other case, and
+                    // after the `switch` where each surviving path has
+                    // proved it (ERR-3, EXPR-34).
                     let frame = self.flow.present().len();
                     self.flow.prove(case_facts.iter().cloned());
                     let body = self.read_statements(inside);
+                    let proved = [case_facts, &self.flow.proved_since(frame)].concat();
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
-                    end_facts.push((case_facts, false));
+                    end_facts.push((proved, false));
                     cases.push(hir::Case { label, value, body });
                 }
                 Match::Default => {
@@ -1922,9 +1957,10 @@ impl<'a> Typer<'a> {
                     let frame = self.flow.present().len();
                     self.flow.prove(default_facts.iter().cloned());
                     let body = self.read_statements(part.statements());
+                    let proved = [default_facts, &self.flow.proved_since(frame)].concat();
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
-                    end_facts.push((default_facts, true_taken && false_taken));
+                    end_facts.push((proved, true_taken && false_taken));
                     default = Some(body);
                 }
                 _ => {}
@@ -1969,22 +2005,19 @@ impl<'a> Typer<'a> {
             (false, true, false) => Some(&when_false),
             _ => None,
         };
-        let survivors: Vec<&[Fact]> = end_facts
-            .iter()
-            .zip(&ends)
-            .filter(|((_, unreachable), (_, returned))| !*unreachable && !*returned)
-            .map(|((facts, _), _)| *facts)
-            .chain(unmatched)
-            .collect();
-        let merged: Vec<Fact> = match survivors.split_first() {
-            Some((first, rest)) => first
-                .iter()
-                .filter(|fact| rest.iter().all(|facts| facts.contains(fact)))
-                .cloned()
-                .collect(),
-            None => Vec::new(),
+        // EXPR-34, condition 4: "Where paths meet". A selector that no case
+        // names is a path that proves no more than its side does.
+        let left_out = match (exhaustive, true_taken && false_taken) {
+            (true, _) | (_, true) => None,
+            _ => Some(unmatched.unwrap_or_default()),
         };
-        self.flow.prove(merged);
+        let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
+            .filter(|((_, unreachable), (_, returned))| !unreachable && !returned)
+            .map(|((proved, _), _)| proved.as_slice())
+            .chain(left_out)
+            .collect();
+        let met = self.facts_met(&survivors);
+        self.flow.prove(met);
         self.flow.leave_runtime_branch(outer);
         Stmt::Switch {
             selector,
