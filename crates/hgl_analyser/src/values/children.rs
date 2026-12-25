@@ -1404,6 +1404,12 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// Shared input lifecycle and admission checks. Only a whole
+    /// payload read needs all_valid of a struct, tuple or fixed list.
+    pub(super) fn input_read(&mut self, local: LocalId, at: Location, needs_all_valid: bool) {
+        self.input_payload_read(local, at, needs_all_valid, None);
+    }
+
     /// Checks a hook's read of a temporal input, or of an entry of an input pack
     /// (`packed`: its key and its text), against its admission (TIME-5).
     pub(super) fn input_payload_read(

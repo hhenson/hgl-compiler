@@ -295,6 +295,12 @@ impl<'a> Typer<'a> {
         self.flow.index_locals();
     }
 
+    /// What a form this pass does not read assigns is not followed, so
+    /// every `var` may have a value after it.
+    pub(super) fn forget(&mut self) {
+        self.flow.assign_all();
+    }
+
     /// What a reading may change, as it stands now: see
     /// [`Typer::take_back`].
     pub(super) fn mark(&self) -> Mark {

@@ -25,7 +25,7 @@ use super::read_state::BoundPack;
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
-use super::results::proof_binding;
+use super::null_tests::proof_binding;
 use super::{Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
