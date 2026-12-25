@@ -1,0 +1,83 @@
+module demo.requires_parent
+
+abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+struct Round : Shape { radius: f64 }
+struct Square : Flat { side: f64 }
+struct Other { size: i64 }
+abstract struct Base<T> { v: T }
+struct Whole : Base<i64> { n: i64 }
+
+const fn name_of(shape: Shape) -> str => shape.name
+const fn base_of(base: Base<i64>) -> i64 => base.v
+const fn kept<T>(x: T) -> T requires T is Shape => x
+struct Holder<T> requires T is Shape { v: T }
+
+operator opt<T>(x: T) -> str
+impl const fn opt<T>(x: T) -> str requires strip_null(T) is Shape => "shape"
+impl const fn opt<T>(x: T) -> str requires !(strip_null(T) is Shape) => "none"
+operator kind<T>(x: T) -> str
+impl const fn kind(x: Shape) -> str => "shape " + x.name
+impl const fn kind(x: Round) -> str => "round " + x.name
+
+const fn c1(x: Round?) -> str => opt(x)
+const fn c2(x: Other?) -> str => opt(x)
+const fn c3<T>(x: T) -> str requires T is Shape => opt(x)
+const fn told<T>(x: T) -> str requires T is Shape => kind(x)
+const fn named<T>(x: T) -> str requires T is Shape => name_of(x)
+const fn title<T>(x: T) -> str requires T is Flat => named(x)
+const fn widened<T>(x: T) -> Shape requires T is Shape => x
+const fn element<T>(x: T) -> list<Shape> requires T is Shape => [x]
+const fn local<T>(x: T) -> str requires T is Shape {
+    let shape: Shape = x
+    return shape.name
+}
+const fn listed<T>(x: T) -> str requires T in {Round, Square} => name_of(x)
+const fn equal<T>(x: T) -> Shape requires T == Round => x
+const fn applied<T>(x: T) -> i64 requires T is Base<i64> => base_of(x)
+const fn held<T>(x: T) -> Holder<T> requires T is Shape => Holder(v: x)
+fn node<T>(x: atomic<T>) -> str requires T is Shape {
+    when { return name_of(x) }
+}
+fn graph<T>(x: atomic<T>) -> str requires T is Shape => name_of(x)
+fn node_round(x: atomic<Round>) -> str => node(x)
+fn graph_round(x: atomic<Round>) -> str => graph(x)
+
+const fn named_all<...Ps>(args: ...{Ps}) -> str requires each k in arg_keys(Ps) { Ps[k] is Shape } {
+    var out = ""
+    for k in arg_keys(Ps) {
+        let s: Shape = args[k]
+        out = out + name_of(args[k]) + s.name
+    }
+    return out
+}
+const fn fields<S>(x: S) -> str requires each U in field_types(S) { U is Shape } {
+    var out = ""
+    for name, value in x {
+        let s: Shape = value
+        out = out + s.name + name_of(value)
+    }
+    return out
+}
+struct Pair {
+    a: Round
+    b: Square
+}
+# eval-run: compiler, 1 test: the C++ written for a T given where its parent is expected, and the candidate each instance takes (#2773)
+test all {
+    let r = Round(name: "r", radius: 1.0)
+    let q = Square(name: "q", sides: 4, side: 1.0)
+    let shape: Shape = r
+    assert named_all(a: r, b: q) == "rrqq"
+    assert fields(Pair(a: r, b: q)) == "rrqq"
+    assert [c1(r), c1(null), c2(Other(size: 1)), c3(r)] == ["shape", "shape", "none", "shape"]
+    assert [told(r), told(q), told(shape)] == ["round r", "shape q", "shape r"]
+    assert [named(r), named(shape), title(q), local(r), listed(q)] == ["r", "r", "q", "r", "q"]
+    assert name_of(widened(q)) == "q"
+    assert name_of(equal(r)) == "r"
+    assert element(r)[0].name == "r"
+    assert applied(Whole(v: 3, n: 1)) == 3
+    assert held(r).v.radius == 1.0
+    assert eval node_round(x: [r]) == ["r"]
+    assert eval graph_round(x: [r]) == ["r"]
+}

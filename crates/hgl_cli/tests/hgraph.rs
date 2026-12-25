@@ -127,6 +127,8 @@ mod ref_start;
 mod reference_children;
 #[path = "hgraph/reflected_packs.rs"]
 mod reflected_packs;
+#[path = "hgraph/requires_parent.rs"]
+mod requires_parent;
 #[path = "hgraph/result_marks.rs"]
 mod result_marks;
 #[path = "hgraph/result_only.rs"]

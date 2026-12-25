@@ -287,13 +287,12 @@ impl<'a> BoundCandidate<'_, 'a> {
                 (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
             },
             callable: &|_| None,
-            category: &|node, category| {
+            caller_type: &|node| {
                 matches!(
                     program.binding_of(node.owner, node.used),
                     Some(Binding::Local { at: bound, .. }) if *bound == generic.at && node.direct()
                 )
-                .then(|| super::requirements::category_holds(program, ty, category))
-                .flatten()
+                .then(|| ty.clone())
             },
             unvalued: &std::cell::Cell::new(None),
         };
@@ -2945,12 +2944,10 @@ impl<'a> Typer<'a> {
             },
             annotation: &supplied,
             callable: &callable,
-            category: &|node, category| {
-                let ty = node
-                    .name()
+            caller_type: &|node| {
+                node.name()
                     .and_then(|name| type_of(name.text.as_ref()))
-                    .or_else(|| written(node))?;
-                super::requirements::category_holds(program, &ty, category)
+                    .or_else(|| written(node))
             },
             unvalued: &unvalued,
         };
