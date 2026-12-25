@@ -27,8 +27,9 @@ How far each statement is checked:
 
 ### 3. Only what a sink reaches exists
 - Behaviour: "A top-level graph without sinks is empty" (GW:120) [R]; pruned nodes get no life cycle (d059a5245, 2026-10-07) [R].
-- **HGL departs:** "A node runs whether or not its result is read" (functions-and-phases.md:174) [R]. How the hgraph target keeps such a node was not found (Q1).
-- **Rust: NO LONGER NEEDED** as an engine pass: the compiler knows what the language says runs.
+- HGL said otherwise when this was read: "A node runs whether or not its result is read" (functions-and-phases.md:174) [R]. **The owner has since ruled as hgraph does** (25 December, hgl_spec#643): an unused node is wired out, and `null_sink` keeps one.
+- One difference stays: a branch, a `map` or a `capture` that holds a sink is kept though its own result is not read (hgl_spec#643, item 2); hgraph drops it with its sink.
+- **Rust: KEEP**, in the plan: the assembler leaves such a node out at start, since a launch constant can decide what is used. The running engine has no such pass.
 
 ### 4. Signatures, resolution and overloads
 - Problem: bind generics and choose one candidate from an open set. Behaviour: "Resolution is deterministic … no decision is ever made from hash-map iteration order" (operators.rst) [H]; `REF[X]` matches `X`, a reference is seen only where declared (RFC 0036) [H-].
@@ -83,7 +84,7 @@ How far each statement is checked:
 
 ### 13. A cycle can pause and go on
 - Behaviour: a paused cycle resumes at the same time on the node that paused; only `mesh_` uses it; at the root it is an error [H]. How: evaluation returns a bool, the loop's index is the cursor (graph.cpp:1623-1631) [R].
-- Why: "the substrate the mesh_ engine is built on" (DS/overview/execution_layer.rst) [H]. **Rust: NO LONGER NEEDED now** (the word "mesh" is not in the pinned spec [R]). If one comes, fixed ranks between children no longer hold: Q8.
+- Why: "the substrate the mesh_ engine is built on" (DS/overview/execution_layer.rst) [H]. **Rust: LATER** (the word "mesh" is not in the pinned spec [R]). `mesh` will come (the owner, 25 December), and ranks between children then change at run time. A member's due word is already such a cursor: `dynamic-children.md` section 5.
 
 ## C. Endpoints
 
@@ -165,7 +166,7 @@ All [H]. `contains` and `is_empty` are ordinary nodes; built-in outputs were "No
 ### 25. The parent wakes for its child
 - Behaviour: a child due by its own timer runs though the parent was woken by an input (#175); after a captured failure, later alarms of skipped nodes are kept (#2252) [H].
 - How: the child's next time is held in the child, in the parent's wake tree and in the node's `children` time [R: graph.cpp:265, 347].
-- Without: "the wake-up was lost permanently" (45c0b349c) [H]. **Rust: REFINE** to engine-core's one bit per level; the two behaviours above are its tests.
+- Without: "the wake-up was lost permanently" (45c0b349c) [H]. **Rust: REFINE** to engine-core's one bit per level; the first behaviour above is its test. The second (hgraph#2252) has no counterpart in Rust: a captured part ends with its failure (29).
 
 ### 26. `map`: one child a key
 - Behaviour: a new child samples its inputs in the cycle it is made; a key that returns in a **later** cycle gets a fresh child (test "map_: a removed key re-added later gets a fresh child instance"); children run in slot order; an entry leaves the result when its child does or when the child's result goes invalid [H].
@@ -184,10 +185,10 @@ All [H]. `contains` and `is_empty` are ordinary nodes; built-in outputs were "No
 
 ### 29. `try_except` and capture by key
 - Behaviour: the failed child is kept, not stopped or reset; its result "is unspecified and may remain observable"; start and stop failures escape (error_handling.rst, Model) [H]. ERR-8 (as engine-core cites it).
-- **Rust: KEEP** (engine-core §6).
+- **Rust: DIFFERS** (the owner, 25 December; hgl_spec#645). A failure ends the captured part: it stops and its state and timers are gone. A new part starts at the next input tick, unless `restart: false`. `capture` of a node means the same as `capture` of a graph with that node alone. OPEN.md part D has the three entries for the list of differences; DESIGN.md 13 the mechanism.
 
 ### 30. `mesh`, `component`
-- `mesh`: instances that depend on each other settle in one cycle by re-ranking; a cycle is an error [H]. **NO LONGER NEEDED now** (pattern 13).
+- `mesh`: instances that depend on each other settle in one cycle by re-ranking; a cycle is an error [H]. **LATER** (pattern 13): it is not in version 1, and `dynamic-children.md` section 5 says what room is left for it.
 - `component`: no nested graph, an identity for recording: "Instances that share one id share its recordings" (component.h) [H]. **Rust: KEEP the idea** as the node path a checkpoint names.
 
 ### 31. Feedback
@@ -231,7 +232,7 @@ All [H]. `contains` and `is_empty` are ordinary nodes; built-in outputs were "No
 ### 37. Slots that never move, erased late
 - Behaviour: an element's address holds across cycles; free order is "a function of the key history alone" (TSR:1559) [H]. Test "KeySlotStore capacity growth commutes with the pending-erase flush" [H].
 - Why: readers "borrow concrete TSData addresses across evaluation cycles", so "Compacting storage cannot be used" (TSR:1436, 1450) [H]. No generation today: liveness is checked by times [H].
-- Cost: capacity is never given back [H]. **Rust: KEEP; REFINE** with a generation (engine-core).
+- Cost: capacity is never given back [H]. **Rust: KEEP**, the free list and the reuse by slot number too; chunks are not given back in version 1 either (OPEN.md C3). **REFINE** with a generation (engine-core).
 
 ### 38. Adding a type is many places
 - Found: a new scalar (`tenor`, b33bef98c) touched 26 files; a new value shape (`Optional`) about 35; a kind is switched on in 39 files [H].
@@ -263,9 +264,11 @@ What they drop or change with no reason given, or miss. "Not found" means a sear
 | G13 | Push sources as the first ranks (9) | Not found ("arrivals … into their source nodes") | A prefix of the order, refused with a rank dependency [R]. May be the I/O study's |
 
 Changed with a stated reason, so not gaps: the reader's prologue filters wakes (15); a bitset replaces the scan (6); a negative stamp for a loss (16); designations replace links (22); one bit a level replaces the child's several times (25).
-Agreed by both: no clean-up pass, late erase, plan apart from instance, activity on the reader, a failed child kept, net delta, the validity gate (`required` in node-ir), a key removed and restored in one cycle keeps its child (26).
+Agreed by both: no clean-up pass, late erase, plan apart from instance, activity on the reader, net delta, the validity gate (`required` in node-ir), a key removed and restored in one cycle keeps its child (26). No longer agreed: a failed child kept (29).
 
 ## Questions for the owner
+Answered on 25 December: 1, as hgraph does, an unused node is wired out (hgl_spec#643); 4, yes, the delta; 7, yes, it ticks; 8, `mesh` will come, so room is left (`dynamic-children.md` section 5).
+
 1. hgraph removes every node no sink reaches, HGL says a node runs whether or not its result is read: which is meant, for example for a node with `state` whose result nobody uses?
 2. A key removed and added again in one cycle keeps its child's state in `map_` and gets a new instance in `mesh_`: is that difference a rule, and is the map's path that reuses a stopped graph dead code?
 3. Inside one level hgraph orders nodes by when they became ready, not by wiring order: must the Rust engine copy that exactly, so that the first failure and the order of two `put`s to the store are the same?

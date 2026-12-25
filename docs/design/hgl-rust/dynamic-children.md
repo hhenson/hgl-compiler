@@ -21,7 +21,8 @@ Follows (inference):
    within (cycle, host). OPEN item 2's part on `map` is settled by this.
 2. CAP-6 already says it for the store: what a node sees of a `put` by a node of the same rank in the same cycle is undefined.
    Members of one host are in that position. Section 6 gives the engine's choice.
-3. "Stops, then starts, then evaluation" (engine-core, F8) is a phase order of the host, not an order between members.
+3. "Stops, then starts, then evaluation" (engine-core, F8) is a phase order of the host, not an order between members. It is
+   this engine's choice, and no rule may demand it (the owner, OPEN.md C5).
 
 ## 1. A member's start and stop against its outputs and references
 Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
@@ -43,7 +44,8 @@ Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
 3. H's epilogue: `keys(result)` and `result` name the key removed; watches on the entry fire.
 4. Above r in T: a read through a saved designation says invalid, and its resolver is woken once (S6, END-10); a hint of the
    member is refused when it is met. Nothing above r can read the stopped member.
-5. After T, the drain: drops, pages. The slot may then be taken again.
+5. After T, the drain: drops. The slot then goes on the free list and is taken again by its number. No page is given back in
+   version 1.
 
 **Neither.** An entry without a value (not yet published, or `invalidate(out)`): the key stays, the entry is `-now`, `result`'s
 delta names it removed (MAP-10), `gen` is not raised, so a designation rides through the gap (TIME-10). A key removed and
@@ -123,10 +125,39 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 - **Running total:** stays with OPEN ("later, on a measurement"): core has no `inverse` law (RED-7); over `f64` a subtraction is no regrouping.
 
 ## 5. `mesh` and recursion
-- HGL has no `mesh` (`hgraph-patterns.md` 30: no longer needed). It needs a rank between members and a member reading
-  another's result in the same cycle, which the ruling excludes for `map`: a host kind of its own, never parallel; nothing
-  is reserved for it beyond `SlotMeta.seq` (OPEN C16). One step later it exists already: the map's result fed back and
-  selected by key, a resolver with a watch (`references.md`).
+**`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
+the design leaves room for it. All of it is proposed, and nothing is built or run.
+
+What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
+and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes
+that member; one that asks for a result not yet settled in this cycle pauses and goes on from the same node once it is; the
+asked member gets a rank below the asking one, and its readers are ranked again; a cycle of members is an error. The rank there
+only avoids needless pauses: the pause is what makes the result right.
+
+What stays as it is, and why it can:
+- **A member has no place in an order.** Links are relative or go up to the host; the image and the plan are the template's;
+  a holder names `(slot, gen)`. So a change of rank rewrites no link, no plan and no frame, and moves no block.
+- **The order is the host's alone.** One routine of the host picks the next due member, by slot for a `map`. The order between
+  a `map`'s members is promised to nobody, so no other code can have come to rely on it.
+- **The due word is the cursor.** A piece's bit is cleared when it runs. A walk that is left keeps the bits of the pieces not
+  yet run, and walking the member again goes on from there. Nothing else of a paused member must be saved.
+- **A result of another member is an entry of the host's result column**, read through a designation and a resolver with a
+  watch or a wanted key (`references.md`), as `d[k]` is.
+
+What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothing for it:
+| Part | What it is |
+| --- | --- |
+| Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
+| Who reads whom | Per member the slots that it reads and those that read it; a new edge raises the rank of the reader and of its readers, and an edge that closes a circle fails |
+| A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a member's selection gives it, and only the walk and the host read it, so generated code does not change |
+| A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
+| Two frames at once | The reader's frame exclusive, the other member's result shared: two slots, so two separate blocks of the slab. One new view of the unsafe core, with its own Miri tests |
+
+- To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no
+  rank or order of members in a frame, a plan or a link.
+- A `mesh` runs its members on one thread, or in parallel only inside one rank; section 6 is for `map`.
+- Until then, one step later it exists already: the map's result fed back and selected by key, a resolver with a watch
+  (`references.md`).
 - Recursion ends on an ordinary value (FN-3, `graph.recursive`): the templates are a finite tree at build, one a call site.
 
 ## 6. A parallel runner: what the layout keeps possible (not built)

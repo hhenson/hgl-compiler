@@ -269,7 +269,8 @@ The IR holds a `Type` and asks one record a type, made from the type's definitio
   is the implementation's [D]. Sources that take arrivals hold the lowest `seq` (G13).
 - **Children are laid out by wiring** (FN-3: "a child that starts is made from what wiring laid out"). `Given` is `Known`
   or `AtStart`; there is no `OnActivation`. `Host.fixed`: the children live as long as the host (a `map` over a
-  `list<V, N>`, a captured graph), so they start inside the host's start, in `seq` order (G3, RUN-4).
+  `list<V, N>`, the first part of a captured graph), so they start inside the host's start, in `seq` order (G3, RUN-4). After a
+  failure a new part of a `capture` starts in the host's turn, from the same wiring (hgl_spec#645).
   Ruled (170601): a `map` over a `list<V, N>` has no child graph; its calls are nodes of the graph around it, with its ranks (MAP-7, hgl_core#838).
 - **Equal calls are one `Placed`** (FN-3, G1): lowering joins them where every setting is `Known`; where one is `AtStart`,
   the assembler joins at start, comparing as HGL does.

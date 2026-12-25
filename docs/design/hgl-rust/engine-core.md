@@ -23,7 +23,7 @@ the mechanism is free. "(inference)" marks what no rule states. Section 9 names 
 | Activity on the reader (15) | Kept; an input passive by declaration is not subscribed | A wasted visit costs a node visit (P2-5) |
 | Three times a node; a child's next time in four places (6, 25) | No child clock: one bit a level, one hint a node | Cost 4 |
 | A child made by builders, its inputs bound one by one (24, 26) | An image and constants of the template; nothing is bound | Costs 1 and 2 |
-| A fixed child starts inside its host's start (10) | Kept (G3, A2) | |
+| A fixed child starts inside its host's start (10) | Kept (G3, A2); of a `capture` only the first part | A failure ends the part, and a later one starts in the host's turn |
 | Equal calls are one node (2) | Kept: by the compiler, and by the assembler for launch `const`s, once a template, comparing as HGL does (G1) | |
 | A reader is re-bound when a reference changes (21, 22) | A designation is a value, read through with a generation | No link to re-point; about half of December's runtime fixes were there |
 | Type-erased operations for every value (36) | Typed generated code; an operations record only for keys, store, trace, checkpoint (G12) | Indirect calls a tick |
@@ -75,6 +75,9 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   program may rely on the order inside a rank. The assembler gives it at start, with each node's place: the generated wiring runs once, and
   a graph's nodes can depend on a launch constant (`if n > 2 { piece(piece(x)) } else { piece(x) }`), so the compiler stores no `seq` and no
   piece (agreed, 170278; "the engine reads it from the IR" is withdrawn). Push sources hold the lowest `seq` (G13).
+- **An unused node is wired out** (the owner; FN-3 as hgl_spec#643 changes it). Before it gives `seq`, the assembler walks back from the
+  sinks, the results and the sends over every link and leaves out what it does not reach: no record, no place, no hook. In a child graph
+  the child's result is a root of that walk, and a host that holds a sink is kept with it.
 - **A nested graph runs inside its host node, at that node's rank [D].** A branch, a `map` member and any other child is its own graph:
   evaluating the host runs it, and its ranks are not seen outside. The order between a `map`'s members is the implementation's [D]: slot
   order here, and a runner may take them in parallel.
@@ -142,8 +145,8 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
 - **Window**: ring, arrival stamp, `left: Slot<V>`. `modified` and `last_modified` are the later of arrival, exit and sample; emptied by
   exits it stays valid; in a parent's delta an exit alone gives `null` (C5, END-9, TYPE-16c). A sample (branch start, new designation) is
   modified with no delta; a `signal` is modified and no more (F5a).
-- **Off the event** (P2-6): `Chunks` never move; the index grows in steps (two tables, a bounded number of moves per insert) or is sized by
-  a launch figure; chunks are touched ahead; the retire list is drained in slices when nothing waits. An insert that finds its key still
+- **Off the event** (P2-6): `Chunks` never move; the index grows in steps (two tables, a bounded number of moves per insert). No
+  size of a collection is given at launch (the owner: a program has too many to name one). Chunks are touched ahead; the retire list is drained in slices when nothing waits. An insert that finds its key still
   awaiting the drain takes the slot back.
 - **Key operations** (G12): size, alignment, hash, equality, drop; a move is a copy of bytes. The table calls them only where its own state
   is whole (S7). A block is allocated at 16 bytes; `place` refuses a type that needs more (A7).
@@ -170,21 +173,23 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   hint. A value fed back makes no cycle at or after `end` (CSVC-5).
 - **A window's exit** makes a cycle only where the plan has a reader of it. L11 finds no rule for that cycle: END-9 is it.
 - **A walk cut short** (L2, A-small, C9). One routine: clear the due words of the failed instance and all below it; run the failed piece's
-  epilogue without marks; drain that sub-tree's retire entries. Kept for one step later: a first evaluation not reached (a bit in
-  `start_no`), and a scheduler wake already delivered to a piece not reached, or a `yield` chain would die (SOURCE-3; inference). The piece
-  that failed is not run again; wakes by inputs not reached are dropped (hgraph#2434, hgraph#2454, read from the issue texts only).
+  epilogue without marks; drain that sub-tree's retire entries. Nothing is kept for one step later: a failure ends the captured part or
+  ends the run, so no instance goes on after one (hgl_spec#645). What the host of a `capture` then does is DESIGN.md 13.
 
 ## 5. Children
 - **Fixed children** (A2, G3): a `map` over `list<V, N>` and the graph of a `capture` are part of the host's template: their blocks lie in
-  the host's struct, they start inside the host's `start` in `seq` order (RUN-4) and stop with it; no slab, no key table. A `switch` or `if`
+  the host's struct, they start inside the host's `start` in `seq` order (RUN-4) and stop with it; no slab, no key table. For a `capture`
+  this holds for the first part only: a failure stops the part, and a later one starts in the host's turn, as a branch does. A `switch` or `if`
   holds its branches' blocks the same way; a branch starts when it is selected, fresh, with a new `gen` (CTRL-2). v1's "never inside a
   `start`" is withdrawn.
 - **Ruled (170601).** A `map` over `list<V, N>` has no child graph: its calls are nodes of the graph around it, with that graph's ranks (MAP-7, hgl_core#838).
 - **Dynamic children.** Start: slot, copy of the image, which holds no value that owns memory; the listed `init`s make those (C1, S8); the
   listed `start` hooks, `start_no`, due bits. Nothing is bound, nothing is registered. Stop: the listed hooks in reverse, `gen` raised, due
-  bits cleared; drops, frees of nested hosts and return of pages wait for the drain (`scale.md` 3.4).
+  bits cleared; drops and frees of nested hosts wait for the drain (`scale.md` 3.4). The slot goes on the free list and is taken again by
+  its number, as in hgraph. Chunks are not given back in version 1 (the owner, OPEN.md C3).
 - **Three passes of a host** (F7, F8). 1: over the sources' `touched`, update `held`, the count of sources holding each key. 2: stop the
-  leaving, which do not run again, then start the entering. 3: walk the due children in slot order. A key that moves between the sources of
+  leaving, which do not run again, then start the entering (this engine's order; no rule may demand it, OPEN.md C5). 3: walk the due
+  children in slot order. A key that moves between the sources of
   an `.outer` join never leaves.
 - **The result** (F13, A5). The value column of the result is the slab: the entry of key k is the result field of block k
   (`dynamic-children.md`); the keys are the host's table; no entry is made at start. So a result made by the child's last piece and one that
@@ -265,7 +270,7 @@ least of 5 means; cold = median after 64 MiB walked, an upper bound. Counted = f
 | --- | --- | --- | --- |
 | 1. Construction | 11 us and 2.3 to 2.6 KB a node | 91 to 98 ns a node to the first tick, at 1,000,000 and at 10,000,000 different nodes: assemble 53 to 57 (`place`, record, `const` by index), instantiate 9, first tick of all 24 to 35; 15 allocations; plan 36.7 B and block 24.9 B a node | The image is 24.9 B a node more unless the root's is released after start. `scale.md`'s 19 to 36 ns is a floor: no `place`, record or `const` read |
 | 2. Start and stop of a member | 133 us and 19.8 KB a child of 10 | Member of 2 nodes, one a cycle, the whole cycle with its source dictionary and a reader: start 238 to 309 ns at 100,000 members, 385 to 493 at 1,000,000; stop 334 and 780. The source dictionary alone: 82 to 92 and 201 to 276; 191 and 683 (with the bench's pick of a random live key). The rest, by subtraction, is the member: start 150 to 220 ns, stop 100 to 145. A start into a slot freed long ago (309, 493) costs more than one into fresh memory in a row (238, 385): the slot is cold. Load of all in one cycle: 91 to 157 ns a key. Allocations in 1,000 stop, start and tick cycles: 0 | `scale.md`, 64-bit stamps, without a source: start 79 to 91 ns into a slot just freed, 176 to 214 into fresh memory, stop 62 to 74; a child of 10: 229 B (237 with `start_no`), 262 ns, 312 with the first evaluation; of 50: 869 B, 713 ns. v2's "170 to 216 ns and 189 B" was the 32-bit layout: withdrawn |
-| 3. Memory | 9.1 KB a child of 3 | 95 B a key of the smallest `map` with its source dictionary, by a counting allocator less the 32 B of the load's own write lists: source table 32 to 35 (key 8, key time 8, generation 4, index 8 to 11, delta list 4), entry 16, member block 40, bits 0.3, result's delta list 4 | 44 B of it are stamps and generations (v1: 104 of 170 to 190). The index is sized by a launch figure; chunk slack is not in the figure |
+| 3. Memory | 9.1 KB a child of 3 | 95 B a key of the smallest `map` with its source dictionary, by a counting allocator less the 32 B of the load's own write lists: source table 32 to 35 (key 8, key time 8, generation 4, index 8 to 11, delta list 4), entry 16, member block 40, bits 0.3, result's delta list 4 | 44 B of it are stamps and generations (v1: 104 of 170 to 190). The bench made its index in full size at the start, which the engine does not; chunk slack is not in the figure |
 | 4. Scheduling in a map | every node of a woken child is scanned | Quiet 6 to 7 ns a cycle. 10 random keys due: 175 ns a key at 100,000 members, 322 at 1,000,000, of which the source dictionary 42 and 207, so the map 115 to 135. 1 key: 535 and 617 (source 148 and 454). Cold 1.1 to 5.8 us a key. All due: 19.5 and 79 ns a key (source 7.8 and 68), so the map 11 to 12 ns a member of 2, linear. A random key is a miss in each of index, key planes, entry, block and bits (inference from the 1 against 10 figures) | `scale.md`, 10 random of 1,000,000: 218 to 263 ns a child of 2, 300 to 430 of 10, 910 to 945 of 50; all due 21 ns a child of 2. v1's "30 to 56 ns a key" held only inside the cache (10,000 keys): withdrawn |
 
 **A node** (measured: an event is a source and 16 nodes of 16 kinds among 106,250; ns a node, warm and cold). v1's order, storage by rank:
@@ -294,6 +299,8 @@ of 1 GiB took 73 s on this host (`scale.md`).
 
 ## 9. Each mend and the program a test must run (sketches; spellings as the reviews quote them)
 
+A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's program returns the results named here or ends them in `null_sink`.
+
 | Id | Mend | Smallest program, and what it must show |
 | --- | --- | --- |
 | F1, C6 | Removal stamps the children | `out: dict<i64, Pair>` holds `1: Pair(a: 9, b: 9)`; one evaluation removes key 1 and sets `a: 1`: delta `1: (a: 1, removed: ["b"])` |
@@ -320,7 +327,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
 | G10 | Stepped run | `step(to)` past a pending wake: refused, the wake is not lost |
 | S6 | Generation at stop | A `ref` into a `switch` branch, read by a later node in the cycle of the flip: invalid, never the new branch's value |
 | A6, L1 | Panic | `fn f(x: i64) -> i64 { when modified(x) { return native_that_panics(x) } stop { log("stopped") } }`: the failure names `f`; "stopped" is logged, also when a second `stop` panics |
-| L2 | A walk cut short | `capture(g, d)`: `g` holds a failing node and `map(h, d)`, `h` holds `yield 1s`; fail in the cycle a key is added: the key's entry comes one step later, its wake after 1 s |
+| L2 | A walk cut short | `capture(g, d)`: `g` holds a failing node and `map(h, d)`, `h` holds `yield 1s`; fail in the cycle a key is added: the failure stops `g` and every member. The next tick of `d` starts a new `g`; each `h` then yields 1 s after that start |
 | L4 | `start_no` | Nodes log in `start` and `stop`; a `switch` flips twice: the stop log is the start log reversed |
 | L6, P2-7 | One hint a node | `when modified(x) { schedule(s, 30s, tag: "idle") }`, a million ticks: one cycle 30 s after the last; the queue holds one hint |
 | L9, G11 | Order saved | `format(d)` after `a, b, c`, remove `b`, add `z`, add `b`: equal across a checkpoint taken at each cycle |
@@ -337,7 +344,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
 | C6 | List gap | `delta<list<i64>>(removed: {0, 1})` on `[10, 20]`: size 2, invalid; a `ref` to `xs[0]` has not expired |
 | C7 | Member bit | `reduce{associative: true}(sum_q, qs, zero)`, one `Quote` valid but not whole: no result, not `zero` |
 | C8 | Start wake, alarm | `if open { watch_any(x) }`, `x` invalid when `open` turns true: `watch_any` does not run. An `alarm` due in a cycle its input ticks: `scheduled()` false |
-| C9 | Kept wake, site | `capture(inner, x, t)` of `carbon.md` finding 9, `x = 0` at `t + 1us`: `c.error` names the line of `12 // x`; 7 comes one step later, 8 at `t + 3us` |
+| C9 | Ended part, site | `capture(inner, x, t)` of `carbon.md` finding 9, `x = 0` at `t + 1us`: `c.error` names the line of `12 // x`; after the error neither 7 nor 8 comes by itself. The next tick of `x` starts a new part, whose source skips the targets that are past |
 | C10 | Widening, rank | `read_any_list(pair) + read_priced(hold(t))`, `pair: list<f64, 2>`, `t: atomic<Trade>`, two modules: builds and runs. Nodes of ranks 0 and 1 of one graph failing in one cycle: the report names the node of rank 0 (TIME-2, ERR-17.1) |
 | D1 | Nested at the host's rank | `map(f, d)`, `f` of three ranks, feeding `g` outside: every node of a member runs in the host's turn, before `g`; two members failing in one cycle: either report is right |
 | D2 | Passive input | `when modified(trade)` reading `quote`: a million ticks of `quote` evaluate the node 0 times (count). A node that passivates `quote`: the same count while passive, and the latest quote at the next trade |
@@ -350,7 +357,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
   it. Storage in `seq` order (P2-2 shows the cost). "A window's exit cycle has no rule" (L11): END-9. A word per slot for the old stamp
   (F2's second option): 8 B on every slot against a list used by few nodes.
 - **Not covered.** Observers beyond the second walk (G9: no rules yet). Record and replay of a real-time run (L8): the arrival tap can log
-  `(T, instance, count)`; no rule says what. A window through a feedback (F12) and `mesh`: not designed. Values read in place from shared
+  `(T, instance, count)`; no rule says what. A window through a feedback (F12): not designed. `mesh` will come after version 1; `dynamic-children.md` 5 says what room it has. Values read in place from shared
   memory (C10): `In<T>` is the only door generated code has; the layout of a value outside the block is `memory-types.md`'s.
 - **The studies beside this one.** Taken, and cited where used: from `scale.md` the due word in the header, the host's arrays, level arrays
   for `reduce`, lists of hooks and drops, and its limits as counting tests; from `dynamic-children.md` the result column and paths; from
@@ -364,8 +371,8 @@ of 1 GiB took 73 s on this host (`scale.md`).
   (MAP-10), so a read through a designation says invalid (inference), and S6 does not rest on two slots. Its header `{started_at,
   stopped_at}` is `start_no` here. (5) `references.md`: its form S is taken whole (section 5); its five questions go to the owner as it
   states them. `memory-types.md` was not in this folder to read.
-- **For the owner, through the architect's batch.** What runs after a captured failure (L3, O1). The order of a `for` over a `dict` (O5):
-  slot order here, and no order is promised (OPEN.md A1). A `ref` through a feedback (S11). A launch figure for the size of a collection (P2-6).
+- **For the owner, through the architect's batch.** What runs after a captured failure (L3, O1): answered, nothing of the part. The order of a `for` over a `dict` (O5):
+  slot order here, and no order is promised (OPEN.md A1). A `ref` through a feedback (S11). A launch figure for the size of a collection (P2-6): answered, none.
   Whether `capture` may take a panic (here: no). The width of a stamp (`scale.md` question 2; R1 keeps 64 bits). Before slice 3 (170278):
   `memory-types.md` and this document differ on the slot layout, on moving small stores and on shared text; R1 needs none of them and keeps
   `Send + Sync`.
