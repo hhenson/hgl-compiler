@@ -31,6 +31,7 @@ use crate::hir::{
 };
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
+use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -1827,6 +1828,9 @@ impl<'a> Typer<'a> {
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
         let mut repeats = 0;
+        // Whether each case's label is an implied member, `.buy`, whose
+        // type is the selector's (TYPE-7).
+        let mut implied = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
         for arm in arms {
@@ -1956,6 +1960,7 @@ impl<'a> Typer<'a> {
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
                     end_facts.push((proved, false));
+                    implied.push(!missing && ungrouped(written).implied());
                     cases.push(hir::Case { label, value, body });
                 }
                 Match::Default => {
@@ -2014,7 +2019,8 @@ impl<'a> Typer<'a> {
         }
         let exhaustive = covers || distinct;
         let waits = !exhaustive
-            && self.switch_waits_for_instance((&selector.ty, provisional), &cases, &seen);
+            && (provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. }))
+            && self.switch_waits_for_instance(&cases, &implied, &seen);
         if ends.is_empty() || !(exhaustive || waits) {
             self.flow.resume(&before, before_returned, false);
         } else if exhaustive {
@@ -2100,16 +2106,16 @@ impl<'a> Typer<'a> {
     }
 
     /// CTRL-6, GEN-7: whether an instance that settles the type of the
-    /// `selector` can still prove that the cases leave no value out.
+    /// selector can still prove that the `cases` leave no value out.
     /// Only a generic declaration body can be specialized; `any` never
     /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
-    /// Where a label says the type, too few labels cover it in no instance
-    /// (GEN-7a); an implied one, `.buy`, takes its value there (TYPE-7),
-    /// and says only the `provisional` type of a selector that has one.
+    /// A label that is not `implied` says the type, and too few labels
+    /// cover it in no instance (GEN-7a). An implied one, `.buy`, says only
+    /// the type the selector has here, which may be provisional (TYPE-7).
     fn switch_waits_for_instance(
         &self,
-        (selector, provisional): (&Type, bool),
         cases: &[hir::Case],
+        implied: &[bool],
         seen: &[(ConstantValue, Location)],
     ) -> bool {
         let coverable = |case: &hir::Case| {
@@ -2118,17 +2124,24 @@ impl<'a> Typer<'a> {
                 Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
             ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
         };
+        // An implied member is counted once: among those `seen` names.
+        let named = |case: &hir::Case| {
+            (seen.iter()).any(|(label, at)| {
+                *at == case.label.at && matches!(label, ConstantValue::Member(_))
+            })
+        };
         let settled = (cases.iter())
-            .filter(|case| case.label.ty == Type::Unknown || settled_by_instance(case))
+            .filter(|case| {
+                case.label.ty == Type::Unknown && !named(case) || settled_by_instance(case)
+            })
             .count();
-        (provisional || matches!(selector, Type::Unknown | Type::Parameter { .. }))
-            && !self.env.signature.generics.is_empty()
+        !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && cases.iter().all(coverable)
-            && (provisional
-                || (cases.iter())
-                    .find_map(|case| self.values_left_out(&case.label.ty, seen))
-                    .is_none_or(|left_out| settled >= left_out))
+            && (cases.iter().zip(implied))
+                .filter(|(_, implied)| !**implied)
+                .find_map(|(case, _)| self.values_left_out(&case.label.ty, seen))
+                .is_none_or(|left_out| settled >= left_out)
     }
 
     /// The switches the return of a body that ends in `tail` waits for:
@@ -2417,12 +2430,24 @@ fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
 }
 
 /// CTRL-12, GEN-8: whether an instance gives the label of `case` its value:
-/// it names a generic value parameter, itself or in a constant expression.
-/// A constant whose value is not worked out names none (UNIT-13), and is
-/// no better known in an instance (GEN-7a).
+/// it names a generic value parameter, itself or in a constant expression,
+/// or asks for a type that names a generic parameter or that each instance
+/// selects, `type(input) == type(0)` (TYPE-18). A constant whose value is
+/// not worked out names none (UNIT-13), and is no better known in an
+/// instance (GEN-7a).
 fn settled_by_instance(case: &hir::Case) -> bool {
     let mut names = false;
-    (case.label).walk(&mut |part| names |= matches!(part.kind, ExprKind::GenericValue { .. }));
+    case.label.walk(&mut |part| {
+        names |= match &part.kind {
+            ExprKind::GenericValue { .. } => true,
+            ExprKind::Literal(hir::Value::Type(ty)) => {
+                mentions_any(ty)
+                    || type_has_instance_query(ty)
+                    || ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+            }
+            _ => false,
+        };
+    });
     names && case.value.is_none()
 }
 

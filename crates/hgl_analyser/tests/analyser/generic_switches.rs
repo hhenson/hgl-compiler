@@ -386,3 +386,184 @@ fn an_instance_that_leaves_a_label_unworked_rejects() {
         checked.report
     );
 }
+
+/// An operator whose candidate, and so the type it gives, each instance
+/// selects: a `bool`, or an enum of three members or of two.
+const PICK: &str = concat!(
+    "enum Side { buy, sell }\n",
+    "enum Wide { buy, sell, hold }\n",
+    "operator flag<T, R>(value: T) -> R\n",
+    "impl const fn flag<T>(value: T) -> bool => true\n",
+    "impl const fn flag(value: i64) -> i64 => 1\n",
+    "operator side<T, R>(value: T) -> R\n",
+    "impl const fn side<T>(value: T) -> Wide => Wide.buy\n",
+    "impl const fn side(value: i64) -> Side => Side.buy\n",
+    "const fn same_bool(b: bool) -> bool => b\n",
+    "const C: bool = same_bool(true)\n",
+);
+
+/// GEN-7a, D1: an explicit label says the selector's type whatever type a
+/// candidate gives it, so too few of them reject at the declaration, called
+/// or not, in a graph and in a value function.
+#[test]
+fn explicit_labels_on_a_provisional_selector_reject_at_the_declaration() {
+    let returned = |body: &str| {
+        format!(
+            "fn returned<T>(const value: T, x: i64) -> i64 {{\n{body}}}\n\
+             const fn returned_value<T>(value: T, x: i64) -> i64 {{\n{body}}}\n"
+        )
+    };
+    let assigned = |body: &str| {
+        let body = format!("    var y: i64\n{body}    return y\n");
+        returned(&body)
+            .replace("returned_value", "assigned_value")
+            .replace("returned", "assigned")
+    };
+    for (of, labels) in [
+        ("flag", &["true"][..]),
+        ("flag", &["true", "C"]),
+        ("flag", &["C"]),
+        ("side", &["Wide.buy", "Wide.sell"]),
+        ("side", &["Wide.buy", "(.sell)"]),
+    ] {
+        let switch = |arm: &str| {
+            let cases: String = (labels.iter())
+                .map(|label| format!("        case {label}: {arm}\n"))
+                .collect();
+            format!("    let chosen = {of}(value)\n    switch chosen {{\n{cases}    }}\n")
+        };
+        let text = format!(
+            "{PICK}{}{}",
+            returned(&switch("return x")),
+            assigned(&switch("y = x"))
+        );
+        let checked = module(&text);
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .filter_map(|line| line.split_once(' ').map(|(_, code)| code.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "type/return.missing FN-7",
+                "type/return.missing FN-7",
+                "name/binding.unassigned EXPR-3",
+                "name/binding.unassigned EXPR-3",
+            ],
+            "{labels:?}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7, I3 and TYPE-7: implied labels take the type each instance gives the
+/// selector, and explicit ones that leave no value out stand with it.
+#[test]
+fn implied_labels_on_a_provisional_selector_wait_for_the_instance() {
+    let checked = module(&format!(
+        "{PICK}{}",
+        concat!(
+            "fn implied<T>(const value: T, x: i64) -> i64 {\n",
+            "    let chosen = side(value)\n",
+            "    switch chosen {\n        case .buy: return x\n        case (.sell): return -x\n    }\n",
+            "}\n",
+            "const fn implied_value<T>(value: T, x: i64) -> i64 {\n",
+            "    let chosen = side(value)\n",
+            "    var y: i64\n",
+            "    switch chosen {\n        case .buy: y = x\n        case .sell: y = -x\n    }\n",
+            "    return y\n",
+            "}\n",
+            "fn explicit<const Key: bool, T>(const value: T, x: i64) -> i64 {\n",
+            "    let chosen = flag(value)\n",
+            "    switch chosen {\n        case Key: return x\n        case !Key: return -x\n    }\n",
+            "}\n",
+            "fn a(x: i64) -> i64 => implied(1, x)\n",
+            "const fn b(x: i64) -> i64 => implied_value(1, x)\n",
+            "fn c(x: i64) -> i64 => explicit<true>(\"s\", x)\n",
+            "fn wide(x: i64) -> i64 => implied(\"s\", x)\n",
+            "const fn wide_value(x: i64) -> i64 => implied_value(\"s\", x)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:38:27 type/return.missing FN-7",
+            "m.hgl:39:39 name/binding.unassigned EXPR-3"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7a, D1: one explicit label says the type of a selector not known here
+/// too, and an implied one beside it is no more than the member it names.
+#[test]
+fn an_explicit_label_beside_an_implied_one_says_the_type() {
+    let checked = module(&format!(
+        "{PREDICATE}{}",
+        concat!(
+            "enum Wide { buy, sell, hold }\n",
+            "fn few<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Wide.buy }\n",
+            "    switch side {\n        case Wide.buy: return x\n        case .sell: return -x\n    }\n",
+            "}\n",
+            "fn all<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Wide.buy }\n",
+            "    switch side {\n        case Wide.buy: return x\n        case .sell: return -x\n        case .hold: return 0\n    }\n",
+            "}\n",
+            "fn a(x: i64) -> i64 => all(1, x)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:4 type/return.missing FN-7"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-18, GEN-7: a label that asks for a type an instance gives is settled
+/// there: of a type parameter, of a size and of a selected result. One of an
+/// unworked size names no generic parameter, and one arm covers no `bool`.
+#[test]
+fn type_query_labels_are_settled_by_the_instance() {
+    let checked = module(concat!(
+        "operator pick<T, R>(value: T) -> R\n",
+        "impl const fn pick<T>(value: T) -> bool => true\n",
+        "impl const fn pick(value: i64) -> i64 => 1\n",
+        "const fn size(x: i64) -> i64 => x\n",
+        "const M: i64 = size(2)\n",
+        "fn typed<T>(const input: T, const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case type(input) == type(0): return x\n        case type(input) != type(0): return -x\n    }\n",
+        "}\n",
+        "const fn sized<const N: i64>(items: list<i64, N>, two: list<i64, 2>, b: bool) -> i64 {\n",
+        "    var y: i64\n",
+        "    switch b {\n        case type(items) == type(two): y = 1\n        case !(type(items) == type(two)): y = 2\n    }\n",
+        "    return y\n",
+        "}\n",
+        "fn selected<T>(const input: T, const b: bool, x: i64) -> i64 {\n",
+        "    let chosen = pick(input)\n",
+        "    switch b {\n        case type(chosen) == type(0): return x\n        case type(chosen) != type(0): return -x\n    }\n",
+        "}\n",
+        "fn typed_live(x: i64) -> i64 => typed(1, true, x)\n",
+        "const fn sized_two() -> i64 => sized([1, 2], [3, 4], true)\n",
+        "const fn sized_three() -> i64 => sized([1, 2, 3], [3, 4], true)\n",
+        "fn selected_live(x: i64) -> i64 => selected(1, true, x)\n",
+        "fn half<T>(const input: T, const b: bool, x: i64) -> i64 {\n",
+        "    switch b { case type(input) == type(0): return x }\n",
+        "}\n",
+        "fn unworked<T>(u: T, const items: list<i64, M>, const two: list<i64, 2>, const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case type(items) == type(two): return x\n        case type(items) != type(two): return -x\n    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:32:4 type/return.missing FN-7",
+            "m.hgl:35:4 type/return.missing FN-7"
+        ],
+        "{}",
+        checked.report
+    );
+}
