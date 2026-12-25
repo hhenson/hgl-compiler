@@ -8,9 +8,9 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 December, on the issue | The spelling ("In HGL"). Which keys a result shows, that equal calls are one mesh, and that any reader may ask a mesh by key, a `map` too (section 1) |
+| Decided by the owner, 25 December, on the issue | The spelling ("In HGL"). Which keys a result shows, that a mesh without `keys` takes them as a `map` does, that equal calls are one mesh, and that any reader may ask a mesh by key, a `map` too (section 1) |
 | Proposed, in no rule yet | A read by key in no `map` and no `mesh` asks as well; which read asks; what is reported when a whole reader stands before one who asks (section 1). A circle is the failure of the mesh as a whole (case 8), and one that nobody needs is none (case 9). What the call refuses ("What stays out") |
-| Where `mesh` departs from a rule that stands | MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. MAP-5: without `keys`, no key is provided |
+| Where `mesh` departs from a rule that stands | MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members |
 
 **Main case: pricing and risk.** Members are prices or risk measures. An option asks for its underlying and a volatility, a
 basket for its shares, a portfolio for its positions. Many members read the same few at the bottom. The depth is a few levels.
@@ -108,7 +108,7 @@ were requested."
 
 | Asked for by | Where it shows |
 | --- | --- |
-| `keys` of the call | In the result of that call |
+| `keys` of the call, or without it the split dictionaries (MAP-5) | In the result of that call |
 | A read by key of the result, from outside: `curves["USD"]` in `map(price, terms, curves)` | In the result of the call that was read, while somebody reads it so |
 | A member, through its `self` parameter: `others["a"]` | For the members only, not in the result: a total must not change when a basket gets another share |
 
@@ -141,7 +141,7 @@ it when nobody reads it any more. **A `map` can do this, and it needs no `self` 
 - **Not as one host.** That was the first answer here, and it would refuse this plain program: `total` lies between two that ask `curves`, so the
   one host would wait for itself. As it is now, it runs (run, as the same shape in the trial):
   ```hgl
-  let curves = mesh{key: "id", self: "others"}(curve, quotes)
+  let curves = mesh{keys: {,}, key: "id", self: "others"}(curve, quotes)
   let prices = map(price, terms, curves)          # reads curves[ccy]
   let total = reduce(add_, prices, 0.0)
   let risks = map(risk, terms, curves, total)     # reads curves[ccy] too
@@ -157,9 +157,18 @@ it when nobody reads it any more. **A `map` can do this, and it needs no `self` 
   read finds what the dictionary shows, and an absent key gives nothing: behind a node or a service, in a dictionary chosen while the program
   runs (`if live { a } else { b }`), in one that a child graph returns, and in a node's body. To ask, write the read in the branch:
   `if live { a[k] } else { b[k] }`. A split argument asks for nothing either, also with `keys` given: MAP-8 says what the child sees.
-- **Without `keys`** no key is provided, and the members are those that are asked for. For a `map` MAP-5 takes the keys of the split arguments then;
-  for `mesh` that would make every curve there is a quote for. The rule has to say it, and whether MAP-3 holds: a function of the key alone has
-  no split argument.
+- **Without `keys`** a mesh takes the keys of the dictionaries it is split over (the owner: as in HGraph). MAP-5 holds unchanged, and a `map` that
+  becomes a `mesh` keeps its keys. For only the members that somebody asks for, write an empty set. `quotes` has 1,000 currencies, and the
+  positions are in USD and EUR:
+  ```hgl
+  mesh{key: "id", self: "others"}(curve, quotes)               # 1,000 curves
+  mesh{keys: {,}, key: "id", self: "others"}(curve, quotes)    # two
+  ```
+  **Who forgets the empty `keys` gets the right numbers by key, and more work.** The result as a whole then shows all 1,000, and a member with
+  state has begun earlier.
+- **Over several dictionaries** MAP-5 takes the join of their keys, `.inner` by default, and hgraph the union (read). `price` without `keys` would have
+  only the ids that are in `terms` and in `spots`: the shares.
+- **For the rule text:** MAP-3 wants a split argument even where `keys` is given. hgraph takes a function of the key alone (read).
 
 ### The whole of a result comes after all who ask it
 Who reads a result as a whole (a total, a loop, `keys(curves)`, a split argument, an output of the graph) sees all that it shows. So that reader
