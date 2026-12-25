@@ -1108,11 +1108,14 @@ fn wiring(
             // TYPE-16: a window's delta is "V: the value that arrived",
             // so a trace of one is a trace of V: the window is the
             // parameter's.
-            let windowed = matches!(parameter.ty, Type::RollingWindow { .. });
+            // TYPE-14: a `?` that says the input may be left out is no part of
+            // what a trace gives it.
+            let declared = parameter.ty.omission_removed();
+            let windowed = matches!(declared, Type::RollingWindow { .. });
             Some((
                 position,
                 if known || windowed {
-                    parameter.ty.clone()
+                    declared.clone()
                 } else {
                     payload
                 },

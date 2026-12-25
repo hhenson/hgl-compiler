@@ -160,6 +160,11 @@ pub(super) struct Context {
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
     pub(super) loses: Vec<usize>,
+    /// The instance lowering selected for the helper a lifted call's node
+    /// calls (GEN-2), by its position. The node calls it with its own inputs,
+    /// which no longer say what a constant argument was (FMT-3), so it is not
+    /// looked up again.
+    pub(super) helper: Option<usize>,
 }
 
 impl Context {
@@ -187,6 +192,7 @@ impl Context {
             bound_roots: Vec::new(),
             marks_invalidation: false,
             loses: Vec::new(),
+            helper: None,
         }
     }
 

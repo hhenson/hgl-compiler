@@ -1,0 +1,96 @@
+module demo.left_out_inputs
+# eval-run: compiler, 15 tests: an optional window or atomic input left out, given `null` and connected, on the hgraph runtime
+
+# UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
+# input may be left out, and a `null` written for one leaves it out.
+struct Quote { bid: f64
+    ask: f64 }
+
+fn use_w(bid: f64, w: rolling_window<f64, 5, 1>?) -> bool {
+    when valid([]) { return valid(w) }
+}
+fn use_a(bid: f64, a: atomic<list<i64>?>?) -> bool {
+    when valid([]) { return valid(a) }
+}
+fn w_null(bid: f64) -> bool => use_w(bid, w: null)
+fn w_at(bid: f64) -> bool => use_w(bid, null)
+fn w_out(bid: f64) -> bool => use_w(bid)
+fn a_null(bid: f64) -> bool => use_a(bid, a: null)
+fn a_out(bid: f64) -> bool => use_a(bid)
+
+const fn held(items: list<f64>) -> i64 { var n = 0
+    for item in items { n += 1 }
+    return n }
+fn latest(price: f64) -> rolling_window<f64, 5, 1> { when { return price } }
+fn read_w(bid: f64, w: rolling_window<f64, 5, 1>?) -> i64 {
+    when valid([]) { return if valid(w) { held(w) } else { -1 } }
+}
+fn w_read(bid: f64, price: f64) -> i64 => read_w(bid, latest(price))
+fn w_moves(bid: f64, w: rolling_window<f64, 5>?) -> bool {
+    when modified(w) { return true }
+    when modified(bid) && valid([]) { return false }
+}
+fn never_moves(bid: f64) -> bool => w_moves(bid, null)
+fn passed(bid: f64, w: rolling_window<f64, 5, 1>?) -> bool => use_w(bid, w)
+fn passed_null(bid: f64) -> bool => passed(bid, null)
+fn passed_given(bid: f64, price: f64) -> bool => passed(bid, latest(price))
+
+fn read_q(bid: f64, q: atomic<Quote>?) -> f64 {
+    when valid([]) { return if valid(q) { q.bid } else { -1.0 } }
+}
+fn q_null(bid: f64) -> f64 => read_q(bid, q: null)
+
+const fn describe(d: result<delta<atomic<list<i64>?>>, error>) -> str {
+    if is_ok(d) {
+        let x = d.value.value
+        if x == null { return "null" }
+        if x == [] { return "empty" }
+        if x == [7, 8] { return "both" }
+        return "other"
+    }
+    let code = d.error.code
+    if code == null { return "no code" }
+    return code
+}
+fn sample(p: i64, a: atomic<list<i64>?>?) -> str {
+    when valid([]) {
+        if valid(a) { return describe(delta_value(a)) }
+        return "absent"
+    }
+}
+fn observe(p: i64, a: atomic<list<i64>?>?) -> tuple<bool, bool> {
+    when valid([]) { return (valid(a), modified(a)) }
+}
+
+test window_null { assert eval w_null(bid: [1.0]) == [false] }
+test window_at { assert eval w_at(bid: [1.0]) == [false] }
+test window_out { assert eval w_out(bid: [1.0]) == [false] }
+test window_read { assert eval w_read(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 2] }
+test window_never_moves { assert eval never_moves(bid: [1.0, 2.0]) == [false, false] }
+test window_passed_on {
+    assert eval passed_null(bid: [1.0]) == [false]
+    assert eval passed_given(bid: [1.0, 2.0], price: [_, 1.0]) == [false, true]
+}
+test atomic_null { assert eval a_null(bid: [1.0]) == [false] }
+test atomic_out { assert eval a_out(bid: [1.0]) == [false] }
+test struct_null { assert eval q_null(bid: [1.0]) == [-1.0] }
+test struct_given { assert eval read_q(bid: [1.0, 2.0], q: [_, Quote(bid: 3.0, ask: 4.0)]) == [-1.0, 3.0] }
+test given {
+    assert eval observe(p: [1, _, 2, _, _], a: [_, null, _, [9, 8], null]) ==
+        [(false, false), (true, true), (true, false), (true, true), (true, true)]
+}
+test timed {
+    assert eval observe(p: [0s: 1, 2us: 2], a: [1us: null, 3us: [9, 8], 4us: null]) ==
+        [0s: (false, false), 1us: (true, true), 2us: (true, false), 3us: (true, true), 4us: (true, true)]
+}
+test delta_cell {
+    assert eval observe(p: [1, _, 2], a: [_, delta<atomic<list<i64>?>>(), _]) ==
+        [(false, false), (true, true), (true, false)]
+}
+test while_quiet {
+    assert eval sample([1, 2, 3, 4, 5, 6, 7], [_, [7, 8], _, null, _, [], null]) ==
+        ["absent", "both", "value.unset_read", "null", "value.unset_read", "empty", "null"]
+}
+test omitted {
+    assert eval sample([1, 2]) == ["absent", "absent"]
+}

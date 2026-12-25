@@ -237,7 +237,15 @@ impl Emitter<'_> {
                         )
                     } else {
                         let instances = self.instances;
-                        let Some(instance) = instances.find_call(program, callee, arguments) else {
+                        let helper = self
+                            .temporal
+                            .as_mut()
+                            .and_then(|context| context.helper.take());
+                        let found = match helper {
+                            Some(position) => instances.at(position),
+                            None => instances.find_call(program, callee, arguments),
+                        };
+                        let Some(instance) = found else {
                             return self.callable_refusal(at, callee, arguments).unwrap_or_else(
                                 || self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE),
                             );

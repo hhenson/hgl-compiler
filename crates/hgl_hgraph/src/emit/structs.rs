@@ -884,7 +884,7 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.clone()),
+        Role::Input => Some(locals[local].ty.omission_removed().clone()),
         Role::Out => emitter
             .temporal
             .as_ref()

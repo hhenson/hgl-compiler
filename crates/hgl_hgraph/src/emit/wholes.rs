@@ -185,7 +185,7 @@ impl Family for Wholes {
         {
             return None;
         }
-        let declared = scope.body.locals[local].ty.clone();
+        let declared = scope.body.locals[local].ty.omission_removed().clone();
         held(emitter, &declared)?;
         let Type::Atomic(payload) = &declared else {
             return None;

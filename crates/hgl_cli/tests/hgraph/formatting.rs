@@ -669,7 +669,12 @@ fn core_format_and_write_run_on_the_sdk() {
 
 /// Run one case directly so its process streams and result file can
 /// be checked independently.
-fn run_test_case(kept: &Path, results: &Path, module: &str, case: &str) -> std::process::Output {
+pub(super) fn run_test_case(
+    kept: &Path,
+    results: &Path,
+    module: &str,
+    case: &str,
+) -> std::process::Output {
     let name = module.replace('.', "-");
     let executable = kept
         .join("bin")

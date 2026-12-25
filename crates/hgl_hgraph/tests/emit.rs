@@ -47,6 +47,8 @@ mod core_filters;
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/left_out_inputs.rs"]
+mod left_out_inputs;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
 #[path = "emit/part_equality.rs"]

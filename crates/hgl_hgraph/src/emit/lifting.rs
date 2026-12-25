@@ -439,6 +439,7 @@ impl Emitter<'_> {
         let mut context = Context::new(Kind::Lifted, roles.len(), names::LocalNames::default());
         context.roles = roles;
         context.result = result.cloned();
+        context.helper = lifted.call.instance;
         let mut lifted_scope = Scope::cold(program, body);
         let mut statements = checks;
         statements.push_str(&admission);
