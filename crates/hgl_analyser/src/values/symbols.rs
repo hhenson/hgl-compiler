@@ -614,6 +614,13 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity else {
             return (ExprKind::Unread, Type::Unknown);
         };
+        self.report_site(
+            identity,
+            config.at(),
+            at,
+            crate::selections::Form::Binary,
+            Some(&BOOL),
+        );
         let what = format!("an operand of `{}`", operator.symbol());
         let reported = self.results.diagnostics.len();
         let first = match read {
@@ -622,12 +629,10 @@ impl<'a> Typer<'a> {
         };
         let first = self.fit(first, &BOOL, &what);
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
-        // EXPR-6: only a value guards what is evaluated after it.
-        let second = if !self.modes.graph() || self.category(&first) == ValueCategory::Value {
-            self.guarded_operand(operator, &first, &right, &what)
+        let second = if self.modes.graph() {
+            self.configured_operand(operator, &first, &right, &what)
         } else {
-            let second = self.read_source(&right, Some(&BOOL));
-            self.fit(second, &BOOL, &what)
+            self.guarded_operand(operator, &first, &right, &what)
         };
         let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
         let faulty = faulty || self.results.diagnostics.len() != reported;
@@ -636,6 +641,37 @@ impl<'a> Typer<'a> {
             (identity, at),
             (given, entries, faulty),
         )
+    }
+
+    /// The right operand of a configured connective in a graph. EXPR-6:
+    /// only a link of two values skips it, so `left` guards it only where
+    /// both are values. The call of a link with a connection evaluates
+    /// both. As in [`Typer::graph_logic`], a probe learns the category,
+    /// and a tree of links is read again once, not once for each level.
+    fn configured_operand(
+        &mut self,
+        operator: BinaryOperator,
+        left: &Expr,
+        right: &SourceUse,
+        what: &str,
+    ) -> Expr {
+        let probing = self.modes.probing_logic();
+        if !probing && self.category(left) == ValueCategory::Value {
+            let mark = self.mark();
+            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
+                typer.read_source(right, Some(&BOOL))
+            });
+            let guarded = self.category(&probe) == ValueCategory::Value;
+            if !self.may_reread() {
+                return self.fit(probe, &BOOL, what);
+            }
+            self.take_back(mark, false);
+            if guarded {
+                return self.guarded_operand(operator, left, right, what);
+            }
+        }
+        let second = self.read_source(right, Some(&BOOL));
+        self.fit(second, &BOOL, what)
     }
 
     /// EXPR-13: `!{option: value} operand`, the configuration first.
@@ -650,6 +686,13 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity else {
             return (ExprKind::Unread, Type::Unknown);
         };
+        self.report_site(
+            identity,
+            config.at(),
+            at,
+            crate::selections::Form::Unary,
+            Some(&BOOL),
+        );
         let operator = UnaryOperator::Not;
         let reported = self.results.diagnostics.len();
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);

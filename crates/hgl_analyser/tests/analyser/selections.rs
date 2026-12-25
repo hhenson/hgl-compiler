@@ -1575,3 +1575,36 @@ struct Box<T> {
         [(calls[0].call, selected(&calls[0]).candidate.identity.at)]
     );
 }
+
+/// EXPR-10, EXPR-13: a configured Boolean symbol is a call of its operator,
+/// and is recorded as one, in a graph and in value code (#1280).
+#[test]
+fn configured_boolean_symbols_are_recorded() {
+    let text = r#"module m
+impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
+impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs || rhs
+impl const fn not_{strict: bool}(value: bool) -> bool => value
+fn both(a: bool, b: bool) -> bool => a &&{strict: true} b
+fn either(a: bool, b: bool) -> bool => a ||{strict: true} b
+fn negated(a: bool) -> bool => !{strict: true} a
+const fn value(a: bool, b: bool) -> bool => a &&{strict: true} b
+"#;
+    let calls = check(text, &[]);
+    let rows: Vec<_> = calls
+        .iter()
+        .filter(|call| call.form != Form::Named)
+        .map(|call| (call.operator.name.as_str(), call.form))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("and_", Form::Binary),
+            ("or_", Form::Binary),
+            ("not_", Form::Unary),
+            ("and_", Form::Binary),
+        ]
+    );
+    for call in &calls {
+        selected(call);
+    }
+}

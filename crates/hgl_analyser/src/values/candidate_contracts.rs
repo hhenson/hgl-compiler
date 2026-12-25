@@ -72,7 +72,10 @@ pub(crate) fn check_candidate_contracts(
             let core = program.core();
             if core == Some(operator.module)
                 && core != Some(index)
-                && let Some(first) = signature.parameters.first()
+                && let Some(first) = signature
+                    .parameters
+                    .iter()
+                    .find(|parameter| !parameter.configuration)
                 && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
             {
                 let at = candidate

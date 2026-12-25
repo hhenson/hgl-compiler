@@ -1053,7 +1053,7 @@ impl<'a> Typer<'a> {
         // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
         // be a list, a dictionary or a tuple.
         if callable.is_none()
-            && let Some(read) = self.settled_index_read(deferred.identity, list.view(), arguments)
+            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
         {
             return Some(read);
         }

@@ -408,3 +408,93 @@ fn a_literals_own_list_outranks_a_decided_size() {
         ],
     );
 }
+
+/// GEN-37, GEN-38: the container is a candidate's first ordinary parameter.
+/// A configuration parameter, declared in braces before it, is none, of
+/// whatever type it is (FN-18).
+#[test]
+fn a_configuration_parameter_is_no_container() {
+    reports(
+        concat!(
+            "struct Track { points: list<f64> }\n",
+            "struct Quote { bid: f64 }\n",
+            "enum Side { buy, sell }\n",
+            "impl const fn getitem_{spare: list<f64> = []}(container: Track, key: i64) -> f64 => 0.0\n",
+            "impl const fn getattr_{quote: Quote}(value: Side, const name: str) -> bool => true\n",
+        ),
+        &NONE,
+    );
+    reports(
+        concat!(
+            "struct Row { price: i64 }\n",
+            "impl const fn getitem_{strict: bool = false}(container: list<Row>, key: i64) -> Row => Row(price: 1)\n",
+            "impl const fn getattr_{strict: bool = false}(value: Row, const name: str) -> i64 => 1\n",
+        ),
+        &[
+            "m.hgl:3:57 operator/impl.index GEN-38",
+            "m.hgl:4:53 operator/impl.member GEN-37",
+        ],
+    );
+}
+
+/// GEN-19d, GEN-7: `getitem_(x, k)` whose container settles in a graph's
+/// instance is the read `x[k]` there: a key that takes its type from its
+/// place, `.buy` or `[]`, is read as the container's key (EXPR-9).
+#[test]
+fn a_settled_containers_key_takes_its_type_from_it() {
+    const SETUP: &str = concat!(
+        "enum Side { buy, sell }\n",
+        "struct Track { points: list<f64> }\n",
+        "impl const fn getitem_(container: Track, key: i64) -> i64 => 0\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+    );
+    let read = |key: &str, call: &str| {
+        module(&format!(
+            "{SETUP}fn read<T>(const input: T, const book: dict<{key}, i64>) -> i64 {{\n    \
+             let chosen = if predicate(input) {{ book }}\n    return {call}\n}}\n\
+             fn used(const book: dict<{key}, i64>) -> i64 => read(1, book)\n"
+        ))
+    };
+    for (key, call) in [
+        ("Side", "getitem_(chosen, .buy)"),
+        ("Side", "getitem_(key: .sell, container: chosen)"),
+        ("list<i64>", "getitem_(chosen, [])"),
+        ("list<i64>", "getitem_(chosen, [1, 2])"),
+        ("i64", "getitem_(chosen, 1)"),
+    ] {
+        let checked = read(key, call);
+        assert_eq!(checked.summary(), NONE, "{call}\n{}", checked.report);
+    }
+    for (key, call) in [
+        ("Side", "getitem_(chosen, .bye)"),
+        ("list<i64>", "getitem_(chosen, [\"a\"])"),
+    ] {
+        let checked = read(key, call);
+        assert!(checked.rejected, "{call}");
+    }
+}
+
+/// GEN-14a condition 5: after a pack whose length is a range, a local or a
+/// parameter is the wrong kind where every length leaves it a type's place.
+/// In a call an expansion stands for the callee's pack (GEN-29), so a name
+/// after it has that one place.
+#[test]
+fn a_local_after_a_ranged_pack_is_the_wrong_kind_alone() {
+    reports(
+        concat!(
+            "const fn many<T, ...Ts>(n: i64) -> i64 => n\n",
+            "const fn f<...Us{1:2}>(x: i64, given: tuple<...Us>) -> i64 {\n",
+            "    let n = 3\n",
+            "    return many<i64, ...Us, n>(3) + many<i64, ...Us, x>(3)\n",
+            "}\n",
+            "const fn g<...Us{1:2}>(x: i64, given: tuple<...Us>) -> i64 => many<...Us, x>(3)\n",
+        ),
+        &[
+            "m.hgl:5:29 type/generic.argument_kind GEN-14",
+            "m.hgl:5:54 type/generic.argument_kind GEN-14",
+            "m.hgl:7:68 type/generic.argument_count GEN-29",
+        ],
+    );
+}

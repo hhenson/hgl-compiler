@@ -1,5 +1,5 @@
 module demo.operator_symbols
-# eval-run: compiler, 5 tests: a configured Boolean symbol and an index read by name reach the target
+# eval-run: compiler, 7 tests: a configured Boolean symbol and an index read by name reach the target
 
 # EXPR-10, EXPR-13: a graph's configured `&&` and `!` are the named calls.
 impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => false
@@ -77,4 +77,35 @@ test a_decided_list_size {
     assert same(short, [9]) == 2
     assert same([9], short) == 2
     assert same(unsized, [9]) == 1
+}
+
+# EXPR-6, ERR-12: a link with a connection evaluates both operands, so the
+# null test on its left guards no read on its right, as in the named call.
+fn unguarded(c: bool, const x: i64?) -> bool => x != null &&{strict: true} (c && x > 0)
+fn unguarded_or(c: bool, const x: i64?) -> bool => x == null ||{strict: true} (c && x > 0)
+fn unguarded_named(c: bool, const x: i64?) -> bool => and_{strict: true}(x != null, c && x > 0)
+impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs || rhs
+
+test a_configured_link_guards_no_read {
+    assert eval unguarded(c: [true], x: 1) == [false]
+    assert raises("value.null") { let r = eval unguarded(c: [true], x: null) }
+    assert raises("value.null") { let r = eval unguarded_or(c: [true], x: null) }
+    assert raises("value.null") { let r = eval unguarded_named(c: [true], x: null) }
+}
+
+# GEN-7, GEN-19d: the container's type settles in the instance, and gives
+# the key `.buy` its own.
+enum Side { buy, sell }
+operator chosen<T>(input: T) -> bool
+impl const fn chosen<T>(input: T) -> bool => true
+impl fn chosen(input: i64) -> bool { when { return input > 0 } }
+
+fn settled<T>(const input: T, const book: dict<Side, i64>) -> i64 {
+    let one = if chosen(input) { book }
+    return getitem_(one, .buy)
+}
+fn settled_key() -> i64 => settled(1, [Side.buy: 3])
+
+test a_key_read_once_its_container_settles {
+    assert eval settled_key() == [3]
 }

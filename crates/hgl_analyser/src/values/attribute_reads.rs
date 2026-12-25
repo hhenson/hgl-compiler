@@ -13,8 +13,8 @@ use crate::body::{
 
 use super::Typer;
 use super::forms::index_collection;
-use crate::hir::{self, Expr, ExprKind};
-use crate::program::{DeclarationKind, OperatorRef};
+use crate::hir::{self, DeferredOperator, Expr, ExprKind};
+use crate::program::DeclarationKind;
 
 use crate::types::{ConstantValue, Detail, Scalar, Signature, Type};
 
@@ -103,34 +103,39 @@ impl<'a> Typer<'a> {
         None
     }
 
-    /// [`Typer::written_index_read`] of a call of `operator` whose
-    /// arguments, `arguments`, gained their types in a graph's instance
-    /// (GEN-7).
+    /// [`Typer::written_index_read`] of a call `deferred` in a graph, whose
+    /// arguments, `arguments`, gained their types in its instance (GEN-7).
+    ///
+    /// A key that takes its type from its place, `.buy` or `[]`, is read here
+    /// as what the container's key is (EXPR-5, EXPR-9). Any other has been
+    /// read, and is not read twice.
     pub(super) fn settled_index_read(
         &mut self,
-        operator: OperatorRef,
+        deferred: &DeferredOperator,
         call: Written<'_>,
         arguments: &[hir::Argument],
     ) -> Option<(ExprKind, Type)> {
+        let operator = deferred.identity;
         let named = [operator.declaration];
         let (container, key) =
             self.projection_operands(call, CoreName::GetItem, (operator.module, &named))?;
-        let read = |node: Written<'_>| -> Option<Expr> {
+        let read = |node: Written<'_>| {
             let at = node.at();
-            Some(
-                arguments
-                    .iter()
-                    .find(|given| given.value.at == at)?
-                    .value
-                    .clone(),
-            )
+            arguments
+                .iter()
+                .zip(&deferred.contextual)
+                .find(|(given, _)| given.value.at == at)
         };
-        let base = read(container)?;
+        let base = read(container)?.0.value.clone();
         if !indexes(&base.ty) {
             return None;
         }
-        let value = read(key)?;
-        Some(self.projected_index(base, key, Some(value)))
+        let (given, contextual) = read(key)?;
+        let value = (!contextual).then(|| given.value.clone());
+        if value.is_none() {
+            self.index_instance_locals();
+        }
+        Some(self.projected_index(base, key, value))
     }
 
     /// `base[key]`, `value` the key where it has been read.

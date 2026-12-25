@@ -253,6 +253,10 @@ analyser: partial
 
 ## EXPR-13
 
+analyser: partial
+
+- The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
+
 hgraph: done
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
