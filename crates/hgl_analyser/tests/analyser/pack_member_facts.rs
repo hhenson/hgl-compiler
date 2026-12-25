@@ -516,7 +516,7 @@ fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
                 "+---+-----",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) && Vs[k] == Ts[k] }",
             ),
-            ("+-++---+++", "each j in arg_keys(Vs) { j in arg_keys(Ts) }"),
+            ("+-++---++-", "each j in arg_keys(Vs) { j in arg_keys(Ts) }"),
             (
                 "+---------",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) } && each j in arg_keys(Vs) { Ts[j] == Vs[j] }",
@@ -527,7 +527,7 @@ fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
 
 /// GEN-7c: a condition with any part that is not listed is read whole by the
 /// general reader, which takes a pack passed on for one type with one key. Its
-/// answers are those of main at d36fa74f, before the list; some accept what an
+/// answers are those of main at ad8379a4, before the list; some accept what an
 /// instance fails (#3010), and the call of that instance is rejected.
 #[test]
 fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
@@ -716,11 +716,11 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "--+-------",
                 "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) }",
             ),
-            ("++-+++++++", "each k in arg_keys(Ts) { 0 in arg_keys(Vs) }"),
+            ("-+-+++++--", "each k in arg_keys(Ts) { 0 in arg_keys(Vs) }"),
             ("----------", "each k in arg_keys(Ts) { Vs[0] == Ts[0] }"),
             ("----------", "each k in arg_keys(Ts) { Vs[0] == Ts[k] }"),
             ("----------", "each k in arg_keys(Ts) { Vs[1] == i64 }"),
-            ("++-+++++++", "0 in arg_keys(Vs)"),
+            ("-+-+++++--", "0 in arg_keys(Vs)"),
             ("----------", "Vs[0] == i64"),
             // `!`, `||` and `any` round what is listed.
             (
@@ -743,7 +743,7 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "++++++++++",
                 "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) || list<Vs[k]> != i64 }",
             ),
-            ("++-+++++++", "any k in arg_keys(Ts) { k in arg_keys(Vs) }"),
+            ("++-+++++-+", "any k in arg_keys(Ts) { k in arg_keys(Vs) }"),
             ("--------+-", "any k in arg_keys(Ts) { k == 1 }"),
             ("+-m------+", "any k in arg_keys(Ts) { Vs[k] == Ts[k] }"),
             ("--------+-", "!each k in arg_keys(Ts) { k == 0 }"),
