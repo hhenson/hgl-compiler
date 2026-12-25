@@ -59,9 +59,9 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
 /// selects ([`Program::types_in_branch`]).
 pub(super) struct BranchTypes<'p> {
     /// The types it writes, by term.
-    pub(super) annotations: Vec<(TermKey, &'p WrittenType)>,
+    pub(super) types: Vec<(TermKey, &'p WrittenType)>,
     /// The explicit generic arguments it gives, by application (GEN-8).
-    pub(super) applications: Vec<(TermKey, &'p CallArguments)>,
+    pub(super) calls: Vec<(TermKey, &'p CallArguments)>,
 }
 
 /// CTRL-16: faults held until the selected branch reads the type.
@@ -518,8 +518,8 @@ impl Program {
             .filter(|&(key, _)| judged(key))
             .collect();
         BranchTypes {
-            annotations,
-            applications,
+            types: annotations,
+            calls: applications,
         }
     }
 

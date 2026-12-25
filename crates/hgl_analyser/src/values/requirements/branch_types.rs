@@ -21,12 +21,12 @@ impl Typer<'_> {
     /// Reports what makes a type written in a branch of `owner` none in this
     /// instance: its deltas (TYPE-16), a `signal` in it and what a pack spread
     /// in it holds (GEN-7 I10, I11), and its keys (TYPE-1, TYPE-14). True
-    /// where nothing does. `types` are those of the branch, which holds the
+    /// where nothing does. `written` is what the branch writes, which holds the
     /// terms that `within` admits.
     pub(super) fn branch_types_stand(
         &mut self,
         owner: OwnerId,
-        types: &BranchTypes<'_>,
+        written: &BranchTypes<'_>,
         within: impl Fn(TermKey) -> bool,
     ) -> bool {
         let program = self.env.program;
@@ -48,16 +48,16 @@ impl Typer<'_> {
                 .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
                 .map(|generic| generic.at)
                 .collect();
-            let arguments = types
-                .applications
+            let arguments = written
+                .calls
                 .iter()
                 .flat_map(|(_, call)| &call.arguments)
                 .filter_map(|(at, argument)| match argument {
                     Argument::Type(ty) => Some((*at, ty)),
                     _ => None,
                 });
-            let types = types
-                .annotations
+            let types = written
+                .types
                 .iter()
                 .map(|(_, written)| (written.at, &written.ty))
                 .chain(arguments);
