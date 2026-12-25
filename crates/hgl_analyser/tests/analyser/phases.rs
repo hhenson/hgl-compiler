@@ -630,7 +630,7 @@ fn a_source_has_its_own_shape() {
             "        count += 1\n",
             "        yield every: count\n",
             "    }\n",
-            "    stop { log_info(logger, str(count)) }\n",
+            "    stop { log_info(logger, convert<str>(count)) }\n",
             "}\n",
             "fn replay(const values: list<f64>, const every: duration = 1s) -> f64 {\n",
             "    inject logger\n",

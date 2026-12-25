@@ -634,13 +634,11 @@ fn a_reserved_word_names_a_member_and_labels_an_argument() {
          StructMember[\"result\" \":\" ScalarType[\"i64\"] \"=\" Literal[\"0\"]] \
          StructMember[\"str\" \"=\" Literal[\"\\\"x\\\"\"]] \"}\"]"
     );
-    // The label of an operator's configuration is a member name too, and
-    // a conversion is still a conversion where no `:` follows.
+    // The label of an operator's configuration is a member name too.
     statements("a /{list: b} c");
     assert_eq!(
-        statements("f(str(value), str: value)"),
-        "ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \
-         Arg[TypeCall[\"str\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]] \",\" \
+        statements("f(value, str: value)"),
+        "ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" Arg[NameExpr[\"value\"]] \",\" \
          Arg[\"str\" \":\" NameExpr[\"value\"]] \")\"]]]"
     );
     // And every other reserved word.
@@ -853,26 +851,70 @@ fn the_name_of_a_built_in_type_is_reserved() {
 }
 
 #[test]
-fn str_of_a_value_is_a_conversion() {
-    // LEX-10: "`str(value)` is a conversion expression despite `str`
-    // being reserved in ordinary name positions."
-    assert_eq!(
-        statements("str(Side.sell) == \"sell\""),
-        "ExprStmt[BinaryExpr[TypeCall[\"str\" ArgList[\"(\" \
-         Arg[MemberExpr[NameExpr[\"Side\"] \".\" \"sell\"]] \")\"]] \"==\" Literal[\"\\\"sell\\\"\"]]]"
-    );
-    assert_eq!(
-        statements("bytes(value)"),
-        "ExprStmt[TypeCall[\"bytes\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]]"
-    );
-    assert_eq!(
-        statements("any(value)"),
-        "ExprStmt[TypeCall[\"any\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]]"
-    );
-    assert_eq!(
-        rejected(Entry::Statements, "let s = str"),
-        ["- 1:9: expected an expression, found `str`"]
-    );
+fn a_scalar_type_called_directly_is_no_expression() {
+    // LEX-10: "`str(value)`, `bytes(value)`, and `any(value)` are no
+    // expressions, and each rejects as a token that begins none does
+    // (`syntax.expected_token`)". Each is reported once, and what its
+    // parentheses hold is still read.
+    for (text, reports) in [
+        (
+            "str(value)",
+            &["LEX-10 1:1: expected an expression, found `str`"][..],
+        ),
+        (
+            "bytes(value)",
+            &["LEX-10 1:1: expected an expression, found `bytes`"],
+        ),
+        (
+            "any(value)",
+            &["LEX-10 1:1: expected an expression, found `any`"],
+        ),
+        (
+            "str()",
+            &["LEX-10 1:1: expected an expression, found `str`"],
+        ),
+        // Apart from its `(` it is no more an expression (LEX-27).
+        (
+            "let s = str (x)",
+            &["LEX-10 1:9: expected an expression, found `str`"],
+        ),
+        (
+            "str(Side.sell) == \"sell\"",
+            &["LEX-10 1:1: expected an expression, found `str`"],
+        ),
+        (
+            "let s = \"n \" + str(n)",
+            &["LEX-10 1:16: expected an expression, found `str`"],
+        ),
+        (
+            "f(str(value), str: value)",
+            &["LEX-10 1:3: expected an expression, found `str`"],
+        ),
+        (
+            "let a = [str(x), any(y)]",
+            &[
+                "LEX-10 1:10: expected an expression, found `str`",
+                "LEX-10 1:18: expected an expression, found `any`",
+            ],
+        ),
+        (
+            "if str(x) == y { f() }",
+            &["LEX-10 1:4: expected an expression, found `str`"],
+        ),
+        (
+            "let a = f(x)\nstr(a)",
+            &["LEX-10 2:1: expected an expression, found `str`"],
+        ),
+        (
+            "let s = str",
+            &["- 1:9: expected an expression, found `str`"],
+        ),
+    ] {
+        assert_eq!(rejected(Entry::Statements, text), reports, "{text}");
+    }
+    // The form to write is an ordinary generic call (GEN-8).
+    statements("convert<str>(Side.sell) == \"sell\"");
+    statements("convert<bytes>(value)");
 }
 
 // ---- LEX-14 ----
@@ -1029,7 +1071,7 @@ fn a_call_and_an_index_touch_what_they_apply_to() {
 fn a_call_or_an_index_that_stands_apart_is_rejected() {
     // LEX-27: "`f (x)` and `x [i]` on one line are rejected". "A call
     // here is a call suffix, the arguments of a typed or delta
-    // constructor, a conversion such as `str(value)`, `raises(...)`, a
+    // constructor, `raises(...)`, a
     // constraint call, and a warning or a timeout annotation."
     let call = "a call's `(` directly follows what it calls";
     let index = "an index's `[` directly follows what it indexes";
@@ -1038,7 +1080,12 @@ fn a_call_or_an_index_that_stands_apart_is_rejected() {
         (Entry::Statements, "x [i]", "1:3", index),
         (Entry::Statements, "let a = g(f (x))", "1:13", call),
         (Entry::Statements, "a.b (c)", "1:5", call),
-        (Entry::Statements, "let s = str (x)", "1:13", call),
+        (
+            Entry::Statements,
+            "let e = error (message: x)",
+            "1:15",
+            call,
+        ),
         (Entry::Statements, "let e = eval f (x: [1])", "1:16", call),
         (
             Entry::Statements,
@@ -3279,7 +3326,7 @@ fn error_is_reserved_and_still_constructs_and_names_a_member() {
         "LocalDecl[\"let\" \"x\" \":\" ErrorType[\"error\"] \"=\" NameExpr[\"failed\"]]"
     );
     // LEX-10: "`error(message: text)` a constructor despite `error`
-    // being so", as `str(value)` is a conversion (ERR-4).
+    // being so" (ERR-4).
     assert_eq!(
         statements("error(message: \"bad\", code: \"x.y\")"),
         "ExprStmt[TypeCall[\"error\" ArgList[\"(\" Arg[\"message\" \":\" Literal[\"\\\"bad\\\"\"]] \",\" \

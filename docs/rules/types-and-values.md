@@ -659,8 +659,7 @@ hgraph: partial
 - Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). Limits: a `str` is written with Rust's `Debug` escapes, which are not HGL's literal writer (U+0000 is `\0`, #1667), in the key and in the text.
 - Ordinary structs holding Type retain their value layout and omit auxiliary delta layouts under the proposed TYPE-16 rule. Storage dependencies are computed once after fields resolve and reused across emitted modules. Indexed dependencies retain their source keys and use concrete generic/pack projection at each application; unselected Type members do not count as stored. The existing GEN-13 instance/type-size bounds produce a checked limit result and a source diagnostic or clean target decline.
 - Enum generic arguments use their declared enum name in text; qualified identity remains separate, including inside compound constant arguments.
-- Left: Type-containing connections (#907), primitive type-call operands left untyped
-  by their checker stub (#874), and unresolved anonymous-function query operands (#906)
+- Left: Type-containing connections (#907) and unresolved anonymous-function query operands (#906)
   decline before native compilation. A query block with `return 5` can already
   reject at source against its enclosing `Type` result (#906).
 

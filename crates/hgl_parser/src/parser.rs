@@ -140,7 +140,7 @@ pub(crate) enum Choice {
 /// The opening brackets that directly follow what they apply to (LEX-27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bracket {
-    /// The `(` of a call: `f(x)`, `Box<i64>(x)`, `str(x)`, `eval f(x)`.
+    /// The `(` of a call: `f(x)`, `Box<i64>(x)`, `eval f(x)`.
     Call,
     /// The `[` of an index: `rows[i]`.
     Index,
