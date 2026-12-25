@@ -232,7 +232,7 @@ parser: done
 analyser: partial
 
 - A brace entry names a configuration parameter first, then a generic value parameter, then an ordinary parameter. Functions, named operators and symbol operators use this order. Rejects repeated and unknown entries and entries no candidate for the operands declares.
-- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code. Tests: `operator_symbols`. Configuration after a callable name awaits #363.
+- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code, and of a graph's link of two values. The left operand of a graph's link narrows the right one only where both stay values (EXPR-6, ERR-12, #2669). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
 
 ## EXPR-11
 

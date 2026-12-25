@@ -1608,3 +1608,45 @@ const fn value(a: bool, b: bool) -> bool => a &&{strict: true} b
         selected(call);
     }
 }
+
+/// EXPR-6, ERR-12, GEN-5: the null test on the left of a configured link
+/// narrows no read on its right where the narrowed operand would select a
+/// candidate that gives a connection: the link would evaluate both (#2669).
+#[test]
+fn a_configured_links_guard_selects_no_connection() {
+    let program = |body: &str| {
+        format!(
+            "module m\n\
+             impl const fn and_{{strict: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{strict: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             operator chosen<T>(input: T) -> bool\n\
+             impl const fn chosen<T>(input: T) -> bool => true\n\
+             impl fn chosen(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+             fn link(const y: bool, const x: i64?) -> bool => {body}\n"
+        )
+    };
+    let picked = |body: &str| {
+        let text = program(body);
+        let calls = check(&text, &[]);
+        let picked: Vec<_> = calls
+            .iter()
+            .filter(|call| call.operator.name == "chosen")
+            .map(|call| selected(call).candidate.clone())
+            .collect();
+        assert_eq!(picked.len(), 1, "{body}: read once in the end");
+        picked[0].clone()
+    };
+    // The candidates of a `T?` and of an `i64`, each with no guard about.
+    let whole = picked("chosen(x)");
+    let narrowed = picked("chosen(1)");
+    assert_ne!(whole, narrowed);
+    for body in [
+        "x != null &&{strict: true} chosen(x)",
+        "x == null ||{strict: true} chosen(x)",
+        "x != null &&{strict: true} (y &&{strict: true} chosen(x))",
+        "y &&{strict: true} (x != null &&{strict: true} chosen(x))",
+        "x != null &&{strict: true} (y && chosen(x))",
+    ] {
+        assert_eq!(picked(body), whole, "{body}");
+    }
+}

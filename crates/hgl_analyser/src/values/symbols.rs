@@ -648,6 +648,7 @@ impl<'a> Typer<'a> {
     /// both are values. The call of a link with a connection evaluates
     /// both. As in [`Typer::graph_logic`], a probe learns the category,
     /// and a tree of links is read again once, not once for each level.
+    /// The guarded reading must be a value too, or it is taken back.
     fn configured_operand(
         &mut self,
         operator: BinaryOperator,
@@ -667,7 +668,16 @@ impl<'a> Typer<'a> {
             }
             self.take_back(mark, false);
             if guarded {
-                return self.guarded_operand(operator, left, right, what);
+                let mark = self.mark();
+                let second = self.guarded_operand(operator, left, right, what);
+                // GEN-5: a narrowed operand may select another candidate,
+                // one that gives a connection. The link then evaluates both
+                // operands, so the guard's reading does not stand. With the
+                // allowance spent the construct is rejected already.
+                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
+                    return second;
+                }
+                self.take_back(mark, false);
             }
         }
         let second = self.read_source(right, Some(&BOOL));
