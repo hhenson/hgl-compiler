@@ -325,7 +325,7 @@ parser: done
 
 analyser: partial
 
-- Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
+- `modified(out)` of a `ref` result is `out.tick_read`, as of any result, and `delta_value(out)` is `ref.read`; in `start` each is the lifecycle error alone (TIME-9)
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A function fits a function type whether or not either marks its result `ref`, and the mark does not rank two function types (FN-17b, GEN-12). Where the type marks its result and the function does not, the function's own output is the connection
 - A value function given where the program writes `fn(...)` fits an `atomic<S>` input as its S and a window input as its list, as a lifted call of it does (FN-17a, GEN-5d). A temporal function does not. Left: a member of a collection given to `map`, `map(qty, orders)` over a `dict<str, atomic<Order>>`

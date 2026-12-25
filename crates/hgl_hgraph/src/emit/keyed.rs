@@ -484,11 +484,11 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
             }) if inputs.contains(&out) => {
                 eligible &= matches!(
                     operation,
+                    // `last_modified(out)` is read before any handler runs
+                    // (TIME-9).
                     EndpointOperation::Valid
                         | EndpointOperation::AllValid
-                        | EndpointOperation::Modified
                         | EndpointOperation::LastModified
-                        | EndpointOperation::DeltaValue
                         | EndpointOperation::Invalidate
                 );
             }

@@ -158,13 +158,6 @@ fn a_plain_read_of_the_delta_of_a_window_of_a_duration_rejects() {
         "fn child(book: Book) -> i64 {\n",
         "    when valid(book.prices) { return delta_value(book.prices) }\n",
         "}\n",
-        "fn own(price: i64) -> rolling_window<i64, 3s> {\n",
-        "    inject out\n",
-        "    when {\n",
-        "        if valid(out) && modified(out) { let seen = delta_value(out) }\n",
-        "        return price\n",
-        "    }\n",
-        "}\n",
         "fn values(readings: rolling_window<i64, 3s, 1s>) -> result<list<i64>, error> {\n",
         "    when { return readings }\n",
         "}\n",
@@ -175,7 +168,6 @@ fn a_plain_read_of_the_delta_of_a_window_of_a_duration_rejects() {
             "m.hgl:10:38 phase/payload.unguarded TYPE-11",
             "m.hgl:14:21 phase/payload.unguarded TYPE-11",
             "m.hgl:19:38 phase/payload.unguarded TYPE-11",
-            "m.hgl:24:53 phase/payload.unguarded TYPE-11",
         ]
     );
     assert!(matches!(

@@ -94,3 +94,25 @@ test clears {
     assert eval priced(price: [1.0, -1.0, 2.0]) == [1.0, _, 2.0]
     assert eval has_price(price: [1.0, -1.0, 2.0]) == [true, false, true]
 }
+
+/** Whether a price came before this one. */
+fn follows(price: f64) -> bool {
+    inject out
+    when {
+        out = false
+        return last_modified(out) != null
+    }
+}
+
+fn own_change(price: f64) -> f64 {
+    inject out
+    when {
+        out = price
+        # expect-error(phase, "out.tick_read")
+        if modified(out) { invalidate(out) }
+    }
+}
+
+test follows_another {
+    assert eval follows(price: [1.0, 2.0, 3.0]) == [false, true, true]
+}

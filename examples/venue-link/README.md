@@ -33,7 +33,7 @@ channel venue(symbols: atomic<set<str>>) -> atomic<Quote>
 What serves it is not HGL. The declaration has options and no body:
 
 ```hgl
-export native adaptor simulated_venue{first: f64, quotes: i64 = 3} serves venue
+export native adaptor simulated_venue{first: f64, quotes: i64 = 3, max_ahead: i64 = 2} serves venue
 ```
 
 `hgl prepare` writes its class, `simulated_venue_hgl`, into the
@@ -46,8 +46,9 @@ would read a socket there.
 
 Each quote comes with a token, an object that the connector lets go when the
 cycle that took the quote has ended. Its end makes room for another, so the
-thread stays at most two quotes ahead of the program. A socket's reader would
-stop reading so.
+thread stays at most `max_ahead` quotes ahead of the program, two where the
+`bind` does not say. A socket's reader would stop reading so. The run fails as
+it starts where `max_ahead` is not more than zero.
 
 An adaptor of HGL is the one caller of the channel. To every other graph
 its prices are a `feed`:
@@ -80,9 +81,10 @@ only ([SVC-28][services]), so its tests are integration tests.
 ```console
 $ hgl test --integration-only --target hgraph
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
+passed   executable  examples.venue_link::a_venue_may_be_held_to_one_quote_at_a_time
 passed   executable  examples.venue_link::the_link_says_how_it_is
 rejection cases: 0 passed, 0 failed
-executable cases: 2 passed, 0 failed, 0 not run
+executable cases: 3 passed, 0 failed, 0 not run
 ```
 
 The application prints each midpoint with the instant it was published,

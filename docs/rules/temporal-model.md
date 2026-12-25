@@ -176,7 +176,7 @@ hgraph: partial
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.
-  Validity, modification time, and delta reads use the staged arrival directly.
+  `valid(out)` asks the staged arrival directly.
   The first read of retained data after each write copies the samples in time
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
@@ -189,7 +189,7 @@ hgraph: partial
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
-  through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
+  through `valid`, `all_valid`, `last_modified` and
   `invalidate`, such as a whole dictionary read. The count is static, the most writes
   along one path through the handlers: mutually exclusive handlers add their writes where a
   path continues from one to the next, `invalidate(out)` counts as one, and a `return`
@@ -223,9 +223,9 @@ hgraph: partial
   removal-only delta on an unset nested dictionary entry establishes a valid empty inner dictionary.
   Withdrawing and restoring a scalar, set, or nested dictionary entry during an evaluation drops
   withdrawn inner entries, publishes the net change, and stays silent when a restored nested set
-  or empty dictionary leaves the collection unchanged. Output validity,
-  `all_valid`, modification, delta, and modification time are visible to the
-  handlers as they write or invalidate. Single-write nodes keep direct publication.
+  or empty dictionary leaves the collection unchanged. Output validity and
+  `all_valid` are visible to the handlers as they write or invalidate; `last_modified(out)`
+  is as it was before the evaluation (TIME-9). Single-write nodes keep direct publication.
 - Left: Other output observations or
   tuple-valued dictionary entries keep their existing keyed publication path.
   Unsupported reads and writes of `out` and its children are reported.
@@ -258,7 +258,8 @@ hgraph: partial
 
 analyser: partial
 
-- Left: reject `modified`, `delta_value` and `removed_value` of the node's own output or a child with `out.tick_read`, respecting the FN-16 and lifecycle diagnostics (END-3).
+- `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
+- Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
 - Native endpoint packs borrow each matched temporal input without reading its payload, including entries forwarded in a hook. A literal, local value or computed payload given to a borrowed slot reports `endpoint.argument`.
 - An `endpoint<T>` parameter of a native value function is given an input by its name, a child of one, or `out`, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`

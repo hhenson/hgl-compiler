@@ -23,6 +23,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
+mod exact;
+mod literals;
 mod report;
 mod sequence_readings;
 mod success;
@@ -68,8 +70,9 @@ use super::dependent_packs::{
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
     fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
-    operator_callback_type, placed, whole,
+    operator_callback_type, placed, whole, window_value,
 };
+use super::forms::Taken;
 use super::inference::{
     default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
     widening_input,
@@ -128,7 +131,9 @@ struct Admissions<'s> {
     known: Vec<(Vec<usize>, Chosen<'s>)>,
     possible: Vec<(usize, Chosen<'s>)>,
     untold: bool,
-    fits: bool,
+    /// The fewest result reads of a reading whose types fit, one whose
+    /// condition alone excludes it included; `None` where none fits.
+    fits: Option<usize>,
 }
 
 #[derive(Default)]
@@ -161,6 +166,11 @@ struct AdmissionOptions<'a> {
     frame: Option<AdmissionFrame>,
 }
 
+/// The fewer of two counts, where there is one.
+fn fewest(left: Option<usize>, right: Option<usize>) -> Option<usize> {
+    left.into_iter().chain(right).min()
+}
+
 impl<'s> Admissions<'s> {
     /// Keep each candidate's best arrangement across inference passes.
     fn include(&mut self, next: Self) {
@@ -179,7 +189,7 @@ impl<'s> Admissions<'s> {
         }
         self.possible.extend(next.possible);
         self.untold |= next.untold;
-        self.fits |= next.fits;
+        self.fits = fewest(self.fits, next.fits);
     }
 }
 
@@ -287,13 +297,12 @@ impl<'a> BoundCandidate<'_, 'a> {
                 (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
             },
             callable: &|_| None,
-            category: &|node, category| {
+            caller_type: &|node| {
                 matches!(
                     program.binding_of(node.owner, node.used),
                     Some(Binding::Local { at: bound, .. }) if *bound == generic.at && node.direct()
                 )
-                .then(|| super::requirements::category_holds(program, ty, category))
-                .flatten()
+                .then(|| ty.clone())
             },
             unvalued: &std::cell::Cell::new(None),
         };
@@ -319,10 +328,18 @@ struct TakenCandidate<'a> {
     ambiguous_literal: Option<AmbiguousLiteral>,
 }
 
-/// One reading to try: the least results it reads, the form chosen for each
-/// argument so far, and whether it keeps a `T?` whole that the first
-/// reading reads.
-type Trial = (usize, Vec<ResultBinding>, bool);
+/// A reading of a candidate's arguments still to try.
+#[derive(Clone)]
+struct Trial {
+    /// The fewest results it can take.
+    at_least: usize,
+    /// The form chosen of each argument so far.
+    forms: Vec<ResultBinding>,
+    /// Whether it keeps a `T?` whole that the first reading reads.
+    kept: bool,
+    /// Whether it keeps every `T?` whole.
+    nullables_whole: bool,
+}
 
 /// The readings of one candidate still to try, and the best found.
 ///
@@ -334,8 +351,10 @@ type Trial = (usize, Vec<ResultBinding>, bool);
 /// no other reads fewer, nor as few otherwise (ERR-15).
 struct ReadingTrials<'a> {
     queue: VecDeque<Trial>,
-    /// The first reading, until it is tried.
-    initial: Option<Trial>,
+    /// Whether a reading that keeps every `T?` whole is tried first. GEN-5k
+    /// (R4) asks no more than that of a call, so it is one more first
+    /// reading and no choice of each parameter's.
+    keeps_nullables: bool,
     /// The admitted reading that takes the fewest results, with those.
     best: Option<(Vec<usize>, Chosen<'a>)>,
     /// The reading not told of that takes the fewest, with how many.
@@ -346,30 +365,49 @@ struct ReadingTrials<'a> {
 }
 
 impl<'a> ReadingTrials<'a> {
-    fn new() -> Self {
-        ReadingTrials {
+    fn new(keeps_nullables: bool) -> Self {
+        let mut trials = ReadingTrials {
             queue: VecDeque::new(),
-            initial: Some((0, Vec::new(), false)),
+            keeps_nullables,
             best: None,
             possible: None,
             kept_trials: 0,
-        }
+        };
+        trials.restart();
+        trials
     }
 
     /// Drops the readings queued, and starts again from the first.
     fn restart(&mut self) {
         self.queue.clear();
-        self.initial = Some((0, Vec::new(), false));
+        let modes = [self.keeps_nullables.then_some(true), Some(false)];
+        (self.queue).extend(modes.into_iter().flatten().map(|nullables_whole| Trial {
+            at_least: 0,
+            forms: Vec::new(),
+            kept: false,
+            nullables_whole,
+        }));
     }
 
     /// The next reading, where one can still be better than the best.
     fn next(&mut self) -> Option<Trial> {
-        let next = self.initial.take().or_else(|| self.queue.pop_front())?;
-        let settled = self
-            .best
-            .as_ref()
-            .is_some_and(|(reads, _)| reads.is_empty() || next.0 > reads.len());
-        (!settled).then_some(next)
+        loop {
+            let next = self.queue.pop_front()?;
+            let Some((reads, best)) = &self.best else {
+                return Some(next);
+            };
+            if reads.is_empty() || next.at_least > reads.len() {
+                return None;
+            }
+            // No later one that reads a `T?` outranks one that reads none.
+            let outranked = self.keeps_nullables
+                && !next.nullables_whole
+                && !best.reads_nullable
+                && next.at_least >= reads.len();
+            if !outranked {
+                return Some(next);
+            }
+        }
     }
 
     /// Chooses the form of each argument that has more than one, in turn:
@@ -377,20 +415,22 @@ impl<'a> ReadingTrials<'a> {
     /// each other.
     fn chooser(
         &mut self,
-        at_least: usize,
-        mut trial: Vec<ResultBinding>,
-        kept: bool,
+        mut trial: Trial,
     ) -> impl FnMut([Option<ResultBinding>; 3]) -> ResultBinding {
         let mut position = 0;
         move |options| {
-            let binding = if let Some(&binding) = trial.get(position) {
+            // Only a `T?` has its whole form second.
+            if trial.nullables_whole && options[1] == Some(ResultBinding::Whole) {
+                return ResultBinding::Whole;
+            }
+            let binding = if let Some(&binding) = trial.forms.get(position) {
                 binding
             } else {
                 let mut available = options.into_iter().flatten();
                 let first = available.next().expect("at least one form is available");
                 for alternative in available {
                     let whole = alternative == ResultBinding::Whole;
-                    let cost = at_least + usize::from(!whole);
+                    let cost = trial.at_least + usize::from(!whole);
                     if self
                         .best
                         .as_ref()
@@ -399,14 +439,16 @@ impl<'a> ReadingTrials<'a> {
                         continue;
                     }
                     let mut next = trial.clone();
-                    next.push(alternative);
+                    next.at_least = cost;
+                    next.forms.push(alternative);
+                    next.kept |= whole;
                     // After every queued trial of no higher bound.
                     let at = (self.queue.iter())
-                        .position(|(queued, ..)| *queued > cost)
+                        .position(|queued| queued.at_least > cost)
                         .unwrap_or(self.queue.len());
-                    self.queue.insert(at, (cost, next, kept || whole));
+                    self.queue.insert(at, next);
                 }
-                trial.push(first);
+                trial.forms.push(first);
                 first
             };
             position += 1;
@@ -415,7 +457,8 @@ impl<'a> ReadingTrials<'a> {
     }
 
     /// Keeps `chosen`, which takes the results of the arguments `reads`,
-    /// where no reading kept takes fewer.
+    /// where no reading kept takes fewer. GEN-5k: of as few, one that reads
+    /// no `T?` is taken, and two alike in that are compared.
     fn keep_reading(&mut self, admits: Admits, reads: Vec<usize>, chosen: Chosen<'a>) {
         if matches!(admits, Admits::Unknown(_)) {
             if self
@@ -428,10 +471,15 @@ impl<'a> ReadingTrials<'a> {
             return;
         }
         match &mut self.best {
-            Some((earlier, chosen)) if earlier.len() == reads.len() => {
-                chosen.ambiguous_reads |= *earlier != reads;
+            Some((earlier, current))
+                if earlier.len() == reads.len()
+                    && current.reads_nullable == chosen.reads_nullable =>
+            {
+                current.ambiguous_reads |= *earlier != reads;
             }
-            Some((earlier, _)) if earlier.len() < reads.len() => {}
+            Some((earlier, _))
+                if earlier.len() < reads.len()
+                    || earlier.len() == reads.len() && chosen.reads_nullable => {}
             _ => self.best = Some((reads, chosen)),
         }
     }
@@ -444,7 +492,8 @@ impl<'a> Typer<'a> {
     ///
     /// EXPR-5: an integer literal is an `f64` where one is expected; it
     /// selects as the `i64` it is where a candidate takes one. So the
-    /// candidates are tried first with no literal widened.
+    /// candidates are tried first with no literal widened, and those that
+    /// read the fewest results settle it (GEN-5f, GEN-5h).
     ///
     /// ERR-15: "An operand of an operator expects the T where the
     /// operator's candidates take one ... Where a candidate takes the
@@ -615,9 +664,16 @@ impl<'a> Typer<'a> {
         } else {
             &[ArgumentForms::Whole][..]
         };
+        // GEN-5e: R1 stands before R3, so a call that reads a result does
+        // not settle its literals before a candidate that takes one as an
+        // `f64` is known to read no fewer. The first pass waits here.
+        let has_literals = given
+            .iter()
+            .any(|argument| argument.by_place || is_integer_literal(&argument.value));
+        let mut kept: Option<Admissions> = None;
         let mut untold = false;
         for widening in [false, true] {
-            let mut fits = false;
+            let mut fits = None;
             let mut result_forms = Admissions::default();
             for &form in forms {
                 let admitted = if let Some(trials) = &function_trials {
@@ -650,8 +706,10 @@ impl<'a> Typer<'a> {
                 } else {
                     self.admitted_as(operator, group, given, wanted, (widening, form, options))
                 };
-                fits |= admitted.fits;
-                if has_checked_children || has_results && form != ArgumentForms::Whole {
+                fits = fewest(fits, admitted.fits);
+                if has_checked_children
+                    || has_results && (form != ArgumentForms::Whole || kept.is_some())
+                {
                     // A more general inference pass can find an admitted
                     // candidate that reads fewer operands (ERR-15). A
                     // checked child can already be read in the whole pass.
@@ -662,7 +720,7 @@ impl<'a> Typer<'a> {
                     }
                     continue;
                 }
-                let takes_types = admitted.fits;
+                let takes_types = admitted.fits.is_some();
                 let (selected, unknown) =
                     self.rank_admitted(operator, given, widening, admitted, options.template_role);
                 if !selected.is_empty() || unknown && takes_types {
@@ -670,7 +728,28 @@ impl<'a> Typer<'a> {
                 }
                 untold |= unknown;
             }
-            let takes_types = result_forms.fits;
+            result_forms.fits = fits;
+            if let Some(mut kept) = kept.take() {
+                // GEN-2d, condition 7: a default that admission reads is
+                // required, whichever pass R1 or R3 then leaves.
+                let pending = self.gives_generic(given);
+                let failed =
+                    [&mut kept, &mut result_forms].map(|pass| self.required_default(pass, pending));
+                if let Some(rejects) = failed.into_iter().flatten().next() {
+                    return ((vec![rejects], false), Failure::default());
+                }
+                let (admitted, widening) = kept.settle_literals(result_forms);
+                let (selected, unknown) =
+                    self.rank_admitted(operator, given, widening, admitted, options.template_role);
+                let unknown = unknown || selected.is_empty() && untold;
+                return ((selected, unknown), Failure::default());
+            }
+            let reads_results = has_results || has_checked_children;
+            let reads_none = result_forms.known.iter().any(|(reads, _)| reads.is_empty());
+            if !widening && has_literals && reads_results && fits.is_some() && !reads_none {
+                kept = Some(result_forms);
+                continue;
+            }
             let (selected, unknown) = self.rank_admitted(
                 operator,
                 given,
@@ -678,14 +757,14 @@ impl<'a> Typer<'a> {
                 result_forms,
                 options.template_role,
             );
-            if !selected.is_empty() || unknown && takes_types {
+            if !selected.is_empty() || unknown && fits.is_some() {
                 return ((selected, unknown), Failure::default());
             }
             untold |= unknown;
             // GEN-5: at this precision, a type fit decides whether to
             // widen literals when an option guard fails. A failed type or
             // named-operator requirement on a generic candidate does not.
-            if fits {
+            if fits.is_some() {
                 return ((Vec::new(), untold), Failure::default());
             }
         }
@@ -943,6 +1022,16 @@ impl<'a> Typer<'a> {
             success,
         };
         let mut admitted = Admissions::default();
+        // GEN-5k (R4): a call that reads a result does not then read a `T?`
+        // that a candidate's own parameters can take whole. Only the payload
+        // pass reads one for them.
+        let keeps_nullables = forms == ArgumentForms::Payload
+            && given.iter().any(|argument| {
+                argument.reads_child()
+                    || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
+            })
+            && (given.iter())
+                .any(|argument| !argument.by_place && matches!(argument.ty(), Type::Nullable(_)));
         for &candidate in group.candidates {
             let Some((tried, publicly_decided)) = self.bind_candidate(&reading, candidate, given)
             else {
@@ -955,21 +1044,24 @@ impl<'a> Typer<'a> {
             // operator's generics as the call binds them, from its place,
             // each argument and any widening by a later one (#1834).
             let mut kept_whole = publicly_decided;
-            let mut trials = ReadingTrials::new();
-            while let Some((at_least, trial, kept)) = trials.next() {
-                trials.kept_trials += usize::from(kept);
+            let every_nullable = vec![true; tried.signature.generics.len()];
+            let mut trials = ReadingTrials::new(keeps_nullables);
+            while let Some(trial) = trials.next() {
+                trials.kept_trials += usize::from(trial.kept);
                 if trials.kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
                     self.report_tie_search();
                     break;
                 }
+                let held = if trial.nullables_whole {
+                    &every_nullable
+                } else {
+                    &kept_whole
+                };
                 // The candidate as this call takes it: its generic
                 // parameters resolved (GEN-2).
-                let Some(taken) = self.take_candidate(
-                    &reading,
-                    &tried,
-                    &kept_whole,
-                    &mut trials.chooser(at_least, trial, kept),
-                ) else {
+                let Some(taken) =
+                    self.take_candidate(&reading, &tried, held, &mut trials.chooser(trial))
+                else {
                     continue;
                 };
                 let Some(admits) = self.judge_trial(
@@ -1421,7 +1513,10 @@ impl<'a> Typer<'a> {
                 (reading.widening, reading.converting(), options),
             )
         });
-        admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+        if !matches!(admits, Admits::Misfit | Admits::No) {
+            let reads = self.result_reads(tried, taken).len();
+            admitted.fits = fewest(admitted.fits, Some(reads));
+        }
         // GEN-7b: the operator's own condition is every candidate's.
         if (public_holds == Some(false) || matches!(admits, Admits::No | Admits::Guarded))
             && let Some(refused) = options.refused
@@ -1560,6 +1655,28 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// The arguments whose result a candidate as `taken` takes (ERR-15).
+    fn result_reads(
+        &self,
+        tried: &BoundCandidate<'_, 'a>,
+        taken: &TakenCandidate<'a>,
+    ) -> Vec<usize> {
+        (tried.given)
+            .iter()
+            .zip(&tried.bound)
+            .enumerate()
+            .filter_map(|(position, (given, &place))| {
+                let ty = parameter_type(&taken.signature, &taken.type_packs, place)?;
+                (!given.by_place
+                    && given.explicit.is_none()
+                    && (given.reads_child()
+                        || matches!(given.ty(), Type::Result { .. })
+                            && self.taken(ty, given.ty()).is_some()))
+                .then_some(position)
+            })
+            .collect()
+    }
+
     /// The candidate as one admitted reading chooses it, with the arguments
     /// whose result that reading takes (ERR-15).
     fn chosen_reading(
@@ -1571,20 +1688,14 @@ impl<'a> Typer<'a> {
     ) -> (Vec<usize>, Chosen<'a>) {
         let default = self.taken_default(reading, tried, &taken, admits);
         let (given, bound) = (&*tried.given, &tried.bound);
-        let reads: Vec<usize> = given
-            .iter()
-            .zip(bound)
-            .enumerate()
-            .filter_map(|(position, (given, &place))| {
-                let ty = parameter_type(&taken.signature, &taken.type_packs, place)?;
-                (!given.by_place
-                    && given.explicit.is_none()
-                    && (given.reads_child()
-                        || matches!(given.ty(), Type::Result { .. })
-                            && self.taken(ty, given.ty()).is_some()))
-                .then_some(position)
-            })
-            .collect();
+        let reads = self.result_reads(tried, &taken);
+        // GEN-5k (R4): whether it reads the T of a `T?` operand.
+        let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
+            // CTRL-10: an `if` its place types can be a `T?` too.
+            (given.by_place || given.explicit.is_none())
+                && parameter_type(&taken.signature, &taken.type_packs, place)
+                    .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+        });
         let valued_anonymous_parameters = given
             .iter()
             .zip(bound)
@@ -1623,6 +1734,7 @@ impl<'a> Typer<'a> {
                 .map(|(index, argument)| (index, argument.value.clone()))
                 .collect(),
             result_reads: reads.len(),
+            reads_nullable,
             sequence_warnings: Vec::new(),
             valued_anonymous_parameters,
             ambiguous_reads: false,
@@ -2234,6 +2346,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether an argument's type names a generic parameter of the
+    /// enclosing declaration, which an instance settles (GEN-7).
+    fn gives_generic(&self, given: &[Given]) -> bool {
+        given.iter().any(|given| {
+            (self.env.signature.generics.iter()).any(|generic| mentions(given.ty(), &[generic.at]))
+        })
+    }
+
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
     fn rank_admitted(
         &mut self,
@@ -2250,19 +2370,8 @@ impl<'a> Typer<'a> {
         else {
             return (Vec::new(), false);
         };
-        let generic_operand = !admitted.possible.is_empty()
-            && given.iter().any(|given| {
-                self.env
-                    .signature
-                    .generics
-                    .iter()
-                    .any(|generic| mentions(given.ty(), &[generic.at]))
-            });
-        let known = admitted.known.iter().map(|(_, chosen)| chosen);
-        for chosen in known.chain(admitted.possible.iter().map(|(_, chosen)| chosen)) {
-            self.leave_default(chosen, false);
-        }
-        if let Some(rejects) = admitted.required_failure(generic_operand) {
+        let generic_operand = !admitted.possible.is_empty() && self.gives_generic(given);
+        if let Some(rejects) = self.required_default(&mut admitted, generic_operand) {
             return (vec![rejects], false);
         }
         let exact =
@@ -2278,6 +2387,7 @@ impl<'a> Typer<'a> {
             admitted.known,
             admitted.possible,
             generic_operand,
+            |chosen| chosen.reads_nullable,
             exact,
             structurally_outranks,
         );
@@ -2329,130 +2439,6 @@ impl<'a> Typer<'a> {
             self.leave_default(chosen, true);
         }
         (selected, untold)
-    }
-
-    /// GEN-5: the exact match wins where it takes an argument as it is
-    /// and the other candidate widens it. Opposite preferences across
-    /// arguments leave the candidates incomparable.
-    fn exact_match(
-        &self,
-        left: &Chosen,
-        right: &Chosen,
-        given: &[Given],
-        widening: bool,
-    ) -> Specific {
-        given.iter().zip(&left.bound).zip(&right.bound).fold(
-            Specific::Same,
-            |order, ((argument, &left_place), &right_place)| {
-                let left_type = parameter_type(&left.taken, &left.type_packs, left_place);
-                let right_type = parameter_type(&right.taken, &right.type_packs, right_place);
-                let preference = if argument.by_function {
-                    let left = (left, left_place, left_type);
-                    let right = (right, right_place, right_type);
-                    callback_match(left, right, given)
-                } else if let (Some(left), Some(right)) = (left_type, right_type) {
-                    // TYPE-14: a parameter's `?` that marks omission is
-                    // no part of what it takes.
-                    let (left, right) = (left.omission_removed(), right.omission_removed());
-                    // FN-3: a candidate that takes an ordinary value as it
-                    // is outranks one that has it wired into an atomic; two
-                    // that wire it rank by what their atomics hold.
-                    let wired = |expected| self.wired_atomic(expected, &argument.value);
-                    let widens = |expected| self.argument_widening(argument, expected, widening);
-                    let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
-                    match (wired(left), wired(right)) {
-                        (None, Some(_)) => Specific::More,
-                        (Some(_), None) => Specific::Less,
-                        (held_left, held_right) => match (
-                            widens(held_left.as_ref().unwrap_or(left)),
-                            widens(held_right.as_ref().unwrap_or(right)),
-                        ) {
-                            (Some(false), Some(true)) => Specific::More,
-                            (Some(true), Some(false)) => Specific::Less,
-                            _ if lifted(left, right) => Specific::More,
-                            _ if lifted(right, left) => Specific::Less,
-                            _ => Specific::Same,
-                        },
-                    }
-                } else {
-                    Specific::Same
-                };
-                order.and(preference)
-            },
-        )
-    }
-
-    /// True where `exact` takes an `atomic<S>` as its S, lifted, and
-    /// `parent` takes it as an atomic of a struct S inherits from. The
-    /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
-    fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
-    }
-
-    /// GEN-5 distinguishes exact types from nullable, parent, and `any`
-    /// widenings. Nullable widening includes `delta<V>` to `delta<V?>`
-    /// (TYPE-16). Literal precision is settled before admission. A `?`
-    /// that marks omission, on the argument or the parameter, is no part
-    /// of either type (TYPE-14), so what is under it is compared.
-    pub(super) fn argument_widening(
-        &self,
-        argument: &Given,
-        expected: &Type,
-        widening: bool,
-    ) -> Option<bool> {
-        let expected = expected.omission_removed();
-        if !whole(expected) {
-            return None;
-        }
-        let nullable_delta = match expected {
-            Type::Delta(of) => match of.as_ref() {
-                Type::Nullable(_) => true,
-                Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
-                _ => false,
-            },
-            _ => false,
-        };
-        if argument.by_place {
-            // GEN-5l (R5): admission has already checked the entries in
-            // each candidate's reading (EXPR-8, EXPR-9). Only the outer
-            // value can widen here. Both list extents are exact until R6.
-            return matches!(
-                argument.value.kind,
-                ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_)
-            )
-            .then_some(
-                matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any)) || nullable_delta,
-            );
-        }
-        let floated = Type::Scalar(Scalar::F64);
-        let actual = if widening
-            && argument.explicit.is_none()
-            && accepts_float(expected)
-            && is_integer_literal(&argument.value)
-        {
-            &floated
-        } else {
-            argument.ty().omission_removed()
-        };
-        if !whole(actual) {
-            return None;
-        }
-        // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
-        // exact match, not a widening; specificity then ranks `list<T, N>`
-        // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
-            return Some(false);
-        }
-        (matches!(expected, Type::Scalar(Scalar::Any))
-            || (matches!(expected, Type::Nullable(_)) || nullable_delta)
-                && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
-            || self.widens(actual, expected))
-        .then_some(true)
     }
 
     /// GEN-5: "Among candidates that tie and differ only in which
@@ -2945,12 +2931,10 @@ impl<'a> Typer<'a> {
             },
             annotation: &supplied,
             callable: &callable,
-            category: &|node, category| {
-                let ty = node
-                    .name()
+            caller_type: &|node| {
+                node.name()
                     .and_then(|name| type_of(name.text.as_ref()))
-                    .or_else(|| written(node))?;
-                super::requirements::category_holds(program, &ty, category)
+                    .or_else(|| written(node))
             },
             unvalued: &unvalued,
         };
@@ -4685,6 +4669,8 @@ pub(super) struct Chosen<'s> {
     pub(super) public_type_packs: Vec<hir::TypePackArgument>,
     /// Number of result operands this arrangement takes as payloads (ERR-15).
     result_reads: usize,
+    /// Whether this arrangement reads the T of a `T?` operand (ERR-12, GEN-5k).
+    reads_nullable: bool,
     /// List readings that took precedence over a viable set (GEN-5, WRITE-7).
     pub(super) sequence_warnings: Vec<Diagnostic>,
     /// Slots where the candidate's reading retains an unwritten callback result.

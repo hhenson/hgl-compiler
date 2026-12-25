@@ -227,6 +227,9 @@ pub(super) struct Types<'a> {
     /// The declaration of each struct and enum named, each once and after
     /// those it names itself.
     pub(super) declared: Vec<String>,
+    /// Whether a `result` is named. `hglrt/connector.h` has its definition for
+    /// an adaptor, whose includes stay as its format has them.
+    pub(super) results: bool,
     /// The structs among them. One is named by each field of its type, and is
     /// read once.
     complete: BTreeSet<(usize, usize)>,
@@ -249,6 +252,7 @@ impl<'a> Types<'a> {
             deltas,
             needed,
             declared: Vec::new(),
+            results: false,
             complete: BTreeSet::new(),
             changed: BTreeSet::new(),
         }
@@ -292,6 +296,7 @@ impl<'a> Types<'a> {
                 format!("::std::optional<{inner}>")
             }
             Type::Result { value, error } if **error == Type::Error => {
+                self.results = true;
                 format!("::hglrt::result<{}>", self.whole(value)?)
             }
             Type::List { element, size } => {

@@ -18,9 +18,9 @@
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a struct V's trace is of `::hglrt::atomic_trace<V>`, whose delta is the whole struct; a source's payload a V |
 //!
-//! `valid`, `modified`, `delta_value` and `last_modified` read a node's
-//! pending arrival directly. Reads of its window use a detached preview
-//! through `WindowArrival::observe` (TIME-7, END-9).
+//! `valid` of a node's own window asks its pending arrival directly. Reads of
+//! its window use a detached preview through `WindowArrival::observe` (TIME-7,
+//! END-9). What it publishes in the cycle is not read (TIME-9).
 //! The target reports windows of nullables, lists, other compound V and unbundled structs, and windows whose bounds
 //! are unknown, handlers that select on their own window result, a
 //! native call borrowing that window in a `when`, and a window given whole
@@ -222,8 +222,8 @@ impl Emitter<'_> {
         }
     }
 
-    /// The argument of a metadata or delta read (END-1, END-2, END-3,
-    /// END-6). A node's staged window answers directly from its arrival.
+    /// The argument of a read that is not of the value, as `valid` (END-1).
+    /// A node's staged window answers directly from its arrival.
     pub(super) fn metadata_view(
         &self,
         locals: &[hgl_analyser::hir::Local],

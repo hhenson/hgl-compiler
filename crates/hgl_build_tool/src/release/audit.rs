@@ -173,6 +173,7 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
     required.extend(
         [
             "hgl-compiler.txt",
+            "abseil.txt",
             "katex.txt",
             "mermaid.txt",
             "mermaid-third-party.txt",
