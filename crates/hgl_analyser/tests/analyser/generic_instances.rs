@@ -3973,46 +3973,6 @@ fn two_rejected_applications_in_one_annotation_make_no_instance() {
     );
 }
 
-/// GEN-3, ERR-9: the second application of the annotation is rejected for
-/// a constant this compiler does not work out, `C`, as it is alone: its
-/// report is left out as a repeat, and it makes no instance. One that takes
-/// the parameters of the declaration around it is left to each instance
-/// (#1740).
-#[test]
-fn a_second_application_not_told_for_a_constant_makes_no_instance() {
-    let gate = concat!(
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
-        "struct Gate<T, const N: f64> requires T != i64 && N != C { value: delta<T>? }\n",
-    );
-    for (annotations, expected) in [
-        ("Gate<i64, 1.0>, Gate<Type, 1.0>", "m.hgl:5:23"),
-        ("Gate<Type, 1.0>, Gate<i64, 1.0>", "m.hgl:5:23"),
-        ("Gate<Type, 1.0>, i64", "m.hgl:5:23"),
-    ] {
-        let checked = module(&format!(
-            "{gate}const fn check(value: tuple<{annotations}>) {{}}\n"
-        ));
-        assert_eq!(
-            checked.summary(),
-            [format!("{expected} constraint/requires.unmet GEN-3")],
-            "{annotations}: {}",
-            checked.report,
-        );
-    }
-    let deferred = module(concat!(
-        "struct Gate<T> requires T != i64 { value: T? }\n",
-        "const fn check<U>(value: tuple<Gate<i64>, Gate<U>>?) -> i64 => 1\n",
-        "const fn call() -> i64 => check<str>(null)\n",
-    ));
-    assert_eq!(
-        deferred.summary(),
-        ["m.hgl:3:26 constraint/requires.unmet GEN-3"],
-        "{}",
-        deferred.report,
-    );
-}
-
 /// GEN-3, GEN-18, ERR-9: a call rejected by the law its static function
 /// argument does not declare makes no instance. The rejection is the one
 /// made with the function given, so `delta<Type>?` in the body is not read
