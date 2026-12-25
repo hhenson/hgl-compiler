@@ -54,12 +54,15 @@ mod bodies;
 mod connections;
 pub mod flow;
 mod timing;
+mod unmade;
 
 pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ChosenMember, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
 };
+
+pub use unmade::{Unmade, WhyUnmade};
 
 use crate::calls::{LeftOut, left_out};
 use crate::instances::Instances;
@@ -143,8 +146,8 @@ pub struct AdaptorGraph {
     pub binding: usize,
     /// Its generic arguments.
     pub generics: Vec<GenericArgument>,
-    /// The body it composes. `None` for a native adaptor, and for one
-    /// whose instance the target's limits declined (FN-17).
+    /// The body it composes. `None` for a native adaptor, and for one that
+    /// has no instance and calls no service ([`Unmade`]).
     pub body: Option<BodyId>,
     /// The path it is bound at; `None` for the default instances.
     pub path: Option<String>,

@@ -167,7 +167,7 @@ lowering: partial
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is such a constant, or the target's limits decline it (FN-17).
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: partial

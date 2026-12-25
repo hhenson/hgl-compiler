@@ -916,6 +916,14 @@ impl Monomorphised {
     }
 }
 
+/// True where a call of `callee` with `arguments` says which instance it
+/// asks for. False where a part of that is not known, such as a generic
+/// value argument that is a constant the compiler does not work out
+/// (UNIT-13): the pass then makes none for it.
+pub fn names_instance(program: &Program, callee: &Callee, arguments: &[Argument]) -> bool {
+    call_key(program, callee, arguments).is_some()
+}
+
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
     let (module, declaration) = callee.declaration()?;
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {

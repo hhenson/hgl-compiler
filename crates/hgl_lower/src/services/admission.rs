@@ -10,8 +10,10 @@
 //! | A `max_burst` is above the `max_pending` its channel's binding writes | SVC-16 item 4 |
 //! | A run written `eval` binds a native adaptor | SVC-28 |
 //! | A `path` is a constant the compiler does not work out | SVC-3 item 2, UNIT-13 |
+//! | A graph or an adaptor that has no instance may call a service | SVC-11 item 7 |
 //!
-//! The last is a limit of this compiler: the language takes the constant.
+//! The last two are limits of this compiler: the language takes the
+//! constant, and the instance ([`super::unmade`]).
 //!
 //! What only evaluating an option shows is left in the plan for the
 //! target ([`Send::compared_at_start`]).
@@ -28,6 +30,7 @@ use hgl_analyser::{
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
+use super::unmade::{Unmade, WhyUnmade};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
@@ -182,6 +185,18 @@ impl Admission {
     }
 }
 
+/// What the calls below an entry or a graph name of services.
+#[derive(Default)]
+struct Reached {
+    /// Each instance whose client is reached, in the order composed, with a
+    /// call that names it.
+    instances: Vec<(usize, Location)>,
+    /// Each `path` that is not known.
+    unread: Vec<Location>,
+    /// Each call of a graph with no instance that may call a service.
+    unmade: Vec<Unmade>,
+}
+
 /// One run's admission in one round.
 struct Step<'a, 'r, 's> {
     shared: &'s mut Shared<'a, 'r>,
@@ -289,6 +304,49 @@ impl Step<'_, '_, '_> {
             .with_related(self.run.at, "the run")
             .with_note("write the text as a literal, or as a constant whose value is one"),
         );
+    }
+
+    /// The report of what `unmade` leaves unknown.
+    fn unmade(&self, unmade: Unmade) -> Diagnostic {
+        let report = failure(
+            codes::local::GRAPH_UNMADE,
+            unmade.at,
+            format!(
+                "the compiler makes no instance of `{}` here, so the services it calls are not \
+                 known",
+                self.name(unmade.declaration)
+            ),
+            "SVC-11",
+        )
+        .with_related(self.run.at, "the run");
+        report.with_note(match unmade.why {
+            WhyUnmade::Argument => {
+                "an argument it is made for is a constant that the compiler does not work out: \
+                 write the value as a literal, or as a constant whose value is one"
+            }
+            WhyUnmade::Limits => "a function it is given makes it larger than the target writes",
+            WhyUnmade::Followed => "it is past the instances that the compiler follows",
+        })
+    }
+
+    /// The report of the graph at `graph`, which has no body, where its
+    /// adaptor may call a service or a channel.
+    fn unmade_adaptor(&self, graph: usize) -> Option<Diagnostic> {
+        let graph = &self.state.plan.graphs[graph];
+        let binding = self.state.plan.bindings[graph.binding];
+        let bind = match graph.applied.as_deref() {
+            Some(applied) => applied,
+            None => self.written(graph.binding)?,
+        };
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &bind.call.kind
+        else {
+            return None;
+        };
+        let bodies = self.shared.bodies;
+        let unmade = bodies.unmade(callee, arguments, binding.at)?;
+        Some(self.unmade(unmade))
     }
 
     /// "Two generic ones are two adaptors serving one instance" (SVC-3b
@@ -433,7 +491,7 @@ impl Step<'_, '_, '_> {
                     }
                     // Another run asked for it in this round.
                     None if self.waits(&applied) => return,
-                    // The target's limits declined it (FN-17).
+                    // It has none: reported below.
                     None => {}
                 }
             }
@@ -442,6 +500,14 @@ impl Step<'_, '_, '_> {
             {
                 self.join_from(sites, Some(next));
                 self.channels(sites, next);
+            }
+            if self.state.plan.graphs[next].body.is_none()
+                && let Some(mut report) = self.unmade_adaptor(next)
+            {
+                if let Some((_, applied)) = self.state.uses.get(&next) {
+                    report = report.with_related(applied.used, "this call uses the binding");
+                }
+                self.fail(report);
             }
             self.state.next += 1;
         }
@@ -500,26 +566,31 @@ impl Step<'_, '_, '_> {
     /// Joins each instance that a client reaches from `root`, the entry's
     /// call or the body of the graph `graph`.
     fn join_from(&mut self, root: &Sites, graph: Option<usize>) {
-        let (reached, unread) = self.reached(root);
+        let Reached {
+            instances: reached,
+            unread,
+            unmade,
+        } = self.reached(root);
         for at in unread {
             self.unread(at);
+        }
+        for unmade in unmade {
+            self.fail(self.unmade(unmade));
         }
         for (instance, at) in reached {
             self.called(instance, at, graph);
         }
     }
 
-    /// Each instance whose client is reached from `root`, in the order
-    /// composed, with a call that names it: the nearest one that is not in
-    /// core's own source. Then each `path` reached that is not known.
-    fn reached(&self, root: &Sites) -> (Vec<(usize, Location)>, Vec<Location>) {
+    /// What is reached from `root`. A call is given as the nearest one that
+    /// is not in core's own source.
+    fn reached(&self, root: &Sites) -> Reached {
         let program = self.shared.bodies.program;
         let in_core = |at: Location| {
             let core = program.core().map(|core| &program.modules[core]);
             core.is_some_and(|core| core.files.iter().any(|file| file.file == at.file))
         };
-        let mut found: Vec<(usize, Location)> = Vec::new();
-        let mut unread = Vec::new();
+        let mut found = Reached::default();
         let mut seen = BTreeSet::new();
         // Each body with the last call outside core on the way to it.
         let mut waiting = VecDeque::from([(root, None)]);
@@ -529,11 +600,18 @@ impl Step<'_, '_, '_> {
                 _ => at,
             };
             for client in &sites.clients {
-                if !found.iter().any(|(known, _)| *known == client.instance) {
-                    found.push((client.instance, place(client.at)));
+                let mut known = found.instances.iter();
+                if !known.any(|(known, _)| *known == client.instance) {
+                    found.instances.push((client.instance, place(client.at)));
                 }
             }
-            unread.extend(&sites.unread);
+            found.unread.extend(&sites.unread);
+            found
+                .unmade
+                .extend(sites.unmade.iter().map(|unmade| Unmade {
+                    at: place(unmade.at),
+                    ..*unmade
+                }));
             for call in &sites.calls {
                 if seen.insert(call.body)
                     && let Some(sites) = self.shared.sites.get(&call.body)
@@ -543,7 +621,7 @@ impl Step<'_, '_, '_> {
                 }
             }
         }
-        (found, unread)
+        found
     }
 
     /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
