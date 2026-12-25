@@ -229,7 +229,6 @@ impl<'a> Typer<'a> {
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
-        let value = self.relayed(value, expected);
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();

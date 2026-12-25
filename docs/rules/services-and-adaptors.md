@@ -167,7 +167,7 @@ lowering: partial
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is such a constant, or the target's limits decline it (FN-17).
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: partial
@@ -484,7 +484,7 @@ hgraph: done
 
 analyser: done
 
-- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). Each instantiation a call, a `serves` or a `bind` gives is tested.
+- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578). Each instantiation a call, a `serves` or a `bind` gives is tested.
 
 ## SVC-42
 
