@@ -139,6 +139,8 @@ mod progress;
 mod providers;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
+#[path = "hgraph/records.rs"]
+mod records;
 #[path = "hgraph/recursive_nullable.rs"]
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]
@@ -161,6 +163,8 @@ mod same_state;
 mod saved_entries;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/signal_inputs.rs"]
+mod signal_inputs;
 #[path = "hgraph/source_yields.rs"]
 mod source_yields;
 #[path = "hgraph/stop_activity.rs"]

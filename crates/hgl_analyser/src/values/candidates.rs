@@ -97,6 +97,7 @@ use crate::body::{
     },
 };
 use crate::constant::Fault;
+use crate::signals::is_signal;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -3231,7 +3232,12 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
             return true;
         };
-        let value = self.fit(value, ty, "its place");
+        // TYPE-12: any connection crosses to a `signal`.
+        let value = if is_signal(ty) {
+            self.fit_input(value, ty, "its place")
+        } else {
+            self.fit(value, ty, "its place")
+        };
         let fits = self.take_back(mark, false) && clean;
         fits && (widening || !widens_an_entry(&value)) && preserves(&value)
     }
@@ -3829,33 +3835,6 @@ impl<'a> Typer<'a> {
         }
         None
     }
-}
-
-/// Every combination of the members of `memberships`, one member for
-/// each generic parameter, each as an instance would give the
-/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
-/// `(f64, str)`. None where there is no membership.
-pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
-    if memberships.is_empty() {
-        return Vec::new();
-    }
-    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
-    for (at, members) in memberships {
-        let mut next = Vec::new();
-        for combination in &all {
-            for member in members {
-                let mut more = combination.clone();
-                more.push((at.clone(), member.clone()));
-                next.push(more);
-                // Past the bound on instances there are too many to try.
-                if next.len() > crate::INSTANCES {
-                    return next;
-                }
-            }
-        }
-        all = next;
-    }
-    all
 }
 
 /// What a call selected for each instance ([`Selecting`]) selects in one

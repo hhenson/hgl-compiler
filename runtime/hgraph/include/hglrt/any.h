@@ -686,7 +686,7 @@ class any final {
             if constexpr (detail::can_text<T>::value) {
                 return ::hglrt::text_of(value_);
             } else {
-                return std::string{"a value of "} + typeid(T).name();
+                return detail::without_text(std::string{"a value of "} + typeid(T).name());
             }
         }
 

@@ -59,6 +59,7 @@ Where a study and DESIGN.md differ, DESIGN.md holds.
 - [references.md](references.md): references, and why each has one resolver
 - [scale.md](scale.md): construction, start and stop of children, memory and scheduling at millions of nodes
 - [dynamic-children.md](dynamic-children.md): branches, members of a `map`, steps of `reduce`
+- [mesh.md](mesh.md): `mesh`, members that read each other in one cycle; a trial beside hgraph. Not in version 1
 - [services.md](services.md): services in one process and between processes
 - [shared-memory.md](shared-memory.md): the queue between processes on one machine
 - [hgraph-patterns.md](hgraph-patterns.md): what hgraph's core patterns teach, with the places in its source

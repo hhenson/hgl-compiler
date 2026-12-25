@@ -22,7 +22,7 @@ use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pa
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::Asking;
-use super::slots::{Slot, Takes, takes_any_size};
+use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{same_type, substitute_within};
@@ -1468,6 +1468,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: template.value,
+                omits_null: !template.value && marks_omission(input.ty()),
                 any_size: takes_any_size(input.ty()),
             })
             .collect();
@@ -1647,6 +1648,7 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
+                    omits_null: null_is_omission(parameter),
                 }
             })
             .collect();

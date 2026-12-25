@@ -48,7 +48,7 @@ pub(crate) use unmatched::warn_unmatched;
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
-use finite::FiniteDomains;
+use finite::{FiniteDomains, combinations};
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
     limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
@@ -1482,7 +1482,7 @@ impl<'a> Typer<'a> {
             };
             bounds.push((*at, types));
         }
-        let trials = super::candidates::combinations(&bounds);
+        let trials = combinations(&bounds);
         if trials.is_empty() || trials.len() > crate::INSTANCES {
             return None;
         }

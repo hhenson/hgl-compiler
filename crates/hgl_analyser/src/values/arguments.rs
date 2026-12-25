@@ -2,8 +2,9 @@
 //! field of a struct (EXPR-2, TYPE-3, TYPE-5); the arguments of a call
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
-use super::operands::ungrouped;
+use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
+use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
 use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
 use crate::program::Program;
@@ -15,7 +16,7 @@ use hgl_source::Span;
 
 use super::Typer;
 use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
-use super::held::{holds_trace, publications};
+use super::held::{holds_trace, publications, takes_ticks};
 use super::inference::{has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs};
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
@@ -589,6 +590,13 @@ impl<'a> Typer<'a> {
                 computed,
             );
         }
+        // UNIT-8: a `null` that leaves its input out has taken its place,
+        // and been counted there, and is then no argument.
+        arguments.retain(|argument| {
+            argument.forwarded.is_some()
+                || !argument.slot.is_some_and(|index| slots[index].omits_null)
+                || !written_null(&argument.value)
+        });
         (arguments, computed)
     }
 
@@ -840,6 +848,9 @@ impl<'a> Typer<'a> {
                 _,
             )) if self.deferred_function(node) => self.unknown_operand(node),
             None => self.unknown_operand(node),
+            Some((slot, true)) if takes_ticks(&slot.ty) || written_null(node) => {
+                self.written_trace(node, slot)
+            }
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
                     let ordinary = field_value_type(&slot.ty);
@@ -869,7 +880,8 @@ impl<'a> Typer<'a> {
                         self.read_source(node, Some(&ordinary))
                     }
                 } else {
-                    self.read_source(node, Some(&slot.ty))
+                    let place = argument_place(&slot.ty, node);
+                    self.read_source(node, place)
                 };
                 self.fit_argument(value, slot, traced, takes)
             }
@@ -879,6 +891,103 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         }
+    }
+
+    /// The trace given to a parameter of an eval's call, where it is a
+    /// `null` or the parameter is a `signal`.
+    ///
+    /// TST-5: a signal "takes a trace of ticks, written out where it is
+    /// given", so a trace that is bound is none. A `null` is no trace for
+    /// any parameter (TYPE-14); one that leaves its input out has not come
+    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
+        let ticks = takes_ticks(&slot.ty);
+        if written_null(node) {
+            let mut report = error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                node.at(),
+                format!(
+                    "`null` is no trace, and the parameter `{}` of an eval takes one",
+                    slot.name
+                ),
+                "TYPE-14",
+            );
+            if ticks {
+                report = report.with_note(TICKS);
+            } else {
+                if !slot.required {
+                    report = report.with_note(format!(
+                        "leave `{}` out for an input that is never valid",
+                        slot.name
+                    ));
+                }
+                if matches!(slot.ty.trace_payload(), Some(Type::Nullable(_))) {
+                    report = report.with_note("a published null is a cell: `[null]`");
+                }
+            }
+            self.results.diagnostics.emit(report);
+            return unread_at(node);
+        }
+        if node.ungrouped().sequence() {
+            return self.read_source(node, Some(&slot.ty));
+        }
+        self.unread_unless_reported(node, |typer| typer.bound_ticks(node.at(), slot.name))
+    }
+
+    /// Reports a trace that is not written out, given to the `signal`
+    /// parameter `name` (TST-5).
+    pub(super) fn bound_ticks(&mut self, at: Location, name: &str) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                at,
+                format!(
+                    "the parameter `{name}` is a `signal`, whose trace is written out where it \
+                     is given"
+                ),
+                "TST-5",
+            )
+            .with_note(TICKS),
+        );
+    }
+
+    /// One cell of a signal's trace. TST-5: "each cell is the literal
+    /// `true`, a tick of the signal in that cycle, or `_` ... Any other
+    /// cell rejects, `null`, a constant that is `true`, and `false` among
+    /// them". The eval's entry replays a tick as a publication of a `bool`.
+    pub(super) fn tick(&mut self, node: &SourceUse) -> Expr {
+        if matches!(node.ungrouped().term(), Term::Atom(Literal::Bool(true))) {
+            return Expr {
+                kind: ExprKind::Literal(Value::Bool(true)),
+                ty: super::BOOL,
+                ..unread_at(node)
+            };
+        }
+        self.unread_unless_reported(node, |typer| {
+            typer.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                node.at(),
+                format!("this is no cell of a signal's trace: {TICKS}"),
+                "TST-5",
+            ));
+        })
+    }
+
+    /// Reads `node`, which is no value of its place, for what it reports
+    /// itself, and calls `report` where that is nothing (ERR-9).
+    fn unread_unless_reported(&mut self, node: &SourceUse, report: impl FnOnce(&mut Self)) -> Expr {
+        let reported = self.results.diagnostics.len();
+        let read = self.unknown_operand(node);
+        // A type that is not known has been reported where it was lost,
+        // but for a form that has none of its own.
+        let known = !matches!(read.ty, Type::Unknown) || takes_its_type(node);
+        if self.results.diagnostics.len() == reported && known {
+            report(self);
+        }
+        unread_at(node)
     }
 
     /// Fits a forwarded pack entry (FN-19). A function, given on to a
@@ -983,6 +1092,20 @@ impl<'a> Typer<'a> {
             )
             .with_note("a trace is bound with `let`, compared, and given to a `const fn`"),
         );
+    }
+}
+
+/// What a `signal`'s trace holds (TST-5), as a report says it.
+const TICKS: &str = "each cell is `true`, a tick, or `_`, as in `[true, _]`";
+
+/// What stands for an argument or a cell that was rejected.
+fn unread_at(node: &SourceUse) -> Expr {
+    Expr {
+        kind: ExprKind::Unread,
+        ty: Type::Unknown,
+        at: node.at(),
+        category: ValueCategory::Unsettled,
+        widened: false,
     }
 }
 

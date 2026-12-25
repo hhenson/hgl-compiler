@@ -76,6 +76,7 @@ use std::rc::Rc;
 use crate::body::Site;
 
 use super::Typer;
+use super::operands::argument_place;
 use super::read_state::{
     Context, Expected, Footprint, ImmediateBindings, PairPhases, Read, Reading,
 };
@@ -305,7 +306,7 @@ impl<'a> Typer<'a> {
         let context = self.reading_context();
         let reported = self.results.diagnostics.len();
         self.readings.trials += 1;
-        let value = self.read_source(node, Some(ty));
+        let value = self.read_source(node, argument_place(ty, node));
         self.readings.trials -= 1;
         let clean = self.results.diagnostics.len() == reported;
         if let Some(context) = context {
@@ -323,7 +324,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        self.read_source(node, Some(ty))
+        self.read_source(node, argument_place(ty, node))
     }
 }
 

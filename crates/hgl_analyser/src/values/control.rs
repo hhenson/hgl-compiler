@@ -578,7 +578,11 @@ impl<'a> Typer<'a> {
         // nothing said, a branch that is `null` or `.member` takes its
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !open(expected));
+        // A place of `any` says nothing of the other branch, but a `null`
+        // is no value of it (TYPE-8, TYPE-14), whatever that branch is.
+        let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let from_other = |first: &Outcome, second: &SourceUse| match first {
+            _ if any && branch_is_null(second) => None,
             // TYPE-14: a null beside an `any` is an `any?`'s.
             Outcome::Value(ty) if *ty != Type::Unknown && branch_is_null(second) => {
                 Some(nullable(ty.clone()))
