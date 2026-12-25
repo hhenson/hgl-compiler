@@ -47,10 +47,10 @@ struct dict_delta;
 template <class S>
 struct fields;
 namespace detail {
-/// Whether `property`, a delta of a value of `F`, sets a part of it, at any depth,
-/// or, for `or_removes`, names one in `removed` (structs.h).
+/// Whether `property`, a delta of a value of `F`, sets a part of it, at any depth
+/// (structs.h).
 template <class F, class P>
-bool sets_part(const P& property, bool or_removes = false);
+bool sets_part(const P& property);
 } // namespace detail
 } // namespace hglrt
 

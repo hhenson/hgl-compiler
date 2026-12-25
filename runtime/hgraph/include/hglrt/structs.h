@@ -845,15 +845,18 @@ void apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source
 
 /// Whether `property`, a delta of a value of `F` that has a value, removes a part
 /// that a value of it always holds, its own or one of a struct or a tuple in it. A
-/// nullable in it may hold none, and is not looked into.
+/// nullable in it may hold none, and is looked into only for `in_nullables`.
 template <class F, class P>
-bool removes_held(const P& property) {
-    if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+bool removes_held(const P& property, bool in_nullables = false) {
+    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
+        return in_nullables && property.value.has_value() &&
+               removes_held<typename F::value_type>(*property.value, true);
+    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
                 using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
                 const auto& given = part_of<I>(property);
-                return given.has_value() && removes_held<Part>(*given);
+                return given.has_value() && removes_held<Part>(*given, in_nullables);
             }() || ...);
         }(std::make_index_sequence<part_count<F>>{});
     } else {
@@ -919,22 +922,18 @@ delta_extent extent_of(const P& property) {
 }
 
 /// Whether `property`, a delta of a value of `F`, sets a part of it, at any
-/// depth (TIME-7: `delta<Quote>()` "sets no child"), or, for `or_removes`, names
-/// one in `removed` (TYPE-16i). A struct with no field is set by its delta, as an
-/// empty collection is.
+/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct with no field is set
+/// by its delta, as an empty collection is.
 template <class F, class P>
-bool sets_part(const P& property, bool or_removes) {
+bool sets_part(const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return !property.value.has_value() || sets_part<typename F::value_type>(*property.value, or_removes);
+        return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
     } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        if (or_removes && removes_any(property)) {
-            return true;
-        }
         return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
                 using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
                 const auto& given = part_of<I>(property);
-                return given.has_value() && sets_part<Part>(*given, or_removes);
+                return given.has_value() && sets_part<Part>(*given);
             }() || ...);
         }(std::make_index_sequence<part_count<F>>{});
     } else {

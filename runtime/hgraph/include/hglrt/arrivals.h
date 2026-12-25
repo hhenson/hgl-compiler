@@ -32,6 +32,11 @@
 // deltas do not say which it is, what one names of the field and what another
 // removes of it are steps apart.
 //
+// And a removal from a nullable struct or tuple, which fails where that has a value
+// (`apply_whole_delta`, structs.h). Unless it is known to be null, the offer is a step of
+// its own, so that nothing later, a null or the removal of what holds it, hides the
+// failure.
+//
 // Each also holds the tokens that came with the offers (connector.h; CSVC-9,
 // item 9), and lets none go itself: the end of a token is the provider's code,
 // which may call the connector, and here its lock is held. `give_up` hands over
@@ -645,8 +650,8 @@ struct held_whole {
 /// since. A delta that sets no part of T changes nothing (TIME-7), a null
 /// before it included. `AtEndpoint` where it is the endpoint's, of which a
 /// tuple given in every position replaces the one held. A removal from a T that
-/// has a value fails where it is published (`apply_whole_delta`, structs.h), so it
-/// stays a step of its own.
+/// has a value fails where it is published (`apply_whole_delta`, structs.h), so
+/// one merges only into a null, which has nothing to lose (TYPE-16h.6).
 template <class T, class D, bool AtEndpoint>
 class MergedNullable {
   public:
@@ -656,10 +661,24 @@ class MergedNullable {
 
     explicit MergedNullable(bool) {}
     [[nodiscard]] bool takes(const Delta& change) const {
-        if (!change.value.has_value() || !set_.has_value()) {
+        if (!change.value.has_value()) {
             return true;
         }
-        return !(there_ && hglrt::detail::removes_held<T>(*change.value)) && set_->takes(*change.value);
+        const D& given = *change.value;
+        const bool null = null_ && !there_;
+        if (null && !hglrt::detail::sets_part<T>(given)) {
+            return true;
+        }
+        if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
+            // One that removes anything, at any depth, is not the whole tuple, and
+            // fails over a null too.
+            if (hglrt::detail::removes_held<T>(given, true)) {
+                return false;
+            }
+        } else if (!null && hglrt::detail::removes_held<T>(given)) {
+            return false;
+        }
+        return set_.has_value() ? set_->takes(given) : Set(null_).takes(given);
     }
     void merge(Delta&& change) {
         if (!change.value.has_value()) {
@@ -668,12 +687,11 @@ class MergedNullable {
             set_.reset();
             return;
         }
-        // A null has nothing to lose (TYPE-16h).
-        const bool sets = hglrt::detail::sets_part<T>(*change.value);
-        if (!sets && ((null_ && !there_) || !hglrt::detail::sets_part<T>(*change.value, true))) {
+        // What it removes, `takes` has found to be of a null.
+        if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
         }
-        there_ = there_ || sets;
+        there_ = true;
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
             if (hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
                 set_.reset();
@@ -707,10 +725,12 @@ class MergedNullable {
     [[nodiscard]] bool gives() const { return null_ || there_; }
 
   private:
+    using Set = typename held_whole<T, D>::type;
+
     bool null_ = false;
     /// Whether what was said since a null, or in all, gives the T a value.
     bool there_ = false;
-    std::optional<typename held_whole<T, D>::type> set_{};
+    std::optional<Set> set_{};
 };
 
 template <class T, class D>

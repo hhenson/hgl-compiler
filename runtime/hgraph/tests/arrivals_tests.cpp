@@ -206,6 +206,80 @@ TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that has a value is a st
     CHECK(conflated<MaybeDeep>({cleared, of_pair}) == std::vector<MaybeDeepD>{cleared, of_pair});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i: nothing later hides a removal from a nullable that may have a value") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null{};
+    const MaybePairD given{PairD{.a = 1, .b = 2}};
+    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
+    CHECK(conflated<MaybePair>({given, removal, null}) == std::vector<MaybePairD>{given, removal, null});
+    CHECK(conflated<MaybePair>({removal, null}) == std::vector<MaybePairD>{removal, null});
+    CHECK(conflated<MaybePair>({removal, null, given}) == std::vector<MaybePairD>{removal, null, given});
+    CHECK(conflated<MaybePair>({null, removal, null}) == std::vector<MaybePairD>{null});
+    // A field within one.
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD none{};
+    const MaybeDeepD deep{t::d_::Deep{.pair = PairD{.a = 1, .b = 2}, .maybe = given}};
+    const MaybeDeepD of_maybe{t::d_::Deep{.maybe = removal}};
+    const MaybeDeepD cleared{t::d_::Deep{.maybe = null}};
+    for (const MaybeDeepD& later : {cleared, none}) {
+        CHECK(conflated<MaybeDeep>({deep, of_maybe, later}) == std::vector<MaybeDeepD>{deep, of_maybe, later});
+        CHECK(conflated<MaybeDeep>({of_maybe, later}) == std::vector<MaybeDeepD>{of_maybe, later});
+    }
+    CHECK(conflated<MaybeDeep>({none, of_maybe, cleared}).front() == none);
+}
+
+TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nullable one") {
+    using Tuple = std::tuple<i64, std::optional<t::Pair>>;
+    using MaybeTuple = TS<Optional<Tuple>>;
+    using MaybeTupleD = Change<MaybeTuple>;
+    using TupleD = typename MaybeTupleD::delta_type;
+    const auto made = [](std::optional<i64> first, std::optional<nullable_delta<t::Pair, PairD>> second,
+                         const std::vector<i64>& removed) {
+        TupleD change;
+        change.updated = {first, std::move(second)};
+        change.removed.insert(removed.begin(), removed.end());
+        return MaybeTupleD{std::move(change)};
+    };
+    const PairD pair{.a = 1, .b = 2};
+    const MaybeTupleD null{};
+    const MaybeTupleD given = made(1, pair, {});
+    const MaybeTupleD whole = made(2, pair, {});
+    const MaybeTupleD removal = made(std::nullopt, std::nullopt, {0});
+    const MaybeTupleD within = made(3, PairD{.removed_ = {str{"a"}}}, {});
+    CHECK(conflated<MaybeTuple>({given, whole}) == std::vector<MaybeTupleD>{whole});
+    for (const MaybeTupleD& later : {whole, null}) {
+        for (const MaybeTupleD& loses : {removal, within}) {
+            CHECK(conflated<MaybeTuple>({loses, later}) == std::vector<MaybeTupleD>{loses, later});
+            CHECK(conflated<MaybeTuple>({given, loses, later}) == std::vector<MaybeTupleD>{given, loses, later});
+        }
+        CHECK(conflated<MaybeTuple>({null, within, later}) == std::vector<MaybeTupleD>{null, within, later});
+    }
+    CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
+}
+
+TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};
+    using Keyed = TSD<i64, MaybePair>;
+    using KeyedD = Change<Keyed>;
+    const KeyedD of_key{{{1, removal}}, {}};
+    const KeyedD key{{}, {1}};
+    CHECK(conflated<Keyed>({of_key, key}) == std::vector<KeyedD>{of_key, key});
+    using DeepTS = hgraph::NativeTSB<t::Deep>;
+    using DeepD = Change<DeepTS>;
+    const DeepD of_field{.maybe = removal};
+    const DeepD field{.removed_ = {str{"maybe"}}};
+    CHECK(conflated<DeepTS>({of_field, field}) == std::vector<DeepD>{of_field, field});
+    using Listed = Growing<MaybePair>;
+    using ListedD = Change<Listed>;
+    const ListedD of_position{.updated = {{0, removal}}};
+    for (const ListedD& later : {ListedD{.removed = {0}}, ListedD{.size_modified = 0}}) {
+        CHECK(conflated<Listed>({of_position, later}) == std::vector<ListedD>{of_position, later});
+    }
+}
+
 TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {
     Conflated<PairsD, Pairs> pending;
     for (i64 offer = 0; offer < 10'000; ++offer) {
