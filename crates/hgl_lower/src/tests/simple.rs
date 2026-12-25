@@ -4,9 +4,10 @@ use hgl_diagnostics::Diagnostics;
 
 use super::{PASSES, declaration, program};
 use crate::instances::CallableLimits;
+use crate::runs::{Given, Trace};
 use crate::selection::Step;
 use crate::services::BodyId;
-use crate::simple::Simple;
+use crate::simple::{Simple, literal, micros};
 use crate::wire::Wired;
 
 const LIMITS: CallableLimits = CallableLimits {
@@ -62,4 +63,41 @@ fn a_literal_and_a_local_are_simple() {
         arguments("value, -by, 2.5, false"),
         [None, Some(Simple::Float(2.5)), Some(Simple::Bool(false))]
     );
+}
+
+/// The time and the value of each cell of the trace in `eval f(trace)`.
+fn cells(trace: &str) -> Vec<(Option<i64>, Option<Simple>)> {
+    let source = format!("module m\nfn f(x: i64) -> i64 => x\ntest t {{ eval f({trace}) }}\n");
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let module = program.module_index("m").unwrap();
+    let planned = lowered.runs.bare(&program, module, 0).unwrap();
+    let Given::Replayed(replayed) = &planned[0].1.as_ref().unwrap().given[0] else {
+        panic!("a trace")
+    };
+    let Trace::Cells(cells) = &replayed.trace else {
+        panic!("a trace written out")
+    };
+    let cell = |cell: &hgl_analyser::hir::Cell| {
+        let time = cell.time.as_ref().and_then(micros);
+        (time, cell.value.as_ref().and_then(literal))
+    };
+    cells.iter().map(cell).collect()
+}
+
+/// A cell of a trace is read as any value is, and its time where that is a
+/// `duration` literal (TST-7). A sum and a `datetime` are not.
+#[test]
+fn a_cell_of_a_trace_is_simple() {
+    let int = |value| Some(Simple::Int(value));
+    assert_eq!(
+        cells("[-1, _, 1 + 1]"),
+        [(None, int(-1)), (None, None), (None, None)]
+    );
+    assert_eq!(
+        cells("[0us: 1, 2us: 2, 1ms + 1us: 3]"),
+        [(Some(0), int(1)), (Some(2), int(2)), (None, int(3))]
+    );
+    assert_eq!(cells("[@2026-01-01T00:00:00Z: 1]"), [(None, int(1))]);
 }

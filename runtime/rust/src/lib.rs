@@ -24,6 +24,8 @@
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
+//! - [`Wiring::replay`] is the one node that the engine brings for a program: a
+//!   source that publishes the values of a list, each at its time (`replay`).
 //!
 //! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
 //! stand-in for the engine's dictionary. Nothing comes in from outside, and
@@ -64,6 +66,7 @@ mod places;
 mod plan;
 #[cfg(doctest)]
 mod refused;
+mod replay;
 mod run;
 mod sched;
 mod stored;

@@ -87,7 +87,7 @@ pub mod tests {
     use hgl_test_host::Running;
 
     pub fn chain_10(test: &mut Running<'_>) -> Result<(), Failures> {
-        test.eval(crate::at(24), |wiring| {
+        test.eval::<i64>(crate::at(24), |wiring| {
             let temp0 = crate::chain(wiring, 1000, 10);
             wiring.result(temp0);
         })?;
@@ -95,7 +95,7 @@ pub mod tests {
     }
 
     pub fn chain_out_10(test: &mut Running<'_>) -> Result<(), Failures> {
-        test.eval(crate::at(25), |wiring| {
+        test.eval::<i64>(crate::at(25), |wiring| {
             let temp0 = crate::chain_out(wiring, 1000, 10);
             wiring.result(temp0);
         })?;

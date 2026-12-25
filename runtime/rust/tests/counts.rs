@@ -263,6 +263,29 @@ fn a_run_with_timers_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// A tick of a trace, and the last one. What is made is made before the start, and
+/// goes with the plan.
+#[test]
+fn a_tick_of_a_trace_allocates_nothing() {
+    let cycles = if cfg!(miri) { 10 } else { 1000 };
+    let ((), made) = counted(|| {
+        let mut wiring = Wiring::new();
+        let x = wiring.replay((0..cycles).map(|at| (2 * at, at)).collect());
+        let on = wiring.replay((0..cycles).map(|at| (2 * at, at % 2 == 0)).collect());
+        wiring.node::<Sink>((), (x,));
+        wiring.result(on);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        assert_eq!(
+            counted(|| run.next(Driver::Simulation)),
+            (Next::End, NOTHING)
+        );
+        run.end().expect("it stops");
+    });
+    assert_eq!(made.bytes, 0);
+}
+
 /// What it takes to end one instance, and to find the next cycle after it, with
 /// so many others in the run: allocations, questions for an instance, and the
 /// hints that went.

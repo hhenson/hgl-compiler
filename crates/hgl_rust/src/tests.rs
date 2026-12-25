@@ -282,7 +282,7 @@ fn what_reaches_a_form_left_out_is_left_out() {
             Some("2: the node `ticks`"),
             None,
             Some("12: a statement of a test that is no bare `eval`"),
-            Some("14: a trace given to an `eval`"),
+            None,
             Some("15: the bounds of a run"),
         ]
     );
@@ -290,12 +290,14 @@ fn what_reaches_a_form_left_out_is_left_out() {
     assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
-    // `at`, `kept`, `quiet` and the one test.
-    assert_eq!(functions, 4, "{text}");
+    // `at`, `kept`, `quiet` and two tests.
+    assert_eq!(functions, 5, "{text}");
     assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
-    // The `main` runs that test alone.
-    assert_eq!(output.files[1].text.matches("Test {").count(), 1);
-    assert!(output.files[1].text.contains("::m::tests::runs"));
+    // The `main` runs those two alone.
+    assert_eq!(output.files[1].text.matches("Test {").count(), 2);
+    for test in ["::m::tests::runs", "::m::tests::given"] {
+        assert!(output.files[1].text.contains(test));
+    }
 }
 
 /// EXPR-2: what the arguments wire is wired in the order written, and each
@@ -392,7 +394,7 @@ fn a_crate_names_what_it_uses() {
     assert_eq!(said, [""; 0]);
     let text = &output.files[0].text;
     assert!(text.contains("const FILE: &str = \"m.hgl\";"), "{text}");
-    let place = "test.eval(::hgl_engine::Place { file: \"more.hgl\", line: 2 }, |wiring| {";
+    let place = "test.eval::<()>(::hgl_engine::Place { file: \"more.hgl\", line: 2 }, |wiring| {";
     assert!(text.contains(place), "{text}");
     assert!(!text.contains("some"), "{text}");
 
@@ -444,4 +446,165 @@ fn first(value: list<i64, 2>) -> i64 => value[0]
         ]
     );
     assert_eq!(text, "");
+}
+
+/// What the module text `source` has in each of its tests, without the lines that
+/// each has, and the reports.
+fn evals(source: &str) -> (Vec<String>, Vec<String>) {
+    let (text, said) = module(source);
+    let tests = text.split("    pub fn ").skip(1);
+    let tests = tests.map(|test| {
+        let lines = test.lines().skip(1).map(str::trim);
+        let lines = lines.filter(|line| !["", "Ok(())", "}", "})?;"].contains(line));
+        lines.collect::<Vec<_>>().join("\n")
+    });
+    (tests.collect(), said)
+}
+
+/// CEVAL-1, CEVAL-2: a trace that is written out is the engine's `replay`, each
+/// value with its time: that of its place (TST-6), or its own (TST-7). The host is
+/// told the type of the result.
+#[test]
+fn a_trace_is_a_replay() {
+    let traces = [
+        ("eval passed(x: [1, _, 2])", "i64", "(0, 1), (2, 2)"),
+        (
+            "eval passed(x: [2us: 5, 1ms: 6])",
+            "i64",
+            "(2, 5), (1000, 6)",
+        ),
+        ("eval passed([_, _, 3, _])", "i64", "(2, 3)"),
+        ("eval passed([_, _])", "i64", ""),
+        ("eval passed([])", "i64", ""),
+        (
+            "eval passed([-1, 9223372036854775807, -9223372036854775808])",
+            "i64",
+            "(0, -1), (1, 9223372036854775807), (2, -9223372036854775808)",
+        ),
+        (
+            "eval passed([253402300799999998us: 1])",
+            "i64",
+            "(253402300799999998, 1)",
+        ),
+        (
+            "eval flag(x: [true, _, false])",
+            "bool",
+            "(0, true), (2, false)",
+        ),
+    ];
+    let mut source =
+        String::from("module m\nfn passed(x: i64) -> i64 => x\nfn flag(x: bool) -> bool => x\n");
+    for (index, (eval, ..)) in traces.iter().enumerate() {
+        source.push_str(&format!("test t{index} {{ {eval} }}\n"));
+    }
+    let (written, said) = evals(&source);
+    assert_eq!(said, [""; 0]);
+    let expected = traces.iter().enumerate().map(|(index, (_, ty, cells))| {
+        let function = if *ty == "bool" { "flag" } else { "passed" };
+        format!(
+            "test.eval::<{ty}>(crate::at({}), |wiring| {{\n\
+             let input0 = wiring.replay::<{ty}>(vec![{cells}]);\n\
+             let temp0 = crate::{function}(wiring, input0);\n\
+             wiring.result(temp0);",
+            index + 4
+        )
+    });
+    assert_eq!(written, expected.collect::<Vec<_>>());
+}
+
+/// EXPR-2: the traces are wired in the order written, and each stands at its
+/// parameter. A `const` argument that is held, as two of them might fail, is a
+/// literal still.
+#[test]
+fn traces_are_wired_as_written_and_given_by_parameter() {
+    let (written, said) = evals(
+        "module m\n\
+         fn first(x: i64, y: f64, const n: i64, const by: i64 = -7) -> i64 => x\n\
+         fn sink(x: i64) { }\n\
+         test a { eval first(n: -1, y: [0.5], x: [-2, 3]) }\n\
+         test b { eval sink([1])\n    eval sink([2]) }\n",
+    );
+    assert_eq!(said, [""; 0]);
+    let first = written[0].lines().map(str::trim).collect::<Vec<_>>();
+    let traces: Vec<_> = first
+        .iter()
+        .filter(|line| line.contains("replay"))
+        .collect();
+    assert!(
+        traces[0].ends_with("wiring.replay::<f64>(vec![(0, 0.5)]);"),
+        "{first:?}"
+    );
+    assert!(traces[1].ends_with("wiring.replay::<i64>(vec![(0, -2), (1, 3)]);"));
+    let name = |trace: &str| trace.split(' ').nth(1).unwrap().to_string();
+    let call = format!(
+        "let temp0 = crate::first(wiring, {}, {}, -1, -7);",
+        name(traces[1]),
+        name(traces[0])
+    );
+    assert!(first.contains(&&*call), "{first:?}");
+    // Each run has its own inputs, and a target with no result has none.
+    assert_eq!(
+        written[1],
+        "test.eval::<()>(crate::at(5), |wiring| {\n\
+         let input0 = wiring.replay::<i64>(vec![(0, 1)]);\ncrate::sink(wiring, input0);\n\
+         test.eval::<()>(crate::at(6), |wiring| {\n\
+         let input0 = wiring.replay::<i64>(vec![(0, 2)]);\ncrate::sink(wiring, input0);"
+    );
+}
+
+/// Each other trace, and a result with no text yet, is declined where it stands.
+/// The test beside it is written. What the lines above the tests report is left out.
+#[test]
+fn a_trace_of_another_form_is_named() {
+    let forms = [
+        (
+            "eval passed(x: [1us + 1us: 5])",
+            "a time of a trace that is no `duration` literal",
+        ),
+        (
+            "eval passed(x: [@2026-01-01T00:00:00Z: 5])",
+            "a time of a trace that is no `duration` literal",
+        ),
+        (
+            "eval passed(x: [253402300799999999us: 5])",
+            "a time of a trace past the year 9999",
+        ),
+        (
+            "eval passed(x: [1, 1 + 1])",
+            "a cell of a trace that is no literal",
+        ),
+        (
+            "eval passed(x: [N])",
+            "a cell of a trace that is no literal",
+        ),
+        (
+            "eval passed(x: eval passed(x: [1]))",
+            "a trace that is not written out",
+        ),
+        (
+            "eval price(x: [1.5])",
+            "the record of a result of type `f64`",
+        ),
+        ("eval price(x: [1])", "a cell of a trace that is no literal"),
+        ("eval maybe(x: [null])", "the type `i64?`"),
+        ("eval{length: 1us} passed(x: [1])", "the bounds of a run"),
+    ];
+    let mut source = String::from(
+        "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\
+         fn maybe(x: i64?) -> i64? => x\ntest good { eval passed(x: [1]) }\n",
+    );
+    for (index, (eval, _)) in forms.iter().enumerate() {
+        source.push_str(&format!("test t{index} {{ {eval} }}\n"));
+    }
+    let (written, said) = evals(&source);
+    assert_eq!(written.len(), 1);
+    let said: Vec<_> = said
+        .iter()
+        .filter(|said| !["2: ", "5: "].contains(&&said[..3]))
+        .collect();
+    let expected = forms.iter().zip(7..);
+    let expected: Vec<_> = expected
+        .map(|((_, what), line)| format!("{line}: {what}"))
+        .collect();
+    assert_eq!(said, expected.iter().collect::<Vec<_>>());
 }

@@ -20,5 +20,6 @@ mod panics;
 mod programs;
 mod timed;
 mod timers;
+mod traces;
 mod unused;
 mod waking;

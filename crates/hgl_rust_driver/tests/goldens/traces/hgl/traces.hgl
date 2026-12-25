@@ -1,0 +1,22 @@
+module bench.traces
+
+fn passed(x: i64) -> i64 => x
+fn flag(x: bool) -> bool => x
+fn second(x: i64, y: i64) -> i64 => y
+fn last(x: i64, const n: i64, const on: bool = true) -> i64 => x
+
+test a { eval passed(x: [1, _, 2]) }
+test timed { eval passed(x: [2us: 5, 7us: 6]) }
+test flags { eval flag(x: [true, _, false]) }
+test two_runs {
+    eval flag(x: [true])
+    eval passed(x: [5])
+}
+test nothing { eval passed(x: []) }
+test only_silent { eval passed(x: [_, _]) }
+test late { eval passed(x: [_, _, 3, _, _]) }
+test repeated { eval passed(x: [7, 7, _, 7]) }
+test extremes { eval passed(x: [-1, 9223372036854775807, -9223372036854775808, 0]) }
+test at_the_start { eval passed(x: [0us: 1, 1ms: 2, 1h: 3]) }
+test two_traces { eval second(y: [1, _, 3], x: [_, 5, 6]) }
+test negative_twice { eval last(n: -1, x: [-2, _, -3]) }
