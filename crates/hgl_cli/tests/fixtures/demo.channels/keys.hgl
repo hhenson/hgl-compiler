@@ -1,0 +1,59 @@
+module demo.channels.keys
+
+# A request's key crosses a channel, and its answer comes back by it (CSVC-6,
+# CSVC-23, SVC-24, SVC-30, hgl-compiler#2832). The provider is in `keys.cpp`:
+# it answers the requests of one cycle one by one, the last first.
+use demo.channels as channels
+
+struct Asked {
+    key: tuple<requestor_id, request_id>
+    to: i64
+}
+struct Answer {
+    client: requestor_id
+    request: request_id
+    value: result<i64, error>
+}
+channel exchange(send: atomic<list<Asked>>) -> atomic<Answer>
+export native adaptor answerer serves exchange
+
+request fetched{timeout: duration = 30s}(to: atomic<i64>) -> response<atomic<i64>, i64>
+
+fn asked(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic<list<Asked>> {
+    when modified(requests) {
+        var all: list<Asked> = []
+        for key, to in delta_value(requests).updated { append(all, Asked(key: key, to: to)) }
+        return all
+    }
+}
+fn answered(one: atomic<Answer>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(one) {
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
+            updated: [(one.client, one.request): one.value],
+        )
+    }
+}
+adaptor fetching serves fetched { fetched = answered(exchange(asked(fetched.requests))) }
+
+const fn texts(trace: list<tuple<datetime, str>>) -> list<str> => [for cell in trace: cell[1]]
+fn fetch(to: i64) -> i64 => ok_value(fetched(to).outcome)
+fn all(a: i64, b: i64, c: i64) -> str {
+    when modified(a, b, c) && valid(a) && valid(b) && valid(c) { return format("{} {} {}", a, b, c) }
+}
+# Two requests of one cycle, and a third that waits for the first one's answer.
+adaptor asking serves channels::heard {
+    let first = fetch(1)
+    channels::heard = all(first, fetch(2), fetch(first))
+}
+
+integration_test each_request_has_its_own_answer {
+    bind asking
+    bind fetching
+    bind answerer
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["10 20 100"]
+}
+
+# eval-run: compiler, 0 tests: Emitted calls of a channel that carries a request's key to a native provider and back (CSVC-6, CSVC-23, SVC-30, #2832)

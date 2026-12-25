@@ -263,3 +263,35 @@ test tagged_values_keep_their_exact_type_and_absence {
     assert tag_missing()
     assert !tag_missing("desk")
 }
+
+/** What every trade has, whatever was traded. */
+export abstract struct Trade {
+    book: str
+    quantity: i64
+}
+
+/** A trade settled now, at a price. */
+export struct SpotTrade : Trade {
+    price: Money
+}
+
+/** A trade settled later. */
+export struct ForwardTrade : Trade {
+    months: i64
+}
+
+/** The size of a trade of any kind. */
+const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+
+/** The larger of two trades of one kind, as that kind. */
+export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
+    if size_of(a) < size_of(b) { b } else { a }
+
+test the_larger_trade_keeps_its_own_type {
+    let bought = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let sold = SpotTrade(book: "rates", quantity: -20, price: Money(currency: "GBP", minor: 250))
+    assert larger_trade(bought, sold).price.minor == 250
+    let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
+    let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
+    assert larger_trade(near, far).months == 1
+}

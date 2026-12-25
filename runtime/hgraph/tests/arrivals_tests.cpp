@@ -168,6 +168,23 @@ TEST_CASE("CSVC-11: a key removed and set again with fewer fields is removed fir
           std::vector<PairsD>{{{}, {1}}, {{{1, PairD{.a = 1}}}, {}}});
 }
 
+TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves what an earlier offer said") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null{};
+    const MaybePairD nothing{PairD{}};
+    CHECK(conflated<MaybePair>({null, nothing}) == std::vector<MaybePairD>{null});
+    CHECK(conflated<MaybePair>({nothing, nothing}) == std::vector<MaybePairD>{nothing});
+    CHECK(conflated<MaybePair>({PairD{.a = 1}, nothing}) == std::vector<MaybePairD>{PairD{.a = 1}});
+    CHECK(conflated<MaybePair>({nothing, null, PairD{.b = 2}}) == std::vector<MaybePairD>{null, PairD{.b = 2}});
+    // So does that of a field within one.
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const t::d_::Deep cleared{.pair = PairD{.a = 1}, .maybe = null, .note = std::nullopt};
+    const t::d_::Deep empty{.pair = std::nullopt, .maybe = nothing, .note = std::nullopt};
+    CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
+}
+
 TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {
     Conflated<PairsD, Pairs> pending;
     for (i64 offer = 0; offer < 10'000; ++offer) {

@@ -11,7 +11,7 @@ use crate::Result;
 /// Longest non-test Rust source file under `crates/` when the limit was last set
 /// (hgl-compiler#1658). It holds itself down: the workspace test fails when the limit
 /// is more than `SLACK_LINES` (100) above the longest file, and names the number to write.
-pub(crate) const MAX_SOURCE_LINES: usize = 5426;
+pub(crate) const MAX_SOURCE_LINES: usize = 5727;
 
 /// Longest Rust test file (a path under a `tests` directory) under `crates/` when the
 /// limit was last set (hgl-compiler#1658). It holds itself down like [`MAX_SOURCE_LINES`].

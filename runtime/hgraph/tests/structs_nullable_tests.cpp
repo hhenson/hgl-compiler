@@ -158,6 +158,18 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{7, std::nullopt});
     CHECK(held == Pair{7, Inner{2, false}});
 
+    // A nullable position's delta that sets no part of it leaves a null null,
+    // also beside a position that is set (TIME-7).
+    using Optional = std::tuple<std::optional<Inner>, i64>;
+    using InnerDelta = hglrt::delta_t<std::optional<Inner>>;
+    Optional none{std::nullopt, 1};
+    hglrt::detail::apply_whole_delta(
+        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{std::nullopt, std::nullopt}}, 5});
+    CHECK(none == Optional{std::nullopt, 5});
+    hglrt::detail::apply_whole_delta(
+        none, hglrt::delta_t<Optional>{InnerDelta{hglrt::delta_t<Inner>{3, std::nullopt}}, std::nullopt});
+    CHECK(none == Optional{Inner{3, false}, 5});
+
     // A held tuple's position is the position itself; a made one's, a copy
     // that a reference can hold past the tuple.
     static_assert(std::is_same_v<decltype(hglrt::tuple_position<0>(held)), i64&>);

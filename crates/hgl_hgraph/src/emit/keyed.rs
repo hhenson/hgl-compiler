@@ -13,7 +13,7 @@
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
 //! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::keyed_entry_value(book, key)`, `keyed_entry_result`: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
-//! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms |
+//! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
 //! A set's element and a dictionary's key are a scalar, an enum, a bundled
@@ -45,6 +45,7 @@ use super::Emitter;
 use super::endpoints::{capability_type, is_id, optional_child};
 use super::forms::Family;
 use super::graphs::WIRING;
+use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
 use super::structs::bundled;
@@ -83,7 +84,7 @@ fn keyable(program: &Program, ty: &Type) -> bool {
             element,
             size: None,
         } => keyable(program, element),
-        _ => id(program, ty) || bundled(program, ty).is_some(),
+        _ => id(program, ty) || is_native_value(program, ty) || bundled(program, ty).is_some(),
     }
 }
 
@@ -140,7 +141,7 @@ fn entry_form(ty: &Type) -> bool {
             | Type::Result { .. }
             | Type::List { .. }
             | Type::Named {
-                kind: NamedKind::Struct | NamedKind::Enum,
+                kind: NamedKind::Struct | NamedKind::Enum | NamedKind::Native,
                 ..
             }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
@@ -461,7 +462,7 @@ fn staged_shape(ty: &Type) -> bool {
         | Type::Error
         | Type::Result { .. }
         | Type::Named {
-            kind: NamedKind::Enum,
+            kind: NamedKind::Enum | NamedKind::Native,
             ..
         } => true,
         _ => super::nullables::entry(ty),

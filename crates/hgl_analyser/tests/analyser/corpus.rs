@@ -290,11 +290,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/temporal-model.md",
-        "examples.write_after_invalidate",
-        "TIME-7, END-4: reject definite writes after invalidation",
-    ),
-    (
-        "hgl_spec/spec/language/temporal-model.md",
         "examples.own_tick",
         "TIME-9, FN-16: reject output tick reads and give lifecycle diagnostics precedence",
     ),

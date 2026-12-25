@@ -274,6 +274,15 @@ impl Emitter<'_> {
                 // module's provider.
                 DeclarationKind::NativeFunction(Role::Value) if Some(module) != program.core() => {
                     match self.natives.function(program, module, declaration) {
+                        // A function of the declaring module's converts
+                        // what crosses (`natives`).
+                        Ok(_) if super::provider::crosses(declared_signature) => {
+                            self.piece.reach.uses.insert((module, declaration, None));
+                            (
+                                names::function(program, module, declaration, None),
+                                declared_signature,
+                            )
+                        }
                         Ok(name) => {
                             self.piece.natives.insert(module);
                             (name, declared_signature)

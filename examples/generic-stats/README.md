@@ -51,6 +51,9 @@ function compares two values of any struct field by field.
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
   [TYPE-18][types], [FMT-5][core-formatting]).
+- A generic function over every struct that inherits from an abstract one,
+  `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
+  [GEN-7][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -524,6 +527,48 @@ test tagged_values_keep_their_exact_type_and_absence {
 }
 ```
 
+`Trade` is an abstract struct that each kind of trade inherits from
+([TYPE-3][types]). `larger_trade` takes any type that is a `Trade`,
+`requires T is Trade` ([GEN-3][generics]). Its body gives a `T` to
+`size_of`, which takes a `Trade` ([GEN-7][generics]). Its result is still
+a `T`, so the larger spot trade has its `price`:
+
+```hgl
+/** What every trade has, whatever was traded. */
+export abstract struct Trade {
+    book: str
+    quantity: i64
+}
+
+/** A trade settled now, at a price. */
+export struct SpotTrade : Trade {
+    price: Money
+}
+
+/** A trade settled later. */
+export struct ForwardTrade : Trade {
+    months: i64
+}
+
+/** The size of a trade of any kind. */
+const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+
+/** The larger of two trades of one kind, as that kind. */
+export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
+    if size_of(a) < size_of(b) { b } else { a }
+```
+
+```hgl
+test the_larger_trade_keeps_its_own_type {
+    let bought = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let sold = SpotTrade(book: "rates", quantity: -20, price: Money(currency: "GBP", minor: 250))
+    assert larger_trade(bought, sold).price.minor == 250
+    let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
+    let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
+    assert larger_trade(near, far).months == 1
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -544,8 +589,9 @@ passed   executable  examples.generic_stats::amounts_carry_their_currency
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
+passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 rejection cases: 1 passed, 0 failed
-executable cases: 13 passed, 0 failed, 0 not run
+executable cases: 14 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
