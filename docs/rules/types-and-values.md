@@ -18,6 +18,7 @@ hgraph: partial
 
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
+- `bytes` is the runtime library's own type, in one block or several that its copies share: equal, ordered and hashed by its octets, however they are cut (#2823).
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal

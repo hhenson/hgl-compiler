@@ -1,0 +1,178 @@
+# `bytes` in several blocks, which only C++ makes yet, in each place a program has for a value (TYPE-1).
+module demo.octets
+
+/** Each character of `text` 600 times, in a block of its own. */
+native const fn cut(text: str) -> bytes
+/** The same octets in one block. */
+native const fn whole(text: str) -> bytes
+/** In how many blocks the octets of `data` are. */
+native const fn blocks(data: bytes) -> i64
+/** What `cut` gives of each. */
+native const fn cuts(texts: list<str>) -> list<bytes>
+
+struct Part {
+    name: str
+    data: bytes
+}
+
+fn held(x: bytes) -> bytes {
+    state last: bytes = whole("start")
+    when modified(x) {
+        let before = last
+        last = x
+        return before
+    }
+}
+
+fn cached(x: bytes) -> bytes {
+    cache last: bytes = whole("start")
+    when modified(x) {
+        let before = last
+        last = x
+        return before
+    }
+}
+
+fn as_set(x: bytes) -> set<bytes> {
+    when modified(x) {
+        return {x, whole("always")}
+    }
+}
+
+fn as_keys(x: bytes) -> dict<bytes, i64> {
+    state count: i64 = 0
+    when modified(x) {
+        count = count + 1
+        return {x: count}
+    }
+}
+
+fn after(value: i64) -> i64 => value + 1
+fn mapped(x: bytes) -> dict<bytes, i64> => map(after, as_keys(x))
+
+fn window(x: bytes) -> rolling_window<bytes, 3, 1> {
+    when modified(x) {
+        return x
+    }
+}
+
+fn oldest(w: rolling_window<bytes, 3, 1>) -> bytes {
+    when modified(w) {
+        return w[0]
+    }
+}
+
+fn first_of(x: bytes) -> bytes => oldest(window(x))
+
+fn part(x: bytes) -> Part {
+    when modified(x) {
+        return Part(name: "n", data: x)
+    }
+}
+
+fn whole_part(x: bytes) -> atomic<Part> {
+    when modified(x) {
+        return Part(name: "n", data: x)
+    }
+}
+
+fn listed(x: bytes) -> list<bytes> {
+    when modified(x) {
+        return [x, whole("b")]
+    }
+}
+
+fn maybe(x: bytes) -> bytes? {
+    when modified(x) {
+        return if x == whole("ab") { null } else { x }
+    }
+}
+
+fn less(x: bytes, y: bytes) -> bool => x < y
+fn same(x: bytes, y: bytes) -> bool => x == y
+
+fn configured(x: bytes, const want: bytes) -> bool {
+    when modified(x) {
+        return x == want
+    }
+}
+
+fn from_store(x: bytes) -> bytes {
+    inject global_state
+    cache kept: bytes = whole("?")
+    start {
+        kept = get(global_state, "key")
+    }
+    when modified(x) {
+        return kept
+    }
+}
+
+fn stored(x: bytes) -> bytes {
+    inject global_state
+    put(global_state, "key", cut("store"))
+    return from_store(x)
+}
+
+test is_cut {
+    assert blocks(cut("abc")) == 3
+    assert blocks(whole("abc")) == 1
+    assert cut("abc") == whole("abc")
+    assert cuts(["ab", "c"]) == [whole("ab"), whole("c")]
+}
+
+test converts {
+    assert convert<str>(cut("ab"), invalid: .fail) == convert<str>(whole("ab"), invalid: .fail)
+}
+
+test in_a_state {
+    assert eval held([cut("ab"), cut("cd"), cut("ef")]) == [whole("start"), whole("ab"), whole("cd")]
+}
+
+test in_a_cache {
+    assert eval cached([cut("ab"), cut("cd")]) == [whole("start"), whole("ab")]
+}
+
+test in_a_set {
+    assert eval as_set([cut("ab"), cut("cd")]) == [
+        {whole("ab"), whole("always")},
+        delta<set<bytes>>(added: {whole("cd"),}, removed: {whole("ab"),}),
+    ]
+}
+
+test is_a_key {
+    assert eval as_keys([cut("ab")]) == [{whole("ab"): 1}]
+    assert eval mapped([cut("ab")]) == [{whole("ab"): 2}]
+}
+
+test in_a_window {
+    assert eval first_of([cut("ab"), cut("cd"), cut("ef"), cut("gh")]) == [
+        whole("ab"), whole("ab"), whole("ab"), whole("cd"),
+    ]
+}
+
+test in_a_struct {
+    assert eval part([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
+    assert eval whole_part([cut("ab")]) == [Part(name: "n", data: whole("ab"))]
+}
+
+test in_a_list {
+    assert eval listed([cut("ab")]) == [[whole("ab"), whole("b")]]
+}
+
+test is_nullable {
+    assert eval maybe([cut("ab"), cut("cd")]) == [null, whole("cd")]
+}
+
+test has_an_order {
+    assert eval less([cut("ab"), cut("ad")], [whole("ac"), _]) == [true, false]
+    assert eval same([cut("ab"), cut("ac")], [whole("ab"), _]) == [true, false]
+}
+
+test is_a_configuration {
+    assert eval configured([cut("ab"), cut("cd")], want: whole("ab")) == [true, false]
+}
+
+test in_the_store {
+    assert eval stored([cut("ab")]) == [whole("store")]
+}

@@ -67,7 +67,7 @@ fn a_header_declares_each_type_in_scope() {
     assert_eq!(
         provider.text,
         "\
-// Written by hgl prepare, format 1: the provider of module demo.kinds for hgraph. Do not edit.
+// Written by hgl prepare, format 4: the provider of module demo.kinds for hgraph. Do not edit.
 #pragma once
 
 #include <hglrt/values.h>
@@ -81,7 +81,7 @@ namespace hgl_native::demo_hgl::kinds_hgl::n_
 ::std::optional<::hgraph::Float> f_hgl(::hgraph::Float a_hgl);
 ::hglrt::list<::hgraph::Bool> b_hgl(::hgraph::Bool a_hgl);
 ::hgraph::Str s_hgl(const ::hgraph::Str& a_hgl, const ::std::optional<::hgraph::Str>& b_hgl);
-::std::optional<::hgraph::Bytes> y_hgl(const ::hgraph::Bytes& a_hgl);
+::std::optional<::hglrt::bytes> y_hgl(const ::hglrt::bytes& a_hgl);
 ::hgraph::Date d_hgl(::hgraph::Date a_hgl);
 ::hgraph::Time t_hgl(::hgraph::Time a_hgl);
 ::std::optional<::hgraph::DateTime> dt_hgl(::hgraph::DateTime a_hgl);
@@ -91,7 +91,7 @@ namespace hgl_native::demo_hgl::kinds_hgl::n_
 }
 "
     );
-    assert_eq!(marked(provider.text.as_bytes()), Some(1));
+    assert_eq!(marked(provider.text.as_bytes()), Some(4));
     assert_eq!(
         provider.stub,
         "\
@@ -467,7 +467,7 @@ fn a_header_declares_a_structs_delta() {
     assert_eq!(
         provider.text,
         "\
-// Written by hgl prepare, format 2: the provider of module std.socket for hgraph. Do not edit.
+// Written by hgl prepare, format 4: the provider of module std.socket for hgraph. Do not edit.
 #pragma once
 
 #include <hglrt/collections.h>
@@ -495,13 +495,13 @@ struct Event_hgl
 struct Output_hgl
 {
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl> events_hgl;
-    ::hglrt::dict<::hgraph::Int, ::hgraph::Bytes> streams_hgl;
+    ::hglrt::dict<::hgraph::Int, ::hglrt::bytes> streams_hgl;
     ::hgl_native::std_hgl::socket_hgl::n_::Event_hgl last_hgl;
 
     struct delta
     {
         ::std::optional<::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl>> events_hgl{};
-        ::std::optional<::hglrt::dict_delta<::hgraph::Int, ::hgraph::Bytes>> streams_hgl{};
+        ::std::optional<::hglrt::dict_delta<::hgraph::Int, ::hglrt::bytes>> streams_hgl{};
         ::std::optional<::hgl_native::std_hgl::socket_hgl::n_::Event_hgl::delta> last_hgl{};
         ::hglrt::set<::hgraph::Str> removed{};
     };
@@ -515,7 +515,7 @@ struct Command_hgl
 struct Input_hgl
 {
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::Command_hgl> commands_hgl;
-    ::hglrt::dict<::hgraph::Int, ::hgraph::Bytes> streams_hgl;
+    ::hglrt::dict<::hgraph::Int, ::hglrt::bytes> streams_hgl;
 };
 
 struct client_hgl
@@ -536,7 +536,7 @@ struct client_hgl
 }
 "
     );
-    assert_eq!(marked(provider.text.as_bytes()), Some(2));
+    assert_eq!(marked(provider.text.as_bytes()), Some(4));
 }
 
 /// The table of section 1 of the same comment: `delta<R>` for each form of R.
@@ -1359,6 +1359,48 @@ fn a_native_type_not_written_yet_is_reported_and_left_out() {
     assert_eq!(names, [vec!["Far"], vec!["Good", "good"]]);
 }
 
+/// NATIVE-7, TYPE-1: `bytes` is a type of the runtime library's own from format
+/// 4 on. An earlier header has it as hgraph's, so what names it there, at any
+/// depth, is reported where the program uses it, and the rest is as it was.
+#[test]
+fn a_header_of_an_earlier_format_leaves_bytes_out() {
+    for (declared, called) in [
+        (
+            "native const fn y(a: bytes) -> i64",
+            "y(convert<bytes>(\"a\"))",
+        ),
+        (
+            "struct Part { data: list<bytes> }\nnative const fn y(a: Part) -> i64",
+            "y(Part(data: [convert<bytes>(\"a\")]))",
+        ),
+    ] {
+        let source = format!(
+            "module demo.wires\n{declared}\nnative const fn one() -> i64\n\
+             test uses {{ assert {called} == 1 }}\ntest other {{ assert one() == 1 }}\n"
+        );
+        for format in 1..FORMAT {
+            let files = ProviderFiles {
+                root: &|_| Ok("/lib".to_string()),
+                header: &move |_| Committed::Format(format),
+            };
+            let (said, output) = written(&source, files);
+            let why = format!("`y` (its header has format {format}, which leaves it out");
+            assert!(said.iter().any(|said| said.contains(&why)), "{said:?}");
+            let blocked: Vec<_> = output.tests.iter().map(|it| it.blocked.is_some()).collect();
+            assert_eq!(blocked, [true, false]);
+            let text = &output.providers[0].provider.text;
+            assert_eq!(marked(text.as_bytes()), Some(1));
+            assert!(!text.contains("y_hgl"), "{text}");
+        }
+        let (said, output) = written(&source, kept());
+        assert_eq!(said, [""; 0]);
+        let text = &output.providers[0].provider.text;
+        assert_eq!(marked(text.as_bytes()), Some(FORMAT));
+        assert!(text.contains("::hglrt::bytes"), "{text}");
+        assert!(text.contains("#include <hglrt/values.h>\n"), "{text}");
+    }
+}
+
 /// NATIVE-7: a header of an earlier format is accepted, and a native type or
 /// a function it leaves out is reported where the program uses it. A
 /// declaration that nothing uses is no reason to report.
@@ -1403,10 +1445,7 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
         assert!(said.iter().all(|said| said.contains(&why)), "{said:?}");
         assert_eq!((runs, formats), (1, vec![1]));
     }
-    assert_eq!(
-        run(&used, Committed::Format(FORMAT)),
-        (vec![], 2, vec![FORMAT])
-    );
+    assert_eq!(run(&used, Committed::Format(FORMAT)), (vec![], 2, vec![3]));
     // LIB-12: the type, and a function of it, say why there is no provider.
     let files = ProviderFiles {
         root: &no_provider,

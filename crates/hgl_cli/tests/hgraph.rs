@@ -111,6 +111,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/octets.rs"]
+mod octets;
 #[path = "hgraph/optional_children.rs"]
 mod optional_children;
 #[path = "hgraph/own_tick.rs"]

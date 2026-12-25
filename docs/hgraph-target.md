@@ -72,7 +72,7 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | --- | --- |
 | Module | A declaration header, a types header where needed, and translation units grouped by source file. Generic instances go with their declarations. A mixed application and test build puts test definitions in separate `test-mod-` units |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
-| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`. Tenor literals keep their calendar or business-day form |
+| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`, and `hglrt::bytes`. Tenor literals keep their calendar or business-day form. A `bytes` is one block of memory or several, which its copies share, and is known by its octets alone (TYPE-1) |
 | Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
 | Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional` (`hglrt::recursive` for a recursive struct's payload), `std::vector`, `std::array`, `std::expected` |
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
@@ -386,10 +386,21 @@ rejects a module that declares one, and a module with none keeps its bytes.
 A header has the first format that writes all its module declares. Format 2 is
 that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
-struct, or with an adaptor of the types marked 3. A committed header of an earlier
+struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
+names `bytes`, `::hglrt::bytes` in C++. A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
+
+So is one that names `bytes`, though its header has it: formats 1 to 3 wrote it as
+`::hgraph::Bytes`, which generated code no longer has (#2823). Such a library runs
+`hgl prepare`, and its C++ then writes `::hglrt::bytes` for `::hgraph::Bytes`:
+
+| Before | Now |
+| --- | --- |
+| `::hgraph::Bytes{text}` | `::hglrt::bytes{text}`, which keeps the memory of a long `std::string` given away |
+| `value.data`, to read | `value.each_block(read)`, which gives `read` each block as a `std::string_view`, or `value.text()`, a copy |
+| `value.data += more` | `value.append(more)`, which shares the blocks of `more`, a `bytes` |
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a

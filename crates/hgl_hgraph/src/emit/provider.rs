@@ -30,6 +30,7 @@ use hgl_lower::types::fixed_list_size;
 
 use super::names::{identifier, provider_namespace};
 use super::reasons;
+use super::types::BYTES;
 
 /// The number of the latest format of a header, which its first line gives.
 /// What is written for an unchanged declaration changes only with a new
@@ -41,7 +42,14 @@ use super::reasons;
 /// or gives a struct, or with an adaptor whose channel carries an id of a
 /// client or of a request. Each release that wrote an earlier format left
 /// such a declaration out of the header.
-pub const FORMAT: u32 = 3;
+///
+/// Format 4 is of a module that names `bytes`, which the earlier formats wrote
+/// as hgraph's `Bytes`. Generated code no longer has that type, so a
+/// declaration of it in a header of theirs is refused where it is used.
+pub const FORMAT: u32 = 4;
+
+/// The format that has `bytes` as the library's own type.
+const LIBRARY_BYTES: u32 = 4;
 
 /// The format that has native types, structs in a value function, and the ids of
 /// a client and of a request in a channel.
@@ -524,6 +532,13 @@ fn written(
         // What is called says enough.
         _ => Err(String::new()),
     }
+    .map(|mut written| {
+        // All that is declared for it names the type so, wherever it stands.
+        if written.declared.iter().any(|part| part.contains(BYTES)) {
+            written.format = LIBRARY_BYTES;
+        }
+        written
+    })
 }
 
 /// The headers that declare the C++ type of `ty`: a scalar, a nullable of
@@ -541,9 +556,8 @@ fn headers(ty: &Type) -> Option<Vec<&'static str>> {
         return None;
     };
     let declared = match scalar {
-        Scalar::I64 | Scalar::F64 | Scalar::Bool | Scalar::Str | Scalar::Bytes => {
-            "hgraph/types/primitive_types.h"
-        }
+        Scalar::I64 | Scalar::F64 | Scalar::Bool | Scalar::Str => "hgraph/types/primitive_types.h",
+        Scalar::Bytes => "hglrt/values.h",
         Scalar::Date | Scalar::Time | Scalar::Datetime | Scalar::Duration => {
             "hgraph/util/date_time.h"
         }

@@ -233,6 +233,7 @@ include(GNUInstallDirs)
 
 add_library(hglrt SHARED
     src/application.cpp
+    src/bytes.cpp
     src/capabilities.cpp
     src/channels.cpp
     src/checked.cpp
@@ -261,7 +262,7 @@ add_library(hglrt SHARED
     src/windows.cpp
 )
 add_library(hglrt::hglrt ALIAS hglrt)
-# Abseil's Cord (hgl-compiler#2823), used inside the library alone and compiled with its compiler, standard and
+# Abseil's Cord (hgl-compiler#2823), used by src/bytes.cpp alone and compiled with its compiler, standard and
 # sanitizers: a packaged one reports false errors in a sanitized program. sources.txt names the files that a Cord
 # needs, in a build without NDEBUG too, whose mutex looks for deadlocks.
 #
@@ -279,6 +280,9 @@ target_compile_features(hglrt_abseil PUBLIC cxx_std_23)
 set_target_properties(hglrt_abseil PROPERTIES
     POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_sources(hglrt PRIVATE $<TARGET_OBJECTS:hglrt_abseil>)
+target_include_directories(hglrt SYSTEM PRIVATE "${abseil}")
+# What Abseil's headers define inline is hidden as its files are.
+set_source_files_properties(src/bytes.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
 target_link_libraries(hglrt PRIVATE Threads::Threads)
 if(APPLE)
     target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")
@@ -379,6 +383,7 @@ if(BUILD_TESTING)
         tests/any_tests.cpp
         tests/application_tests.cpp
         tests/arrivals_tests.cpp
+        tests/bytes_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp

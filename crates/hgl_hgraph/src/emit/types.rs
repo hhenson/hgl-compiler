@@ -4,7 +4,8 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `i64`, `f64`, `bool`, `str`, `bytes` | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes` (`primitive_types.h`) |
+//! | `i64`, `f64`, `bool`, `str` | hgraph's `Int`, `Float`, `Bool`, `Str` (`primitive_types.h`) |
+//! | `bytes` | the library's `hglrt::bytes`, whose copies share its blocks |
 //! | `date`, `time`, `datetime`, `duration` | hgraph's `Date`, `Time`, `DateTime`, `TimeDelta` (`util/date_time.h`) |
 //! | `civil_datetime`, `zoned_datetime`, `tenor` | hgraph's `CivilDateTime`, `ZonedDateTime`, `Tenor` (`types/temporal.h`) |
 //! | `timezone`, `zoned_time` | hgraph's `ZoneId` and `ZonedTime` (`types/temporal.h`) |
@@ -177,6 +178,9 @@ pub(super) fn cpp_type_in(
     })
 }
 
+/// The C++ type of `bytes` (TYPE-1), the runtime library's own.
+pub(super) const BYTES: &str = "::hglrt::bytes";
+
 /// The distinct C++ value types of HGL scalars (TYPE-1), or `None`
 /// for one not written yet.
 fn scalar_type(scalar: Scalar) -> Option<&'static str> {
@@ -185,7 +189,7 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
         Scalar::F64 => "::hgraph::Float",
         Scalar::Bool => "::hgraph::Bool",
         Scalar::Str => "::hgraph::Str",
-        Scalar::Bytes => "::hgraph::Bytes",
+        Scalar::Bytes => BYTES,
         Scalar::Date => "::hgraph::Date",
         Scalar::Time => "::hgraph::Time",
         Scalar::Datetime => "::hgraph::DateTime",
