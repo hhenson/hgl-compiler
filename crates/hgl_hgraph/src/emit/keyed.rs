@@ -727,7 +727,7 @@ impl Family for Keyed {
             // TIME-1: "a child that is not valid fails it
             // (`value.unset_read`), or gives an `err` where its place takes
             // a `result`": a read named when compiled is checked too.
-            ExprKind::CheckedChild { read, result } => {
+            ExprKind::CheckedChild { read, result, .. } => {
                 let (view, key) = match entry_of(emitter, scope, read)? {
                     Ok(entry) => entry,
                     Err(reported) => return Some(reported),

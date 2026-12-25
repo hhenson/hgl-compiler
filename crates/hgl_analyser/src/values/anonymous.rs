@@ -329,6 +329,7 @@ impl Typer<'_> {
                             out: typer.flow.out(),
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
+                        &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -541,6 +542,8 @@ struct Around {
 
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
+/// `packed_type` gives the endpoint's type of an entry of an enclosing pack
+/// of temporal inputs.
 fn close(
     mut body: Body,
     (first, parameters): (LocalId, usize),
@@ -550,16 +553,23 @@ fn close(
         out,
         stopping,
     }: Around,
+    packed_type: &dyn Fn(LocalId, &PackKey) -> Option<Type>,
 ) -> AnonymousDefinition {
     let mut captures = Vec::new();
-    let mut packed = Vec::new();
+    let mut packed: Vec<(LocalId, PackKey, Type)> = Vec::new();
+    // An entry read as an endpoint anywhere in the body is captured as one,
+    // whichever of its reads is met first.
     let mut capture_entry = |pack: LocalId, key: &PackKey, ty: &Type| {
-        if pack < first
-            && !packed
-                .iter()
-                .any(|(outer, entry, _)| *outer == pack && entry == key)
+        if pack >= first {
+            return;
+        }
+        match packed
+            .iter_mut()
+            .find(|(outer, entry, _)| *outer == pack && entry == key)
         {
-            packed.push((pack, key.clone(), ty.clone()));
+            Some((_, _, held)) if matches!(ty, Type::Endpoint(_)) => held.clone_from(ty),
+            Some(_) => {}
+            None => packed.push((pack, key.clone(), ty.clone())),
         }
     };
     let mut endpoints = HashSet::new();
@@ -590,13 +600,25 @@ fn close(
                     endpoints.extend(inputs.filter(|&&local| local < first));
                 }
             }
-            // ERR-14: a child bound in the helper needs the endpoint
+            // ERR-14: a child bound in the helper, or a read checked where
+            // it is made, of a child or of a whole value, needs the endpoint
             // of the captured parent. An ordinary snapshot loses validity.
-            ExprKind::ChildEndpointOf(child) if value => {
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = child.place_root().kind
-                    && local < first
-                {
-                    endpoints.insert(local);
+            ExprKind::ChildEndpointOf(child)
+            | ExprKind::CheckedChild { read: child, .. }
+            | ExprKind::CheckedWhole(child)
+            | ExprKind::CheckedWindow(child)
+                if value =>
+            {
+                match &child.place_root().kind {
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) if *local < first => {
+                        endpoints.insert(*local);
+                    }
+                    ExprKind::PackEntry { pack, key } => {
+                        if let Some(ty) = packed_type(*pack, key) {
+                            capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -777,7 +799,12 @@ fn materialize_pack_captures(
         let callee = match &mut expression.kind {
             ExprKind::PackEntry { pack, key } => {
                 if let Some(local) = entry(*pack, key) {
-                    expression.kind = ExprKind::Local(local);
+                    let endpoint = matches!(packed[local - start].2, Type::Endpoint(_));
+                    expression.kind = if endpoint {
+                        ExprKind::BoundChild(local)
+                    } else {
+                        ExprKind::Local(local)
+                    };
                 }
                 return;
             }

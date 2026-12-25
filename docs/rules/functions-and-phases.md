@@ -147,8 +147,9 @@ hgraph: partial
   in each instance (GEN-2) (#1884). A direct call in a hook is given the
   child it reads, `q.bid`, as an input of its own, where the hook has
   admitted it, and not the whole input, which `all_valid` alone admits
-  (TIME-1). One waiting for pack inputs (CTRL-16) is not closed and is
-  declined.
+  (TIME-1). A child that its dictionary or unsized list may not hold is read
+  in the body, where a failure or a null is the read's own (#2423). One
+  waiting for pack inputs (CTRL-16) is not closed and is declined.
 - A graph's direct call that is given a connection is composed as a `fn` is:
   each parameter is a connection, and an ordinary argument is wired as a
   constant (#1587).
