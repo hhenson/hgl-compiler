@@ -1825,45 +1825,25 @@ impl<'a> Typer<'a> {
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
     ) -> bool {
-        self.condition_is(false, callee, generics, part, &|_| false)
-    }
-
-    /// Whether `part` of the `requires` of `callee` is `value` whatever its
-    /// quantifiers, and each part that `untold` accepts, come to (GEN-15).
-    pub(super) fn condition_is(
-        &mut self,
-        value: bool,
-        callee: (usize, usize),
-        generics: (&[Argument], &[hir::TypePackArgument]),
-        part: &SourceUse,
-        untold: &dyn Fn(&SourceUse) -> bool,
-    ) -> bool {
         let part = part.condition_term();
-        // A part with nothing untold is judged as it is written.
-        if part.operations().all(|node| node.quantifier().is_none()) && !untold(&part) {
-            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(value);
+        // A part with no quantifier is judged as it is written.
+        if part.operations().all(|node| node.quantifier().is_none()) {
+            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
         }
-        // Either side makes a conjunction false or a disjunction true. The
-        // other value takes both.
-        let either = match part.predicate() {
-            Some(Predicate::And) => !value,
-            Some(Predicate::Or) => value,
-            Some(Predicate::Not) => {
-                return part.operand(Operand::Sole).is_some_and(|side| {
-                    self.condition_is(!value, callee, generics, &side, untold)
-                });
-            }
-            // A quantifier, or a relation that is untold.
+        let both = match part.predicate() {
+            Some(Predicate::And) => true,
+            Some(Predicate::Or) => false,
+            // A quantifier, or the negation of a part that has one.
             _ => return false,
         };
         let mut sides = [Operand::Left, Operand::Right]
             .into_iter()
             .filter_map(|slot| part.operand(slot));
-        let mut is = |side| self.condition_is(value, callee, generics, &side, untold);
-        if either {
-            sides.any(&mut is)
+        // A conjunction is refused by either side, a disjunction by both.
+        if both {
+            sides.any(|side| self.condition_refuses(callee, generics, &side))
         } else {
-            sides.all(&mut is)
+            sides.all(|side| self.condition_refuses(callee, generics, &side))
         }
     }
 
@@ -2000,7 +1980,8 @@ impl<'a> Typer<'a> {
     /// Where the `requires` rules out every reading, the candidate can
     /// still settle what an integer literal is, if it reads each sequence
     /// as the candidates of `group` do (GEN-5i, condition 1). The literals
-    /// then take such a reading, found by their types alone.
+    /// then take such a reading, found by their types alone. Where neither
+    /// that nor its contrary is shown, they keep their own readings.
     fn fit_pack_literals(
         &mut self,
         (module, declaration, candidate, signature): (usize, usize, &Declaration, &Signature),
@@ -2108,7 +2089,9 @@ impl<'a> Typer<'a> {
             };
             found = self.read_pack_literals(&search, type_packs, found.fits);
         }
-        let misfit = !found.spent && found.readings.is_empty() && (by_type || !excluded);
+        let misfit = !found.spent
+            && found.readings.is_empty()
+            && if by_type { !found.unproven } else { !excluded };
         let chosen = match found.readings.first() {
             Some(first) if !found.spent => first,
             _ => &own_readings,
@@ -2191,11 +2174,11 @@ impl<'a> Typer<'a> {
             return;
         }
         if unread.is_empty() {
-            // By type, one choice alone is judged as well (GEN-5j).
-            let settled = !branched && search.by_type.is_none();
-            if (settled || self.reading_holds(search, type_packs, found))
-                && !found.readings.contains(reading)
-            {
+            let holds = match search.by_type {
+                Some(group) => self.counts_by_type(search, group, type_packs, reading, found),
+                None => !branched || self.reading_holds(search, type_packs, found),
+            };
+            if holds && !found.readings.contains(reading) {
                 found.readings.push(reading.clone());
             }
             return;
@@ -2284,7 +2267,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if search.by_type.is_some() {
-            return !self.types_refuse(search, type_packs);
+            return self.types_told(search, type_packs) != literals::TypeCondition::Fails;
         }
         let holds = self
             .requires_told_with_laws(
@@ -2392,7 +2375,7 @@ impl<'a> Typer<'a> {
             }
         }
         if let Some(group) = search.by_type {
-            fitting.retain(|ty| group.reads_alike(self.env.program, argument, ty));
+            fitting.retain(|ty| group.may_read_alike(self.env.program, argument, ty));
         }
         if stated.iter().any(|(_, waits)| *waits) {
             LiteralTypes::Waiting(fitting)
@@ -4088,6 +4071,8 @@ struct Found {
     spent: bool,
     /// A possible reading was ruled out by another requirement, not by its type.
     condition_failed: bool,
+    /// By type, a reading was neither shown to count at R3 nor shown not to.
+    unproven: bool,
     /// Each partial reading followed, written out: which literals are
     /// read, and as what.
     visited: HashSet<String>,

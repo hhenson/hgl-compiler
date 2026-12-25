@@ -408,20 +408,7 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
 }
 
 #[test]
-fn pairs_a_membership_admits_as_an_any_are_a_list() {
-    // GEN-5g, conditions 1, 5 and 8: the `any` only a membership names takes
-    // the pairs as a list, which is preferred to the dictionary.
-    let any = "each k in arg_keys(As) { As[k] in {any} }";
-    let dictionary = "each k in arg_keys(As) { As[k] in {dict<str, i64>} }";
-    for conditions in [[any, dictionary], [dictionary, any]] {
-        let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
-        let source = picking("pick", &conditions, call);
-        assert_eq!(
-            codes(&source),
-            ["warning/operator.sequence_reading"],
-            "{source}"
-        );
-    }
+fn a_candidate_not_known_to_read_the_pairs_alike_does_not_keep_them() {
     // GEN-5i, condition 1: the second candidate reads a list and a
     // dictionary. The first can read no such pair, so it is not compared.
     let first = "each k in arg_keys(As) { As[k] in {tuple<dict<str, i64>, dict<str, i64>>, \
@@ -430,6 +417,21 @@ fn pairs_a_membership_admits_as_an_any_are_a_list() {
     let second = "each k in arg_keys(As) { As[k] in {tuple<any, dict<str, f64>>} }";
     let call = "fn call() -> i64 => pick(id, ([\"x\": 1], [\"y\": 2]))\n";
     let source = picking("pick", &[first, second], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    // The first candidate reads a list either way, the second a set.
+    let first = "each k in arg_keys(As) { As[k] in {tuple<any, i64>, tuple<list<i64>, i64>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let second = "each k in arg_keys(As) { As[k] in {tuple<set<i64>, f64>} }";
+    let call = "fn call() -> i64 => pick(id, ([1], 2))\n";
+    let source = picking("pick", &[first, second], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    // The list an `any` makes of a block's last value is not told, since the
+    // key is read outside the block.
+    let source = condition_excludes("any, list<tuple<str, i64>>", "dict<str, f64>").replacen(
+        "[\"x\": 1]",
+        "{\n    let j = \"x\"\n    [j: 1]\n}",
+        1,
+    );
     assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
 }
 
@@ -465,6 +467,86 @@ fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
         ["operator/operator.no_candidate"],
         "{source}"
     );
+}
+
+#[test]
+fn only_a_candidate_known_to_count_keeps_pairs_from_widening() {
+    // GEN-5i, GEN-5j, GEN-15: every condition of a relation between types and
+    // a quantifier, joined and negated, that is false. The first candidate
+    // keeps the `i64` where the relation alone does not make it false and one
+    // of its types reads the pairs as the second candidate does.
+    let mut conditions = Vec::new();
+    for (relation, related) in [("R == i64", true), ("R != i64", false)] {
+        for (quantifier, quantified) in [
+            ("any k in arg_keys(As) { As[k] == list<f64> }", false),
+            ("!(any k in arg_keys(As) { As[k] == list<f64> })", true),
+            ("each k in arg_keys(As) { As[k] == list<f64> }", false),
+            ("!(each k in arg_keys(As) { As[k] == list<f64> })", true),
+        ] {
+            for negated in [false, true] {
+                // One side settles `&&` where it is false, `||` where true.
+                for (joined, settles) in [("&&", false), ("||", true)] {
+                    let whole = if related == settles || quantified == settles {
+                        settles
+                    } else {
+                        !settles
+                    };
+                    if whole == negated {
+                        let not = if negated { "!" } else { "" };
+                        let condition = format!("{not}(({relation}) {joined} ({quantifier}))");
+                        conditions.push((condition, related == settles));
+                    }
+                }
+            }
+        }
+    }
+    let (dictionary, list) = ("dict<str, i64>", "list<tuple<str, i64>>");
+    let mut source = "module m\nfn id(a: i64) -> i64 => a\n".to_owned();
+    let mut expected = Vec::new();
+    let mut calls = 0;
+    for (types, other, alike) in [
+        (format!("{dictionary}, {list}"), "dict<str, f64>", true),
+        (
+            format!("{list}, {dictionary}"),
+            "list<tuple<str, f64>>",
+            true,
+        ),
+        (format!("any, {dictionary}"), "dict<str, f64>", true),
+        (format!("any, {list}"), "dict<str, f64>", false),
+        // The second takes the pairs as they are, and nothing is widened.
+        (format!("{dictionary}, {list}"), "any", false),
+    ] {
+        for (condition, by_relation) in &conditions {
+            let name = format!("pick{calls}");
+            let first = format!("each k in arg_keys(As) {{ As[k] in {{{types}}} }} && {condition}");
+            let second = format!("each k in arg_keys(As) {{ As[k] in {{{other}}} }}");
+            let call = format!("fn call{calls}() -> i64 => {name}(id, [\"x\": 1])\n");
+            let picked = picking(&name, &[&first, &second], &call);
+            source.push_str(picked.split_once("=> a\n").unwrap().1);
+            if alike && !by_relation {
+                expected.push(format!(
+                    "{} {types} | {other} | {condition}",
+                    source.lines().count()
+                ));
+            }
+            calls += 1;
+        }
+    }
+    let checked = check(&[("m.hgl", &source)]);
+    let refused: Vec<_> = (checked.findings.iter())
+        .map(|finding| {
+            assert_eq!(
+                finding.code, "operator/operator.no_candidate",
+                "{}",
+                checked.report
+            );
+            finding.at.split(':').nth(1).unwrap().to_owned()
+        })
+        .collect();
+    let lines: Vec<_> = (expected.iter())
+        .map(|case| case.split_once(' ').unwrap().0.to_owned())
+        .collect();
+    assert_eq!(refused, lines, "{expected:#?}\n{}", checked.report);
 }
 
 #[test]
