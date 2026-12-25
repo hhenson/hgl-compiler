@@ -127,7 +127,8 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 
 ## 5. `mesh` and recursion
 **`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
-the design leaves room for it. The architect has agreed it (25 December); nothing is built or run.
+the design leaves room for it. The architect has agreed it (25 December). The study, with a trial by hand, is `mesh.md`; nothing of it
+is in the engine.
 
 What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
 and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes
@@ -146,17 +147,18 @@ What stays as it is, and why it can:
   passes 1 and 2 have run and must not run again at the same time, or a key is counted twice; and what its pass 3 needs from
   them must outlast the pause. The list of what the versions before `mesh` must keep to is comment 173307 on
   hgl-compiler#3022; rows 8 and 9 are this point.
-- **A result of another member is an entry of the host's result column**, read through a designation and a resolver with a
-  watch or a wanted key (`references.md`), as `d[k]` is.
+- **A result of another member is an entry of the host's result column**, which is the slab: it lies in that member's own frame and is
+  read there (last row of the table). The way to it is a designation and a resolver with a watch or a wanted key (`references.md`), as
+  for `d[k]`.
 
 What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothing for it:
 | Part | What it is |
 | --- | --- |
 | Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
-| Who reads whom | Per member the keys and slots that it reads and those that read it, held as weak designations (`references.md` 4.2); a new edge raises the rank of the reader and of its readers, and an edge that closes a circle fails |
+| Who reads whom | Per selection an edge: the key, slot and generation that it reads, a weak designation (`references.md` 4.2), listed at both members. A new edge puts the asked member below the reader where that moves nothing else, or raises the reader and its readers. The reader of an edge that closes a circle is held, and it is an error only if somebody still needs it at the end of the cycle (`mesh.md` 3) |
 | A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a member's selection gives it, and only the walk and the host read it, so generated code does not change |
 | A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
-| Two frames at once | The reader's frame exclusive, the other member's result shared: two slots, so two separate blocks of the slab. One new view of the unsafe core, with its own Miri tests |
+| Two frames at once | The member that runs is exclusive, and all others are shared: a result of any size is read where it lies, and nothing is copied. Where each frame is an allocation of its own (#3018), the host takes the running one out of its table, and no new view is needed. The slab needs one function of the unsafe core, with its own Miri tests: this slot to write, all others to read, the same slot refused |
 
 - To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no
   rank or order of members in a frame, a plan or a link.
