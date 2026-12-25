@@ -523,14 +523,17 @@ impl Parser<'_> {
     /// LEX-10: "`str(value)`, `bytes(value)`, and `any(value)` are no
     /// expressions, and each rejects as a token that begins none does".
     /// The cursor is on the type's name, with a `(` after it. The call is
-    /// kept in one `Error` node, so it is reported once.
+    /// kept in one `Error` node, so it is reported once. The report is on
+    /// the name, also where a line break stands before it (LEX-5): the
+    /// expression is not missing there, it is written wrong.
     fn scalar_type_call(&mut self) {
         let note = match self.current() {
             KwStr => Some(STR_CONVERSION),
             KwBytes => Some(BYTES_CONVERSION),
             _ => None,
         };
-        self.expected_with("an expression", Some("LEX-10"), note);
+        let message = format!("expected an expression, found `{}`", self.text(0));
+        self.error(&message, "LEX-10", note);
         self.start(Error);
         self.bump();
         self.arg_list(ArgMode::Call);

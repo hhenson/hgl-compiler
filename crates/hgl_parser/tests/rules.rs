@@ -905,16 +905,73 @@ fn a_scalar_type_called_directly_is_no_expression() {
             "let a = f(x)\nstr(a)",
             &["LEX-10 2:1: expected an expression, found `str`"],
         ),
+        // On a continuation line (LEX-5) the report is on the name, not
+        // at the end of the line before it.
+        (
+            "let s =\n    str(x)",
+            &["LEX-10 2:5: expected an expression, found `str`"],
+        ),
+        (
+            "let s = \"n \" +\n    bytes(n)",
+            &["LEX-10 2:5: expected an expression, found `bytes`"],
+        ),
         (
             "let s = str",
             &["- 1:9: expected an expression, found `str`"],
         ),
     ] {
         assert_eq!(rejected(Entry::Statements, text), reports, "{text}");
+        for finding in run(Entry::Statements, text).findings {
+            assert_eq!(finding.code, "syntax.expected_token", "{text}");
+        }
     }
+    assert_eq!(
+        rejected(
+            Entry::Declarations,
+            "const fn f(x: i64) -> any =>\n    any(x)"
+        ),
+        ["LEX-10 2:5: expected an expression, found `any`"]
+    );
     // The form to write is an ordinary generic call (GEN-8).
     statements("convert<str>(Side.sell) == \"sell\"");
     statements("convert<bytes>(value)");
+}
+
+#[test]
+fn a_scalar_type_called_directly_is_told_its_conversion() {
+    // LEX-10: "a conversion is written `convert<str>(value)`". The rule names
+    // no other form for `any(value)`, so its report has no such note.
+    for (text, note) in [
+        (
+            "str(x)",
+            Some("a conversion is written `convert<str>(value)`"),
+        ),
+        (
+            "bytes(x)",
+            Some("a conversion is written `convert<bytes>(value)`"),
+        ),
+        ("any(x)", None),
+    ] {
+        let report = run(Entry::Statements, text).report;
+        match note {
+            Some(note) => assert!(report.contains(note), "{report}"),
+            None => assert!(!report.contains("convert<"), "{report}"),
+        }
+    }
+}
+
+#[test]
+fn a_statement_after_a_scalar_type_called_directly_is_still_read() {
+    // LEX-10, LEX-5: the rejected call ends with its `)`, and the next
+    // line is a statement of its own.
+    let outcome = run(Entry::Statements, "str(a)\nlet b = 1");
+    assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+    assert_eq!(outcome.findings[0].at, "1:1");
+    let outline = outcome.outline();
+    assert!(
+        outline.ends_with("LocalDecl[\"let\" \"b\" \"=\" Literal[\"1\"]]]"),
+        "{outline}"
+    );
 }
 
 // ---- LEX-14 ----
