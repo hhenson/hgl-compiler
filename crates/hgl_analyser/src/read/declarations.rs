@@ -925,6 +925,21 @@ impl Reader<'_> {
         }
         self.stated_types(clause);
         let mut named: Vec<Location> = self.named_generics(clause).collect();
+        // A relation can say the kind of a parameter that another, written
+        // before it, compares: `U == T && T in {i64}`.
+        let settled = |reader: &Self| {
+            let types = reader.evidence.iter();
+            types.filter(|said| said.as_type.is_some()).count()
+        };
+        loop {
+            let before = settled(self);
+            for relation in &written {
+                self.related_kinds(relation.term);
+            }
+            if settled(self) == before {
+                break;
+            }
+        }
         for relation in &written {
             // GEN-13a: `X == X` holds of a type and of a value alike, and
             // so says nothing of which X is.
@@ -997,7 +1012,17 @@ impl Reader<'_> {
             .iter()
             .map(|&other| self.written_kind(other))
             .collect();
+        // TYPE-18: a value can itself be a type, `U == i64` for the default
+        // `x: Type = U`. A list's size is a number.
+        let is_value = self
+            .generics
+            .iter()
+            .zip(&self.evidence)
+            .any(|(generic, said)| {
+                generic.at == declared && said.as_value.is_some() && !generic.inferred_list_size
+            });
         match (kinds.contains(&Kind::Type), kinds.contains(&Kind::Value)) {
+            (true, false) if is_value => {}
             (true, false) => self.note_type(declared, used),
             (false, true) => self.note_value(declared, used),
             _ => {}
@@ -1037,7 +1062,8 @@ impl Reader<'_> {
                 }) => self
                     .generics
                     .iter()
-                    .find(|generic| generic.at == *at && generic.kind == GenericKind::Type)
+                    .zip(&self.evidence)
+                    .find(|(generic, said)| generic.at == *at && said.as_type.is_some())
                     .map_or(Kind::Unknown, |_| Kind::Type),
                 Some(Binding::Declarations {
                     module,

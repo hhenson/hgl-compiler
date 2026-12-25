@@ -212,3 +212,120 @@ fn a_constraint_says_the_kind_of_a_parameter() {
         checked.report
     );
 }
+
+/// EXPR-9, CTRL-10, TYPE-14: brackets in a branch, a block or beside a
+/// `null` say what the generics are too, whichever of them has the entries.
+#[test]
+fn brackets_beside_a_null_and_in_a_branch_bind_the_generics() {
+    let checked = module(concat!(
+        "const fn optional<T>(values: set<T>?) -> i64 => 1\n",
+        "const fn nested<T>(values: list<set<T>?>) -> i64 => 1\n",
+        "const fn sets<T>(values: list<set<T>>) -> i64 => 1\n",
+        "const fn first(c: bool) -> i64 => optional(if c { [1] } else { null })\n",
+        "const fn second(c: bool) -> i64 => optional(if c { null } else { [1] })\n",
+        "const fn entries() -> i64 => nested([[1], null]) + nested([null, [1]])\n",
+        "const fn branches(c: bool) -> i64 => sets([if c { [1] } else { [2] }])\n",
+        "const fn block() -> i64 => sets([{ [1] }])\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-5d, FN-6: a connection says a lifted function's parameter by the
+/// value passed, "an `atomic<S>` as its S", at any depth but in a `delta`.
+/// TYPE-9: an `atomic<U?>` may be the ordinary `U?`, so a body that writes
+/// one is not rejected where it is declared.
+#[test]
+fn an_atomic_given_to_a_lifted_function_says_its_payload() {
+    let shared = concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "const fn kept<T>(x: T) -> T => x\n",
+        "const fn valued<T>(x: dict<str, T>) -> i64 => 1\n",
+        "const fn plain(x: dict<str, Quote>) -> i64 => 1\n",
+    );
+    let accepted = module(&format!(
+        "{shared}{}",
+        concat!(
+            "fn counted(q: atomic<Quote>) -> i64 => one(q)\n",
+            "fn bound(q: atomic<Quote>) -> f64 {\n    let x = kept(q)\n    return x.bid\n}\n",
+            "fn optional(q: atomic<Quote>) -> Quote? => kept(q)\n",
+            "fn deep(q: dict<str, atomic<Quote>>) -> i64 => valued(q) + plain(q)\n",
+            "fn outer<U>(q: atomic<U?>) -> atomic<U?> => kept<atomic<U?>>(q)\n",
+            "fn made(x: i64?) -> i64? => outer<i64>(x)\n",
+            "fn changed<U>(q: atomic<delta<U>>) -> atomic<delta<U>> => kept<atomic<delta<U>>>(q)\n",
+        )
+    ));
+    assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{shared}{}",
+        "fn placed(q: atomic<Quote>) -> atomic<Quote> => kept(q)\n"
+    ));
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:7:49 type/type.not_ordinary FN-1"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-1a: each ordinary position holds, whatever type it stands in: a
+/// set's element, a dictionary's key, a result, a `const fn`'s input, and a
+/// struct's argument where a field has the parameter outside a `delta`.
+#[test]
+fn no_position_hides_an_atomic() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Both<T> { value: T\n    change: delta<T> }\n",
+        "struct Only<T> { value: i64\n    change: delta<T> }\n",
+        "struct Hold<T> { both: Both<T> }\n",
+        "struct Tree<T> { value: T\n    next: Tree<T>? }\n",
+        "const fn member<T>(x: set<T>) -> i64 => 1\n",
+        "const fn key<K>(x: dict<K, i64>) -> i64 => 1\n",
+        "const fn success<T>(x: result<T, error>) -> i64 => 1\n",
+        "const fn input<T>(x: const fn(T) -> i64) -> i64 => 1\n",
+        "const fn both<T>(x: Both<T>?) -> i64 => 1\n",
+        "const fn only<T>(x: Only<T>?) -> i64 => 1\n",
+        "const fn hold<T>(x: Hold<T>?) -> i64 => 1\n",
+        "const fn tree<T>(x: Tree<T>?) -> i64 => 1\n",
+        "fn good() -> i64 => only<atomic<Quote>>(null)\n",
+        "fn a() -> i64 => member<atomic<Quote>>({,})\n",
+        "fn b() -> i64 => key<atomic<Quote>>({:})\n",
+        "fn c() -> i64 => success<atomic<Quote>>(err(error(message: \"e\")))\n",
+        "fn d() -> i64 => input<atomic<Quote>>(fn(v) => 1)\n",
+        "fn e() -> i64 => both<atomic<Quote>>(null)\n",
+        "fn f() -> i64 => hold<atomic<Quote>>(null)\n",
+        "fn g() -> i64 => tree<list<atomic<Quote>>>(null)\n",
+    ));
+    let lines = [19, 20, 21, 22, 23, 24, 25];
+    assert_eq!(
+        checked.summary(),
+        lines.map(|line| format!("m.hgl:{line}:18 type/type.not_ordinary FN-1")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13a: an equality carries a type's evidence from one parameter to the
+/// other, in either order. TYPE-18: a value may itself be a type, so an
+/// equality with one does not make a default's parameter conflict.
+#[test]
+fn an_equality_carries_the_kind_of_a_parameter() {
+    let checked = module(concat!(
+        "const fn same<T, U>(x: T) -> bool requires U == T => true\n",
+        "const fn chain<A, B, C>(xs: list<i64, C>) -> bool\n",
+        "    requires A == B && B in {i64} && C == A => true\n",
+        "const fn held<U>(x: Type = U) -> i64 requires U == i64 => 1\n",
+        "const fn a() -> bool => same<i64, i64>(1)\n",
+        "const fn b() -> bool => same<i64, 1>(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:38 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:35 type/generic.argument_kind GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}

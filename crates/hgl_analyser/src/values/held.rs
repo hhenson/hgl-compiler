@@ -12,8 +12,9 @@ use crate::types::{
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use super::fit::{nullable, window_value};
+use super::fit::{nullable, whole, window_value};
 use crate::program::Program;
+use crate::type_facts::mentions_any;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -46,6 +47,52 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
         Cow::Owned(places.value(ty))
     } else {
         Cow::Borrowed(ty)
+    }
+}
+
+/// GEN-1a, TYPE-12: true where `ty` has an `atomic` in an ordinary position
+/// of its own: at any depth, but inside a `delta`, which asks what TYPE-16
+/// asks. A struct's argument stands where its fields have the parameter.
+///
+/// An `atomic<U>` that may yet be a U, as `atomic<U?>` is for an `i64`
+/// (TYPE-9), is not told while U is not known.
+pub(super) fn atomic_in_ordinary(program: &Program, ty: &Type) -> bool {
+    ty.any_part_within(
+        &|part| match part {
+            Type::Atomic(payload) => stays_atomic(payload),
+            Type::Named { arguments, .. } => {
+                let struct_ = declared(program, part);
+                arguments.iter().enumerate().any(|(index, argument)| {
+                    let Argument::Type(given) = argument else {
+                        return false;
+                    };
+                    atomic_in_ordinary(program, given)
+                        && struct_.is_none_or(|(id, read)| {
+                            parameter_of(&read.generics, arguments.len(), index).is_none_or(
+                                |parameter| has_outside_a_delta(program, (id, parameter)),
+                            )
+                        })
+                })
+            }
+            _ => false,
+        },
+        &|_| false,
+        &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
+    )
+}
+
+/// True where `atomic<payload>` is an `atomic` whatever the generic
+/// parameters in it stand for ([`Type::atomic`]).
+fn stays_atomic(payload: &Type) -> bool {
+    match payload {
+        Type::Nullable(inner) => stays_atomic(inner),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. }
+        | Type::Named { .. } => true,
+        Type::Delta(of) => !mentions_any(of) && whole(of),
+        _ => false,
     }
 }
 
@@ -154,9 +201,21 @@ fn parameter_of(generics: &[GenericParameter], count: usize, index: usize) -> Op
 /// True where a field of a struct has the struct's parameter inside a
 /// `delta`: its own, or that of a generic struct the field is given the
 /// parameter for. `asked` names the struct and the parameter's position.
+fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
+    has_parameter(program, asked, true)
+}
+
+/// True where a field of a struct has the struct's parameter outside every
+/// `delta`, as [`in_a_delta`] says where one has it inside.
+fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
+    has_parameter(program, asked, false)
+}
+
+/// Whether a struct's fields have its parameter inside a `delta`, or, with
+/// `inside` false, outside one.
 ///
 /// A struct may hold itself (TYPE-6), so each parameter is looked at once.
-fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
+fn has_parameter(program: &Program, asked: (Id, usize), inside: bool) -> bool {
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let seen = RefCell::new(vec![asked]);
@@ -170,20 +229,16 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
             continue;
         };
         let at = read.generics[parameter].at;
-        let names = |ty: &Type| {
-            ty.any_part(
-                &|part| match part {
-                    Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => {
-                        *named == at
-                    }
-                    _ => false,
-                },
-                &|_| false,
-            )
+        let named = |part: &Type| match part {
+            Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => {
+                *named == at
+            }
+            _ => false,
         };
-        let inside = |part: &Type| {
+        let names = |ty: &Type| ty.any_part(&named, &|_| false);
+        let found = |part: &Type| {
             if let Type::Delta(of) = part {
-                return names(of);
+                return inside && names(of);
             }
             if let Some((id, read)) = declared(program, part)
                 && let Type::Named { arguments, .. } = part
@@ -198,12 +253,17 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                     }
                 }
             }
-            false
+            !inside && named(part)
+        };
+        // Outside a `delta`, a struct's argument is where that struct's own
+        // fields have it, and is looked at there.
+        let enter = |part: &Type| {
+            inside || !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
         };
         if read
             .members
             .iter()
-            .any(|member| member.ty.any_part(&inside, &|_| false))
+            .any(|member| member.ty.any_part_within(&found, &|_| false, &enter))
         {
             return true;
         }

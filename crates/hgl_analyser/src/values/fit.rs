@@ -429,7 +429,10 @@ impl<'a> Typer<'a> {
     /// value "given to a lifted helper (FN-12), is a `list<V>` of the
     /// values held". So what a window says of the parameter it is given
     /// is that list, whatever the parameter's pattern: the `T` of
-    /// `list<T>` is V, and a bare `T` is `list<V>`.
+    /// `list<T>` is V, and a bare `T` is `list<V>`. An `atomic<S>` says S in
+    /// the same way, at any depth but in a `delta` (GEN-5d, FN-6, TYPE-9):
+    /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
+    /// `Order`.
     pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
         if takes != Takes::Parameters || !self.composes(value) {
             return value.ty.clone();
@@ -437,6 +440,9 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         if listed && matches!(given, Type::RollingWindow { .. }) {
             return window_value(given);
+        }
+        if listed {
+            return ordinary_place(self.env.program, given).into_owned();
         }
         given.clone()
     }
@@ -467,7 +473,7 @@ impl<'a> Typer<'a> {
     }
 
     /// True where `value`, given to a parameter of type `ty`, is an
-    /// atomic whose complete ordinary payload the parameter takes
+    /// atomic, or holds one at some depth, whose complete ordinary payload the parameter takes
     /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
     /// and "an atomic payload is an ordinary value type"). The argument
     /// stays the atomic: in composition a lifted value helper (FN-12)
@@ -482,8 +488,11 @@ impl<'a> Typer<'a> {
     ) -> bool {
         takes == Takes::Parameters
             && listed
-            && matches!(value.ty.omission_removed(), Type::Atomic(payload)
-                if self.admits(ty, payload))
+            && match ordinary_place(self.env.program, value.ty.omission_removed()) {
+                // GEN-5d: the atomics stand at any depth but in a `delta`.
+                Cow::Owned(payload) => self.admits(ty, &payload),
+                Cow::Borrowed(_) => false,
+            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`

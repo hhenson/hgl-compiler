@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
-use super::fit::{not_null, open, placed, whole};
+use super::fit::{not_null, nullable, open, placed, whole};
 use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
@@ -4313,40 +4313,41 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
 /// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 /// What this says is held to the place when the value is read again there.
 fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    // The entries are of one type, and the first that is itself written out
-    // says which collection each of them is.
-    let written = |entry: &&Expr| {
-        matches!(
-            entry.kind,
-            hir::ExprKind::Sequence(_) | hir::ExprKind::Pairs(_) | hir::ExprKind::Tuple(_)
-        )
-    };
-    let each = |pattern: &Type, entry: Option<&Expr>, ty: Type| match entry {
-        Some(entry) => collected(pattern, entry, ty),
-        None => ty,
-    };
+    // The entries are of one type, as an `if`'s branches are, and the first
+    // that is written out as another collection says which each of them is.
+    fn each<'e>(pattern: &Type, mut entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
+        if !pattern.any_part(&selects, &|_| false) {
+            return ty;
+        }
+        entries
+            .find_map(|entry| {
+                let entry = collected(pattern, entry, ty.clone());
+                (entry != ty).then_some(entry)
+            })
+            .unwrap_or(ty)
+    }
     let dictionary = |key: Type, value: Type| Type::Dict {
         key: Box::new(key),
         value: Box::new(value),
     };
     match (pattern, &value.kind, actual) {
+        // TYPE-14: a `null` among the entries or the branches makes their
+        // type nullable, and says nothing of the collection.
+        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
         (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
         (
             Type::Set(pattern),
             hir::ExprKind::Sequence(entries),
             Type::List { element, .. } | Type::Set(element),
-        ) => Type::Set(Box::new(each(
-            pattern,
-            entries.iter().find(written),
-            *element,
-        ))),
+        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
         (
             Type::List {
                 element: pattern, ..
             },
             hir::ExprKind::Sequence(entries),
             Type::List { element, size },
-        ) => Type::list(each(pattern, entries.iter().find(written), *element), size),
+        ) => Type::list(each(pattern, entries.iter(), *element), size),
         // Pairs are read as a list's abbreviated tuples.
         (
             Type::Dict { key, value },
@@ -4355,8 +4356,8 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
         ) => match *element {
             Type::Tuple(sides) if sides.len() == 2 => {
                 let pair = |side: usize| {
-                    entries.iter().find_map(|entry| match &entry.kind {
-                        hir::ExprKind::Tuple(sides) => sides.get(side).filter(written),
+                    entries.iter().filter_map(move |entry| match &entry.kind {
+                        hir::ExprKind::Tuple(sides) => sides.get(side),
                         _ => None,
                     })
                 };
@@ -4374,16 +4375,8 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
                 value: second,
             },
         ) => dictionary(
-            each(
-                key,
-                entries.iter().map(|(key, _)| key).find(written),
-                *first,
-            ),
-            each(
-                value,
-                entries.iter().map(|(_, value)| value).find(written),
-                *second,
-            ),
+            each(key, entries.iter().map(|(key, _)| key), *first),
+            each(value, entries.iter().map(|(_, value)| value), *second),
         ),
         // CTRL-10: a block is its value, and an `if` its branches.
         (
@@ -4392,8 +4385,18 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
                 value: Some(value), ..
             },
             actual,
-        )
-        | (_, hir::ExprKind::If { then: value, .. }, actual) => collected(pattern, value, actual),
+        ) => collected(pattern, value, actual),
+        (
+            _,
+            hir::ExprKind::If {
+                then, otherwise, ..
+            },
+            actual,
+        ) => each(
+            pattern,
+            std::iter::once(&**then).chain(otherwise.as_deref()),
+            actual,
+        ),
         (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
             if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
         {

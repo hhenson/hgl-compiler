@@ -7,7 +7,7 @@
 
 use super::arguments::applies;
 use super::held::holds_trace;
-use super::held::ordinary_place;
+use super::held::{atomic_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
@@ -2258,28 +2258,17 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
-            // TYPE-9: the `atomic<T>` of a caller's own parameter is a T
-            // where that is a type without children.
-            let atomic = |part: &Type| {
-                matches!(part, Type::Atomic(of)
-                    if !matches!(**of, Type::Parameter { .. } | Type::Unknown))
-            };
-            let stands = positions
+            let unfit = positions
                 .iter()
-                .filter(|position| mentions(position, &[generic.at]));
-            let unfit = if ty.any_part(&window, &|_| false) {
-                stands.count() > 0
-            } else if ty.any_part(&atomic, &|_| false) {
-                // A `delta<T>`, a struct's field among them, takes the
-                // `atomic` that no ordinary value holds.
-                stands.into_iter().any(|position| {
-                    let given =
-                        substitute_within(position, &[(generic.at, &Argument::Type(ty.clone()))]);
-                    *ordinary_place(self.env.program, &given) != given
-                })
-            } else {
-                false
-            };
+                .filter(|position| mentions(position, &[generic.at]))
+                .any(|position| {
+                    let given = Argument::Type(ty.clone());
+                    ty.any_part(&window, &|_| false)
+                        || atomic_in_ordinary(
+                            self.env.program,
+                            &substitute_within(position, &[(generic.at, &given)]),
+                        )
+                });
             if !unfit {
                 continue;
             }
