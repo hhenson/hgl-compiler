@@ -3836,33 +3836,6 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// Every combination of the members of `memberships`, one member for
-/// each generic parameter, each as an instance would give the
-/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
-/// `(f64, str)`. None where there is no membership.
-pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
-    if memberships.is_empty() {
-        return Vec::new();
-    }
-    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
-    for (at, members) in memberships {
-        let mut next = Vec::new();
-        for combination in &all {
-            for member in members {
-                let mut more = combination.clone();
-                more.push((at.clone(), member.clone()));
-                next.push(more);
-                // Past the bound on instances there are too many to try.
-                if next.len() > crate::INSTANCES {
-                    return next;
-                }
-            }
-        }
-        all = next;
-    }
-    all
-}
-
 /// What a call selected for each instance ([`Selecting`]) selects in one
 /// instance ([`Typer::select_at_instance`]).
 pub(super) enum AtInstance<'a> {
