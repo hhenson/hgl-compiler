@@ -206,8 +206,6 @@ pub(crate) struct Deferred {
     by_declaration: HashMap<OwnerId, Vec<Obligation>>,
     /// Each declaration's obligations, read once ([`Program::obligations`](crate::Program::obligations)).
     read: HashMap<OwnerId, Arc<Vec<Obligation>>>,
-    /// Total number of deferred obligations recorded across all declarations.
-    total: usize,
 }
 
 impl Deferred {
@@ -220,14 +218,8 @@ impl Deferred {
             .any(|old| old.origin == obligation.origin && old.entry == obligation.entry)
         {
             uses.push(obligation);
-            self.total += 1;
             self.read.remove(&declaration);
         }
-    }
-
-    /// Total number of deferred obligations recorded so far.
-    pub(crate) fn total(&self) -> usize {
-        self.total
     }
 
     /// The uses `declaration` deferred, in the order recorded.
@@ -247,12 +239,6 @@ impl Deferred {
 }
 
 impl crate::Program {
-    /// Total number of deferred instance obligations recorded across all
-    /// declarations (GEN-7).
-    pub(crate) fn deferred_uses_count(&self) -> usize {
-        self.deferred_uses.borrow().total()
-    }
-
     /// Records that the declaration written at `declaration` left `use_`
     /// to each of its instances (GEN-7). A typer that reads a body where
     /// it is declared calls this in place of a check a provisional type
@@ -792,48 +778,6 @@ pub(crate) struct ReadInputs {
     /// included: a walk that makes the instance ends there (GEN-13).
     /// Lowering, which needs only `limit`, still writes the call.
     pub(crate) outgrown: bool,
-}
-
-/// Cache key for a concrete, context-independent operator requirement check
-/// (FMT-5, GEN-5, GEN-16): the operator, whether temporal candidates are in
-/// view, the test/application visibility scope, and the canonical operand and
-/// result types.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct RequirementCacheKey {
-    pub(crate) operator: (usize, usize),
-    pub(crate) temporal: bool,
-    pub(crate) test_candidates: Option<crate::TestCandidateScope>,
-    pub(crate) operands: Vec<String>,
-    pub(crate) result: Option<String>,
-}
-
-/// Cached concrete requirement outcome together with the recursion bounds
-/// needed to reuse it soundly under enclosing requirement tests (GEN-10,
-/// GEN-13, GEN-16).
-#[derive(Debug, Clone)]
-pub(crate) struct CachedRequirement {
-    /// The proved candidate selection or rejection.
-    pub(crate) answer: CachedRequirementAnswer,
-    /// Maximum structural type depth among sub-requirements tested strictly
-    /// inside this proof (`None` if no sub-requirement was tested).
-    pub(crate) max_inner_depth: Option<usize>,
-    /// Maximum additional `under_test` depth used by this proof for each
-    /// operator `(module, declaration)`, including the cached operator itself.
-    pub(crate) sub_ops: Vec<((usize, usize), usize)>,
-}
-
-/// Cached concrete answer for [`RequirementCacheKey`].
-#[derive(Debug, Clone)]
-pub(crate) enum CachedRequirementAnswer {
-    /// No single most-specific candidate took the concrete types.
-    Unmet,
-    /// One most-specific candidate answered the concrete requirement.
-    Selected {
-        module: usize,
-        declaration: usize,
-        generics: Vec<Argument>,
-        type_packs: Vec<crate::hir::TypePackArgument>,
-    },
 }
 
 impl Program {

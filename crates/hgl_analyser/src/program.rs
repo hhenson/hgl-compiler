@@ -212,15 +212,6 @@ pub struct Program {
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
     pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
-    /// Concrete, cycle-free value-operator requirement answers reused across
-    /// calls and generic instances once their proof is complete (FMT-5, GEN-5,
-    /// GEN-16). A `RefCell` lets the typer cache pure facts behind `&Program`.
-    pub(crate) requirement_answers: std::cell::RefCell<
-        HashMap<
-            crate::program_tables::RequirementCacheKey,
-            crate::program_tables::CachedRequirement,
-        >,
-    >,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -363,31 +354,6 @@ impl Program {
     /// test has a candidate of ([`Program::private_operator_uses`]).
     pub(crate) fn record_private_operator_use(&self, caller: &Declaration) {
         self.private_operator_uses.borrow_mut().extend(caller.owner);
-    }
-
-    /// Returns a cached concrete requirement answer, if already proved
-    /// ([`Program::requirement_answers`]).
-    pub(crate) fn cached_requirement_answer(
-        &self,
-        key: &crate::program_tables::RequirementCacheKey,
-    ) -> Option<crate::program_tables::CachedRequirement> {
-        self.requirement_answers.borrow().get(key).cloned()
-    }
-
-    /// Records a concrete, context-independent requirement answer for reuse
-    /// ([`Program::requirement_answers`]).
-    pub(crate) fn cache_requirement_answer(
-        &self,
-        key: crate::program_tables::RequirementCacheKey,
-        answer: crate::program_tables::CachedRequirement,
-    ) {
-        self.requirement_answers.borrow_mut().insert(key, answer);
-    }
-
-    /// Clears cached concrete requirement answers between typing phases
-    /// ([`Program::requirement_answers`]).
-    pub(crate) fn clear_requirement_answers(&self) {
-        self.requirement_answers.borrow_mut().clear();
     }
 
     /// Drops the parts reported after the first `mark`

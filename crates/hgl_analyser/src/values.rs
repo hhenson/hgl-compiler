@@ -318,9 +318,6 @@ pub(crate) fn check(
         program.modules[index].constants = constants;
         program.modules[index].direct_anonymous = direct.into_inner();
     }
-    // Every module constant is now typed; drop any concrete requirement
-    // answers cached before constant evaluation completed.
-    program.clear_requirement_answers();
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
         let (written, calls) = tables(module);

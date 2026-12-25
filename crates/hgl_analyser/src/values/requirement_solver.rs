@@ -398,114 +398,6 @@ pub(in crate::values) struct SolverSnapshot {
     flip_run: Option<(usize, u64)>,
 }
 
-/// Tracks the shallowest active frame matched by `repeat` or `known_answer`,
-/// the maximum structural type depth of inner requirements, and per-operator
-/// additional recursion depths within the current requirement proof (FMT-5,
-/// GEN-10, GEN-13, GEN-16).
-#[derive(Clone)]
-#[cfg_attr(debug_assertions, derive(Debug))]
-struct ProofMetrics {
-    under_test_hit: usize,
-    testing_hit: usize,
-    max_inner_depth: Option<usize>,
-    /// Extra `under_test` depth used by this proof per operator.
-    sub_ops: Vec<((usize, usize), usize)>,
-}
-
-impl Default for ProofMetrics {
-    fn default() -> Self {
-        Self {
-            under_test_hit: usize::MAX,
-            testing_hit: usize::MAX,
-            max_inner_depth: None,
-            sub_ops: Vec::new(),
-        }
-    }
-}
-
-impl PartialEq for ProofMetrics {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-/// Saved proof-metrics scope for one requirement check.
-pub(super) struct ProofScope {
-    prev: ProofMetrics,
-    entry_under_test: usize,
-    entry_testing: usize,
-    entry_depth: usize,
-    operator: OperatorRef,
-}
-
-/// Summary of one completed requirement proof for caching.
-pub(super) struct ProofSummary {
-    pub(super) depended_on_outer: bool,
-    pub(super) max_inner_depth: Option<usize>,
-    pub(super) sub_ops: Vec<((usize, usize), usize)>,
-}
-
-/// Structural nesting depth of `ty`, used as a sound lower bound to rule out
-/// equality with shallower sub-requirements (GEN-10, GEN-16). Single-child
-/// wrappers peel iteratively so deeply nested lists use O(1) stack space.
-pub(super) fn type_depth(mut ty: &Type) -> usize {
-    let mut depth = 0usize;
-    loop {
-        match ty {
-            Type::List { element, .. }
-            | Type::Set(element)
-            | Type::Nullable(element)
-            | Type::Endpoint(element)
-            | Type::Atomic(element)
-            | Type::Delta(element)
-            | Type::StripNull(element)
-            | Type::RollingWindow { value: element, .. } => {
-                depth += 1;
-                ty = element;
-            }
-            Type::Dict { key, value } => {
-                return depth + 1 + type_depth(key).max(type_depth(value));
-            }
-            Type::Result { value, error } => {
-                return depth + 1 + type_depth(value).max(type_depth(error));
-            }
-            Type::Tuple(elements) => {
-                return depth + 1 + elements.iter().map(type_depth).max().unwrap_or(0);
-            }
-            Type::Named { arguments, .. } => {
-                return depth
-                    + 1
-                    + arguments
-                        .iter()
-                        .filter_map(|arg| match arg {
-                            Argument::Type(ty) => Some(type_depth(ty)),
-                            Argument::Constant(_) | Argument::NoResult => None,
-                        })
-                        .max()
-                        .unwrap_or(0);
-            }
-            _ => return depth + 1,
-        }
-    }
-}
-
-/// Maximum structural type depth across a requirement's operands and result.
-pub(super) fn requirement_type_depth(operands: &[Type], result: Option<&Type>) -> usize {
-    operands
-        .iter()
-        .chain(result)
-        .map(type_depth)
-        .max()
-        .unwrap_or(0)
-}
-
-fn record_op_depth(ops: &mut Vec<((usize, usize), usize)>, op: (usize, usize), depth: usize) {
-    match ops.iter_mut().find(|(existing, _)| *existing == op) {
-        Some((_, current)) => *current = (*current).max(depth),
-        None => ops.push((op, depth)),
-    }
-}
-
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
 #[derive(Default)]
@@ -532,12 +424,6 @@ pub(in crate::values) struct Solver {
     /// What the readings being kept have read of the tests that stood
     /// where each began (`super::readings`, #1039).
     observers: Observers,
-    /// Structural type depth of each entry in `under_test`.
-    under_test_depths: Vec<usize>,
-    /// Structural type depth of each entry in `requirements_testing`.
-    testing_depths: Vec<usize>,
-    /// Active proof metrics for cross-call concrete requirement caching.
-    proof_metrics: ProofMetrics,
     /// O(1) rollback fingerprints maintained in debug builds.
     #[cfg(debug_assertions)]
     under_test_track: StackTrack,
@@ -973,151 +859,6 @@ impl Solver {
         }
     }
 
-    /// Notes a program-level cached requirement hit for any active
-    /// memoised-reading observers and propagates its depth metrics to the
-    /// enclosing requirement proof.
-    pub(super) fn note_cached_hit(
-        &mut self,
-        hit_depth: usize,
-        max_inner_depth: Option<usize>,
-        sub_ops: &[((usize, usize), usize)],
-    ) {
-        for observed in &mut self.observers.stack {
-            observed.found_below = true;
-        }
-        let propagated_depth = max_inner_depth.map_or(hit_depth, |inner| inner.max(hit_depth));
-        self.proof_metrics.max_inner_depth = Some(
-            self.proof_metrics
-                .max_inner_depth
-                .map_or(propagated_depth, |cur| cur.max(propagated_depth)),
-        );
-        for &(op, extra) in sub_ops {
-            record_op_depth(&mut self.proof_metrics.sub_ops, op, extra);
-        }
-    }
-
-    /// Number of recorded flip repeats on the current root.
-    pub(super) fn flip_records_len(&self) -> usize {
-        self.progress.flip_records.len()
-    }
-
-    /// Number of recorded left-out repeats on the current root.
-    pub(super) fn left_out_len(&self) -> usize {
-        self.progress.left_out.len()
-    }
-
-    /// True when a cached concrete proof with `max_inner_depth` and `sub_ops`
-    /// can be reused soundly under the current active requirement stacks:
-    /// every operator stays within [`REQUIRING`] (GEN-13) and no enclosing
-    /// active frame can match any sub-requirement tested inside the proof
-    /// (GEN-10, GEN-16).
-    pub(super) fn can_reuse_cached(
-        &self,
-        key: Option<&Tested>,
-        max_inner_depth: Option<usize>,
-        sub_ops: &[((usize, usize), usize)],
-    ) -> bool {
-        for &((module, declaration), extra) in sub_ops {
-            let op = OperatorRef {
-                module,
-                declaration,
-            };
-            let active = self
-                .under_test
-                .iter()
-                .filter(|(tested, ..)| *tested == op)
-                .count();
-            if active + extra > REQUIRING {
-                return false;
-            }
-        }
-        let Some(max_inner) = max_inner_depth else {
-            return true;
-        };
-        let safe_frame = |op: OperatorRef, depth: usize| {
-            let id = (op.module, op.declaration);
-            depth > max_inner || !sub_ops.iter().any(|(sub, _)| *sub == id)
-        };
-        if !self
-            .under_test
-            .iter()
-            .zip(&self.under_test_depths)
-            .all(|((op, ..), &depth)| safe_frame(*op, depth))
-        {
-            return false;
-        }
-        let skip_last = self
-            .requirements_testing
-            .last()
-            .zip(key)
-            .is_some_and(|(last, key)| last.matches_key(key));
-        let check_len = self
-            .requirements_testing
-            .len()
-            .saturating_sub(usize::from(skip_last));
-        self.requirements_testing[..check_len]
-            .iter()
-            .zip(&self.testing_depths[..check_len])
-            .all(|(frame, &depth)| safe_frame(frame.operator, depth))
-    }
-
-    /// Starts tracking outer-frame hits and inner recursion depths for one
-    /// requirement check.
-    pub(super) fn begin_proof_scope(
-        &mut self,
-        operator: OperatorRef,
-        entry_depth: usize,
-    ) -> ProofScope {
-        let prev = std::mem::take(&mut self.proof_metrics);
-        ProofScope {
-            prev,
-            entry_under_test: self.under_test.len(),
-            entry_testing: self.requirements_testing.len(),
-            entry_depth,
-            operator,
-        }
-    }
-
-    /// Ends the scope started by [`Solver::begin_proof_scope`], propagating
-    /// its hits and depths into the enclosing proof scope.
-    pub(super) fn end_proof_scope(&mut self, scope: ProofScope) -> ProofSummary {
-        let mut inner = std::mem::replace(&mut self.proof_metrics, scope.prev);
-        let op_id = (scope.operator.module, scope.operator.declaration);
-        // Include this requirement's own level for `scope.operator`: children
-        // already counted themselves, so adding 1 yields the exact per-operator
-        // recursion depth of this proof (GEN-13).
-        let own_depth = inner
-            .sub_ops
-            .iter()
-            .find(|(op, _)| *op == op_id)
-            .map_or(0, |&(_, depth)| depth)
-            + 1;
-        record_op_depth(&mut inner.sub_ops, op_id, own_depth);
-
-        let depended_on_outer = inner.under_test_hit < scope.entry_under_test
-            || inner.testing_hit < scope.entry_testing;
-
-        self.proof_metrics.under_test_hit =
-            self.proof_metrics.under_test_hit.min(inner.under_test_hit);
-        self.proof_metrics.testing_hit = self.proof_metrics.testing_hit.min(inner.testing_hit);
-        let propagated_depth = inner
-            .max_inner_depth
-            .map_or(scope.entry_depth, |d| d.max(scope.entry_depth));
-        self.proof_metrics.max_inner_depth = Some(
-            self.proof_metrics
-                .max_inner_depth
-                .map_or(propagated_depth, |cur| cur.max(propagated_depth)),
-        );
-        for &(op, depth) in &inner.sub_ops {
-            record_op_depth(&mut self.proof_metrics.sub_ops, op, depth);
-        }
-        ProofSummary {
-            depended_on_outer,
-            max_inner_depth: inner.max_inner_depth,
-            sub_ops: inner.sub_ops,
-        }
-    }
-
     /// A standalone check starts with no earlier candidate rejections (GEN-16).
     pub(super) fn clear_idle_rejections(&mut self) {
         if self.requirements_testing.is_empty() && !self.progress.left_out.is_empty() {
@@ -1198,15 +939,6 @@ impl Testing {
             self.result.clone(),
             self.asking.clone(),
         )
-    }
-
-    /// True when this step stands for the same requirement as `key`, without
-    /// cloning.
-    pub(super) fn matches_key(&self, (operator, operands, result, asking): &Tested) -> bool {
-        self.operator == *operator
-            && self.operands == *operands
-            && self.result == *result
-            && self.asking == *asking
     }
 }
 
@@ -1332,7 +1064,6 @@ pub(super) struct ReplayPlan {
 impl Solver {
     /// Adds the named requirement a call or another requirement is testing (GEN-16).
     pub(super) fn push_test(&mut self, test: Testing) -> AdmissionFrame {
-        let depth = requirement_type_depth(&test.operands, test.result.as_ref());
         #[cfg(debug_assertions)]
         {
             let index = self.requirements_testing.len();
@@ -1340,14 +1071,12 @@ impl Solver {
             self.candidate_hash ^= mix_candidate(index, test.candidate);
         }
         self.requirements_testing.push(test);
-        self.testing_depths.push(depth);
         self.admission_frame().expect("just pushed a test")
     }
 
     /// Ends the current named-requirement test.
     pub(super) fn pop_test(&mut self) {
         if let Some(popped) = self.requirements_testing.pop() {
-            self.testing_depths.pop();
             #[cfg(debug_assertions)]
             {
                 let index = self.requirements_testing.len();
@@ -1437,9 +1166,7 @@ impl Solver {
 
     /// Remembers a requirement whose candidate's own requirements are being read.
     pub(super) fn push_key(&mut self, key: Tested) {
-        let depth = requirement_type_depth(&key.1, key.2.as_ref());
         self.under_test.push(key);
-        self.under_test_depths.push(depth);
         #[cfg(debug_assertions)]
         self.under_test_track.push();
     }
@@ -1447,7 +1174,6 @@ impl Solver {
     /// Ends the current requirement's candidate check.
     pub(super) fn pop_key(&mut self) {
         if self.under_test.pop().is_some() {
-            self.under_test_depths.pop();
             #[cfg(debug_assertions)]
             self.under_test_track.pop();
         }
@@ -1581,7 +1307,6 @@ impl Solver {
             self.note_testing(testing, found);
         }
         let earlier = found?;
-        self.proof_metrics.testing_hit = self.proof_metrics.testing_hit.min(earlier);
         // The steps of the cycle: those tested after the test it comes
         // back to, and the repeat itself. GEN-16 reads a `!` that any
         // of them stands under: from the repeated candidate's `requires`
@@ -1688,8 +1413,7 @@ impl Solver {
         if !self.observers.stack.is_empty() {
             self.note_under_test(key);
         }
-        if let Some(earlier) = self.under_test.iter().position(|tested| tested == key) {
-            self.proof_metrics.under_test_hit = self.proof_metrics.under_test_hit.min(earlier);
+        if self.under_test.contains(key) {
             return Some(Some(Answered::Unmet));
         }
         // GEN-13: types that differ at each step, a list in a list,
@@ -1986,41 +1710,6 @@ mod tests {
 
         solver.end_admission(admission);
         solver.pop_test();
-    }
-
-    // FMT-5, GEN-13, GEN-16: cached concrete proofs are reused only when active
-    // operator counts stay within `REQUIRING` and no active enclosing frame can
-    // match a shallower sub-requirement tested inside the proof.
-    #[test]
-    fn cached_reuse_respects_depth_and_requiring_bounds() {
-        let mut solver = Solver::default();
-        let list_type = |depth: usize| {
-            let mut ty = Type::Scalar(crate::Scalar::I64);
-            for _ in 0..depth {
-                ty = Type::List {
-                    element: Box::new(ty),
-                    size: None,
-                };
-            }
-            ty
-        };
-        let mut outer = testing(1);
-        outer.operands = vec![list_type(5)];
-        solver.push_test(outer);
-
-        let sub_ops = vec![((0, 0), 5), ((0, 1), 4)];
-        // Every inner requirement had depth <= 4, strictly below the outer
-        // frame's depth (6), so no cycle can reach the outer frame.
-        assert!(solver.can_reuse_cached(None, Some(4), &sub_ops));
-        // An inner requirement reaching depth 6 could match the outer frame.
-        assert!(!solver.can_reuse_cached(None, Some(6), &sub_ops));
-        // GEN-13: deny reuse once active + extra exceeds `REQUIRING`.
-        for _ in 0..(REQUIRING - 5) {
-            solver.push_key(key(0));
-        }
-        assert!(solver.can_reuse_cached(None, None, &sub_ops));
-        solver.push_key(key(0));
-        assert!(!solver.can_reuse_cached(None, None, &sub_ops));
     }
 
     // GEN-13, GEN-16: verify the stamp-based rollback snapshot catches every

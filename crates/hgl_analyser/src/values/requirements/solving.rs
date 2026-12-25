@@ -5,8 +5,8 @@ use super::*;
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
-    AdmissionFrame, Answered, CycleMark, ProofScope, REQUIRING, ReplayVerdict, SpecRoot, Step,
-    Tested, Testing, Unjudged, type_depth,
+    AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
+    Unjudged,
 };
 
 /// How near the end of its stack a thread may be before a requirement's
@@ -1522,7 +1522,6 @@ impl<'a> Typer<'a> {
         // candidate, whatever body names the declaration.
         // A `var` mark drops none (condition 3): what a body gives it is
         // judged against the candidate its instance selects (GEN-16g).
-        let private_before = self.selection.saw_private_candidates();
         let candidates = self.requirement_candidates(operator, asking.temporal);
         if unreadable(public, &candidates) {
             self.solver.note_misdeclared();
@@ -1556,34 +1555,6 @@ impl<'a> Typer<'a> {
             self.nullable_ties.kept(key.as_ref());
             return answer;
         }
-        // FMT-5, GEN-5, GEN-16: reuse a previously proved concrete,
-        // context-independent value-operator requirement answer whenever
-        // active recursion depths stay within GEN-13 and no enclosing active
-        // frame can be reached by the proof (#2406).
-        let entry_depth = operands
-            .iter()
-            .map(|(_, ty)| type_depth(ty))
-            .chain(asked.as_ref().map(type_depth))
-            .max()
-            .unwrap_or(0);
-        let cache_key = if !negated && self.selection.saw_private_candidates() == private_before {
-            stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                self.concrete_cache_key(operator, asking, &operands, asked.as_ref(), generic)
-            })
-        } else {
-            None
-        };
-        if let Some(cache_key) = cache_key.as_ref()
-            && let Some(cached) = program.cached_requirement_answer(cache_key)
-            && self
-                .solver
-                .can_reuse_cached(key.as_ref(), cached.max_inner_depth, &cached.sub_ops)
-        {
-            self.solver
-                .note_cached_hit(entry_depth, cached.max_inner_depth, &cached.sub_ops);
-            return Some(restore_cached_answer(cached.answer, key));
-        }
-        let cache_guard = Box::new(self.begin_cache_guard(operator, entry_depth, private_before));
         let cycles_before = self.solver.cycles();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
@@ -1594,7 +1565,7 @@ impl<'a> Typer<'a> {
         .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
-        let mut given: Vec<Given> = match operands
+        let mut given: Vec<Given> = operands
             .into_iter()
             .enumerate()
             .map(|(position, (node, ty))| {
@@ -1608,14 +1579,7 @@ impl<'a> Typer<'a> {
                 };
                 Some(Given::read(position, node, value))
             })
-            .collect::<Option<_>>()
-        {
-            Some(given) => given,
-            None => {
-                self.solver.end_proof_scope(cache_guard.proof);
-                return None;
-            }
-        };
+            .collect::<Option<_>>()?;
         // GEN-16h: the options, as a call that gives them has them.
         given.extend(self.option_arguments(public, operator, &asking.options));
         // A requirement writes no generic argument (GEN-16).
@@ -1682,7 +1646,6 @@ impl<'a> Typer<'a> {
         // GEN-3: a requirement not told for a condition this compiler cannot
         // judge leaves the condition that names it so.
         let unjudged = self.solver.replace_unjudged(earlier);
-        let unjudged_none = unjudged.is_none();
         if untold && let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);
         }
@@ -1715,7 +1678,6 @@ impl<'a> Typer<'a> {
             }
         }
         if untold {
-            self.solver.end_proof_scope(cache_guard.proof);
             return None;
         }
         self.nullable_ties
@@ -1736,12 +1698,6 @@ impl<'a> Typer<'a> {
             }
             _ => Answered::Unmet,
         };
-        self.finish_cache_guard(
-            cache_key,
-            *cache_guard,
-            (unjudged_none, cycles_before, ties_before, provisional),
-            &answered,
-        );
         // The answer stands for this call's other candidates that ask
         // the same requirement; it is not read elsewhere. One that met a
         // cycle is told for none of them (GEN-16e). A provisional one is
@@ -1750,141 +1706,6 @@ impl<'a> Typer<'a> {
             self.solver.cache_answer(key, &answered);
         }
         Some(answered)
-    }
-
-    /// Cache key for a concrete, value-only, context-independent requirement
-    /// check (FMT-5, GEN-5, GEN-16). Returns `None` when any open generic,
-    /// nullable tie, option, temporal candidate, or selection report applies.
-    fn concrete_cache_key(
-        &self,
-        operator: OperatorRef,
-        asking: &Asking,
-        operands: &[(SourceUse, Type)],
-        asked: Option<&Type>,
-        generic: bool,
-    ) -> Option<crate::program_tables::RequirementCacheKey> {
-        if generic
-            || asking.temporal
-            || !asking.options.is_empty()
-            || self.spent
-            || self.rereads == 0
-            || self.modes.trying_member()
-            || self.results.reports().is_some()
-            || self.solver.is_speculating()
-            || !self.nullable_ties.is_unconstrained()
-            || operands.iter().any(|(_, ty)| holds_nullable(ty))
-            || asked.is_some_and(holds_nullable)
-        {
-            return None;
-        }
-        let program = self.env.program;
-        let canonical_operands = operands
-            .iter()
-            .map(|(_, ty)| crate::canonical::canonical(program, ty))
-            .collect::<Option<Vec<_>>>()?;
-        let canonical_result = match asked {
-            Some(ty) => Some(crate::canonical::canonical(program, ty)?),
-            None => None,
-        };
-        Some(crate::program_tables::RequirementCacheKey {
-            operator: (operator.module, operator.declaration),
-            temporal: asking.temporal,
-            test_candidates: self.env.test_candidates,
-            operands: canonical_operands,
-            result: canonical_result,
-        })
-    }
-
-    /// Captures side-effect and recursion counters before proving a candidate
-    /// requirement so only pure, outer-independent outcomes are cached.
-    fn begin_cache_guard(
-        &mut self,
-        operator: OperatorRef,
-        entry_depth: usize,
-        private_before: u32,
-    ) -> ConcreteCacheGuard {
-        let program = self.env.program;
-        ConcreteCacheGuard {
-            proof: self.solver.begin_proof_scope(operator, entry_depth),
-            past_requiring: self.solver.past_requiring(),
-            open_types: self.solver.open_types(),
-            provisional: self.solver.provisional(),
-            misdeclared: self.solver.misdeclared(),
-            flip_records: self.solver.flip_records_len(),
-            left_out: self.solver.left_out_len(),
-            diagnostics: self.results.diagnostics.len(),
-            reported_parts: program.reported_parts.borrow().len(),
-            equalities: program.equalities.borrow().len(),
-            deferred_uses: program.deferred_uses_count(),
-            type_queries: self.type_query_locations.len(),
-            ties_limited: self.nullable_ties.limited(),
-            private_candidates: private_before,
-        }
-    }
-
-    /// Stores `answered` in [`Program::requirement_answers`] when the proof
-    /// depended on no enclosing frame and left no side effect behind.
-    fn finish_cache_guard(
-        &mut self,
-        cache_key: Option<crate::program_tables::RequirementCacheKey>,
-        guard: ConcreteCacheGuard,
-        (unjudged_none, cycles_before, ties_before, provisional): (bool, u32, u32, bool),
-        answered: &Answered,
-    ) {
-        let summary = self.solver.end_proof_scope(guard.proof);
-        let Some(cache_key) = cache_key else {
-            return;
-        };
-        let program = self.env.program;
-        let clean = !summary.depended_on_outer
-            && unjudged_none
-            && !provisional
-            && !self.spent
-            && self.rereads > 0
-            && self.solver.cycles() == cycles_before
-            && self.solver.past_requiring() == guard.past_requiring
-            && self.solver.open_types() == guard.open_types
-            && self.solver.provisional() == guard.provisional
-            && self.solver.misdeclared() == guard.misdeclared
-            && self.solver.flip_records_len() == guard.flip_records
-            && self.solver.left_out_len() == guard.left_out
-            && self.results.diagnostics.len() == guard.diagnostics
-            && program.reported_parts.borrow().len() == guard.reported_parts
-            && program.equalities.borrow().len() == guard.equalities
-            && program.deferred_uses_count() == guard.deferred_uses
-            && self.type_query_locations.len() == guard.type_queries
-            && self.nullable_ties.limited() == guard.ties_limited
-            && self.selection.saw_private_candidates() == guard.private_candidates
-            && self.nullable_ties.count() == ties_before;
-        if !clean {
-            return;
-        }
-        let answer = match answered {
-            Answered::Unmet => Some(crate::program_tables::CachedRequirementAnswer::Unmet),
-            Answered::Selected {
-                module,
-                declaration,
-                generics,
-                type_packs,
-                ..
-            } => Some(crate::program_tables::CachedRequirementAnswer::Selected {
-                module: *module,
-                declaration: *declaration,
-                generics: generics.clone(),
-                type_packs: type_packs.clone(),
-            }),
-            Answered::Stated(_) | Answered::StatedOfMember => None,
-        };
-        if let Some(answer) = answer {
-            program.cache_requirement_answer(
-                cache_key,
-                crate::program_tables::CachedRequirement {
-                    answer,
-                    max_inner_depth: summary.max_inner_depth,
-                    sub_ops: summary.sub_ops,
-                },
-            );
-        }
     }
 
     /// GEN-16: the note naming the cycle for a rejection whose whole
@@ -1969,49 +1790,6 @@ fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> b
         };
         parameter.pack.is_some() || crate::declared::same_type(taken, operand) != Some(false)
     })
-}
-
-/// Counters captured around one concrete requirement check so only proofs
-/// with no outer-frame dependency or side effect are stored in
-/// [`Program::requirement_answers`].
-struct ConcreteCacheGuard {
-    proof: ProofScope,
-    past_requiring: u32,
-    open_types: u32,
-    provisional: u32,
-    misdeclared: u32,
-    flip_records: usize,
-    left_out: usize,
-    diagnostics: usize,
-    reported_parts: usize,
-    equalities: usize,
-    deferred_uses: usize,
-    type_queries: usize,
-    ties_limited: Option<Location>,
-    private_candidates: u32,
-}
-
-/// Converts a cached concrete requirement outcome back into [`Answered`].
-fn restore_cached_answer(
-    cached: crate::program_tables::CachedRequirementAnswer,
-    key: Option<Tested>,
-) -> Answered {
-    match cached {
-        crate::program_tables::CachedRequirementAnswer::Unmet => Answered::Unmet,
-        crate::program_tables::CachedRequirementAnswer::Selected {
-            module,
-            declaration,
-            generics,
-            type_packs,
-        } => Answered::Selected {
-            module,
-            declaration,
-            generics,
-            type_packs,
-            tested: key.map(Box::new),
-            comparison: None,
-        },
-    }
 }
 
 /// GEN-10, GEN-15, GEN-17: the sites of the constraint calls `condition`

@@ -202,3 +202,26 @@ fn write_canonical_argument(
 fn canonical_constant(constant: &Constant) -> Option<String> {
     constant.value.key()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scalar;
+
+    // GEN-13: iterative wrapper peeling keeps canonical formatting O(1) stack
+    // for deeply nested collection types (#2406).
+    #[test]
+    fn canonical_handles_deeply_nested_lists_iteratively() {
+        let program = Program::default();
+        let depth = 200;
+        let mut ty = Type::Scalar(Scalar::I64);
+        for _ in 0..depth {
+            ty = Type::List {
+                element: Box::new(ty),
+                size: None,
+            };
+        }
+        let expected = format!("{}i64{}", "list<".repeat(depth), ">".repeat(depth));
+        assert_eq!(canonical(&program, &ty), Some(expected));
+    }
+}

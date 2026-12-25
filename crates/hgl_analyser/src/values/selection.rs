@@ -54,13 +54,9 @@ pub(super) struct Selector<'a, P> {
     identities: HashMap<&'static str, Option<OperatorRef>>,
     /// The candidates of each operator called so far, by the operator's
     /// module and declaration and whether the temporal ones are among
-    /// them, paired with whether any candidate belongs to an application
-    /// or test (UNIT-14, TST-1). A chain of symbols asks for the same
-    /// operator's at every link.
-    candidates: HashMap<(usize, usize, bool), (Vec<Candidate<'a>>, bool)>,
-    /// Monotonic count of candidate lookups that touched an operator with
-    /// an application or test candidate.
-    saw_private_candidates: u32,
+    /// them. A chain of symbols asks for the same operator's at every
+    /// link.
+    candidates: HashMap<(usize, usize, bool), Vec<Candidate<'a>>>,
 }
 
 /// Observations that a tentative read can undo without copying the caches.
@@ -99,7 +95,6 @@ impl<P> Default for Selector<'_, P> {
             probe_saw_temporal: false,
             identities: HashMap::new(),
             candidates: HashMap::new(),
-            saw_private_candidates: 0,
         }
     }
 }
@@ -175,12 +170,6 @@ impl<'a, P> Selector<'a, P> {
         *found
     }
 
-    /// Count of candidate lookups that observed an application or test
-    /// candidate.
-    pub(in crate::values) fn saw_private_candidates(&self) -> u32 {
-        self.saw_private_candidates
-    }
-
     /// Collect the operator's candidates visible at this call (GEN-5, TST-1),
     /// which `caller` makes.
     pub(super) fn candidates(
@@ -192,14 +181,10 @@ impl<'a, P> Selector<'a, P> {
         test_candidates: Option<crate::TestCandidateScope>,
     ) -> Vec<Candidate<'a>> {
         let key = (operator.module, operator.declaration, all);
-        if let Some((found, has_private)) = self.candidates.get(&key) {
-            if *has_private {
-                self.saw_private_candidates += 1;
-            }
+        if let Some(found) = self.candidates.get(&key) {
             return found.clone();
         }
         let mut candidates = Vec::new();
-        let mut has_private = false;
         for (module, declared) in program.modules.iter().enumerate() {
             for (declaration, candidate) in declared.declarations.iter().enumerate() {
                 // GEN-5: "A call in a value function or a runtime body
@@ -216,7 +201,6 @@ impl<'a, P> Selector<'a, P> {
                 // of its module and to the bodies those tests call.
                 // UNIT-14: an application's is visible to it alone.
                 if admitted && (declared.application || candidate.test_owner.is_some()) {
-                    has_private = true;
                     program.record_private_operator_use(caller);
                 }
                 if !admitted
@@ -229,11 +213,7 @@ impl<'a, P> Selector<'a, P> {
                 }
             }
         }
-        if has_private {
-            self.saw_private_candidates += 1;
-        }
-        self.candidates
-            .insert(key, (candidates.clone(), has_private));
+        self.candidates.insert(key, candidates.clone());
         candidates
     }
 }
