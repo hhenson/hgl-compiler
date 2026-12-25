@@ -68,6 +68,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/members.rs",
     "values/member_captures.rs",
     "values/attribute_reads.rs",
+    "values/member_calls.rs",
     "values/children.rs",
     "values/candidates/sequence_readings.rs",
     // Slice 5 (#1441), C2: calls.
@@ -266,6 +267,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/members.rs", 1),
     ("values/member_captures.rs", 0),
     ("values/attribute_reads.rs", 0),
+    ("values/member_calls.rs", 0),
     ("values/children.rs", 0),
     ("values/candidates/sequence_readings.rs", 0),
     // Slice 5 (#1441), C2: calls.

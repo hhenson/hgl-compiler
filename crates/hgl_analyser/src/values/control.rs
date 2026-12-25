@@ -866,6 +866,7 @@ impl<'a> Typer<'a> {
             && let Some(Detail::Struct(layout)) =
                 self.env.program.modules[*module].details.get(*declaration)
         {
+            let sequence = self.held_sequence(domain.view(), sequence);
             return self.field_loop(node, sequence, &names, &layout.members);
         }
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
@@ -1016,35 +1017,40 @@ impl<'a> Typer<'a> {
 
     /// CTRL-12/15: visit the nominal layout, which has the parents'
     /// fields in order before the struct's own. Each pass has a typed
-    /// field binding and its own lexical block.
+    /// field binding and its own lexical block. `sequence` is `None`
+    /// where nothing is held for the passes (`held_sequence`).
     fn field_loop(
         &mut self,
         node: &SourceUse,
-        sequence: Expr,
+        sequence: Option<Expr>,
         names: &[TokenSite],
         members: &[crate::types::Member],
     ) -> Stmt {
         let at = node.at();
         let body = node.iteration_body();
-        let held = self.flow.locals().len();
-        self.flow.declare_unnamed(Local {
-            name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
-            at: sequence.at,
-            kind: LocalKind::Let,
-            ty: sequence.ty.clone(),
-            category: ValueCategory::Value,
+        let mut statements = Vec::new();
+        let base = sequence.map(|sequence| {
+            let held = self.flow.locals().len();
+            let base = Expr {
+                kind: ExprKind::Local(held),
+                ty: sequence.ty.clone(),
+                at: sequence.at,
+                category: ValueCategory::Value,
+                widened: false,
+            };
+            self.flow.declare_unnamed(Local {
+                name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
+                at: base.at,
+                kind: LocalKind::Let,
+                ty: base.ty.clone(),
+                category: ValueCategory::Value,
+            });
+            statements.push(Stmt::Declare {
+                local: held,
+                value: Some(sequence),
+            });
+            base
         });
-        let base = Expr {
-            kind: ExprKind::Local(held),
-            ty: sequence.ty.clone(),
-            at: sequence.at,
-            category: ValueCategory::Value,
-            widened: false,
-        };
-        let mut statements = vec![Stmt::Declare {
-            local: held,
-            value: Some(sequence),
-        }];
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
         let type_queries = self.type_query_locations.len();
@@ -1071,7 +1077,7 @@ impl<'a> Typer<'a> {
                     widened: false,
                 }),
             }];
-            if let Some(value) = names.get(1) {
+            if let (Some(value), Some(base)) = (names.get(1), &base) {
                 let value_at = Location::new(self.env.file, value.span);
                 let (kind, ty) =
                     self.member_value(base.clone(), &field.name, value_at, false, None);

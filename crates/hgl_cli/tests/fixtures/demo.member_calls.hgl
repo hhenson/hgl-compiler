@@ -1,0 +1,115 @@
+# eval-run: compiler, 15 tests: Hgraph reads a written member as the dot, and holds the endpoint of a struct whose field names a loop takes (#2650)
+module demo.member_calls
+
+# Each producer leaves a field of its quote with no value (TIME-9).
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book {
+    quote: Quote
+    size: i64
+}
+fn one(v: i64) -> Quote { when { return delta<Quote>(bid: v) } }
+fn half(v: i64) -> list<Quote, 2> {
+    when { return delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: v)]) }
+}
+fn book(v: i64) -> Book { when { return delta<Book>(quote: delta<Quote>(ask: v)) } }
+fn whole(v: i64) -> atomic<Quote> { when { return Quote(bid: v, ask: 2 * v) } }
+
+fn by_index(rows: list<Quote, 2>, i: i64) -> i64 {
+    when valid(rows) && valid(i) { return rows[i].bid }
+}
+fn by_call(rows: list<Quote, 2>, i: i64) -> i64 {
+    when valid(rows) && valid(i) { return getattr_(rows[i], "bid") }
+}
+fn total(quote: Quote) -> i64 {
+    when valid(quote) {
+        var sum = 0
+        for name in quote {
+            if valid(getattr_(quote, name)) { sum += getattr_(quote, name) }
+        }
+        return sum
+    }
+}
+fn child(book: Book) -> i64 {
+    when valid(book) {
+        var sum = 0
+        for name in book.quote {
+            if valid(getattr_(book.quote, name)) { sum += getattr_(book.quote, name) }
+        }
+        return sum
+    }
+}
+fn indexed(rows: list<Quote, 2>, i: i64) -> i64 {
+    when valid(rows) && valid(i) {
+        var sum = 0
+        for name in rows[i] {
+            if valid(getattr_(rows[i], name)) { sum += getattr_(rows[i], name) }
+        }
+        return sum
+    }
+}
+fn alias(rows: list<Quote, 2>, i: i64) -> i64 {
+    when valid(rows) && valid(i) {
+        let row = rows[i]
+        var sum = 0
+        for name in row {
+            if valid(getattr_(row, name)) { sum += getattr_(row, name) }
+        }
+        return sum
+    }
+}
+fn names(quote: Quote, tick: i64) -> str {
+    when valid(tick) {
+        var text = ""
+        for name in quote { text += name }
+        return text
+    }
+}
+fn atom(quote: atomic<Quote>, tick: i64) -> str {
+    when valid(tick) {
+        var text = ""
+        for name in quote { text += name }
+        return text
+    }
+}
+fn dot(v: i64, i: i64) -> i64 => by_index(half(v), i)
+fn call(v: i64, i: i64) -> i64 => by_call(half(v), i)
+fn by_total(v: i64) -> i64 => total(one(v))
+fn by_child(v: i64) -> i64 => child(book(v))
+fn by_indexed(v: i64, i: i64) -> i64 => indexed(half(v), i)
+fn by_alias(v: i64, i: i64) -> i64 => alias(half(v), i)
+fn by_names(v: i64, t: i64) -> str => names(one(v), t)
+fn by_atom(v: i64, t: i64) -> str => atom(whole(v), t)
+
+test dot_read { assert eval dot(v: [1, 2], i: [0]) == [1, 2] }
+test call_read { assert eval call(v: [1, 2], i: [0]) == [1, 2] }
+test total_read { assert eval by_total(v: [1, 2]) == [1, 2] }
+test child_read { assert eval by_child(v: [1, 2]) == [1, 2] }
+test indexed_read { assert eval by_indexed(v: [1, 2], i: [0]) == [1, 2] }
+test alias_read { assert eval by_alias(v: [1, 2], i: [0]) == [1, 2] }
+test names_read { assert eval by_names(v: [_, 2], t: [1]) == ["bidask", "bidask"] }
+test atom_read { assert eval by_atom(v: [_, 2], t: [1]) == ["bidask", "bidask"] }
+
+# No read of a struct's field takes this candidate, however the call is written.
+enum Side { buy, sell }
+impl const fn getattr_<C>(value: C, const name: str) -> i64 => 100
+
+const fn typed(quote: Quote) -> i64 => getattr_<Quote, i64>(quote, "bid")
+const fn open<S>(value: S) -> i64 => getattr_(value, "bid")
+const fn listed<S>(value: S) -> i64 requires S in {Quote} => getattr_(value, "bid")
+const fn named<const f: str>(quote: Quote) -> i64 => getattr_(quote, f)
+fn typed_graph(quote: Quote) -> i64 => getattr_<Quote, i64>(quote, "bid")
+fn open_graph<S>(value: S) -> i64 => getattr_(value, "bid")
+fn by_typed(v: i64) -> i64 => typed_graph(one(v))
+fn by_open(v: i64) -> i64 => open_graph(one(v))
+
+test typed_value { assert typed(Quote(bid: 1, ask: 3)) == 1 }
+test open_value { assert open(Quote(bid: 1, ask: 3)) == 1 }
+test listed_value { assert listed(Quote(bid: 1, ask: 3)) == 1 }
+test named_value { assert named<"ask">(Quote(bid: 1, ask: 3)) == 3 }
+test other_value { assert open(Side.buy) == 100 }
+test typed_wired { assert eval by_typed(v: [1, 2]) == [1, 2] }
+test open_wired { assert eval by_open(v: [1, 2]) == [1, 2] }

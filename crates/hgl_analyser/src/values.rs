@@ -150,6 +150,8 @@ mod law_calls;
 mod lifting;
 // The members of an interface that a function in an adaptor's body reads (SVC-9, FN-17).
 mod member_captures;
+// Whether a written call of `getattr_` is a member read (GEN-19b).
+mod member_calls;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
