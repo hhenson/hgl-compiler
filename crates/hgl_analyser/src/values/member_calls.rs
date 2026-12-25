@@ -33,15 +33,18 @@ impl<'a> Typer<'a> {
             // GEN-8: a call that writes its generic arguments.
             None => (call.clone(), call.construction()),
         };
-        let public = self.member_operator(self.named_declarations(&callee)?)?;
+        let public =
+            self.projection_operator(CoreName::GetAttr, self.named_declarations(&callee)?)?;
         let list = self.env.program.operand_use(list.owner, list.used);
-        let (value, name) = self.member_read_operands(list, public)?;
+        let (value, name) = self.projection_inputs(list, public)?;
         Some((value, self.member_name(name)?))
     }
 
-    /// Core's `getattr_` among what a callee names, by its signature.
-    pub(super) fn member_operator(
+    /// Core's operator `identity`, `getattr_` or `getitem_`, among what a
+    /// callee names, by its signature.
+    pub(super) fn projection_operator(
         &self,
+        identity: CoreName,
         (module, declarations): (usize, &[usize]),
     ) -> Option<&'a Signature> {
         let program = self.env.program;
@@ -50,8 +53,7 @@ impl<'a> Typer<'a> {
         }
         let declaration = declarations.iter().copied().find(|&declaration| {
             let declared = &program.modules[module].declarations[declaration];
-            declared.kind == DeclarationKind::Operator
-                && declared.name == CoreName::GetAttr.identity()
+            declared.kind == DeclarationKind::Operator && declared.name == identity.identity()
         })?;
         match program.modules[module].details.get(declaration) {
             Some(Detail::Callable(public)) => Some(public),
@@ -71,14 +73,25 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The value and the name a `getattr_` call gives, by position or by
-    /// the operator's parameter names (EXPR-2). `None` for any other
-    /// shape, which the operator's own reading reports.
-    pub(super) fn member_read_operands(
+    /// The value and the name or the key that a call of core's `identity`
+    /// gives. `None` for a call of anything else, and for any other shape,
+    /// which the operator's own reading reports.
+    pub(super) fn projection_operands<'b>(
         &self,
-        call: Written<'a>,
+        call: Written<'b>,
+        identity: CoreName,
+        found: (usize, &[usize]),
+    ) -> Option<(Written<'b>, Written<'b>)> {
+        self.projection_inputs(call, self.projection_operator(identity, found)?)
+    }
+
+    /// The value and the name or the key a call of `public` gives, by
+    /// position or by the operator's parameter names (EXPR-2).
+    pub(super) fn projection_inputs<'b>(
+        &self,
+        call: Written<'b>,
         public: &Signature,
-    ) -> Option<(Written<'a>, Written<'a>)> {
+    ) -> Option<(Written<'b>, Written<'b>)> {
         if call
             .inputs()
             .iter()
@@ -90,7 +103,7 @@ impl<'a> Typer<'a> {
         if entries.len() != 2 {
             return None;
         }
-        let mut slots: [Option<Written<'a>>; 2] = [None, None];
+        let mut slots: [Option<Written<'b>>; 2] = [None, None];
         for (position, (label, value)) in entries.into_iter().enumerate() {
             let slot = match label {
                 None => position,

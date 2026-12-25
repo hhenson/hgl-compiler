@@ -818,17 +818,33 @@ impl<'a> Typer<'a> {
             return (kind, ty);
         }
         let base = self.projection_base(base);
+        self.index_of(base, index, None)
+    }
+
+    /// `base[index]` with `base` already read. GEN-19d: a call of
+    /// `getitem_` by name reads through here as well, with the index read
+    /// too, as `read`, where the call's arguments settled in a graph's
+    /// instance (GEN-7).
+    pub(super) fn index_of(
+        &mut self,
+        base: Expr,
+        index: Written<'_>,
+        read: Option<Expr>,
+    ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
-        let (mut value, source) = self.expression_with_fit(
-            &index.retain(),
-            Some(expected),
-            ValueUse::Required,
-            ExpressionFit::Value,
-        );
+        let (mut value, source) = match read {
+            Some(value) => (value, index.used),
+            None => self.expression_with_fit(
+                &index.retain(),
+                Some(expected),
+                ValueUse::Required,
+                ExpressionFit::Value,
+            ),
+        };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);

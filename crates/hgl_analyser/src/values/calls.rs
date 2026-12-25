@@ -565,6 +565,8 @@ impl<'a> Typer<'a> {
     /// A call written with its callee's name, its generic arguments written
     /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
     /// the read `x.name`, whatever candidates the operator has.
+    /// GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
+    /// tuple is the read `x[k]`.
     pub(super) fn written_call(
         &mut self,
         name: &TokenSite,
@@ -574,8 +576,15 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
         let call = self.env.program.operand_use(list.owner, list.used);
-        self.constant_member_read(call, name, found, generics)
-            .unwrap_or_else(|| self.call_named(name, list, found, expected, generics))
+        if let Some(read) = self.constant_member_read(call, name, found, generics) {
+            return read;
+        }
+        if generics.is_none()
+            && let Some(read) = self.written_index_read(call, found)
+        {
+            return read;
+        }
+        self.call_named(name, list, found, expected, generics)
     }
 
     /// A call of what `name` is bound to: `declarations` of a module.
