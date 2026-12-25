@@ -50,7 +50,7 @@ An ordinary reader of a `ref` result. Notation of the tests: number = ticks with
 | --- | --- | --- | --- | --- |
 | 1 | Scalar, `follow(pick(flag, bid, ask))` | Another endpoint: ticks that cycle with the held value, target silent or not. Same designation again: nothing. Endpoint left behind: nothing. New target without a value: not valid; woken once, not modified, only if valid before; ticks at its first publication | FN-16, TIME-10, END-4, END-10 | `r01` (2), core's `[2,3,_,1,4,_]`, `[1,_,7,_,1]`, `[7,-1,_,9]` |
 | 2 | Field, `return q.bid`; `return p.bid` of a `ref` parameter | As 1 on the field; the second follows `p` as it is re-designated | FN-16 | `r02` |
-| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed, by what the reader held before the cycle, at every depth (CTRL-13 as `648.v1` on hgl_spec#648 has it; the test covers only "never held") | FN-16, CTRL-2, CTRL-13, END-3 | `r03` |
+| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed, by what the reader held before the cycle, at every depth (CTRL-13, hgl_spec#648; the test covers only "never held") | FN-16, CTRL-2, CTRL-13, END-3 | `r03` |
 | 4 | Element: `d[k]` in a graph; `return input[key]` in a node | Selection: designates the entry of now or nothing, first in the cycle its graph starts; live to empty is a change of the reference. In a node: the logical entry, the key as the `return` ran | GEN-21a, FN-16 | `r04` (2) |
 | 5 | Key appears later, is removed, comes back | Logical: `_ 1 2 x 5 31 35 _`. A saved designation: row 11 | FN-16, END-10 | `r04_r05` |
 | 6 | Child of `map` that returns `ref` † | Silent: MAP-7 to MAP-10 have no word on references. Assumed: the entry observes the endpoint as a reader would; `delta_value` holds the entries whose target ticked | - | `r06` |
@@ -112,7 +112,7 @@ reader's link re-pointed when it changes, exact subscriber lists, no code inside
 Not suited to S: a collection or a window (the copy is by size); those readers resolve inline, with held bits (P).
 
 ### 4.1 What a reader held, at every depth
-**Agreed by the architect (25 December); not built.** CTRL-13 (`648.v1`) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
+**Agreed by the architect (25 December); not built.** CTRL-13 (hgl_spec#648) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
 with a `dict<str, Quote>` whose entry x stays but has no ask in the new target, the delta is x with `ask` removed. The prototype's
 readers hold a bit a key, which cannot say that. The old target as it is now cannot either: it can change or go in the same cycle.
 

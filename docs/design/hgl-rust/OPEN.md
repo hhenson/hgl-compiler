@@ -57,7 +57,7 @@ are vendored and the build is offline.
 15. Missing service rules: agreed, written with slices 6c and 8a.
 16. `all_valid`: agreed, one level deep; it does not ask optional children (END-7).
 17. A stop asked by a node: left out; core has no such operation, so there is nothing to rule.
-18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 is written: `648.v1` on hgl_spec#648, not landed).
+18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 is written: hgl_spec#648, landed).
 
 ## C. The points taken as a study recommends
 
@@ -84,7 +84,7 @@ The answers are in comment 173181 on hgl-compiler#2929.
 
 16. Yes: a child that the new target lacks is removed in the delta, for a list, a tuple and a struct as for a `dict`, at every depth (hgl_spec#648). `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
 17. A designation is weak. When its endpoint goes away it designates nothing, and it never dangles. A key that comes back is a new endpoint and does not bring the reference back (END-10, and hgraph's TS-23, as they stand). A selection `d[k]` is no kept reference: it selects anew when the key returns (TIME-10). The runtime's own code holds no designation where fixed wiring can do it; a weak one is the fallback (references 4.2).
-18. Falls away: the option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (`648.v1` on hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
+18. Falls away: the option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (hgl_spec#648, landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
 
 ### 15 to 42: only where hgl-rust would differ from hgraph
 The text is that of comment 172630, for the owner; name a number to change it. 16 to 18 are answered above; **19 to 42

@@ -227,11 +227,11 @@ endpoint as if wired to it (END-10). Given the designation it holds, a reader ge
 target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13). A change from
 one endpoint to another always gives the whole difference, from what the reader held before the cycle to what it holds
 now, at every depth: a child of a list, a tuple or a struct that the new target lacks is removed as a key of a `dict` is;
-a list's size is given only where it differs; two equal sets give a tick that names no change (CTRL-13, `648.v1` on
-hgl_spec#648, not landed) [O C16, C18]. A designation is weak: when its
+a list's size is given only where it differs; two equal sets give a tick that names no change (CTRL-13,
+hgl_spec#648, landed) [O C16, C18]. A designation is weak: when its
 endpoint goes away it designates nothing, it never dangles, and a returning key is a new endpoint (END-10) [O C17]. A
 selection `d[k]` binds again when the key returns or first appears (TIME-10); away and back in one evaluation is
-nothing (TIME-7). Test: `examples.changed_endpoint` of `648.v1`, the 19 row tests and random graphs against the model,
+nothing (TIME-7). Test: `examples.changed_endpoint` (CTRL-13), the 19 row tests and random graphs against the model,
 pack, record; Miri: a stale designation never reaches a new occupant.
 **Mechanism.** No link is ever re-pointed.
 - Known at assembly (a result passed on, an alias, a field, a capture, a member's own key, the pairs of a `reduce`):

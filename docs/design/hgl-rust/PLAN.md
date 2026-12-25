@@ -28,7 +28,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Stop order and `reduce` (ruled) | By structure (`838.v4` on hgl_core#838); no value while a member is not whole, where `f` is a value function | 4b, 4c |
 | Unused nodes (ruled) | FN-3: a node whose result nothing uses is wired out, `null_sink` keeps one (hgl_spec#643) | R1a.2, R2, 4a |
 | `capture` (ruled) | ERR-8: a failure ends the captured part, `restart` (hgl_spec#645, landed) | 4d |
-| Change of endpoint (ruled) | CTRL-13: always the whole difference, at every depth, from what the reader held before the cycle; an `if` has no option (`648.v1` on hgl_spec#648, not landed) | 4e.2 to 4e.4 |
+| Change of endpoint (ruled) | CTRL-13: always the whole difference, at every depth, from what the reader held before the cycle; an `if` has no option (hgl_spec#648, landed) | 4e.2 to 4e.4 |
 | Native nodes | The provider contract of a native node on hgl-rust; `services.md` section 3 is the base | 7c |
 | Merging | With the order by rank promised: how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code). To the owner, with figures, only if that is too little | nothing in this plan |
 
@@ -104,7 +104,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | 4b | M | `map` over dict, set and `list<V>` (over `list<V, N>` it is wiring: nodes of the graph around it); the result column; the many-member workload in HGL | Pack MAP; `keyed_map_key_changes.hgl`; its checksum (6,705,000 events) on both | G2, G3, G4; times beside hgraph's and that workload's own engine | 4a, 3b |
 | 4c | M | `reduce`, tree and ordered | Pack RED; the reduce programs of the many-member workload (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | 4b |
 | 4d | S | `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
-| 4e.1 to 4e.4 | S each | References: scalar resolver; selections and keys; whole struct and list; `switch`, `if` | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` of `648.v1` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2; the CTRL-13 text before 4e.2 |
+| 4e.1 to 4e.4 | S each | References: scalar resolver; selections and keys; whole struct and list; `switch`, `if` | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
 
 **Stages 5 to 9.**
