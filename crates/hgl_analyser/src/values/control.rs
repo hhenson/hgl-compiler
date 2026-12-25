@@ -9,6 +9,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
+use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, widen_tail};
 use super::forms::{iterates, received_type};
@@ -786,15 +787,15 @@ impl<'a> Typer<'a> {
     /// `in` reject; a nullable list, set, or dictionary there is read".
     pub(super) fn for_loop(&mut self, node: &SourceUse) -> Stmt {
         let at = node.at();
-        let Some(sequence) = node.iteration_domain().filter(|domain| !domain.block()) else {
+        let Some(domain) = node.iteration_domain().filter(|domain| !domain.block()) else {
             return self.unread(node);
         };
         // GEN-17: use the resolver's classification of the loop domain.
         if self.env.program.is_pack_key_loop(node.owner, node.used) {
-            return self.pack_key_loop(node, &ungrouped(sequence));
+            return self.pack_key_loop(node, &ungrouped(domain));
         }
         let names = node.iteration_names();
-        let sequence = self.loop_iterable(&sequence);
+        let sequence = self.loop_iterable(&domain);
         if !self.modes.graph()
             && matches!(names.len(), 1 | 2)
             && let Type::Named {
@@ -855,7 +856,7 @@ impl<'a> Typer<'a> {
         for (local, category) in names.iter().zip(categories) {
             self.flow.settle_category(*local, category);
         }
-        let outer = self.enter_loop(&sequence, &names);
+        let outer = self.enter_loop(&domain, &sequence, &names);
         // GEN-10: a positive `each` over the struct's field types makes
         // its operations known for the field value in the body.
         if let Some(item) = field_item {
@@ -1129,18 +1130,38 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// CTRL-16: a graph range with fixed bounds gives each pass a
-    /// constant name. Track it only while reading that pass's body.
-    fn enter_loop(&mut self, sequence: &Expr, names: &[LocalId]) -> LoopMark {
+    /// CTRL-16: a graph range whose bounds are compile-time constants
+    /// gives each pass a constant name. Track it only while reading that
+    /// pass's body. Over any other range the name is an ordinary value.
+    fn enter_loop(&mut self, node: &SourceUse, sequence: &Expr, names: &[LocalId]) -> LoopMark {
         let outer = self.flow.loop_mark();
-        if self.modes.graph()
-            && let ExprKind::Range { lower, upper } = &sequence.kind
-            && self.is_fixed(lower, self.flow.unrolled_range_bindings())
-            && self.is_fixed(upper, self.flow.unrolled_range_bindings())
-        {
+        if self.modes.graph() && self.constant_range(node, sequence) {
             self.flow.bind_range(names);
         }
         outer
+    }
+
+    /// True where `sequence`, read at `node`, is a range whose bounds are
+    /// both compile-time constants (EXPR-16, GEN-8c): neither names a local
+    /// or a `const` parameter. The name of an enclosing pass over such a
+    /// range is itself a constant (CTRL-16).
+    fn constant_range(&self, node: &SourceUse, sequence: &Expr) -> bool {
+        let ExprKind::Range { lower, upper } = &sequence.kind else {
+            return false;
+        };
+        let constant = |local| self.flow.unrolled_range_bindings().contains(&local);
+        // An instance can hold a `const` parameter's value in place of its
+        // name, so the names are those written.
+        let written = node.view();
+        crate::body::walk::references(written.body(), written.used)
+            .filter_map(|name| self.local_use(written.to(name)))
+            .all(constant)
+            && [lower, upper].into_iter().all(|bound| {
+                fixed_expression(bound, &|read| {
+                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+                        if constant(local))
+                })
+            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -1244,7 +1265,7 @@ impl<'a> Typer<'a> {
         let before = self.flow.assigned().to_vec();
         let returned = self.flow.returned();
         let present = self.flow.present().len();
-        let outer = self.enter_loop(&sequence, &bindings);
+        let outer = self.enter_loop(&sequence_node, &sequence, &bindings);
         let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
         self.flow.leave_loop(outer);
         let value = match element {
@@ -1271,6 +1292,7 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
+        let before_size = self.results.diagnostics.len();
         let size = if sequence_reported {
             fixed.cloned()
         } else if let Some(size) = &collection_size {
@@ -1297,7 +1319,16 @@ impl<'a> Typer<'a> {
         {
             // A range has no collection type of its own. Keep the bounds'
             // count here so generic placement projects it with the type.
-            *extent = size.clone();
+            // No count is one known only when the graph is built, and one
+            // already reported is held as not worked out.
+            *extent = if self.results.diagnostics.len() == before_size {
+                size.clone()
+            } else {
+                Some(Constant {
+                    text: String::new(),
+                    value: ConstantValue::Unevaluated,
+                })
+            };
         }
         let ty = if pending
             || self.modes.graph() && !sequence_reported && size.is_none() && open(&sequence.ty)
@@ -1393,7 +1424,12 @@ impl<'a> Typer<'a> {
             if self.modes.graph() && over == ValueCategory::Unsettled {
                 return expected.cloned();
             }
-            if self.modes.graph() && !counted_when_built(sequence, over) {
+            let when_built = if matches!(sequence.kind, ExprKind::Range { .. }) {
+                !self.constant_range(node, sequence)
+            } else {
+                counted_when_built(sequence, over)
+            };
+            if self.modes.graph() && !when_built {
                 self.results
                     .diagnostics
                     .emit(comprehension_extent_error(sequence.at));
