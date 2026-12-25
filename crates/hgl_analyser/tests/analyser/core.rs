@@ -185,7 +185,7 @@ fn formatting_follows_a_named_requirements_selected_const_demand() {
         "test literal { assert req(\"{:x}\", 7) == \"{:x}\" }\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:6:19 type/format.specifier FMT-4"],
         "{}",
         checked.report,
@@ -214,7 +214,7 @@ fn formatting_follows_a_selected_candidates_line() {
         "test literal { assert req(\"{:x}\", 7) == \"{:x}\" }\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:8:19 type/format.specifier FMT-4"],
         "{}",
         checked.report,
@@ -306,9 +306,10 @@ fn selected_runtime_patterns_preserve_fixed_store_key_checks() {
              test changing {{ eval dynamic(key: \"run\") }}\n"
         );
         let checked = with_core(&source);
-        assert_eq!(checked.findings.len(), 1, "{call}: {}", checked.report);
-        assert_eq!(checked.findings[0].code, "injectable/store.reserved_key");
-        assert_eq!(checked.findings[0].at, "m.hgl:13:12");
+        let judged: Vec<_> = checked.judging().collect();
+        assert_eq!(judged.len(), 1, "{call}: {}", checked.report);
+        assert_eq!(judged[0].code, "injectable/store.reserved_key");
+        assert_eq!(judged[0].at, "m.hgl:13:12");
     }
 }
 
@@ -1679,8 +1680,8 @@ fn identity_arithmetic_is_selected_by_its_option() {
         "    requires add_(T, T) -> T => lhs +{invalid: .identity} rhs\n",
         "fn unstated<T>(lhs: T, rhs: T) -> T => lhs +{invalid: .identity} rhs\n",
         // A value function selects among value candidates, and none
-        // declares the option (EXPR-10: a configuration entry names an
-        // option of the candidates).
+        // declares the option, which a temporal one does (GEN-7b,
+        // condition 5).
         "const fn value(a: f64, b: f64) -> f64 => a +{invalid: .identity} b\n",
     ));
     assert_eq!(
@@ -1689,8 +1690,11 @@ fn identity_arithmetic_is_selected_by_its_option() {
             "m.hgl:9:19 operator/operator.no_candidate OPS-1",
             "m.hgl:10:20 operator/operator.no_candidate OPS-1",
             "m.hgl:11:21 operator/operator.no_candidate OPS-1",
+            // GEN-7b, condition 5, GEN-16i: the requirement states the use
+            // whatever options it names, and leaves this one out.
+            "m.hgl:15:37 warning/requires.incomplete GEN-16i",
             "m.hgl:16:44 operator/operator.no_candidate OPS-1",
-            "m.hgl:17:46 name/argument.unknown EXPR-10",
+            "m.hgl:17:44 operator/operator.no_candidate OPS-1",
         ]
     );
     // The role of the candidate each of the first four locals calls.

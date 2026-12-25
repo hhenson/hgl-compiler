@@ -772,6 +772,35 @@ fn arguments_that_a_generic_binding_does_not_admit_fail() {
     );
 }
 
+/// SVC-35: "a run under `bind both` that calls `first<bool>()` alone fails
+/// admission: a `bool` has no `+`, which `sums` asks for".
+#[test]
+fn what_a_served_interface_asks_of_an_operator_is_met_by_the_instance() {
+    let run = |ty: &str| {
+        let text = format!(
+            "module m
+feed first<T>() -> T
+feed sums<T>() -> T requires add_(T, T) -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+adaptor both<T> serves first<T>, sums<T> {{
+    first = quiet(1)
+    sums = quiet(1)
+}}
+fn read() -> {ty} => first<{ty}>()
+test t {{
+    bind both
+    let seen = eval read()
+}}
+"
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    assert!(run("i64").is_empty());
+    let failed = run("bool");
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(failed[0].starts_with("requires.unmet"), "{failed:#?}");
+}
+
 /// GEN-13: a generic binding whose graph uses it again, for arguments that
 /// grow each time, ends in a report at the `bind`.
 #[test]

@@ -108,6 +108,7 @@ pub(super) fn adaptor(
             STRUCTURED
         },
         needed: types.needed,
+        natives: BTreeSet::new(),
         deltas: types.changed,
     })
 }

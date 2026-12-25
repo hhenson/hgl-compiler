@@ -1221,7 +1221,7 @@ fn a_candidate_whose_default_fails_is_no_callback_or_witness() {
         "const fn good() -> i64 => apply(fine) + asks_fine(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:9:31 type/generic.argument_constant GEN-8",
             "m.hgl:10:25 constraint/requires.unmet GEN-3",

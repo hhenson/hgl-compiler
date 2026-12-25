@@ -167,7 +167,7 @@ class Shape {
 
     friend bool operator==(const Shape& lhs, const Shape& rhs) { return lhs.held_->equal_(*rhs.held_); }
 
-    std::shared_ptr<const of_> held_;
+    hglrt::shared_held<of_> held_;
 };
 
 struct Round {

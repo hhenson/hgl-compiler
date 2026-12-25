@@ -36,8 +36,8 @@ foreach(source IN LISTS sources)
         if(include MATCHES "[<\"](hgraph/lib/|arrow/)")
             message(FATAL_ERROR "${source} includes ${include}")
         endif()
-        # Nothing of the library uses Abseil yet (hgl-compiler#2823): its test alone does.
-        if(include MATCHES "[<\"]absl/" AND NOT source MATCHES "/tests/abseil_tests\\.cpp$")
+        # Abseil is one source's own, `bytes` (hgl-compiler#2823), and that of its own test.
+        if(include MATCHES "[<\"]absl/" AND NOT source MATCHES "/(src/bytes|tests/abseil_tests)\\.cpp$")
             message(FATAL_ERROR "${source} includes ${include}")
         endif()
     endforeach()

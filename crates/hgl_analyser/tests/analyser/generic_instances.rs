@@ -248,7 +248,7 @@ fn a_call_in_a_generic_body_is_judged_by_its_stated_requirements() {
         "const fn ordered() -> bool => less_num(1, 2)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:43 operator/operator.no_candidate OPS-2",
             "m.hgl:6:38 operator/operator.no_candidate GEN-5",
@@ -603,7 +603,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
         "const fn c6() -> i64 => both(\"s\")\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:6:66 operator/operator.no_candidate GEN-5",
             "m.hgl:14:88 operator/operator.no_candidate GEN-5",
@@ -3839,9 +3839,9 @@ fn a_call_of_another_generic_function_is_judged_by_what_the_body_states() {
             "m.hgl:3:33 constraint/requires.unmet GEN-7",
             "m.hgl:6:66 constraint/requires.unmet GEN-7",
             "m.hgl:9:66 constraint/requires.unmet GEN-7",
-            // No candidate of `add_` takes a `Y` the body says nothing of:
-            // the requirement is not known to hold.
-            "m.hgl:12:35 constraint/requires.unmet GEN-7",
+            // GEN-7c, condition 6: `unadded` states nothing of what `added`
+            // asks of `add_`, and `adds` need not (GEN-16i).
+            "m.hgl:11:38 warning/requires.unused GEN-16i",
             "m.hgl:15:81 constraint/requires.unmet GEN-7",
             "m.hgl:16:27 constraint/requires.unmet GEN-7",
             "m.hgl:19:24 constraint/requires.unmet GEN-3",
@@ -3853,6 +3853,7 @@ fn a_call_of_another_generic_function_is_judged_by_what_the_body_states() {
         "for `Y` = `str`",
         "`P` = `i64` and `Q` = `bool`",
         "under what the `requires` of `outer` states",
+        "the body of `adds` has no use of `add_` that this requirement states",
         "does not hold for this call with what the `requires` of `other` binds",
     ] {
         assert!(
@@ -4432,7 +4433,7 @@ fn graph_instances_check_requirements_on_settled_tuple_pack_members() {
         "fn refused() -> bool => rejected(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:18:25 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
@@ -4481,7 +4482,7 @@ fn graph_instances_judge_tuple_pack_members_of_structural_requirements() {
         "fn admitted() -> bool => wrapper(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:13:26 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report

@@ -169,6 +169,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// What the reading of each body says of the requirements its
+    /// declaration states (GEN-16i).
+    pub(crate) requirement_uses:
+        std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found
@@ -716,6 +720,10 @@ pub struct Module {
     /// (FN-20): the calls of its conditions that a membership authorises,
     /// whose candidate each instance selects as it places its lines.
     pub(crate) expect_selecting: Vec<Vec<crate::program_tables::Selecting>>,
+    /// [`Module::selecting`] for each callable's defaults (UNIT-8), whose
+    /// calls select where a call that leaves a default out places it
+    /// ([`Program::specialize_parameter_default`]).
+    pub(crate) default_selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).

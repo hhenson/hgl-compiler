@@ -1300,6 +1300,15 @@ pub(in crate::values) fn emit_instance_report(
     // the direct read of the same innermost call already told it.
     let mut untold = Vec::new();
     for path in paths {
+        // GEN-13, ERR-9: the bound that rejects the outermost call is told
+        // there once, though a callee in the instance passes it too.
+        if report.code == Code::Catalogued(codes::INSTANCE_LIMIT)
+            && path
+                .last()
+                .is_some_and(|call| limit_reported(diagnostics, call.at))
+        {
+            continue;
+        }
         if path.len() > 1 {
             let Some(inner) = path.first() else {
                 continue;
