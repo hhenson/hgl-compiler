@@ -11,7 +11,7 @@ analyser: partial
 - An endpoint operation observes an invalid endpoint with no guard
 - A child of a type with children, an element, a field or an entry at any depth, is an endpoint (`ChildEndpoint`); its value or `delta_value` is read where `all_valid` of that type or `valid` of the child holds, and at a constant index, a module's constant or a field one that is not is `payload.unguarded`; at an index known when it runs the read is `CheckedChild`, checked then
 - `all_valid` of a dictionary or an unsized list admits a child at a constant key or position and does not show that it is held: that read is `CheckedChild` too (ERR-14, #2258)
-- An anonymous function that is a value function captures the endpoint of an input, or of an entry of an enclosing pack, whose child it reads as `CheckedChild` (FN-14, ERR-14, #2436)
+- An anonymous function that is a value function captures the endpoint of an input, or of an entry of an enclosing pack, whose child it reads as `CheckedChild`, or which it reads whole into a `T?` or a `result` place (FN-14, ERR-14, #2403, #2436)
 - `CheckedChild` records whether `all_valid` of the child's parent admits it (TIME-9, #2608). The parent is named when the program is compiled: no guard proves `rows[i]`, so a child of it is not admitted so
 - An inferred `let` holds a child endpoint. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)

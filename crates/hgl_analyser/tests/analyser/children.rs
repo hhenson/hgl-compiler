@@ -305,6 +305,34 @@ fn a_direct_call_is_given_only_a_child_that_is_there() {
     assert_eq!(call("fixed"), (1, false));
 }
 
+/// FN-14, ERR-14 (#2403): a helper that reads a list whole into a `T?`
+/// place needs the endpoint its caller has. One that reads it as a T takes
+/// its value.
+#[test]
+fn a_whole_read_checked_in_a_helper_captures_the_endpoint() {
+    let checked = module(concat!(
+        "fn checked(v: list<i64>) -> list<i64>? {\n",
+        "    when { return (fn() -> list<i64>? { return v })() }\n",
+        "}\n",
+        "fn plain(v: list<i64>) -> list<i64> {\n",
+        "    when { return (fn() -> list<i64> { return v })() }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let captured = |name| {
+        let ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            ..
+        } = &returned(&checked, name).kind
+        else {
+            panic!("`{name}` returns a direct call");
+        };
+        function.capture_type(0).to_string()
+    };
+    assert_eq!(captured("checked"), "endpoint<list<i64>>");
+    assert_eq!(captured("plain"), "list<i64>");
+}
+
 /// ERR-14: an inferred `let` takes the endpoint and its uses are read
 /// separately. The index in the initializer is evaluated once. Even
 /// when it is reassigned, every use names the local's selected child.

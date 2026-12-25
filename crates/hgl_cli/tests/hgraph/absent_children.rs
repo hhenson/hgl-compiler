@@ -440,7 +440,7 @@ fn quiet(a: i64, b: i64) -> bool { when valid(a) && valid(b) { return delta_valu
 fn generic<T>(v: list<T>) -> bool { when { return v == null } }
 fn proved(v: list<i64>) -> i64 {
     when {
-        if v != null { 
+        if v != null {
             let held: list<i64> = v
             return held[0]
         }
@@ -575,6 +575,191 @@ test valid_tells_unset_from_null {
 }
 "#;
 
+/// ERR-15: a checked child that is a result is compared with `null` for its
+/// read. A held failure is a value that is there.
+const RESULTS: &str = r#"module demo.result_children_and_null
+
+fn held(a: i64) -> result<i64, error> { when { return err(error(message: "no")) } }
+fn at(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) { return xs[i] == null } }
+fn at_not(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) { return xs[i] != null } }
+fn entry(d: dict<str, result<i64, error>>, k: str) -> bool { when valid(d) && valid(k) { return d[k] == null } }
+fn bound(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) {
+    let x = xs[i]
+    return x == null } }
+fn input(x: result<i64, error>) -> bool { when { return x == null } }
+fn input_after(a: i64) -> bool => input(held(a))
+test t_at { assert eval at(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
+test t_at_not { assert eval at_not(xs: [[err(error(message: "no"))]], i: [0, 1]) == [true, false] }
+test t_entry { assert eval entry(d: [["a": err(error(message: "no"))]], k: ["a", "b"]) == [false, true] }
+test t_bound { assert eval bound(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
+test t_input { assert eval input_after(a: [1]) == [true] }
+fn constant(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[0] == null } }
+fn constant_past(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[1] == null } }
+fn guarded(xs: list<result<i64, error>>) -> bool { when valid(xs[0]) { return xs[0] == null } }
+test t_constant { assert eval constant(xs: [[err(error(message: "no"))]]) == [false] }
+test t_constant_past { assert eval constant_past(xs: [[err(error(message: "no"))]]) == [true] }
+test t_guarded { assert eval guarded(xs: [[err(error(message: "no"))]]) == [true] }
+"#;
+
+/// FN-14: an anonymous function reads a list, a dictionary or a window whole
+/// beside `null` as its hook does, complete or not, with its other reads of
+/// the same capture and in functions it holds.
+const HELPERS: &str = r#"module demo.whole_reads_in_a_function
+
+struct Pair {
+    left: i64
+    right: i64
+}
+struct Lists {
+    parts: list<i64>
+    name: str
+}
+const fn call(f: const fn() -> bool) -> bool => f()
+fn extend_with_gap(reading: i64) -> list<i64> {
+    when {
+        if reading == 0 { return [1, 2] }
+        return delta<list<i64>>(updated: {3: reading})
+    }
+}
+fn collect(reading: i64) -> rolling_window<i64, 3, 2> { when { return reading } }
+
+fn inside(v: list<i64>) -> bool { when { return (fn() -> bool { return v == null })() } }
+fn given(v: list<i64>) -> bool { when { return call(fn() -> bool { return v == null }) } }
+fn twice(v: list<i64>) -> bool { when { return (fn() -> bool { return (fn() -> bool { return v == null })() })() } }
+fn dictionary(d: dict<str, Pair>) -> bool { when { return (fn() -> bool { return d == null })() } }
+fn dictionary_given(d: dict<str, Pair>) -> bool { when { return call(fn() -> bool { return d == null }) } }
+fn window(v: rolling_window<i64, 3, 2>) -> bool { when valid(v) { return (fn() -> bool { return v == null })() } }
+fn window_given(v: rolling_window<i64, 3, 2>) -> bool { when valid(v) { return call(fn() -> bool { return v == null }) } }
+fn generic<T>(v: list<T>) -> bool { when { return (fn() -> bool { return v == null })() } }
+fn packed<...As>(values: ...As) -> bool { when valid(values[0]) { return (fn() -> bool { return values[0] == null })() } }
+fn child_given(h: Lists) -> bool { when valid(h.parts) { return call(fn() -> bool { return h.parts == null }) } }
+fn inside_after(x: i64) -> bool => inside(extend_with_gap(x))
+fn given_after(x: i64) -> bool => given(extend_with_gap(x))
+fn twice_after(x: i64) -> bool => twice(extend_with_gap(x))
+fn generic_after(x: i64) -> bool => generic(extend_with_gap(x))
+fn packed_after(x: i64) -> bool => packed(extend_with_gap(x))
+fn window_after(x: i64) -> bool => window(collect(x))
+fn window_given_after(x: i64) -> bool => window_given(collect(x))
+
+test t_inside { assert eval inside_after(x: [0]) == [false] }
+test t_given { assert eval given_after(x: [0]) == [false] }
+test t_twice { assert eval twice_after(x: [0]) == [false] }
+test t_generic { assert eval generic_after(x: [0]) == [false] }
+test t_packed { assert eval packed_after(x: [0]) == [false] }
+test t_child_given { assert eval child_given(h: [Lists(parts: [1], name: "a")]) == [false] }
+test t_inside_gap { assert eval inside_after(x: [0, 5]) == [false, true] }
+test t_given_gap { assert eval given_after(x: [0, 5]) == [false, true] }
+test t_twice_gap { assert eval twice_after(x: [0, 5]) == [false, true] }
+test t_generic_gap { assert eval generic_after(x: [0, 5]) == [false, true] }
+test t_packed_gap { assert eval packed_after(x: [0, 5]) == [false, true] }
+test t_dictionary { assert eval dictionary(d: [["a": Pair(left: 1, right: 2)]]) == [false] }
+test t_dictionary_partial { assert eval dictionary(d: [delta<dict<str, Pair>>(updated: {"a": delta<Pair>(left: 1)}), delta<dict<str, Pair>>(updated: {"a": delta<Pair>(right: 2)})]) == [true, false] }
+test t_dictionary_given { assert eval dictionary_given(d: [["a": Pair(left: 1, right: 2)]]) == [false] }
+test t_window { assert eval window_after(x: [1, 2]) == [true, false] }
+test t_window_given { assert eval window_given_after(x: [1, 2]) == [true, false] }
+
+const fn total(xs: list<i64>) -> i64 {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum
+}
+const fn applied(f: const fn() -> i64) -> i64 => f()
+fn recent(reading: i64) -> rolling_window<i64, 3, 1> { when { return reading } }
+
+fn index(v: list<i64>) -> i64 { when all_valid(v) { return (fn() -> i64 {
+    if v == null { return -1 }
+    return v[0]
+})() } }
+fn index_runtime(v: list<i64>, i: i64) -> i64 { when all_valid(v) && valid(i) { return (fn() -> i64 {
+    if v == null { return -1 }
+    return v[i]
+})() } }
+fn iterate(v: list<i64>) -> i64 { when { return (fn() -> i64 {
+    if v == null { return -1 }
+    var sum = 0
+    for x in v { sum += x }
+    return sum
+})() } }
+fn passed(v: list<i64>) -> i64 { when { return applied(fn() -> i64 {
+    if v != null { return total(v) }
+    return -1
+}) } }
+fn nested(v: list<i64>) -> i64 { when { return (fn() -> i64 {
+    if v == null { return -1 }
+    return (fn() -> i64 { return total(v) })()
+})() } }
+fn sibling(v: list<i64>) -> i64 { when { return (fn() -> i64 {
+    let absent = (fn() -> bool { return v == null })()
+    if absent { return -1 }
+    return total(v)
+})() } }
+fn iterate_dict(d: dict<str, i64>) -> i64 { when { return (fn() -> i64 {
+    if d == null { return -1 }
+    var sum = 0
+    for key, x in d { sum += x }
+    return sum
+})() } }
+fn read_dict(d: dict<str, i64>) -> i64 { when all_valid(d) { return (fn() -> i64 {
+    if d == null { return -1 }
+    return d["a"]
+})() } }
+fn index_window(v: rolling_window<i64, 3, 1>) -> i64 { when { return (fn() -> i64 {
+    if v == null { return -1 }
+    return v[0]
+})() } }
+fn index_window_runtime(v: rolling_window<i64, 3, 1>, i: i64) -> i64 { when { return (fn() -> i64 {
+    if v == null { return -1 }
+    return v[i]
+})() } }
+fn iterate_window(v: rolling_window<i64, 3, 1>) -> i64 { when { return (fn() -> i64 {
+    if v == null { return -1 }
+    return total(v)
+})() } }
+fn index_window_after(x: i64) -> i64 => index_window(recent(x))
+fn index_window_runtime_after(x: i64, i: i64) -> i64 => index_window_runtime(recent(x), i)
+fn iterate_window_after(x: i64) -> i64 => iterate_window(recent(x))
+fn stopping(v: list<i64>) -> i64 {
+    state n = 0
+    when { return 1 }
+    stop { if valid(v) { if v == null { n = 1 } } }
+}
+
+test t_index { assert eval index(v: [[1, 2]]) == [1] }
+test t_index_runtime { assert eval index_runtime(v: [[1, 2]], i: [1]) == [2] }
+test t_iterate { assert eval iterate(v: [[1, 2]]) == [3] }
+test t_passed { assert eval passed(v: [[1, 2]]) == [3] }
+test t_nested { assert eval nested(v: [[1, 2]]) == [3] }
+test t_sibling { assert eval sibling(v: [[1, 2]]) == [3] }
+test t_iterate_dict { assert eval iterate_dict(d: [["a": 1, "b": 2]]) == [3] }
+test t_read_dict { assert eval read_dict(d: [["a": 1, "b": 2]]) == [1] }
+test t_index_window { assert eval index_window_after(x: [1, 2]) == [1, 1] }
+test t_index_window_runtime { assert eval index_window_runtime_after(x: [1, 2], i: [0]) == [1, 1] }
+test t_iterate_window { assert eval iterate_window_after(x: [1, 2]) == [1, 3] }
+test t_stopping { assert eval stopping(v: [[1]]) == [1] }
+
+fn bound(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d) {
+    let w = d["a"]
+    return w[0] } }
+fn bound_called(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d) {
+    let w = d["a"]
+    return (fn() -> i64 { return w[0] })() } }
+fn bound_given(d: dict<str, rolling_window<i64, 3, 1>>, i: i64) -> i64 { when all_valid(d) && valid(i) {
+    let w = d["a"]
+    return applied(fn() -> i64 { return w[i] }) } }
+fn packed_window<...As>(values: ...As) -> i64 { when valid(values[0]) { return (fn() -> i64 {
+    if values[0] == null { return -1 }
+    return values[0][0]
+})() } }
+fn bound_after(d: dict<str, i64>) -> i64 => bound(map(recent, d))
+fn bound_called_after(d: dict<str, i64>) -> i64 => bound_called(map(recent, d))
+fn bound_given_after(d: dict<str, i64>, i: i64) -> i64 => bound_given(map(recent, d), i)
+fn packed_window_after(x: i64) -> i64 => packed_window(recent(x))
+test t_bound { assert eval bound_after(d: [["a": 5]]) == [5] }
+test t_bound_called { assert eval bound_called_after(d: [["a": 5]]) == [5] }
+test t_bound_given { assert eval bound_given_after(d: [["a": 5]], i: [0]) == [5] }
+test t_packed_window { assert eval packed_window_after(x: [5, 6]) == [5, 5] }
+"#;
+
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_child_that_may_be_absent_takes_the_form_of_its_place_on_the_sdk() {
@@ -588,6 +773,8 @@ fn a_child_that_may_be_absent_takes_the_form_of_its_place_on_the_sdk() {
         ("absent_children_of_a_pack.hgl", PACKS),
         ("whole_reads_and_null.hgl", WHOLE),
         ("optional_children_at_an_index.hgl", POSITIONS),
+        ("result_children_and_null.hgl", RESULTS),
+        ("whole_reads_in_a_function.hgl", HELPERS),
     ]
     .map(|(name, source)| write(&root, name, source));
     let mut arguments = vec!["test"];
@@ -597,7 +784,7 @@ fn a_child_that_may_be_absent_takes_the_form_of_its_place_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 33 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 73 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

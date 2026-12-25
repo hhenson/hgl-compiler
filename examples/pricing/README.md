@@ -96,6 +96,23 @@ its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
     }
 ```
 
+The venues' prices can also arrive as one dictionary, which holds only the
+venues that show a price. `all_valid(prices)` admits the entries it holds,
+and does not say that a given venue is among them. So the read of one takes
+its form from its place: an `err` for a `result`, and null for an `f64?`
+([ERR-14][errors], [TIME-1][temporal]).
+
+```hgl
+/** The primary venue's price, or the backup's while the primary shows none; null while neither does. */
+export fn price_from_either(prices: dict<str, f64>) -> f64? {
+    when all_valid(prices) {
+        let primary: result<f64, error> = prices["XNYS"]
+        if is_ok(primary) { return primary.value }
+        return prices["XLON"]
+    }
+}
+```
+
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
 body with `state` or a `when` is one ([FN-2][functions]):
@@ -262,13 +279,14 @@ passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
+passed   executable  examples.pricing::the_backup_fills_in_for_a_venue_with_no_price
 passed   executable  examples.pricing::the_opening_reference_publishes_once
 passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -302,6 +320,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md

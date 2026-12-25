@@ -82,6 +82,20 @@ test the_midpoint_uses_both_sides_of_the_selected_venue {
                           [19.0, 20.0, 22.0, _], [21.0, 24.0, _, _]) == [10.0, 22.0, 23.0, 10.0]
 }
 
+/** The primary venue's price, or the backup's while the primary shows none; null while neither does. */
+export fn price_from_either(prices: dict<str, f64>) -> f64? {
+    when all_valid(prices) {
+        let primary: result<f64, error> = prices["XNYS"]
+        if is_ok(primary) { return primary.value }
+        return prices["XLON"]
+    }
+}
+
+test the_backup_fills_in_for_a_venue_with_no_price {
+    assert eval price_from_either(prices: [["XLON": 99.5], ["XLON": 99.5, "XNYS": 100.0], ["XPAR": 98.0]]) ==
+        [99.5, 100.0, null]
+}
+
 /** The previous close and its venue, available once as a session opens. */
 export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
     (previous_close, venue)

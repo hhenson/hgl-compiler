@@ -78,6 +78,25 @@ fn or_null(quantity: i64) -> i64? {
 }
 fn present(p: i64?) -> i64 => not_null(p)
 
+fn listed(prices: dict<str, i64>) -> bool {
+    when all_valid(prices) {
+        let r: result<i64, error> = prices["b"]
+        return is_ok(r)
+    }
+}
+fn listed_or_null(prices: dict<str, i64>) -> i64? {
+    when all_valid(prices) { return prices["b"] }
+}
+fn listed_price(prices: dict<str, i64>) -> i64 {
+    when all_valid(prices) { return prices["b"] }
+}
+
+test an_entry_in_a_hook {
+    assert eval listed(prices: [["a": 1], ["b": 2]]) == [false, true]
+    assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
+    assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
+}
+
 test connections {
     assert eval good(quantity: [300, 250, 200]) == [3, _, 2]
     assert eval bad(quantity: [300, 250]) == [_, "part of a lot"]
