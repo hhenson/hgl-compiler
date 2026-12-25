@@ -496,6 +496,71 @@ fn a_call_not_known_to_count_as_a_whole_does_not_keep_pairs() {
 }
 
 #[test]
+fn a_candidate_counts_only_beside_every_candidate_left() {
+    // GEN-5i, condition 1: the first candidate, which its condition excludes,
+    // is compared where it reads each sequence as every candidate that R1 and
+    // R2 leave does.
+    let types = |types: &str| {
+        format!(
+            "each k in arg_keys(As) {{ As[k] in {{{types}}} }} \
+             && any k in arg_keys(As) {{ As[k] == list<f64> }}"
+        )
+    };
+    let other = |ty: &str| format!("each k in arg_keys(As) {{ As[k] in {{{ty}}} }}");
+    let rest = "f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64";
+    let candidate = |parameters: &str, requires: &str| {
+        format!(
+            "impl fn pick<R, ...Ps, ...As>({parameters}, {rest}\n    requires {requires} => 1\n"
+        )
+    };
+    let head = format!(
+        "module m\nfn id(a: i64) -> i64 => a\n\
+         operator pick<T, U, R, ...Ps, ...As>(r: T, x: U, {rest}\n"
+    );
+    // R1 drops the third, which reads the result. The reading of the block
+    // that the second takes as an `any` is not told, and the third's does not
+    // stand for it. Taken as a dictionary it is told, and the call refused.
+    let pairs = types("dict<str, i64>, list<tuple<str, i64>>");
+    for (x, expected) in [
+        ("any", vec![]),
+        ("dict<str, i64>", vec!["operator/operator.no_candidate"]),
+    ] {
+        let source = format!(
+            "{head}{}{}{}fn call(const r: result<i64, error>) -> i64 => \
+             pick(r, {{\n    let j = \"x\"\n    [j: 1]\n}}, id, [\"x\": 1])\n",
+            candidate("r: result<i64, error>, x: dict<str, i64>", &pairs),
+            candidate(
+                &format!("r: result<i64, error>, x: {x}"),
+                &other("dict<str, f64>")
+            ),
+            candidate("r: i64, x: dict<str, i64>", &other("dict<str, f64>")),
+        );
+        assert_eq!(codes(&source), expected, "{source}");
+    }
+    // The last turns on an option that the body's caller gives. Where it is
+    // admitted it reads a list, which the first cannot, so the candidates
+    // left are not known in the body, and it is not refused. The third, a
+    // list that R1 drops, makes the readings differ.
+    let option = "R, ...Ps, ...As, const fast: bool = false";
+    let candidate = |r: &str, requires: &str| {
+        format!("impl fn pick<{option}>(r: {r}, {rest}\n    requires {requires} => 1\n")
+    };
+    let whole = "result<i64, error>";
+    let list = other("list<tuple<str, f64>>");
+    let source = format!(
+        "module m\nfn id(a: i64) -> i64 => a\noperator pick<T, {option}>(r: T, {rest}\n{}{}{}{}\
+         fn body<const quick: bool>(const r: {whole}) -> i64 => \
+         pick{{fast: quick}}(r, id, [\"x\": 1])\n\
+         fn call(const r: {whole}) -> i64 => body<true>(r)\n",
+        candidate(whole, &types("dict<str, i64>, dict<str, i64?>")),
+        candidate(whole, &other("dict<str, f64>")),
+        candidate("i64", &list),
+        candidate(whole, &format!("fast == true && {list}")),
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
 fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
     // GEN-5j: `R != i64` is a condition on a type, so it counts with the
     // candidate's types, and it fails: the first candidate is not compared.
