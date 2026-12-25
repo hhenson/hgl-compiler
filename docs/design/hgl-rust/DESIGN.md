@@ -76,8 +76,10 @@ included; a change of C++ text is a pull request of its own. Test: C++ goldens, 
 ```rust
 pub type Time = i64;                                     // microseconds; 0 is core's `never`
 pub unsafe trait Stored: 'static + Send + Sync {}        // no reference, no inline cell; by the engine, or by its macro_rules! that checks each field
-pub struct Off<T: Stored>(u32, PhantomData<fn() -> T>);  // private; only Layout::place::<T>(): aligned, checked sums
-pub struct OuterOff<T: Stored>(u8, u32, PhantomData<fn() -> T>);   // a link n hosts up; taken only by cx.outer
+pub struct Off<T> { layout: LayoutId, at: u32 }          // private; only Layout::place::<T>(): aligned, checked sums; makes and owns the value
+pub struct Link<T> { layout: LayoutId, at: u32 }         // private; the `out` in a placed Node; only reads: no start and no split takes one
+pub struct OuterOff<T> { levels: NonZeroU8, off: Off<T> }  // a link n hosts up; taken only by cx.outer
+#[repr(C)] pub struct Node<T, S> { out: Stamped<T>, own: S }  // what a node has in the frame; generated code writes only S, its `state`
 #[repr(C)] pub struct Stamped<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then; 0 never
 pub struct In<'c, T>;  pub struct Out<'c, T>;            // the only door of generated and native code to a value and its times
 pub struct Table {                                       // not generic: dict, set, list<V>, the keys of a host, a service's books
@@ -88,15 +90,19 @@ pub struct Table {                                       // not generic: dict, s
     ops: &'static KeyOps }                               // size, align, hash, eq, drop of the key type
 pub enum Step { Field(u32), Entry { slot: u32, gen: u32 }, Position { at: i32, from_end: bool } }  // a designation is steps from a root
 pub struct RefSlot { changed_at: Time, to: Designation }
-pub struct Record { run: fn(Lower, Upper, &Record, &mut Cx) -> Flow, off: u32, links: u16, subs: u16 }  // links and subscriber lists follow inline
-pub struct Plan { records: Box<[u32]>, by_seq: Box<[u32]>, starts: Hooks, stops: Hooks, inits: Inits, drops: Drops,
-                  ports: Box<[Port]>, image: Box<[u64]>, words: u32, descs: &'static [&'static NodeDesc] }
+pub trait Piece: Stored { const DESC; const PASSIVE: u64; const STARTS: bool; const STOPS: bool; const SINK: bool;  // the contract of generated code
+                          type Consts: Stored; type In: Inputs; type Out: Stored + Default;    // In is a tuple: (i64, Parts<f64, 3>)
+                          fn init(..); fn start(..); fn run(&mut self, &Consts, views of In, &mut Out<Self::Out>, &mut Cx) -> Result<(), Fault>; fn stop(..); }
+pub struct Record<P: Piece> { at: Off<Node<P::Out, P>>, links: links of P::In, consts: P::Consts }  // in the block of records: call, Record<P>, count, readers
+pub struct Plan { layout: Arc<Layout>, records: Records, starts: Box<[u32]>, stops: Box<[u32]>, seqs: Box<[u32]>, result: Option<Link<T>> }
+                                                         // Records: one block in storage order, and the offsets by seq; later: ports, image
 pub struct Header { start_no: u64, due: u64 }            // head of every frame; start_no says "started this cycle"; a longer due set follows
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
 pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, outer: Outer<'r> }
-pub enum Flow { Idle, Ran(u64 /* outputs that ticked or lost their value */), Fail(Failure) }
-pub struct Failure { code: &'static str, at: Place, check_at: Option<Place>, node: &'static NodeDesc, path: Path, phase: Phase }
-pub struct NodeDesc { name: &'static str, at: Place, fields: &'static [Field], places: &'static [Place] }
+pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Fault, &'static NodeDesc) }  // the engine's own
+pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
+pub struct Failure { fault: Fault, node: &'static NodeDesc, phase: Phase }  // later: check_at, path
+pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
 pub struct Sched { hints: Hints, watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
@@ -109,7 +115,7 @@ pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Emp
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No global and no
 thread-local state. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (about 480 lines, 50 with `unsafe`, one module; Miri in CI): a word range seen as a `T`. Its rules
+**The unsafe core** (about 690 lines with its comments, one module of three files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward is `OuterOff`;
 values are made only by the start routine, whose guard counts them and drops exactly those on a failure or an unwind;
@@ -125,6 +131,21 @@ that the pieces of one event are neighbours (storage order is apart from `seq`: 
 its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration,
 and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
 checks it by layout id. A nested graph's plan is assembled once per call site; its members share it.
+
+**As built (R1a.2, hgl-compiler#3025).**
+- **`Piece` is all that generated code implements.** The engine makes the views and calls it: a body sees no offset, no
+  record and no frame. It returns `Result<(), Fault>`. Whether it ticked, the engine reads from its `Out` afterwards, so
+  a body cannot report it wrongly; `Flow` is the engine's own, and a `match` on it names every case (a `mesh` adds one).
+- `wiring.node::<P>(consts, wires)` gives a typed `Wire<P::Out>`: a wrong connection does not compile, and a wire of
+  another `Wiring` panics. A wire and an `In` say nothing of where the value lies. A list built of N connections is
+  `Parts<T, N>`: N links in the record and no place of its own (TYPE-5).
+- Nothing is placed before the wiring is complete. Then two passes in storage order: places and bytes first, records
+  second. The nodes of one type wait in one array, so no node costs an allocation.
+- A record is called through the one function before it, which knows its type. 56 bytes of the plan for a node with one
+  input and one `const`: 40 in the block, 4 each for its place in the frame, its place in the block, the block's
+  order by `seq`, and the `seq` of its wire. `drop`s are a list of their own.
+- The due set is a block of its own beside the frame, a level of words above each 64. Set bits are the only record of what
+  is left, so an instance may be walked more than once at one `now`.
 
 ## 7. Values, validity, deltas
 **Behaviour.** A reader sees value, `valid`, `modified`, `last_modified`, and the NET change of the evaluation (END-3 to
@@ -353,7 +374,7 @@ with a stamp a child; (4) more than 16,777,216 members works or fails by name; (
 ## 20. Three programs through the design
 **T1. A chain with `state`**: `tracked(ticks(n))` read by `check` (`bench.scalar`).
 1. Lowering: three `Node`s; `tracked` has cells, one handler, `required` valid; the wiring names three steps.
-2. Emitter: three pieces, each a struct and `run`; `Tracked { out: Stamped<i64>, count: i64, mean: f64, high: i64 }`.
+2. Emitter: three pieces, each a struct and `run`; `Tracked { count: i64, mean: f64, high: i64 }`, its output beside it.
 3. Start: the wiring calls the assembler three times: `seq` 0 to 2, structs placed in a row, three `Record`s, one
    frame; `init`s, `start` hooks in `seq` order. Count: allocations independent of the chain's length.
 4. Cycle T: the source's hint fires and sets its due bit; its `run` writes `out`, `Flow::Ran`; the engine marks

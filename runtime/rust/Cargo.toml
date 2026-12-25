@@ -19,3 +19,8 @@ all = { level = "warn", priority = -1 }
 too_many_lines = "warn"
 # Each `unsafe` says why it is sound, in a `// SAFETY:` line.
 undocumented_unsafe_blocks = "deny"
+
+# Times, for a report. It prints them itself, with no harness.
+[[bench]]
+name = "graph"
+harness = false

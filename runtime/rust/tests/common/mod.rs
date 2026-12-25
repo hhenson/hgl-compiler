@@ -1,0 +1,277 @@
+//! The nodes and graphs of `scalar.hgl`, the baseline programs of
+//! hgl-compiler#2929, as the emitter will write them. They use the public part
+//! of the engine and no `unsafe`.
+
+use hgl_engine::{
+    Cx, Fault, In, NodeDesc, NodeId, Out, Parts, Piece, Place, Time, Wire, Wiring, stored,
+};
+
+/// When every run starts. A source gives its first value 1 us later.
+pub const START: Time = 1_000_000;
+
+/// A place in `scalar.hgl`.
+const fn at(line: u32) -> Place {
+    let file = "scalar.hgl";
+    Place { file, line }
+}
+
+/// The checked `+` of the operation at `at`. The code is the test's own.
+fn add(left: i64, right: i64, at: Place) -> Result<i64, Fault> {
+    let overflow = Fault::new("test.overflow", at);
+    left.checked_add(right).ok_or(overflow)
+}
+
+/// The checked `*`.
+fn multiply(left: i64, right: i64, at: Place) -> Result<i64, Fault> {
+    let overflow = Fault::new("test.overflow", at);
+    left.checked_mul(right).ok_or(overflow)
+}
+
+/// `(sum * 31 + value) % 1000000007`
+pub fn mixed(sum: i64, value: i64) -> Result<i64, Fault> {
+    Ok(add(multiply(sum, 31, at(1))?, value, at(1))? % 1_000_000_007)
+}
+
+/// `(value + by) % 1000003`
+pub fn step(value: i64, by: i64) -> Result<i64, Fault> {
+    Ok(add(value, by, at(2))? % 1_000_003)
+}
+
+stored! {
+    /// 1, 2, ... n, one a cycle. There is no timer yet: the test wakes it.
+    pub struct Ticks { at: i64 }
+}
+impl Piece for Ticks {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "ticks",
+        at: at(10),
+    };
+    type Consts = i64;
+    type In = ();
+    type Out = i64;
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Ticks { at: 0 })
+    }
+
+    fn run(
+        &mut self,
+        n: &i64,
+        (): (),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if self.at < *n {
+            self.at = add(self.at, 1, at(11))?;
+            out.write(self.at);
+        }
+        Ok(())
+    }
+}
+
+stored! {
+    /// `step` as a node.
+    pub struct Step {}
+}
+impl Piece for Step {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "step",
+        at: at(20),
+    };
+    type Consts = i64;
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Step {})
+    }
+
+    fn run(
+        &mut self,
+        by: &i64,
+        (value,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let Some(&value) = value.value() else {
+            return Ok(());
+        };
+        out.write(step(value, *by)?);
+        Ok(())
+    }
+}
+
+stored! {
+    /// One value at tick `n`: the checksum of all that `value` published.
+    pub struct Check { sum: i64 }
+}
+impl Piece for Check {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "check",
+        at: at(30),
+    };
+    type Consts = i64;
+    type In = (i64, i64);
+    type Out = i64;
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Check { sum: 7 })
+    }
+
+    fn run(
+        &mut self,
+        n: &i64,
+        (value, tick): (In<'_, i64>, In<'_, i64>),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let Some(tick) = tick.value() else {
+            return Ok(());
+        };
+        if value.modified()
+            && let Some(&value) = value.value()
+        {
+            self.sum = mixed(self.sum, value)?;
+        }
+        if tick == n {
+            out.write(self.sum);
+        }
+        Ok(())
+    }
+}
+
+stored! {
+    /// The sum of a list at tick `n`.
+    pub struct Gather {}
+}
+impl Piece for Gather {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "gather",
+        at: at(40),
+    };
+    type Consts = i64;
+    type In = (Parts<i64, 100>, i64);
+    type Out = i64;
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Gather {})
+    }
+
+    fn run(
+        &mut self,
+        n: &i64,
+        (values, tick): ([In<'_, i64>; 100], In<'_, i64>),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if tick.value() == Some(n) && values.iter().all(|value| value.valid()) {
+            let mut sum = 0;
+            for value in values.iter().filter_map(|value| value.value()) {
+                sum = add(sum, *value, at(41))?;
+            }
+            out.write(sum);
+        }
+        Ok(())
+    }
+}
+
+stored! {
+    /// Counts, and keeps a decaying mean and a high.
+    pub struct Tracked { count: i64, mean: f64, high: i64 }
+}
+impl Piece for Tracked {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "tracked",
+        at: at(50),
+    };
+    type Consts = ();
+    type In = (i64,);
+    type Out = i64;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Tracked {
+            count: 0,
+            mean: 0.0,
+            high: 0,
+        })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (value,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let Some(&value) = value.value() else {
+            return Ok(());
+        };
+        self.count = add(self.count, 1, at(51))?;
+        self.mean += ((value % 1000) as f64 - self.mean) * 0.1;
+        self.high = self.high.max(value);
+        out.write(if self.mean > 500.0 {
+            self.high - self.count
+        } else {
+            self.count
+        });
+        Ok(())
+    }
+}
+
+/// Wires `length` steps in a row.
+pub fn chained(wiring: &mut Wiring, value: Wire<i64>, length: i64) -> Wire<i64> {
+    (0..length).fold(value, |last, by| wiring.node::<Step>(by, (last,)))
+}
+
+/// A baseline program over `n` ticks: wires it, with its result, and gives its
+/// source.
+pub type Program = fn(&mut Wiring, n: i64) -> NodeId;
+
+/// Wires a program whose result is the checksum of what `made` gives.
+fn checked(
+    wiring: &mut Wiring,
+    n: i64,
+    made: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+) -> NodeId {
+    let tick = wiring.node::<Ticks>(n, ());
+    let made = made(wiring, tick);
+    let sum = wiring.node::<Check>(n, (made, tick));
+    wiring.result(sum);
+    tick.node()
+}
+
+pub fn control(wiring: &mut Wiring, n: i64) -> NodeId {
+    checked(wiring, n, |_, tick| tick)
+}
+
+pub fn chain<const LENGTH: i64>(wiring: &mut Wiring, n: i64) -> NodeId {
+    checked(wiring, n, |wiring, tick| chained(wiring, tick, LENGTH))
+}
+
+pub fn stateful(wiring: &mut Wiring, n: i64) -> NodeId {
+    checked(wiring, n, |wiring, tick| {
+        wiring.node::<Tracked>((), (tick,))
+    })
+}
+
+pub fn fan_out(wiring: &mut Wiring, n: i64) -> NodeId {
+    let tick = wiring.node::<Ticks>(n, ());
+    let fanned = std::array::from_fn(|by| wiring.node::<Step>(by as i64, (tick,)));
+    let sum = wiring.node::<Gather>(n, (fanned, tick));
+    wiring.result(sum);
+    tick.node()
+}
+
+pub fn chain_out(wiring: &mut Wiring, n: i64) -> NodeId {
+    let tick = wiring.node::<Ticks>(n, ());
+    let made = chained(wiring, tick, 10);
+    wiring.result(made);
+    tick.node()
+}
+
+pub fn stateful_out(wiring: &mut Wiring, n: i64) -> NodeId {
+    let tick = wiring.node::<Ticks>(n, ());
+    let made = wiring.node::<Tracked>((), (tick,));
+    wiring.result(made);
+    tick.node()
+}
