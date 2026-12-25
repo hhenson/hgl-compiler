@@ -1349,7 +1349,7 @@ const fn forward<T>(value: T, fallback: result<i64, error>) -> result<i64, error
 }
 const fn use_it(fallback: result<i64, error>) -> result<i64, error> => forward(false, fallback)",
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
     let (_, instance) = first_instance(&checked, "use_it");
     let mut found = false;
     walk_statements(&instance.statements, &mut |value| {
@@ -1389,7 +1389,7 @@ fn a_call_in_an_instance_asks_for_a_whole_instance() {
         "const fn outer<U>(value: U) -> list<U> requires fuse(U, U) -> U => [twice(value)]\n",
         "const fn top() -> list<i64> => outer(2)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.judged(), NONE);
     let (taken, outer) = first_instance(&checked, "top");
     assert_eq!(signature(&taken), "(value: i64) -> list<i64>");
     assert_eq!(called(&checked, &outer), ["twice(T) <i64>"]);
@@ -1545,7 +1545,7 @@ fn a_graphs_instance_reaches_the_value_candidate() {
         "    requires add_(T, T) -> T => lhs +{invalid: .identity} rhs\n",
         "fn wired(a: list<f64>, b: list<f64>) -> list<f64> => identity_sum(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.judged(), NONE);
     let (_, graph) = first_instance(&checked, "wired");
     assert_eq!(
         called(&checked, &graph),
@@ -1575,7 +1575,7 @@ fn a_scalar_pair_takes_the_atomic_candidate() {
         "    requires add_(T, T) -> T => lhs +{invalid: .identity} rhs\n",
         "fn wired(a: f64, b: f64) -> f64 => identity_sum(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.judged(), NONE);
     let (taken, graph) = first_instance(&checked, "wired");
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
     assert_eq!(

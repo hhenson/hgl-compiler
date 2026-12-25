@@ -451,9 +451,13 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
         "    when { return value }\n",
         "}\n",
         // Line 23: the requirement holds, and the body gives a place.
-        "const fn filled<C>(values: C) -> C requires push(C, i64) { var c = values; push(c, 1); return c }\n",
+        "const fn filled<C>(values: C) -> C requires push(C, i64) {\n",
+        "    var held = values\n",
+        "    push(held, 1)\n",
+        "    return held\n",
+        "}\n",
         "const fn asks() -> list<i64> => filled([1])\n",
-        // Line 25: a `var` parameter is always given, though its type
+        // Line 29: a `var` parameter is always given, though its type
         // is written `T?`: the candidate is selected, and then asks for
         // it.
         "operator clear(value: i64?)\n",
@@ -472,7 +476,7 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
             "m.hgl:15:10 name/binding.immutable FN-15",
             "m.hgl:18:18 function-kind/parameter.var FN-15",
             "m.hgl:20:14 function-kind/parameter.var FN-15",
-            "m.hgl:30:5 type/argument.missing FN-15",
+            "m.hgl:34:5 type/argument.missing FN-15",
         ]
     );
 }
@@ -485,7 +489,7 @@ fn a_required_candidate_is_given_a_place_in_each_instance() {
     let checked = module(concat!(
         "operator push<C, V>(values: C, item: V)\n",
         "impl const fn push(var values: list<i64>, item: i64) { append(values, item) }\n",
-        "impl const fn push(values: str, item: i64) { print(values) }\n",
+        "impl const fn push(values: str, item: i64) { let seen = values }\n",
         "const fn filled<C>(values: C) -> i64 requires push(C, i64) {\n",
         "    push(values, 1)\n",
         "    return 1\n",

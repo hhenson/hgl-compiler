@@ -140,10 +140,12 @@ impl Typer<'_> {
         let program = self.env.program;
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
         let text = requirement_text(name, &options, &operands, Some(ty));
-        let mut uses = program.requirement_uses.borrow_mut();
-        let uses = uses.entry(self.env.declaration.typing_owner()).or_default();
+        let mut recorded = program.requirement_uses.borrow_mut();
+        let recorded = recorded
+            .entry(self.env.declaration.typing_owner())
+            .or_default();
         for index in indexes {
-            uses.asked.entry(index).or_insert_with(|| text.clone());
+            recorded.asked.entry(index).or_insert_with(|| text.clone());
         }
     }
 
@@ -336,12 +338,12 @@ fn unused(
     condition: &SourceUse,
     warnings: &mut Vec<hgl_diagnostics::Diagnostic>,
 ) {
-    let uses = program.requirement_uses.borrow();
-    let uses = uses.get(&declaration.typing_owner());
+    let recorded = program.requirement_uses.borrow();
+    let recorded = recorded.get(&declaration.typing_owner());
     let apart = |operator: OperatorRef| {
-        uses.map_or(0, |uses| {
+        recorded.map_or(0, |found| {
             let operator = (operator.module, operator.declaration);
-            uses.apart.iter().filter(|(of, _)| *of == operator).count()
+            found.apart.iter().filter(|(of, _)| *of == operator).count()
         })
     };
     let mut report = |call: &SourceUse, operator: OperatorRef, instead: Option<String>| {
@@ -375,12 +377,12 @@ fn unused(
         let Some(operator) = named_operator(program, call) else {
             continue;
         };
-        if uses.is_some_and(|uses| uses.stated.contains(&index))
+        if recorded.is_some_and(|found| found.stated.contains(&index))
             || written_uses(program, declaration, operator) > apart(operator)
         {
             continue;
         }
-        let instead = uses.and_then(|uses| uses.asked.get(&index)).cloned();
+        let instead = recorded.and_then(|found| found.asked.get(&index)).cloned();
         report(call, operator, instead);
     }
     // One in an `each` states a use for each type: it is reported only
