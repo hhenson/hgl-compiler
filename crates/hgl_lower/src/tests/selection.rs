@@ -447,6 +447,81 @@ fn a_switch_with_no_default_has_an_unmatched_branch() {
     assert!(last.body.body.is_empty() && last.declares.is_empty() && last.sources.is_empty());
 }
 
+/// CTRL-14: a `return` with no value in a graph with a result gives a
+/// connection that never ticks (hgl-compiler#2378).
+#[test]
+fn a_bare_return_gives_a_silent_result() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\nfn gate(open: bool, x: i64) -> i64 {\n    if open { return }\n    return x\n}\n",
+    )]);
+    let at = At::new(&program, "gate", 0);
+    let (selection, ends) = selection(at.lower(0));
+    assert!(ends);
+    let result = Output::Returned(at.result.clone().unwrap());
+    assert_eq!(selection.gives, std::slice::from_ref(&result));
+    let [Statement { steps, .. }] = selection.branches[0].body.body.as_slice() else {
+        panic!("{:?}", selection.branches[0].body.body)
+    };
+    assert!(matches!(
+        steps.as_slice(),
+        [Step::Wire(crate::wire::Wire {
+            what: crate::wire::Wired::Silent { .. },
+            gives: Some(given),
+            ..
+        })] if *given == result
+    ));
+}
+
+/// CTRL-6, CTRL-11: a `switch` on a `bool` with both labels and no
+/// `default` always returns, and a wiring-time one emits no unmatched
+/// arm (hgl-compiler#2389).
+#[test]
+fn a_covering_bool_switch_with_no_default_always_returns() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn live(b: bool, x: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return -x
+    }
+}
+fn fixed(const b: bool, x: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return -x
+    }
+}
+fn partial(open: bool, b: bool, x: i64) -> i64 {
+    if open { return x }
+    switch b { case true: return x }
+    return 0
+}
+"#,
+    )]);
+    let at = At::new(&program, "live", 0);
+    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    let at = At::new(&program, "fixed", 0);
+    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    let lowered = at.lower(0);
+    let [Step::Choice(choice)] = lowered.steps.as_slice() else {
+        panic!("expected wiring-time switch")
+    };
+    assert_eq!(choice.arms.len(), 2);
+    assert!(
+        choice
+            .arms
+            .iter()
+            .all(|arm| matches!(arm.key, Key::Label(_)))
+    );
+    let at = At::new(&program, "partial", 0);
+    assert!(!crate::graphs::always_returns(
+        &program,
+        &at.body.statements[1..2]
+    ));
+}
+
 /// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
 /// graph's result; each branch goes on with what follows it.
 #[test]
@@ -879,6 +954,7 @@ fn a_temporal_selection_checks_its_key_during_enclosing_composition() {
         r#"module m
 fn key(open: bool, const choice: i64) -> bool {
     switch choice { case 1: return open }
+    return open
 }
 fn if_key(open: bool, const choice: i64) -> i64 {
     return if key(open, choice) { 1 } else { 0 }

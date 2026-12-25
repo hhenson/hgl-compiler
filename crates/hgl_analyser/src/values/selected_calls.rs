@@ -1144,6 +1144,8 @@ impl<'a> Typer<'a> {
         let no_packs = PackTypes::new(&[], &[]);
         let mut failed = None;
         let mut tried = 0;
+        // The type the selected candidate gives in each combination.
+        let mut results: Vec<Type> = Vec::new();
         self.with_position(Modes::TRYING_MEMBER, true, |typer| {
             for combination in &ordinary_trials {
                 let bindings: Vec<_> = bound
@@ -1209,7 +1211,14 @@ impl<'a> Typer<'a> {
                             // (`Typer::called`): a `var` parameter's place among them.
                             AtInstance::Selected(chosen, given) => {
                                 let start = typer.results.diagnostics.len();
-                                typer.called(operator, *chosen, given, Vec::new(), (form, name));
+                                let (_, ty) = typer.called(
+                                    operator,
+                                    *chosen,
+                                    given,
+                                    Vec::new(),
+                                    (form, name),
+                                );
+                                results.push(ty);
                                 typer.results.diagnostics.as_slice()[start..]
                                     .first()
                                     .cloned()
@@ -1333,6 +1342,14 @@ impl<'a> Typer<'a> {
                     .as_ref()
                     .map(|result| placed(substitute_within(result, &map), &operator_own))
                     .filter(|result| known(result))
+            })
+            // GEN-3, GEN-7: where the operator's own signature leaves its
+            // result open, one type that the candidate of every combination
+            // gives is the call's: the `Cmp` of `k3(x)` under `X == i64`
+            // for `operator k3<T, O>(x: T) -> O` (#1495).
+            .or_else(|| {
+                let (first, rest) = results.split_first()?;
+                (known(first) && rest.iter().all(|ty| ty == first)).then(|| first.clone())
             })
             .unwrap_or(Type::Unknown);
         // GEN-7: membership admission also supplies a provisional result

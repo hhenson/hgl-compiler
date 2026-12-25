@@ -295,3 +295,15 @@ test the_larger_trade_keeps_its_own_type {
     let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
     assert larger_trade(near, far).months == 1
 }
+
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}

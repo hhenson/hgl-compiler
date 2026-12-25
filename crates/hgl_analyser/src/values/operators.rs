@@ -325,6 +325,8 @@ impl<'a> Typer<'a> {
         // What the call writes, for the operator's own requirement (GEN-3).
         let said_public = found.clone();
         from_place(public, expected, &mut found);
+        // The operator's generics that an integer literal alone decides.
+        let mut literal_only = Vec::new();
         let mut context = None;
         if public
             .parameters
@@ -362,7 +364,27 @@ impl<'a> Typer<'a> {
                     &[],
                 );
                 self.take_back(mark, false);
-                self.infer_operator_inputs(public, &mut inferred, &public_inputs(public, &probe));
+                // GEN-2, EXPR-5: an integer literal takes the type its
+                // candidate's place gives it, so it decides a generic of
+                // the operator only where no other argument does, and then
+                // for this first reading alone (#823).
+                let mut supplied = public_inputs(public, &probe);
+                let mut by_literal = inferred.clone();
+                self.infer_operator_inputs(public, &mut by_literal, &supplied);
+                for argument in &probe {
+                    if is_integer_literal(&argument.value)
+                        && let Some(index) = argument.key.public_parameter(public)
+                    {
+                        supplied[index] = None;
+                    }
+                }
+                self.infer_operator_inputs(public, &mut inferred, &supplied);
+                for (index, literal) in by_literal.into_iter().enumerate() {
+                    if inferred[index].is_none() && literal.is_some() {
+                        inferred[index] = literal;
+                        literal_only.push(public.generics[index].at);
+                    }
+                }
             }
             context = Some(inferred);
         }
@@ -383,6 +405,20 @@ impl<'a> Typer<'a> {
             replay,
             &candidates,
         );
+        // Each candidate reads such a callback again, with what its own
+        // parameters make of the literal (GEN-6, FN-17).
+        for argument in &mut given {
+            if argument.by_function
+                && argument.dependent_callback.is_none()
+                && public_function(public, &argument.key).is_some_and(|ty| {
+                    matches!(ty, Type::Function(template) if template.named_pack.is_none())
+                        && mentions(ty, &literal_only)
+                })
+            {
+                argument.value.kind = ExprKind::Unread;
+                argument.value.ty = Type::Unknown;
+            }
+        }
         if let Some(pack) = &pack {
             self.note_written_pack(public, pack, &mut given);
         }

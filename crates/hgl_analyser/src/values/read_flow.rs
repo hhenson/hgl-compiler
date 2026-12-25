@@ -36,10 +36,6 @@ pub(super) struct Flow {
     /// many locals there were where the nearest such `if` began: a
     /// `var` before that is declared outside it (CTRL-14).
     temporal: Option<usize>,
-    /// True once a `return` with a value stands in a branch selected at
-    /// runtime: the graph's result is then the continuation's where the
-    /// branch is not selected, so every path returns (CTRL-14).
-    must_return: bool,
     /// For a switch or a conditional whose tail would return on every
     /// path, the switches whose enum coverage must still be proved
     /// (CTRL-6, CTRL-14).
@@ -159,12 +155,6 @@ impl Flow {
     /// began (CTRL-14).
     pub(super) fn temporal(&self) -> Option<usize> {
         self.temporal
-    }
-
-    /// Whether a `return` with a value stands in a branch selected at runtime
-    /// (CTRL-14).
-    pub(super) fn must_return(&self) -> bool {
-        self.must_return
     }
 
     /// The switches each tail's return waits for (CTRL-6, CTRL-14).
@@ -463,7 +453,6 @@ impl Flow {
     /// Enters an anonymous function: a `return` is its own (CTRL-5).
     pub(super) fn enter_function(&mut self) {
         self.temporal = None;
-        self.must_return = false;
         self.returned = false;
         self.unsure = false;
     }
@@ -560,12 +549,6 @@ impl Flow {
         self.returned = true;
     }
 
-    /// A `return` with a value stands in a branch selected at runtime
-    /// (CTRL-14).
-    pub(super) fn record_runtime_return(&mut self) {
-        self.must_return = true;
-    }
-
     /// A statement was not read, and may return.
     pub(super) fn record_unread(&mut self) {
         self.unsure = true;
@@ -637,7 +620,6 @@ impl Flow {
         self.aliases = read.aliases;
         self.returned = read.returned;
         self.unsure = read.unsure;
-        self.must_return = read.must_return;
         self.returning_tails = read.returning_tails;
     }
 

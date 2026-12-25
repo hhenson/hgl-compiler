@@ -957,8 +957,14 @@ struct impl_
     static body_type_ body_([[maybe_unused]] slot_type_& slot_)
     {
         {
-            co_yield yielded_type_{::hgraph::TimeDelta{2}, (slot_.clock_hgl.get()).evaluation_time()};
-            co_yield yielded_type_{::hgraph::TimeDelta{3}, (slot_.clock_hgl.get()).evaluation_time()};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{2}, (slot_.clock_hgl.get()).evaluation_time()};
+                co_yield ::std::move(yielded_);
+            }
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{3}, (slot_.clock_hgl.get()).evaluation_time()};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }
@@ -1055,8 +1061,14 @@ struct impl_
     // The body (SOURCE-1), given its configuration by value.
     static body_type_ body_([[maybe_unused]] ::hgraph::DateTime first_hgl, [[maybe_unused]] ::hgraph::DateTime second_hgl)
     {
-        co_yield yielded_type_{first_hgl, 10};
-        co_yield yielded_type_{second_hgl, 20};
+        {
+            yielded_type_ yielded_{first_hgl, 10};
+            co_yield ::std::move(yielded_);
+        }
+        {
+            yielded_type_ yielded_{second_hgl, 20};
+            co_yield ::std::move(yielded_);
+        }
         co_return;
     }
 
@@ -1170,12 +1182,18 @@ struct impl_
     {
         {
             [[maybe_unused]] const ::hgraph::DateTime opening_hgl = (slot_.clock_hgl.get()).evaluation_time();
-            co_yield yielded_type_{::hgraph::TimeDelta{2}, 10};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{2}, 10};
+                co_yield ::std::move(yielded_);
+            }
             if (finish_early_hgl)
             {
                 co_return;
             }
-            co_yield yielded_type_{::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{4}), 20};
+            {
+                yielded_type_ yielded_{::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{4}), 20};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }
@@ -1284,7 +1302,10 @@ struct impl_
         while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(count_hgl, limit_hgl))
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
-            co_yield yielded_type_{::hgraph::TimeDelta{1}, count_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1}, count_hgl};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }
@@ -1396,7 +1417,10 @@ struct impl_
         [[maybe_unused]] auto& next_hgl = slot_.next_hgl;
         while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(next_hgl, ::hglrt::add__i64_i64(first_hgl, 3)))
         {
-            co_yield yielded_type_{::hgraph::TimeDelta{1}, next_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1}, next_hgl};
+                co_yield ::std::move(yielded_);
+            }
             next_hgl = ::hglrt::add__i64_i64(next_hgl, 1);
         }
         co_return;
@@ -1508,7 +1532,10 @@ struct impl_
         while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(done_hgl, times_hgl))
         {
             done_hgl = ::hglrt::add__i64_i64(done_hgl, 1);
-            co_yield yielded_type_{::hgraph::TimeDelta{1}, value_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1}, value_hgl};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }

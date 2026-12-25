@@ -84,16 +84,22 @@ pub(super) struct Env<'a> {
 impl<'a> Env<'a> {
     /// The written type in this reading, projected for an instance (GEN-7).
     pub(super) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&'a Type> {
-        self.annotations
-            .get(&self.tree().annotation_key(owner, used))
-            .copied()
+        self.written_at(self.tree().annotation_key(owner, used))
+    }
+
+    /// The written type of `key` in this reading.
+    pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
+        self.annotations.get(&key).copied()
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
     pub(super) fn call_of(&self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
-        self.applications
-            .get(&self.tree().annotation_key(owner, used))
-            .copied()
+        self.call_at(self.tree().annotation_key(owner, used))
+    }
+
+    /// GEN-8: the explicit arguments of the application `key`.
+    pub(super) fn call_at(&self, key: TermKey) -> Option<&'a CallArguments> {
+        self.applications.get(&key).copied()
     }
 
     /// The phase of the declaration being read, `None` where a

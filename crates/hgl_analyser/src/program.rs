@@ -198,6 +198,11 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
+    /// The branches of an `if` on a test of a type that the declaration
+    /// itself reads: its condition names no generic parameter and selects
+    /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
+    /// The types written there are judged as the rest of the body's are.
+    pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as

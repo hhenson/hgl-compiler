@@ -288,7 +288,9 @@ fn made_always(program: &Program, (module, position): Declared) -> Vec<Reached> 
             apply(&expression.ty, &mut found);
         }
     });
-    for (at, ty) in program.owner_types(declaration.typing_owner()) {
+    let owner = declaration.typing_owner();
+    let branches = crate::values::tables::type_test_branches(program, owner);
+    for (at, ty) in program.owner_types(owner, branches) {
         if outside(at) {
             apply(ty, &mut found);
         }

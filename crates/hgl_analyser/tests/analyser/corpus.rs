@@ -329,11 +329,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
     ),
     (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.result_paths",
-        "CTRL-8, CTRL-14: a path that ends in an endless `while` or a full `switch` gives a result (hgl_spec#574)",
-    ),
-    (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
@@ -347,11 +342,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.is_test",
         "EXPR-34, CTRL-16: `is` in an expression (#2779)",
-    ),
-    (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.loop_forms",
-        "EXPR-16, EXPR-17: a loop form in a graph over a range with a `const` bound (#2605)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

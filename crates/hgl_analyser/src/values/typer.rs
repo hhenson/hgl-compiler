@@ -88,6 +88,11 @@ pub(super) struct Typer<'a> {
     pub(super) constants: crate::constant::Constants,
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
+    /// EXPR-34: the types that a test of a type compares, by where each is
+    /// written, as the last reading of the test resolved them: a
+    /// `type(...)` query answered (TYPE-18), and a pack's member that of the
+    /// present pass (GEN-17b).
+    pub(super) tested_types: HashMap<crate::body::TermKey, Type>,
     pub(super) type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
     /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
     /// calls, by where each is called, one for each typed reading made
@@ -196,6 +201,7 @@ impl<'a> Typer<'a> {
             selection: Selector::default(),
             constants: Default::default(),
             type_query_locations: Vec::new(),
+            tested_types: HashMap::new(),
         }
     }
 

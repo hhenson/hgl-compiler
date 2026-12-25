@@ -3,17 +3,6 @@ module sheet.not_yet_run
 # What `hgl check` takes and the hgraph target does not write. A test that
 # comes to run fails the page's test, and its row is then corrected.
 
-const fn sum(bid: i64?, ask: i64?) -> i64 {
-    if bid != null { return bid }
-    if ask != null { return ask }
-    return 0
-}
-fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
-
-test a_nullable_parameter {
-    assert eval outer(bids: [["a": 1]], asks: [["b": 2]]) == [["a": 1, "b": 2]]
-}
-
 const fn plus(total: i64, item: i64) -> i64 => total + item
 fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
 

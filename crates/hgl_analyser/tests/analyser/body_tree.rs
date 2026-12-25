@@ -88,11 +88,6 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "/** Runs `started`. */",
         "SDOC-1: a documentation comment before `application` (#2373)",
     ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "module examples.is_test",
-        "EXPR-34, CTRL-16: `is` in an expression (#2779)",
-    ),
 ];
 
 /// Returns the expected `(line, code)` `parse/...` annotations in `name`

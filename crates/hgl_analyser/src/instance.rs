@@ -36,7 +36,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 pub(crate) use crate::declared::placed;
 use crate::declared::substitute_within;
@@ -129,6 +129,45 @@ impl Program {
             parameter,
             diagnostics,
         )
+    }
+
+    /// GEN-6g: the operator's default that a call of the candidate `callee`
+    /// gives `parameter`, at `slot` and of the type this call gives it, where
+    /// it is left out. `None` for a `T?` that does not admit it, which has
+    /// the `null` it has of itself (UNIT-8).
+    pub fn inherited_default(
+        &self,
+        callee: &Callee,
+        slot: usize,
+        parameter: &Parameter,
+    ) -> Option<&DefaultExpr> {
+        let default = self.operators_default(callee, slot)?;
+        if let Callee::Candidate {
+            operator,
+            operator_generics,
+            operator_type_packs,
+            ..
+        } = callee
+            && matches!(parameter.ty, Type::Nullable(_))
+            && !parameter.configuration
+        {
+            let mut reports = Diagnostics::new();
+            self.specialize_operator_default(
+                default,
+                *operator,
+                operator_generics,
+                operator_type_packs,
+                parameter,
+                &mut reports,
+            );
+            // A default that fails in another way is of a type the
+            // parameter admits: `null` does not stand for it.
+            let refused = |report: &Diagnostic| report.category == Category::Type;
+            if reports.has_errors() && reports.as_slice().iter().all(refused) {
+                return None;
+            }
+        }
+        Some(default)
     }
 
     /// Places a default in its defining callable's scope and fits it
@@ -357,6 +396,7 @@ impl Program {
                 || self.has_contextual_pack((module, declaration))
                 || !requirements.is_empty()
                 || pending_forwards.is_some()
+                || declared.graph_return_checks[declaration].is_some()
                 // ERR-7, FN-17: what the instance is given for a function
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
@@ -402,6 +442,11 @@ impl Program {
                 changed_results,
                 reports,
             });
+        }
+        // CTRL-6: populate switch case values resolved by placement before
+        // instance return-coverage checks and lowering read them (GEN-13).
+        if !reread_body {
+            crate::values::resolve_placed_switch_labels(self, &mut body);
         }
         // FN-3, FN-6: what each expression is, and which calls are
         // lifted, with the candidates in place, which the generic body

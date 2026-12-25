@@ -86,11 +86,6 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
     },
     Pending {
-        file: EXPRESSIONS,
-        opening: "module examples.is_test",
-        reason: "EXPR-34, CTRL-16: `is` in an expression (#2779)",
-    },
-    Pending {
         file: COLLECTION_OPS,
         opening: "export operator len<C>(values: C) -> i64",
         reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
