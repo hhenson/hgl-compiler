@@ -166,7 +166,8 @@ hgraph: partial
   temporal child access, atomic struct projection, and keyed graph references.
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
   that publishes it at each whole publication (`hglrt::atomic_field`,
-  `hglrt::atomic_element`; #1404). A position the list does not reach is not valid.
+  `hglrt::atomic_element`; #1404). An index outside the list fails with
+  `value.index_out_of_range`.
 - Ordinary list reads and fixed-list child selections count a negative index
   from the end. An ordinary list read or a live fixed-list index outside its
   bounds fails with `value.index_out_of_range`.

@@ -1,5 +1,5 @@
 module demo.no_child
-# eval-run: compiler, 6 tests: The hgraph endpoint form with no child, and its place in the other forms (#1173)
+# eval-run: compiler, 7 tests: The hgraph endpoint form with no child, and its place in the other forms (#1173)
 
 # TIME-7, TIME-9: a `tuple<>`, a struct with no field and a `list<V, 0>` are
 # valid once their one value is published, which ticks once (#1173).
@@ -109,4 +109,26 @@ fn second(x: tuple<Empty, i64>?) -> i64 => if x != null { x[1] } else { 0 }
 test beside_a_null {
     assert eval present(x: [Empty(), null, Empty()]) == [true, false, true]
     assert eval second(x: [(Empty(), 1), null, (Empty(), 3)]) == [1, 0, 3]
+}
+
+struct Quote {
+    bid: i64
+}
+struct Tag<...Ts> {}
+struct Tagged {
+    x: i64
+    tag: Tag<atomic<Quote>>
+}
+
+fn tag(t: Tag<atomic<Quote>>) -> Tag<atomic<Quote>> {
+    when all_valid(t) { return t }
+}
+fn tagged(t: Tagged) -> Tagged {
+    when { return delta_value(t) }
+}
+
+# TYPE-9, GEN-10: one applied to an atomic, whose bundle is hgraph's held form.
+test applied_to_an_atomic {
+    assert eval tag(t: [Tag<Quote>(), Tag<Quote>()]) == [Tag<Quote>(), _]
+    assert eval tagged(t: [Tagged(x: 1, tag: Tag<atomic<Quote>>())]) == [Tagged(x: 1, tag: Tag<atomic<Quote>>())]
 }

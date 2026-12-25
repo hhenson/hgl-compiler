@@ -554,9 +554,10 @@ impl Family for Structs {
                     } else {
                         written
                     };
-                    let parts = parts.join(", ");
+                    // A struct with no field has no part to separate.
+                    let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
                     Some(format!(
-                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>, {parts}>, {parts}>"
+                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>{parts}>{parts}>"
                     ))
                 } else if !native {
                     Some(format!(

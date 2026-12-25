@@ -37,7 +37,7 @@ fn traces_constants_and_positions_run_on_the_sdk() {
     let root = root.to_str().expect("a scratch path is UTF-8");
     let output = hgl_in(&["test", root, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
-    let passed = "executable cases: 22 passed, 0 failed, 0 not run\n";
+    let passed = "executable cases: 23 passed, 0 failed, 0 not run\n";
     assert!(
         output.status.success() && stdout.ends_with(passed),
         "{stdout}{}",

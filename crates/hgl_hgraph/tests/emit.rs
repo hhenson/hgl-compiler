@@ -4324,6 +4324,41 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
     }
 }
 
+/// TYPE-9, GEN-10 (#1173): a struct with no field applied to an atomic is
+/// hgraph's held bundle with its name alone, no part after its parents.
+#[test]
+fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Quote {\n",
+                "    bid: i64\n",
+                "}\n",
+                "struct Tag<...Ts> {}\n",
+                "fn tag(t: Tag<atomic<Quote>>) -> Tag<atomic<Quote>> {\n",
+                "    when all_valid(t) { return t }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    assert!(written.contains("::hgraph::HeldNominalBundle<"));
+    assert!(
+        written.contains(", ::hgraph::BundleParents<>>>"),
+        "{written}"
+    );
+    assert!(!written.contains("BundleParents<>, >"), "{written}");
+}
+
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
 /// whose delta the held value cannot take, `tuple<>?`, one with an atomic position or a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
