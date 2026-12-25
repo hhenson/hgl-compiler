@@ -16,9 +16,10 @@ use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
 use super::call_terms::Wanted;
+use super::call_terms::options_of;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, written_null};
-use super::operators::{bare_result_parameter, has_generic_configuration_default, options_of};
+use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::requests::from_place;
 use super::{BOOL, Typer};
 use crate::hir::{
@@ -1050,8 +1051,8 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        let candidates = self.value_candidates(operator);
-        let options = options_of(public, &candidates);
+        let declaring = self.requirement_candidates(operator, true);
+        let options = options_of(public, &declaring);
         self.index_instance_locals();
         configuration
             .iter()
@@ -1060,6 +1061,7 @@ impl<'a> Typer<'a> {
                 let key = options.name_key(&entry.name, true);
                 Some(match &entry.value {
                     Some(value) => Given {
+                        constant: None,
                         key,
                         by_place: typed_by_place(&node),
                         by_function: false,
@@ -1492,6 +1494,7 @@ impl<'a> Typer<'a> {
             self.take_back(mark, true);
         }
         Given {
+            constant: None,
             key: Key::Position(position),
             by_place,
             by_function: false,
@@ -1579,8 +1582,8 @@ impl<'a> Typer<'a> {
         else {
             return (Vec::new(), true);
         };
-        let candidates = self.value_candidates(operator);
-        let options = options_of(public, &candidates);
+        let declaring = self.requirement_candidates(operator, true);
+        let options = options_of(public, &declaring);
         let reported = self.results.diagnostics.len();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
@@ -1792,10 +1795,16 @@ impl<'a> Typer<'a> {
                     } else {
                         ty
                     };
+                    self.note_selected((operator, public), &given, &selected, &ty);
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
-                Settled::Provisional => untold = false,
+                Settled::Provisional => {
+                    untold = false;
+                    if let Some(ty) = selected[0].result().cloned() {
+                        self.note_selected((operator, public), &given, &selected, &ty);
+                    }
+                }
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")

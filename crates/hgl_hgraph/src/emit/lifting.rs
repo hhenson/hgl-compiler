@@ -37,7 +37,7 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
-use hgl_analyser::{DeclarationKind, Type};
+use hgl_analyser::{DeclarationKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
@@ -262,6 +262,9 @@ impl Emitter<'_> {
                     format!("({value}).{member}")
                 }
                 // NATIVE-6: the module's function of the property.
+                ReadKind::Property(_) if read.input == Type::Scalar(Scalar::Bytes) => {
+                    super::composites::contiguous(&value)
+                }
                 ReadKind::Property(member) => {
                     self.native_property_read(&read.input, member, &value, read.at)
                 }

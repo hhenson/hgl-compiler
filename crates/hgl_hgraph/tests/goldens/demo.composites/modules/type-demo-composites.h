@@ -465,7 +465,7 @@ class Base_hgl
     [[nodiscard]] ::hgraph::Int& id_hgl_place_() { return ::hglrt::owned(held_).id_hgl_place_(); }
     friend bool operator==(const Base_hgl& lhs_, const Base_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -518,7 +518,7 @@ class Shape_hgl
     operator ::hgl::demo_hgl::composites_hgl::m_::Base_hgl() const { return held_->as_0_(); }
     friend bool operator==(const Shape_hgl& lhs_, const Shape_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -613,7 +613,7 @@ class Noted_hgl
     [[nodiscard]] ::std::optional<::hgraph::Str>& note_hgl_place_() { return ::hglrt::owned(held_).note_hgl_place_(); }
     friend bool operator==(const Noted_hgl& lhs_, const Noted_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -678,7 +678,7 @@ class Holder_hgl
     [[nodiscard]] T_p_& value_hgl_place_() { return ::hglrt::owned(held_).value_hgl_place_(); }
     friend bool operator==(const Holder_hgl& lhs_, const Holder_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -727,7 +727,7 @@ class Sized_hgl
     operator ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>() const { return held_->as_0_(); }
     friend bool operator==(const Sized_hgl& lhs_, const Sized_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -861,7 +861,7 @@ class Slot_hgl
     [[nodiscard]] ::std::optional<T_p_>& held_hgl_place_() { return ::hglrt::owned(held_).held_hgl_place_(); }
     friend bool operator==(const Slot_hgl& lhs_, const Slot_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_

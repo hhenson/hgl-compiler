@@ -73,6 +73,9 @@ pub(super) struct Typer<'a> {
     /// Where the construct being read is written, for the report of a
     /// spent allowance.
     pub(super) construct: Location,
+    /// How many diagnostics there were where that construct began: what
+    /// its own reads reported comes after them.
+    pub(super) construct_reported: usize,
     /// True once the construct's allowance has been spent and reported.
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
@@ -147,6 +150,13 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// True when the function acknowledges the warning `code` (ERR-10):
+    /// "At a named function, `@suppress_warning(\"node.no_activation\")`
+    /// acknowledges the dormant-node warning for that declaration."
+    pub(super) fn acknowledges(&self, code: &str) -> bool {
+        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
+    }
+
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
     /// instance a call makes ([`super::requirements::instances_hold`]).
@@ -185,6 +195,7 @@ impl<'a> Typer<'a> {
             rereads,
             expressing: 0,
             construct: declaration.at,
+            construct_reported: 0,
             spent: false,
             modes: Modes::default(),
             flow: Flow::default(),
@@ -454,11 +465,13 @@ impl<'a> Typer<'a> {
             rereads: self.rereads,
             spent: self.spent,
             at: self.construct,
+            reported: self.construct_reported,
         };
         let origin = self.env.tree().origin(site);
         self.rereads = allowance(origin.written_node_count);
         self.spent = false;
         self.construct = Location::new(self.env.file, origin.span);
+        self.construct_reported = self.results.diagnostics.len();
         self.readings.clear();
         Some(outer)
     }
@@ -472,6 +485,7 @@ impl<'a> Typer<'a> {
             self.rereads = outer.rereads;
             self.spent = outer.spent;
             self.construct = outer.at;
+            self.construct_reported = outer.reported;
         }
     }
 
@@ -529,6 +543,8 @@ pub(super) struct Construct {
     spent: bool,
     /// Where it is written.
     at: Location,
+    /// How many diagnostics there were where it began.
+    reported: usize,
 }
 
 /// The rereads a construct written at `node` may make: see [`REREADS`].

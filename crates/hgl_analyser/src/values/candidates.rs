@@ -558,7 +558,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        (frame, refused): (Option<AdmissionFrame>, &Refused),
+        (frame, refused, template_role): (Option<AdmissionFrame>, &Refused, Option<Role>),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -568,6 +568,7 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 refused: Some(refused),
                 requirement_probe: true,
+                template_role,
                 frame,
                 ..AdmissionOptions::default()
             },
@@ -1934,7 +1935,8 @@ impl<'a> Typer<'a> {
             let expected = (!names_parameter(declared)).then_some(declared);
             let Some(node) = &argument.node else { continue };
             let value = self
-                .given_constant(node, expected)
+                .option_constant(argument, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),
@@ -2456,7 +2458,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
-        if (self.modes.graph() || self.modes.value_code()) && selected.len() > 1 {
+        let mixed = self.modes.graph() || self.modes.value_code() || template_role.is_some();
+        if mixed && selected.len() > 1 {
             let preferred = template_role.unwrap_or_else(|| {
                 preferred_call_role(
                     self.modes.graph(),
@@ -2823,9 +2826,14 @@ impl<'a> Typer<'a> {
             }
             let mut typer = typer.borrow_mut();
             let file = node.at().file;
-            let (operator, operands, result) =
-                super::requirements::read_requirement(typer.env.program, node, &supplied)?;
-            typer.callable(operator, (file, operands), result.as_ref(), node)
+            let (operator, operands, result, asking) = super::requirements::read_requirement(
+                &typer,
+                (module, declaration),
+                node,
+                &supplied,
+                &map,
+            )?;
+            typer.callable((operator, &asking), (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2870,7 +2878,7 @@ impl<'a> Typer<'a> {
             if let Some(position) = argument {
                 return typer
                     .borrow()
-                    .given_constant(given[position].node.as_ref()?, Some(ty))
+                    .option_constant(&given[position], Some(ty))?
                     .ok();
             }
             // A default and the file it is written in: the candidate's,
@@ -3046,10 +3054,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .position(|&place| place == Place::Parameter(index));
             let value = match argument {
-                Some(position) => trial.given[position]
-                    .node
-                    .as_ref()
-                    .and_then(|node| self.given_constant(node, Some(ty)).ok()),
+                Some(position) => self
+                    .option_constant(&trial.given[position], Some(ty))
+                    .and_then(Result::ok),
                 None => {
                     let public = trial
                         .public
@@ -4956,7 +4963,8 @@ fn candidate_bindings(
             };
             let Some(node) = &given.node else { continue };
             let value = typer
-                .given_constant(node, expected)
+                .option_constant(given, expected)
+                .and_then(Result::ok)
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),

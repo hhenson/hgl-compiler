@@ -1,5 +1,5 @@
 // Abseil's Cord as this library compiles it (third_party/abseil, hgl-compiler#2823), under the library's own
-// standard, warnings and sanitizers. Nothing of the library uses it yet.
+// standard, warnings and sanitizers. `bytes`, which is over it, has its own tests (bytes_tests.cpp).
 #include <absl/strings/cord.h>
 
 #include <atomic>
