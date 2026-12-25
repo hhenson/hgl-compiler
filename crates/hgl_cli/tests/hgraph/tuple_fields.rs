@@ -102,7 +102,7 @@ fn structs_inherit_a_type_pack_on_the_sdk() {
             "}\n",
             "\n",
             "test a_node {\n",
-            "    eval pass([Child(items: (1, \"a\"), last: 1.5)])\n",
+            "    assert eval pass([Child(items: (1, \"a\"), last: 1.5)])\n",
             "        == [Child(items: (1, \"a\"), last: 1.5)]\n",
             "}\n",
         ),
