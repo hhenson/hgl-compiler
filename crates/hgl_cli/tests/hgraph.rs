@@ -6,6 +6,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/absent_children.rs"]
+mod absent_children;
 #[path = "hgraph/active_losses.rs"]
 mod active_losses;
 #[path = "hgraph/any_values.rs"]
