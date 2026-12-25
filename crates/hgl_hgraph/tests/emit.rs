@@ -6061,10 +6061,11 @@ test applied_bundle_schemas {
     ));
 }
 
-/// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
-/// C++ class template over a parameter pack, which a tuple field expands, and
-/// its concrete application names the pack's types in order (#1689). A pack
-/// that is not last, a second one, one a parent or a layout query goes with,
+/// GEN-10, TYPE-3: a struct with a type pack is a C++ class template over a
+/// parameter pack, which a tuple field expands, and its concrete application
+/// names the pack's types in order (#1689), after the arguments of every other
+/// parameter, one declared after the pack among them (#2368). A
+/// second pack, one a parent or a layout query goes with,
 /// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
 /// and none is held as a temporal bundle.
 #[test]
@@ -6081,11 +6082,15 @@ struct Mixed<T, ...Ts> {
     cells: tuple<T, ...Ts>
 }
 
+struct Front<...Ts, T> { cells: tuple<T, ...Ts> }
+
 test concrete {
     let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
     assert row.cells[2] == 250
     let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
     assert mixed.cells[1] == 1
+    let front = Front<i64, bool, str>(cells: ("x", 1, true))
+    assert front.cells[1] == 1
 }
 "#,
         )],
@@ -6119,12 +6124,18 @@ test concrete {
         "{module}"
     );
     assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
+    // C++ takes the pack last; the schema and the name keep HGL's order.
+    assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Front_hgl\n{"));
+    assert!(module.contains("Front_hgl<::hgraph::Str, ::hgraph::Int, ::hgraph::Bool>"));
+    assert!(types.contains(
+        "\"Front\", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>..., ::hglrt::bundle_value<T_p_>>"
+    ), "{types}");
+    assert!(types.contains("applied_struct_name<Ts_p_..., T_p_>(\"demo.pack_struct::Front\")"));
 
     let refused = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
-            "struct Front<...Ts, T> { cells: tuple<T, ...Ts> }\n",
             "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
             "abstract struct Base { id: i64 }\n",
             "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
@@ -6152,14 +6163,13 @@ test concrete {
         refused.reported,
         [
             format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
+            format!("m.hgl:4:8 {kind}"),
             format!("m.hgl:5:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
-            format!("m.hgl:9:8 {kind}"),
-            format!("m.hgl:14:17 {kind}"),
-            "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:16:8 {kind}"),
-            format!("m.hgl:18:8 {kind}"),
+            format!("m.hgl:8:8 {kind}"),
+            format!("m.hgl:13:17 {kind}"),
+            "m.hgl:13:31 the hgraph target does not write the type `_` yet".to_string(),
+            format!("m.hgl:15:8 {kind}"),
+            format!("m.hgl:17:8 {kind}"),
         ]
     );
 }

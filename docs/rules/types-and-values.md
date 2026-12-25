@@ -61,7 +61,7 @@ lowering: partial
 hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
-  generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
+  generic arguments, a type pack among them, written last (`template <class... Ts_>`, #1689).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
