@@ -411,6 +411,7 @@ impl Family for Endpoints {
                 // NATIVE-6: a type of the program's own is its provider's.
                 if Some(*module) != emitter.program.core() {
                     let read = emitter.expression(scope, base);
+                    scope.acted = true;
                     return Some(emitter.native_property_read(&base.ty, *member, &read, value.at));
                 }
                 capability_type(emitter.program, *module, *declaration)?;
@@ -558,9 +559,9 @@ fn endpoint(
             scope.acted = true;
             emitter.delta_value(locals, named[0], false, value.at)
         }
-        EndpointOperation::LastModified if views.len() == 1 => {
-            native("fn_last_modified", &views[0])
-        }
+        EndpointOperation::LastModified if views.len() == 1 => emitter
+            .own_last_modified(named[0])
+            .unwrap_or_else(|| native("fn_last_modified", &views[0])),
         EndpointOperation::Invalidate
             if views.len() == 1 && emitter.role(named[0]) == Role::Out =>
         {

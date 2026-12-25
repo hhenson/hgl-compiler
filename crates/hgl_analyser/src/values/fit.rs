@@ -10,16 +10,19 @@ use crate::types::{
     Parameter, Scalar, Signature, Type,
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
+use super::read_flow::StatedOf;
 use super::slots::Takes;
 use super::{Typer, Written};
 use crate::body::{TokenSite, walk};
-use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
+use crate::declared::{
+    agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
+};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
@@ -554,8 +557,9 @@ impl<'a> Typer<'a> {
 
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
-    /// (TYPE-14: "either a T or null"); or a struct where an abstract
-    /// struct it inherits from is expected.
+    /// (TYPE-14: "either a T or null"); a struct where an abstract struct it
+    /// inherits from is expected; or a generic parameter that the `requires`
+    /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
         if open(expected) || open(ty) || agree(expected, ty) {
             return true;
@@ -595,13 +599,14 @@ impl<'a> Typer<'a> {
                 Type::Nullable(payload) => self.admits(inner, payload),
                 _ => self.admits(inner, ty),
             },
-            Type::Named { .. } => self.inherits(ty, expected),
+            Type::Named { .. } => self.inherits(ty, expected) || self.stated_as(ty, expected),
             // TYPE-3, TYPE-9: an atomic connection carries one whole struct,
             // which is a value of each abstract struct it inherits from.
             // Nothing inside a payload widens: "a `list<Child>` is no
             // `list<Base>`".
             Type::Atomic(parent) => {
-                matches!(ty, Type::Atomic(child) if self.inherits(child, parent))
+                matches!(ty, Type::Atomic(child)
+                    if self.inherits(child, parent) || self.stated_as(child, parent))
             }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
@@ -684,6 +689,196 @@ impl<'a> Typer<'a> {
             }
         }
         false
+    }
+
+    /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
+    /// generic parameter, a member of a pack or the value of a loop over a
+    /// struct's fields, is `expected` or a struct that inherits from it.
+    fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+        let over = (self.flow.field_names().iter())
+            .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
+        let stated_of = |of: &StatedOf| match (of, over) {
+            (StatedOf::Type(of), None) => same_type(of, ty) == Some(true),
+            (StatedOf::Fields(at), Some(Type::Parameter { at: over, .. })) => at == over,
+            _ => false,
+        };
+        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+            && self.flow.stated_structs().iter().any(|(of, stated)| {
+                stated_of(of) && is_or_inherits(self.env.program, stated, expected) == Some(true)
+            })
+    }
+}
+
+/// Whether two types are one in every instance, or in none. `None` where
+/// that is not known: [`same_type`] says that a type not read agrees with any
+/// (ERR-9), and it takes the `Ps[k]` of a pack and a `strip_null(T)` still to
+/// be resolved for types of their own.
+pub(super) fn known_same(left: &Type, right: &Type) -> Option<bool> {
+    match same_type(left, right) {
+        Some(true) if !whole(left) || !whole(right) => None,
+        Some(false) if may_be_one(left, right) => None,
+        answer => answer,
+    }
+}
+
+/// Whether some instance can make one type of two that [`same_type`] tells
+/// apart, by what it gives a `Ps[k]` or a `strip_null(T)` anywhere in them.
+fn may_be_one(left: &Type, right: &Type) -> bool {
+    let unresolved = |part: &Type| matches!(part, Type::PackMember { .. } | Type::StripNull(_));
+    let open = |ty: &Type| ty.any_part(&unresolved, &|_| false);
+    if !open(left) && !open(right) {
+        return same_type(left, right) != Some(false);
+    }
+    let settles = |ty: &Type| {
+        // TYPE-9, TYPE-16: these can normalize to another form.
+        unresolved(ty) || matches!(ty, Type::Atomic(_) | Type::Delta(_)) && open(ty)
+    };
+    if settles(left) || settles(right) {
+        return true;
+    }
+    match (left, right) {
+        (
+            Type::Named {
+                arguments: given, ..
+            },
+            Type::Named {
+                arguments: other, ..
+            },
+        ) => {
+            let spreads = |arguments: &[Argument]| {
+                (arguments.iter())
+                    .any(|argument| matches!(argument, Argument::Type(Type::Expansion { .. })))
+            };
+            same_declaration(left, right)
+                && (spreads(given)
+                    || spreads(other)
+                    || given.len() == other.len()
+                        && given.iter().zip(other).all(|pair| match pair {
+                            (Argument::Type(left), Argument::Type(right)) => {
+                                may_be_one(left, right)
+                            }
+                            _ => true,
+                        }))
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            let spreads =
+                |types: &[Type]| (types.iter()).any(|ty| matches!(ty, Type::Expansion { .. }));
+            spreads(left)
+                || spreads(right)
+                || left.len() == right.len()
+                    && (left.iter().zip(right)).all(|(left, right)| may_be_one(left, right))
+        }
+        (Type::List { element: left, .. }, Type::List { element: right, .. })
+        | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. })
+        | (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Nullable(left), Type::Nullable(right)) => may_be_one(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other,
+            },
+        ) => may_be_one(key, other_key) && may_be_one(value, other),
+        _ => std::mem::discriminant(left) == std::mem::discriminant(right),
+    }
+}
+
+/// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it, "through
+/// any number of parents, each with the arguments the struct below gives
+/// it". `None` where a type is not known far enough: [`Typer::inherits`]
+/// takes that for a yes, and a `requires` may not.
+pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Option<bool> {
+    let itself = known_same(ty, parent);
+    if itself == Some(true) {
+        return itself;
+    }
+    let mut told = itself.is_some();
+    let mut found = false;
+    parents_above(program, ty, &mut |above| {
+        match above.map(|above| known_same(above, parent)) {
+            Some(Some(true)) => found = true,
+            Some(Some(false)) => {}
+            Some(None) | None => told = false,
+        }
+        !found
+    });
+    if found {
+        return Some(true);
+    }
+    told.then_some(false)
+}
+
+/// Gives `visit` each struct that `ty` inherits from until it answers
+/// `false`, and `None` for parents that are not known.
+pub(super) fn parents_above(
+    program: &Program,
+    ty: &Type,
+    visit: &mut dyn FnMut(Option<&Type>) -> bool,
+) {
+    /// A step of the walk, which is kept in a list: a chain of parents is as
+    /// long as the source makes it, and the call stack is not.
+    enum Step {
+        Enter(Type),
+        Leave((usize, usize)),
+    }
+    // The applications whose parents have been looked at. One reached by two
+    // lines is looked at once, so a ladder of diamonds is walked in step with
+    // its length.
+    let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
+    // The structs between `ty` and the one looked at. One met again inherits
+    // from itself, which has been reported (TYPE-6), and its arguments may
+    // grow at each turn.
+    let mut below: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_do = vec![Step::Enter(ty.clone())];
+    while let Some(step) = to_do.pop() {
+        let current = match step {
+            Step::Enter(current) => current,
+            Step::Leave(id) => {
+                below.remove(&id);
+                continue;
+            }
+        };
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } = &current
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        if below.contains(&id) {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        }
+        let applications = followed.entry(id).or_default();
+        if applications.contains(&current) {
+            continue;
+        }
+        applications.push(current.clone());
+        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+            continue;
+        };
+        let Some(parents) = program.specialized_parents(read, arguments) else {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        };
+        below.insert(id);
+        to_do.push(Step::Leave(id));
+        for above in parents {
+            if !visit(Some(&above)) {
+                return;
+            }
+            to_do.push(Step::Enter(above));
+        }
     }
 }
 

@@ -1,5 +1,6 @@
-//! Compare the list and set readings an operator's admitted candidates
-//! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
+//! Compare the list, set and dictionary readings an operator's admitted
+//! candidates supply to the same written sequence (EXPR-9, GEN-5g,
+//! WRITE-7).
 
 use super::{AdmissionOptions, Candidate, Given, Typer, not_null, parameter_type};
 use crate::body::{
@@ -16,14 +17,14 @@ use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
 use crate::values::{SourceUse, Written};
 use crate::{codes, warning};
-use hgl_diagnostics::Category;
+use hgl_diagnostics::{Category, Diagnostic};
 
 /// Only the argument's result and its elements take the expected reading.
 /// Calls, statements and conditions establish their own operand contexts.
 pub(in crate::values) fn contains_sequence(node: Written<'_>) -> bool {
     let node = node.ungrouped();
     match node.aggregate() {
-        Some(Aggregate::Sequence) if !node.entries().any(Written::pair) => !node
+        Some(Aggregate::Sequence) => !node
             .entries()
             .any(|entry| matches!(entry.term(), Term::Atom(Literal::Absent))),
         Some(_) => node.entries().any(contains_sequence),
@@ -35,26 +36,30 @@ pub(in crate::values) fn contains_sequence(node: Written<'_>) -> bool {
     }
 }
 
-/// Include a set supplied by a sibling or requested result when a candidate
-/// has an unconstrained input parameter, or by the membership a candidate's
-/// `requires` states for a pack's members (GEN-17).
+/// Include a set or a dictionary supplied by a sibling or requested result
+/// when a candidate has an unconstrained input parameter, or by the
+/// membership a candidate's `requires` states for a pack's members (GEN-17).
 pub(super) fn may_compete(
     program: &Program,
     candidates: &[Candidate],
     given: &[Given],
     wanted: &Wanted,
 ) -> bool {
-    let set = |ty: &Type| matches!(ty, Type::Set(_));
+    let alternative = |ty: &Type| matches!(ty, Type::Set(_) | Type::Dict { .. });
     candidates.len() > 1
         && given
             .iter()
             .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
-        && (names_type(candidates, given, wanted, set)
+        && (names_type(candidates, given, wanted, alternative)
             || candidates.iter().any(|&(module, declaration, _)| {
                 let candidate = &program.modules[module].declarations[declaration];
                 each_member_sets(program, module, candidate)
                     .iter()
-                    .any(|sets| sets.types.iter().any(|ty| ty.any_part(&set, &|_| false)))
+                    .any(|sets| {
+                        sets.types
+                            .iter()
+                            .any(|ty| ty.any_part(&alternative, &|_| false))
+                    })
             }))
 }
 
@@ -76,15 +81,30 @@ fn names_type(
 }
 
 /// The type a candidate supplies to an actual sequence at its source
-/// location. Pair entries and trace holes do not have the list/set choice.
+/// location: values are a list or a set, pairs a list or a dictionary, and
+/// empty brackets any of the three (EXPR-9). A trace's holes have no choice.
 struct Reading {
     source: SourceUse,
     ty: Type,
 }
 
 impl Reading {
-    fn set(&self) -> bool {
-        matches!(self.ty, Type::Set(_))
+    /// Read as a list, and not as a set or a dictionary.
+    fn list(&self) -> bool {
+        matches!(self.ty, Type::List { .. })
+    }
+
+    /// Read as the same of a list, a set and a dictionary as `other` is.
+    fn alike(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.ty) == std::mem::discriminant(&other.ty)
+    }
+
+    /// What a warning calls the reading, and the name it binds.
+    fn named(&self) -> (&'static str, &'static str) {
+        match self.ty {
+            Type::Dict { .. } => ("dictionary", "entries"),
+            _ => ("set", "members"),
+        }
     }
 }
 
@@ -169,7 +189,7 @@ fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
         }
         return;
     }
-    if node.aggregate() == Some(Aggregate::Sequence) && !node.entries().any(Written::pair) {
+    if node.aggregate() == Some(Aggregate::Sequence) {
         out.push(node.retain());
     }
     for entry in node.entries() {
@@ -204,13 +224,10 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
             {
                 return;
             }
-            // EXPR-9: a colon entry fixes the outer choice, but its parts can compete.
-            if !node.entries().any(Written::pair) {
-                out.push(Reading {
-                    source: node.retain(),
-                    ty: ty.clone(),
-                });
-            }
+            out.push(Reading {
+                source: node.retain(),
+                ty: ty.clone(),
+            });
             for entry in node.entries() {
                 collect(entry, element, lists, out);
             }
@@ -220,7 +237,15 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
                 collect(entry, element, lists, out);
             }
         }
-        (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
+        (Some(shape @ (Aggregate::Sequence | Aggregate::Braces)), Type::Dict { key, value }) => {
+            // Braces name their kind. Brackets with a value entry are no
+            // dictionary.
+            if shape == Aggregate::Sequence && node.entries().all(Written::pair) {
+                out.push(Reading {
+                    source: node.retain(),
+                    ty: ty.clone(),
+                });
+            }
             for pair in node.entries().filter(|e| e.pair()) {
                 for (part, ty) in pair.entries().zip([key.as_ref(), value.as_ref()]) {
                     collect(part, ty, lists, out);
@@ -276,28 +301,34 @@ pub(super) fn compatible(
     compare(&required, &supplied) == Specific::Same
 }
 
-/// A list reading is preferred to a set at the same site. Opposing
-/// preferences at different sites give neither candidate precedence.
+/// GEN-5g, condition 2: a list reading is preferred to a set or a
+/// dictionary at the same site. Opposing preferences at different sites
+/// give neither candidate precedence, and nothing orders a set and a
+/// dictionary (condition 7).
 fn compare(left: &[Reading], right: &[Reading]) -> Specific {
-    left.iter().fold(Specific::Same, |order, a| {
-        if !right
+    let (mut better, mut worse, mut differs) = (false, false, false);
+    for a in left {
+        let differing = right
             .iter()
-            .any(|b| b.source.site() == a.source.site() && b.set() != a.set())
-        {
-            return order;
+            .filter(|b| b.source.site() == a.source.site() && !b.alike(a));
+        for b in differing {
+            differs = true;
+            better |= a.list();
+            worse |= b.list();
         }
-        order.and(if a.set() {
-            Specific::Less
-        } else {
-            Specific::More
-        })
-    })
+    }
+    match (better, worse) {
+        (true, false) => Specific::More,
+        (false, true) => Specific::Less,
+        (false, false) if !differs => Specific::Same,
+        _ => Specific::Neither,
+    }
 }
 
 impl<'a> Typer<'a> {
-    /// EXPR-9: the lists that written sequences make of their entries where
-    /// a candidate takes them as an `any`. Brackets whose entries give no
-    /// list, `[]` and `[1, "a"]`, are none.
+    /// EXPR-9: the lists that written sequences make of their entries, pairs
+    /// among them, where a candidate takes them as an `any`. Brackets whose
+    /// entries give no list, `[]` and `[1, "a"]`, are none.
     fn default_lists(
         &mut self,
         candidates: &[Candidate<'a>],
@@ -315,8 +346,8 @@ impl<'a> Typer<'a> {
             };
             let first = sources.len();
             unexpected(node, &mut sources);
-            // GEN-5g, condition 6: a set that the public parameter's type
-            // supplies is no choice.
+            // GEN-5g, condition 6: a set or a dictionary that the public
+            // parameter's type supplies is no choice.
             if let Some(public) = &arg.explicit {
                 let mut fixed = Vec::new();
                 collect(node, public, &[], &mut fixed);
@@ -324,7 +355,7 @@ impl<'a> Typer<'a> {
                 sources.extend(own.into_iter().filter(|source| {
                     !fixed
                         .iter()
-                        .any(|read| read.set() && read.source.site() == source.site())
+                        .any(|read| !read.list() && read.source.site() == source.site())
                 }));
             }
         }
@@ -407,11 +438,14 @@ impl<'a> Typer<'a> {
             })
             .map(|(chosen, _)| (chosen.module, chosen.declaration));
         excluded.extend(dominated);
-        let admitted_sets: Vec<_> = viable
+        let alternatives: Vec<_> = viable
             .iter()
             .flat_map(|(_, literal)| literal.iter())
-            .filter(|r| r.set())
-            .map(|r| (r.source.site(), r.ty.clone()))
+            .filter(|r| !r.list())
+            .map(|r| Reading {
+                source: r.source.clone(),
+                ty: r.ty.clone(),
+            })
             .collect();
         viable.retain(|(chosen, _)| !excluded.contains(&(chosen.module, chosen.declaration)));
         // Distinct surviving combinations are ambiguous even if ordinary
@@ -454,33 +488,62 @@ impl<'a> Typer<'a> {
                 codes::OPERATOR_SEQUENCE_READING,
             )
         {
-            for reading in readings(
+            let taken = readings(
                 self.env.program,
                 given,
                 &chosen.bound,
                 &chosen.taken,
                 &chosen.type_packs,
                 &lists,
-            )
-            .into_iter()
-            .filter(|r| !r.set())
-            {
-                let site = reading.source.site();
-                if let Some((_, set)) = admitted_sets.iter().find(|(other, _)| *other == site) {
-                    let at = reading.source.at();
-                    let literal = self
-                        .carried_site(Some(site))
-                        .and_then(|outer| self.env.program.at_site(outer))
-                        .map(Written::text)
-                        .unwrap_or_default();
-                    chosen.sequence_warnings.push(warning(
-                        Category::Operator, codes::OPERATOR_SEQUENCE_READING, at,
-                        format!("this sequence is read as a list (`{}`) and a set reading also fits", reading.ty),
-                        "GEN-5",
-                    ).with_note(format!("to select the set, bind `let members: {set} = {literal}` and pass `members`")));
-                }
-            }
+            );
+            chosen.sequence_warnings = self.reading_warnings(&taken, &alternatives);
         }
         Some(((selected, pending), diagnostics))
+    }
+
+    /// GEN-5g, condition 5: a warning at each literal `taken` reads as a
+    /// list for which another admitted combination, among `alternatives`,
+    /// took a set or a dictionary, with a typed binding that selects it.
+    fn reading_warnings(&self, taken: &[Reading], alternatives: &[Reading]) -> Vec<Diagnostic> {
+        let mut warnings = Vec::new();
+        for reading in taken.iter().filter(|reading| reading.list()) {
+            let site = reading.source.site();
+            // One of each kind: empty brackets can be both.
+            let mut others: Vec<&Reading> = Vec::new();
+            for other in alternatives.iter().filter(|r| r.source.site() == site) {
+                if !others.iter().any(|known| known.alike(other)) {
+                    others.push(other);
+                }
+            }
+            if others.is_empty() {
+                continue;
+            }
+            let literal = self
+                .carried_site(Some(site))
+                .and_then(|outer| self.env.program.at_site(outer))
+                .map(Written::text)
+                .unwrap_or_default();
+            let kinds: Vec<_> = others.iter().map(|other| other.named().0).collect();
+            let mut found = warning(
+                Category::Operator,
+                codes::OPERATOR_SEQUENCE_READING,
+                reading.source.at(),
+                format!(
+                    "this sequence is read as a list (`{}`) and a {} reading also fits",
+                    reading.ty,
+                    kinds.join(" or a ")
+                ),
+                "GEN-5",
+            );
+            for other in others {
+                let (kind, name) = other.named();
+                found = found.with_note(format!(
+                    "to select the {kind}, bind `let {name}: {} = {literal}` and pass `{name}`",
+                    other.ty
+                ));
+            }
+            warnings.push(found);
+        }
+        warnings
     }
 }
