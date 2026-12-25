@@ -140,6 +140,21 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         }
     }
 
+    /// Whether the candidates are tried within one selected combination.
+    pub(super) fn requires_reading(&self) -> bool {
+        !self.required.is_empty()
+    }
+
+    /// Whether `ty` reads each sequence of `arg` as the selected
+    /// combination does (GEN-5i, condition 1).
+    pub(super) fn reads_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
+        let mut supplied = Vec::new();
+        if let Some(node) = arg.operand(program) {
+            collect(node, ty, self.lists, &mut supplied);
+        }
+        compare(self.required, &supplied) == Specific::Same
+    }
+
     /// Test the instantiated slots, including a generic supplied by a sibling,
     /// before this arrangement can count as a type fit (GEN-5).
     pub(super) fn fits_reading(
@@ -150,7 +165,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         signature: &Signature,
         packs: &[TypePackArgument],
     ) -> bool {
-        self.required.is_empty()
+        !self.requires_reading()
             || compare(
                 self.required,
                 &readings(program, given, bound, signature, packs, self.lists),

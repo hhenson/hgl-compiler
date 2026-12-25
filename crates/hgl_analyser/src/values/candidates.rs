@@ -1387,7 +1387,7 @@ impl<'a> Typer<'a> {
             &taken.generics,
             &mut taken.type_packs,
             (given, &tried.bound),
-            reading.widening,
+            (reading.widening, reading.group),
         );
         if fitted.misfit {
             return None;
@@ -1977,13 +1977,18 @@ impl<'a> Typer<'a> {
     /// unknown keeps its own reading. Each reading judged spends the
     /// construct's allowance; where that is spent it is reported (local
     /// `reading.limit`) and the literals keep their own readings.
+    ///
+    /// Where the `requires` rules out every reading, the candidate can
+    /// still settle what an integer literal is, if it reads each sequence
+    /// as the candidates of `group` do (GEN-5i, condition 1). The literals
+    /// then take such a reading, found by their types alone.
     fn fit_pack_literals(
         &mut self,
         (module, declaration, candidate, signature): (usize, usize, &Declaration, &Signature),
         generics: &[Argument],
         type_packs: &mut [hir::TypePackArgument],
         (given, bound): (&[Given], &[Place]),
-        widening: bool,
+        (widening, group): (bool, CandidateGroup<'_, 'a>),
     ) -> PackLiteralFit {
         let literal = |argument: &Given| {
             argument.explicit.is_none()
@@ -2068,21 +2073,23 @@ impl<'a> Typer<'a> {
             given,
             own_readings: &own_readings,
             widening,
+            by_type: None,
         };
         // An unread literal has no type: a set that names it is unknown.
         for literal in &literals {
             type_packs[literal.slot].types[literal.entry] = Type::Unknown;
         }
-        let mut found = Found::default();
-        let mut unread: Vec<usize> = (0..literals.len()).collect();
-        let mut reading = own_readings.clone();
-        self.search_pack_literals(
-            &search,
-            type_packs,
-            (&mut unread, &mut reading),
-            false,
-            &mut found,
-        );
+        let mut found = self.read_pack_literals(&search, type_packs, HashMap::new());
+        let excluded = !found.spent && found.readings.is_empty() && found.condition_failed;
+        let by_type = excluded && group.requires_reading();
+        if by_type {
+            let search = PackLiteralSearch {
+                by_type: Some(group),
+                ..search
+            };
+            found = self.read_pack_literals(&search, type_packs, found.fits);
+        }
+        let misfit = !found.spent && found.readings.is_empty() && (by_type || !excluded);
         let chosen = match found.readings.first() {
             Some(first) if !found.spent => first,
             _ => &own_readings,
@@ -2108,10 +2115,31 @@ impl<'a> Typer<'a> {
                 }),
             _ => None,
         };
-        PackLiteralFit {
-            ambiguous,
-            misfit: !found.spent && found.readings.is_empty() && !found.condition_failed,
-        }
+        PackLiteralFit { ambiguous, misfit }
+    }
+
+    /// Search the literals' readings from the start, all of them unread.
+    /// `fits` is what an earlier search of the same literals tried.
+    fn read_pack_literals(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &mut [hir::TypePackArgument],
+        fits: HashMap<(usize, String), bool>,
+    ) -> Found {
+        let mut found = Found {
+            fits,
+            ..Found::default()
+        };
+        let mut unread: Vec<usize> = (0..search.literals.len()).collect();
+        let mut reading = search.own_readings.to_vec();
+        self.search_pack_literals(
+            search,
+            type_packs,
+            (&mut unread, &mut reading),
+            false,
+            &mut found,
+        );
+        found
     }
 
     /// One step of [`Typer::fit_pack_literals`]. A literal no set
@@ -2130,7 +2158,7 @@ impl<'a> Typer<'a> {
         branched: bool,
         found: &mut Found,
     ) {
-        if found.readings.len() > 1 || found.spent {
+        if search.ended(found) {
             return;
         }
         // Members read in another order can reach a partial reading the
@@ -2207,7 +2235,7 @@ impl<'a> Typer<'a> {
                     branched || branching,
                     found,
                 );
-                if found.readings.len() > 1 || found.spent {
+                if search.ended(found) {
                     break;
                 }
             }
@@ -2215,7 +2243,7 @@ impl<'a> Typer<'a> {
             if let Some(at) = at {
                 unread.insert(at, index);
             }
-            if found.readings.len() > 1 || found.spent {
+            if search.ended(found) {
                 break;
             }
         }
@@ -2233,6 +2261,9 @@ impl<'a> Typer<'a> {
         if !self.may_reread() {
             found.spent = true;
             return false;
+        }
+        if search.by_type.is_some() {
+            return true;
         }
         let holds = self
             .requires_told_with_laws(
@@ -2312,7 +2343,9 @@ impl<'a> Typer<'a> {
                     fits
                 }
             };
-            if fits {
+            let alike =
+                |group: CandidateGroup| group.reads_alike(self.env.program, argument, choice);
+            if fits && search.by_type.is_none_or(alike) {
                 fitting.push(choice.clone());
             }
         }
@@ -3989,6 +4022,19 @@ struct PackLiteralSearch<'s> {
     own_readings: &'s [Type],
     /// Whether this pass admits integer literals where an f64 is expected.
     widening: bool,
+    /// Set where the literals are read by their types alone, the `requires`
+    /// having ruled out every reading: the group whose reading of each
+    /// sequence they take (GEN-5i).
+    by_type: Option<CandidateGroup<'s, 's>>,
+}
+
+impl PackLiteralSearch<'_> {
+    /// Whether nothing further is read: the allowance is spent, or there
+    /// are readings enough, two to show an ambiguity and one by type.
+    fn ended(&self, found: &Found) -> bool {
+        let enough = if self.by_type.is_some() { 1 } else { 2 };
+        found.spent || found.readings.len() >= enough
+    }
 }
 
 /// The known types each set that holds of a literal's key states for

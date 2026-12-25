@@ -354,6 +354,57 @@ fn widened_pack_readings_stay_out_of_exact_matching() {
     }
 }
 
+/// A call `pick(id, ["x": 1])` of two candidates: the first takes the pairs
+/// as one of `types` and its condition fails, the second as `other`.
+fn condition_excludes(types: &str, other: &str) -> String {
+    picking(
+        "pick",
+        &[
+            &format!(
+                "each k in arg_keys(As) {{ As[k] in {{{types}}} }} \
+                 && any k in arg_keys(As) {{ As[k] == list<f64> }}"
+            ),
+            &format!("each k in arg_keys(As) {{ As[k] in {{{other}}} }}"),
+        ],
+        "fn call() -> i64 => pick(id, [\"x\": 1])\n",
+    )
+}
+
+#[test]
+fn a_candidate_its_condition_excludes_keeps_pairs_from_widening() {
+    // GEN-5i, conditions 1 and 2: the first candidate can read the pairs as
+    // the dictionary the second does, with an `i64`, in either order of its
+    // types. Its condition alone fails, so the literal stays an `i64`.
+    for types in [
+        "dict<str, i64>, list<tuple<str, i64>>",
+        "list<tuple<str, i64>>, dict<str, i64>",
+    ] {
+        let source = condition_excludes(types, "dict<str, f64>");
+        assert_eq!(
+            codes(&source),
+            ["operator/operator.no_candidate"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
+    // GEN-5i, condition 1: the first candidate reads the pairs as a list
+    // alone and the second as a dictionary, or the reverse, so the first is
+    // not compared and the literal is taken as an `f64`.
+    for (types, other) in [
+        (
+            "list<tuple<str, i64>>, list<tuple<str, i64>, 1>",
+            "dict<str, f64>",
+        ),
+        ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
+    ] {
+        let source = condition_excludes(types, other);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn pack_literal_misfits_respect_waiting_and_condition_failures() {
