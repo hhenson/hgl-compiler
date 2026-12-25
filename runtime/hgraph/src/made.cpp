@@ -18,6 +18,14 @@ bool has_news(const hgraph::TSInputView& part) {
     return !part.valid() || part.modified() || part.delta_is_sampled_rebind();
 }
 
+/// SET-1: the keys of a dictionary in `part`, at any depth, can change with no
+/// tick of it, so with no news. Bring those of `child`, its copy, in step.
+void follow_keys(const hgraph::TSOutputView& child, const hgraph::TSInputView& part) {
+    if (part.valid() && keyed_detail::holds_dictionary(*part.schema())) {
+        keyed_detail::forward_silent_keys(child, part);
+    }
+}
+
 /// EXPR-17, TIME-9: bring the growing list `target` in step with the fixed
 /// list `parts`, whose positions it has. It has them from the first cycle in
 /// which one is valid, and is not valid before.
@@ -38,6 +46,8 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
         const auto part = parts.indexed_child_at(at);
         if (held != size ? part.valid() : has_news(part)) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), part);
+        } else if (held == size) {
+            follow_keys(target.indexed_child_at(at), part);
         }
     }
 }
@@ -53,10 +63,28 @@ struct MadeList {
     }
 };
 
+/// [`MadeList`] of elements with a dictionary in them, whose keys `moved`
+/// ticks for (SET-1).
+struct MadeListKeyed {
+    using Element = hgraph::TsVar<"C">;
+    static constexpr auto name = "hgl.made_list_keyed";
+
+    static void eval(hgraph::In<"parts", hgraph::TSL<Element, hgraph::SIZE<"N">>, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::In<"moved", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<hgraph::TSL<Element>> out) {
+        publish_made_list(out.base(), parts.base());
+    }
+};
+
 } // namespace
 
-hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts) {
-    return hgraph::wire<MadeList>(wiring, hgraph::Port<void>{wiring, parts}).erased();
+hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts,
+                                 const hgraph::WiringPortRef* keys) {
+    if (keys == nullptr) {
+        return hgraph::wire<MadeList>(wiring, hgraph::Port<void>{wiring, parts}).erased();
+    }
+    return hgraph::wire<MadeListKeyed>(wiring, hgraph::Port<void>{wiring, parts}, hgraph::Port<void>{wiring, *keys})
+        .erased();
 }
 
 void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts,
@@ -78,6 +106,8 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
             if (fresh || has_news(part) || !entries.at(key).valid()) {
                 auto mutation = entries.begin_mutation(now);
                 keyed_detail::forward_map_entry({target.output(), mutation.at(key), now}, part);
+            } else {
+                follow_keys(entries.at(key), part);
             }
         } else {
             // SET-1: an entry that loses its value keeps its key.

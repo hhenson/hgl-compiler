@@ -6,6 +6,7 @@
 
 use super::SourceUse;
 use super::arguments::endpoint_argument;
+use super::children::OwnTick;
 use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
 use hgl_diagnostics::{Category, Diagnostic, Location};
@@ -226,6 +227,16 @@ if only.sequence() && only.view().entries().next().is_none());
             // The selector: `scheduled()`, its name to its `)`.
             let selector = list.at();
             self.no_scheduler(selector);
+        }
+        // TIME-9: "A node does not read its own result's tick". What else a
+        // `modified(a, out)` names is read as it would be without `out`.
+        let mut arguments = arguments;
+        if let Some(read) = OwnTick::of(operation) {
+            let given = arguments.len();
+            arguments.retain(|argument| !self.own_tick(read, at, argument));
+            if arguments.is_empty() && given != 0 && !none {
+                return (ExprKind::Unread, read.ty());
+            }
         }
         if matches!(
             operation,

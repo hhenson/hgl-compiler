@@ -170,8 +170,9 @@ T require_result(result<T> held, std::source_location where = std::source_locati
     return *std::move(held);
 }
 
-/// Take the nullable form of a result with a non-nullable success type
-/// (ERR-15). An already nullable success takes the result's value form.
+/// Take the nullable form of a result (ERR-15): null for a failure. A
+/// connection whose success is nullable already takes it too, and gives its
+/// success's null as null.
 /// The form is `nullable_of<T>`: an optional, or the `recursive<T>` of a
 /// struct that holds itself (TYPE-6), which the compiler names.
 template <class T>
