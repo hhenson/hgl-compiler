@@ -1,9 +1,9 @@
 # Analyser
 
 The first stage that reads a program whole: every file of every module at
-once, because its answers cross files. It reads the tree through typed
-views (`hgl_parser::ast`): a function's name, a file's imports. It gives
-the *analysed program*: the modules, what each declares, what each
+once, because its answers cross files. One module, the builder, reads the
+parser's tree and makes the [body tree](#body-tree); every pass reads that.
+The stage gives the *analysed program*: the modules, what each declares, what each
 import names, what each name used in it is bound to, and what each type
 written in it means.
 
@@ -58,21 +58,52 @@ source errors exit 1, and invocation or I/O failures exit 2 with a message on st
 ## Body tree
 
 Before the passes, `body` builds the body tree of the
-[design](../design/body-tree.md) (#1254): a file header per file, and per
-source owner a descriptor, roots and immutable untyped core terms, with an
-origin for every syntax node. It is the analyser's one reader of `rowan`.
-Debug builds check each new body tree so each node has one origin of its
-span, form and descendant count, and that each owner's site index answers
-as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
-it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
-comparing two revisions.
+[design](../design/body-tree.md) (#1254). The layers are:
+
+| Layer | Reads | Gives |
+| --- | --- | --- |
+| Builder (`body::build`) | The parser's trees and mapped documentation fences: the analyser's one reader of `rowan` | The frozen `BodyStore`: a file header per file, and per source owner a descriptor, roots by slot and untyped core terms, with an origin for every syntax node |
+| Passes, from assembly to typing and instance requests | The store | Lexical facts by owner and term, then typed HIR |
+| Written views (`body::written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
+
+What a reader may ask:
+
+- **A term**: its variant, its head and the roles and modes of its edges.
+  This is how a reader selects what to do.
+- **An origin**: its span, its written node count (the reading allowance,
+  EXPR-5), what it wraps and its enclosing scope; and its `WrittenForm`,
+  only for a rule that judges how something is written (EXPR-1, GEN-14,
+  TYPE-18 and the like), cited there.
+- **A token**: its text and span, for a name or a report, and what kind of
+  word it is through `TokenSite`'s own predicates.
+
+A lexical fact (a binding, a GEN-14 decision, a written type's meaning, a
+call's selection) is keyed by `TermKey`, an owner and a term, so every use
+of the term finds it. What concerns one written occurrence is keyed by
+`Site`, an owner and an origin. Typed HIR carries a location and neither
+key; the few readers that go back from it to the store are listed in the
+design under [What still joins by location](../design/body-tree.md#source-identity-lifetime-and-diagnostics),
+with what removes each.
+
+`body::boundary` checks this for every Rust file outside the builder,
+tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
+looks an exact span up. It has three tables of exact counts for each file:
+`WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
+predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
+that moves changes its row in the same change.
+
+Debug builds check each new body tree against the parser's: each node has
+one origin of its span, form and descendant count, and each owner's site
+index gives the outermost node of an exact span. The hidden
+`hgl dump-body-tree ROOT...` prints the tree, and
+`hgl dump-typed-bodies ROOT...` prints the typed program for comparing two
+revisions.
 
 `Program` holds the frozen `Arc<BodyStore>` throughout analysis and
-later instance requests. Assembly and declaration read headers and owner
-descriptors. Resolution publishes bindings and GEN-14 decisions by
-`TermKey` (owner and term). The public `Module::uses` and
-`Module::decisions` preserve output order. The exact-span index locates
-written sites for HIR records that carry only a location.
+later instance requests, and no parser root, so it can move between
+threads (#1653). Assembly and declaration read headers and owner
+descriptors. Resolution publishes bindings and GEN-14 decisions. The
+public `Module::uses` and `Module::decisions` preserve output order.
 
 `body::walk` follows core edges, visiting each term once. It tracks what
 a lambda holds and returns written nodes in source order.
@@ -86,11 +117,6 @@ and generic defaults for the constant and declaration readers. The
 constant reader takes an owner and a use and asks typing for a cold
 `type(e)` (`values::query_type_of`). `Program` keeps the source site of
 each deferred query.
-
-`body::boundary` checks the analyser outside the builder, including
-tests, and checks `hgl_doc/src` for syntax reads. The builder borrows
-the parser inputs during lowering and verification. The resulting
-`Program` can move between threads and keeps no parser roots (#1653).
 
 The documentation stage and RUN-6 replacement read `written(&Program)`
 on a declaration, test, module file or store statement. It returns spans
