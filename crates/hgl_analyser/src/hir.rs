@@ -2032,6 +2032,10 @@ pub struct TypePackArgument {
     pub reflected: Option<ReflectedInputs>,
     /// Each type's name or position in the same order (GEN-17).
     pub keys: Vec<PackKey>,
+    /// The types are one pack of the enclosing declaration's, whole, and the
+    /// call gives on the function that names its entries: this pack has the
+    /// same keys as that one (GEN-17a).
+    pub keys_forwarded: bool,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2060,6 +2064,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 
@@ -2075,6 +2080,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_forwarded: false,
         }
     }
 

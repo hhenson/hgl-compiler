@@ -8,6 +8,7 @@ use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
 use crate::types::{ConstantValue, Pack, Signature, Type};
+use crate::values::dependent_packs::reads_names;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -50,9 +51,7 @@ pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
     signature.parameters.iter().any(|parameter| {
         parameter.pack == Some(Pack::Named)
             && matches!(parameter.ty, Type::Parameter { at, .. } if at == pack)
-            || parameter
-                .ty
-                .any_part(&|part| reflected_bounds(part, pack).is_some(), &|_| false)
+            || reads_names(&parameter.ty, pack)
     })
 }
 
@@ -97,6 +96,10 @@ pub(super) fn has_key(
     if given && fewest == pack.keys.len() as u64 && most == Some(fewest) {
         return Some(pack.keys.contains(&key));
     }
+    // A pack with no entry has no key, by name or by position.
+    if most == Some(0) {
+        return Some(false);
+    }
     if let PackKey::Position(position) = key
         && most.is_some_and(|most| position as u64 >= most)
     {
@@ -109,14 +112,19 @@ pub(super) fn has_key(
         };
     }
     // The caller's pack whole, given on with its names: `need(rest, f)`.
-    let [Type::Parameter { at, .. }] = pack.types.as_slice() else {
-        return None;
-    };
-    let source = caller(*at);
-    let mut stated = source.keys.iter().filter(|_| source.named);
-    stated
-        .find(|(stated, _)| *stated == key)
-        .map(|(_, has)| *has)
+    let source = pack.forwarded_from.filter(|_| pack.keys_forwarded)?;
+    let source = caller(source);
+    let stated = source.keys.iter().find(|(stated, _)| *stated == key);
+    // Where the keys stated are as many as its entries, it has no other.
+    let all = most.is_some_and(|most| present(&source.keys).count() as u64 >= most);
+    stated.map(|(_, has)| *has).or(all.then_some(false))
+}
+
+/// Each key that `keys` states a pack has, once.
+fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
+    let earlier = |at: usize, key: &PackKey| keys[..at].iter().any(|(own, has)| *has && own == key);
+    let stated = keys.iter().enumerate().filter(|(_, (_, has))| *has);
+    stated.filter_map(move |(at, (key, _))| (!earlier(at, key)).then_some(key))
 }
 
 impl Typer<'_> {
@@ -163,22 +171,21 @@ impl Typer<'_> {
                 stated.keys.push((key, true));
             }
         }
-        // Each name is an entry of its own beside those at positions.
-        let mut names: Vec<&str> = Vec::new();
-        let mut positions = 0u64;
+        // Each key is an entry of its own. A position counts the entries
+        // before it, those under names too where a function has them.
+        let mut entries = present(&stated.keys).count() as u64;
         for (key, has) in &stated.keys {
-            match key {
-                PackKey::Name(name) if *has && !names.contains(&name.as_str()) => names.push(name),
-                PackKey::Position(at) if *has => positions = positions.max(*at as u64 + 1),
-                // An entry under a name has no position, so a pack that may
-                // have one can be longer than its positions.
-                PackKey::Position(at) if !stated.named => {
-                    stated.most = stated.most.into_iter().chain([*at as u64]).min();
+            if let PackKey::Position(at) = key {
+                let at = *at as u64;
+                if *has {
+                    entries = entries.max(at.saturating_add(1));
+                } else if !stated.named {
+                    // An entry under a name has no position, so a pack that
+                    // may have one can be longer than its positions.
+                    stated.most = stated.most.into_iter().chain([at]).min();
                 }
-                _ => {}
             }
         }
-        let entries = positions.saturating_add(names.len() as u64);
         stated.fewest = stated.fewest.max(entries);
         stated
     }

@@ -1695,3 +1695,103 @@ fn a_key_of_another_pack_is_asked_of_a_pack_given_on() {
         (program("ts", ""), true),
     ]);
 }
+
+#[test]
+fn stated_keys_pass_on_only_with_the_function_that_names_them() {
+    // GEN-7c, GEN-17a, GEN-17c: the function given names the entries of `Ts`,
+    // and of two the first, so what the body states of the keys of `Us` holds
+    // of `Ts` only where the function that names `Us` is given on.
+    let program = |asked: &str, inputs: &str, stated: &str, given: &str| {
+        format!(
+            "module m\n\
+             const fn g(b: i64) -> i64 => b\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {inputs}) -> i64 requires {stated} => need(rest, {given})\n"
+        )
+    };
+    let f = "f: const fn(...{Us}) -> i64";
+    let two = "f: const fn(...{Us}) -> i64, h: const fn(...{Us}) -> i64";
+    let (has, not) = ("\"a\" in arg_keys(Ts)", "!(\"a\" in arg_keys(Ts))");
+    let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
+    each_is(&[
+        (program(has, f, states, "f"), true),
+        (program(not, f, denies, "f"), true),
+        (program(has, f, states, "g"), false),
+        (program(not, f, denies, "g"), false),
+        (program(has, "ys: ...{Us}", states, "g"), false),
+        (program(has, two, states, "f"), true),
+        (program(has, two, states, "h"), false),
+        (
+            program(has, "f: const fn(...{Us}) -> i64, ys: ...{Us}", states, "f"),
+            true,
+        ),
+    ]);
+    // A fixed input of the function takes the first entry of its pack.
+    let fixed = |receives: &str, gives: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn({receives}...{{Ts}}) -> i64) -> i64 requires {has} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn({gives}...{{Us}}) -> i64) -> i64 requires {states} => need(rest, f)\n"
+        )
+    };
+    each_is(&[(fixed("i64, ", "i64, "), true)]);
+    let taken = check(&[("m.hgl", &fixed("i64, ", ""))]);
+    assert!(taken.rejected, "{}", taken.report);
+    // The first function names the pack at a call too.
+    let called = |functions: &str| {
+        format!(
+            "module m\n\
+             const fn a(a: i64) -> i64 => a\n\
+             const fn b(b: i64) -> i64 => b\n\
+             const fn relay<...Us>(rest: tuple<...Us>, {two}) -> i64 requires {states} => 1\n\
+             const fn used() -> i64 => relay((1,), {functions})\n"
+        )
+    };
+    each_is(&[(called("a, b"), true), (called("b, a"), false)]);
+}
+
+#[test]
+fn a_stated_name_and_position_are_counted_once_each() {
+    // GEN-17a: `const fn(a: i64, i64)` has the keys `a` and 1, two entries.
+    let program = |stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}) -> i64) -> i64 requires {stated} => need(rest)\n"
+        )
+    };
+    let (a, one) = ("\"a\" in arg_keys(Us)", "1 in arg_keys(Us)");
+    let zero = "0 in arg_keys(Us)";
+    let (second, third) = ("1 in arg_keys(Ts)", "2 in arg_keys(Ts)");
+    each_is(&[
+        (program(&format!("{a} && {one}"), second), true),
+        (program(&format!("{a} && {one}"), third), false),
+        (program(&format!("{a} && {zero}"), second), true),
+        (program(&format!("{a} && {zero} && {one}"), third), true),
+        (program(&format!("{one} && {one}"), third), false),
+    ]);
+}
+
+#[test]
+fn a_pack_with_no_entry_has_no_key() {
+    // GEN-10, GEN-17c: the function type admits no entry, or none but those
+    // that the body states.
+    let program = |bounds: &str, stated: &str, asked: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>, f: const fn(...{{Ts}}) -> i64) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
+        )
+    };
+    let not = "!(\"a\" in arg_keys(Ts))";
+    let b = "requires \"b\" in arg_keys(Us)";
+    each_is(&[
+        (program("{0}", "", not), true),
+        (program("{0}", "", "!(0 in arg_keys(Ts))"), true),
+        (program("{0}", "", "\"a\" in arg_keys(Ts)"), false),
+        (program("{0:1}", "", not), false),
+        (program("{1}", b, not), true),
+        (program("{0:1}", b, not), true),
+        (program("{2}", b, not), false),
+    ]);
+}
